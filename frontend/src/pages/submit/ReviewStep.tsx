@@ -80,7 +80,7 @@ function ReviewStep({ result, submitting, onBack, onRequestApproval }: ReviewSte
   return (
     <div className="space-y-4">
       <section className="panel flex flex-wrap items-center gap-3 p-3">
-        <span className="flex items-center gap-1.5 font-label text-[11px] uppercase tracking-[0.16em] text-foreground-600">
+        <span className="flex items-center gap-1.5 text-[11px] uppercase tracking-[0.16em] text-foreground-600">
           <i className="ri-flask-line text-[13px]" /> 결과 시나리오 (데모)
         </span>
         <div className="flex h-8 items-center rounded-full border border-background-600/70 bg-background-900/60 p-1">
@@ -89,7 +89,7 @@ function ReviewStep({ result, submitting, onBack, onRequestApproval }: ReviewSte
               key={item.key}
               type="button"
               onClick={() => setScenario(item.key)}
-              className={`h-6 cursor-pointer whitespace-nowrap rounded-full px-3 font-label text-[12px] transition ${scenario === item.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
+              className={`h-6 cursor-pointer whitespace-nowrap rounded-full px-3 text-[12px] transition ${scenario === item.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
             >
               {item.label}
             </button>
@@ -106,7 +106,7 @@ function ReviewStep({ result, submitting, onBack, onRequestApproval }: ReviewSte
         <section className="space-y-3">
           <div className="panel p-4 md:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-heading text-[15px] text-foreground-50">변경 내용 확인</h2>
+              <h2 className="text-[15px] text-foreground-50">변경 내용 확인</h2>
               <div className="flex items-center gap-1.5">
                 <Badge tone="accent">추가 {addedCount}</Badge>
                 <Badge tone="warning">수정 {modifiedCount}</Badge>
@@ -116,7 +116,7 @@ function ReviewStep({ result, submitting, onBack, onRequestApproval }: ReviewSte
           </div>
 
           <div className="panel p-4 md:p-5">
-            <h2 className="font-heading text-[15px] text-foreground-50">영향 팀 확인</h2>
+            <h2 className="text-[15px] text-foreground-50">영향 팀 확인</h2>
             <p className="mt-1 text-[12px] leading-relaxed text-foreground-500">
               AI가 영향 있다고 판정한 팀은 이미 알림 대상에 포함되어 있습니다. 불필요한 팀만
               제외하세요.
@@ -140,7 +140,7 @@ function ReviewStep({ result, submitting, onBack, onRequestApproval }: ReviewSte
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-[14px] text-foreground-100">{team.name}</span>
                         <span
-                          className={`rounded-sm px-1.5 py-0.5 font-label text-[10.5px] uppercase tracking-wider ${CONFIDENCE_CLASS[team.confidence]}`}
+                          className={`rounded-sm px-1.5 py-0.5 text-[10.5px] uppercase tracking-wider ${CONFIDENCE_CLASS[team.confidence]}`}
                         >
                           확신도 {team.confidence}
                         </span>
@@ -197,7 +197,7 @@ function ReviewStep({ result, submitting, onBack, onRequestApproval }: ReviewSte
                 placeholder="제외 사유 (선택 · 판정 개선에 사용)"
                 className="h-8 min-w-[180px] flex-1 rounded-md border border-background-600/70 bg-background-800/50 px-2.5 text-[12px] text-foreground-100 outline-none focus:border-primary-500/60"
               />
-              <span className="ml-auto font-label text-[11.5px] text-foreground-500">
+              <span className="ml-auto text-[11.5px] text-foreground-500">
                 알림 대상 {included.length}팀
               </span>
             </div>
@@ -208,7 +208,7 @@ function ReviewStep({ result, submitting, onBack, onRequestApproval }: ReviewSte
           {scenario === 'verified' ? (
             <div className="panel p-4">
               <div className="flex items-center justify-between">
-                <h2 className="font-heading text-[15.5px] text-foreground-50">AI 3줄 요약</h2>
+                <h2 className="text-[15.5px] text-foreground-50">AI 3줄 요약</h2>
                 <Badge tone="accent" icon="ri-checkbox-circle-line">
                   검증 통과
                 </Badge>
@@ -219,7 +219,7 @@ function ReviewStep({ result, submitting, onBack, onRequestApproval }: ReviewSte
                     key={line}
                     className="flex gap-2 text-[12.5px] leading-relaxed text-foreground-300"
                   >
-                    <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-background-700/80 font-label text-[9px] text-foreground-400">
+                    <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-background-700/80 text-[9px] text-foreground-400">
                       {i + 1}
                     </span>
                     {line}
@@ -234,7 +234,7 @@ function ReviewStep({ result, submitting, onBack, onRequestApproval }: ReviewSte
           ) : (
             <div className="panel border-amber-400/25 p-4">
               <div className="flex items-center justify-between">
-                <h2 className="font-heading text-[15.5px] text-foreground-50">3줄 요약</h2>
+                <h2 className="text-[15.5px] text-foreground-50">3줄 요약</h2>
                 <Badge tone="warning" icon="ri-error-warning-line">
                   검증 실패
                 </Badge>
@@ -254,7 +254,7 @@ function ReviewStep({ result, submitting, onBack, onRequestApproval }: ReviewSte
                   className="w-full resize-none rounded-md border border-background-600/70 bg-background-800/50 px-3 py-2 text-[12.5px] leading-relaxed text-foreground-100 outline-none transition placeholder:text-foreground-600 focus:border-primary-500/60"
                 />
               </label>
-              <p className="mt-1 text-right font-label text-[10.5px] text-foreground-600">
+              <p className="mt-1 text-right text-[10.5px] text-foreground-600">
                 {summaryOverride.length} / {SUMMARY_MAX}
               </p>
             </div>
@@ -277,7 +277,7 @@ function ReviewStep({ result, submitting, onBack, onRequestApproval }: ReviewSte
                   summaryOverride,
                 })
               }
-              className="h-9 w-full cursor-pointer whitespace-nowrap rounded-md bg-primary-500 font-label text-[13px] font-semibold text-background-950 shadow-glow transition hover:bg-primary-400"
+              className="h-9 w-full cursor-pointer whitespace-nowrap rounded-md bg-primary-500 text-[13px] font-semibold text-background-950 shadow-glow transition hover:bg-primary-400"
             >
               승인 요청 보내기
             </button>

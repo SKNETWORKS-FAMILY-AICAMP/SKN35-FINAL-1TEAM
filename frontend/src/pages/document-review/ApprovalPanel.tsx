@@ -58,7 +58,7 @@ function ApprovalPanel({
     <section className="panel p-5 md:p-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="font-heading text-[17px] font-medium text-foreground-50">승인 처리</h2>
+          <h2 className="text-[17px] font-medium text-foreground-50">승인 처리</h2>
           <p className="mt-1 text-[12.5px] text-foreground-500">
             승인권자로 처리합니다. 승인하면 {review.candidateVersion}이 HEAD가 되고 영향 팀에 요약이
             발송됩니다.
@@ -74,14 +74,14 @@ function ApprovalPanel({
           <button
             type="button"
             onClick={() => setConfirmOpen(true)}
-            className="flex h-10 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-5 font-label text-[13.5px] font-semibold text-background-950 shadow-glow transition hover:bg-primary-400"
+            className="flex h-10 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-5 text-[13.5px] font-semibold text-background-950 shadow-glow transition hover:bg-primary-400"
           >
             <i className="ri-check-line text-[15px]" /> 승인하기
           </button>
           <button
             type="button"
             onClick={() => setRejectOpen((open) => !open)}
-            className="flex h-10 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-600/80 px-5 font-label text-[13.5px] text-foreground-200 transition hover:border-red-400/50 hover:text-red-200"
+            className="flex h-10 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-600/80 px-5 text-[13.5px] text-foreground-200 transition hover:border-red-400/50 hover:text-red-200"
           >
             <i className="ri-close-line text-[15px]" /> 반려하기
           </button>
@@ -123,14 +123,14 @@ function ApprovalPanel({
             />
           </label>
           <div className="mt-2 flex items-center justify-between gap-2">
-            <span className="font-label text-[11px] text-foreground-600">
+            <span className="text-[11px] text-foreground-600">
               {reason.length} / {REJECT_REASON_MAX}
             </span>
             <button
               type="button"
               onClick={handleReject}
               disabled={reject.isPending}
-              className="flex h-8 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md bg-red-400/90 px-3 font-label text-[12.5px] font-semibold text-background-950 transition hover:bg-red-300"
+              className="flex h-8 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md bg-red-400/90 px-3 text-[12.5px] font-semibold text-background-950 transition hover:bg-red-300"
             >
               <i className="ri-send-plane-line text-[13px]" /> 반려 제출
             </button>
@@ -145,7 +145,7 @@ function ApprovalPanel({
             aria-modal="true"
             className="w-full max-w-md rounded-lg border border-background-600/80 bg-background-900 p-5 shadow-panel"
           >
-            <h3 className="font-heading text-[17px] text-foreground-50">
+            <h3 className="text-[17px] text-foreground-50">
               승인하면 바로 알림이 발송됩니다
             </h3>
             <ul className="mt-3 space-y-2 text-[12.5px] leading-relaxed text-foreground-300">
@@ -169,14 +169,14 @@ function ApprovalPanel({
                 type="button"
                 onClick={() => approve.mutate()}
                 disabled={approve.isPending}
-                className="h-9 flex-1 cursor-pointer whitespace-nowrap rounded-md bg-primary-500 font-label text-[13px] font-semibold text-background-950 transition hover:bg-primary-400"
+                className="h-9 flex-1 cursor-pointer whitespace-nowrap rounded-md bg-primary-500 text-[13px] font-semibold text-background-950 transition hover:bg-primary-400"
               >
                 승인 확정
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmOpen(false)}
-                className="h-9 flex-1 cursor-pointer whitespace-nowrap rounded-md border border-background-600/80 font-label text-[13px] text-foreground-300 transition hover:bg-background-800/60"
+                className="h-9 flex-1 cursor-pointer whitespace-nowrap rounded-md border border-background-600/80 text-[13px] text-foreground-300 transition hover:bg-background-800/60"
               >
                 취소
               </button>

@@ -15,7 +15,7 @@ function ClosingSection() {
 
       <div className="mx-auto flex w-full max-w-[1280px] flex-col items-center px-5 text-center md:px-10">
         <Reveal>
-          <h2 className="max-w-[760px] font-heading text-[clamp(2rem,4.4vw,3.4rem)] font-light leading-[1.14] tracking-[-0.04em] text-foreground-50">
+          <h2 className="max-w-[760px] text-[clamp(2rem,4.4vw,3.4rem)] font-light leading-[1.14] tracking-[-0.04em] text-foreground-50">
             팀 전체가 같은 것을 보는 상태,
             <br />
             <span className="text-foreground-400">여기서 시작합니다.</span>

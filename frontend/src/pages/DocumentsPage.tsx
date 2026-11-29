@@ -59,7 +59,7 @@ function DocumentsPage() {
       <section className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <p className="overline">{project.name} · 문서</p>
-          <h1 className="mt-3 font-heading text-[28px] leading-tight text-foreground-50 md:text-[34px]">
+          <h1 className="mt-3 text-[28px] leading-tight text-foreground-50 md:text-[34px]">
             <span className="font-semibold">기준</span>{' '}
             <span className="font-light text-foreground-200">문서</span>
           </h1>
@@ -83,7 +83,7 @@ function DocumentsPage() {
               key={name}
               type="button"
               onClick={() => setTeam(name)}
-              className={`h-7 cursor-pointer whitespace-nowrap rounded-full px-3 font-label text-[12.5px] transition ${team === name ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
+              className={`h-7 cursor-pointer whitespace-nowrap rounded-full px-3 text-[12.5px] transition ${team === name ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
             >
               {name}
             </button>
@@ -109,7 +109,7 @@ function DocumentsPage() {
           <i className={`text-[14px] ${pendingOnly ? 'ri-filter-3-fill' : 'ri-filter-3-line'}`} />
           승인 대기만
         </button>
-        <span className="ml-auto font-label text-[12px] text-foreground-500">
+        <span className="ml-auto text-[12px] text-foreground-500">
           {filtered.length} / {documents.length} 건
         </span>
       </section>
@@ -136,7 +136,7 @@ function DocumentsPage() {
                   </p>
                 </div>
               </div>
-              <span className="shrink-0 rounded-sm border border-background-600/70 px-1.5 py-0.5 font-label text-[11px] text-foreground-400">
+              <span className="shrink-0 rounded-sm border border-background-600/70 px-1.5 py-0.5 text-[11px] text-foreground-400">
                 {doc.ext}
               </span>
             </div>
@@ -181,7 +181,7 @@ function DocumentsPage() {
       )}
 
       <section className="panel p-5">
-        <h2 className="font-heading text-[16px] font-medium text-foreground-50">공개 범위 정책</h2>
+        <h2 className="text-[16px] font-medium text-foreground-50">공개 범위 정책</h2>
         <ul className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
           {SCOPE_POLICIES.map((policy) => (
             <li key={policy.scope} className="flex items-start gap-2.5">

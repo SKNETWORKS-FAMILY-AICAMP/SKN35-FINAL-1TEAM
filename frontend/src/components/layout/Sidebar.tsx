@@ -50,12 +50,12 @@ function Sidebar({ onNavigate }: SidebarProps) {
   return (
     <div className="flex h-full flex-col">
       <Link to="/" className="flex cursor-pointer items-center gap-2.5 px-5 pb-5 pt-6">
-        <span className="flex h-9 w-9 items-center justify-center rounded-md border border-primary-500/30 bg-primary-500/10 font-heading text-[16px] font-semibold text-primary-300 shadow-glow">
+        <span className="flex h-9 w-9 items-center justify-center rounded-md border border-primary-500/30 bg-primary-500/10 text-[16px] font-semibold text-primary-300 shadow-glow">
           헤
         </span>
         <div className="min-w-0">
-          <p className="truncate font-heading text-[16px] font-semibold text-foreground-50">헤디</p>
-          <p className="font-label text-[11px] uppercase tracking-[0.18em] text-foreground-500">
+          <p className="truncate text-[16px] font-semibold text-foreground-50">헤디</p>
+          <p className="text-[11px] uppercase tracking-[0.18em] text-foreground-500">
             hedy workspace
           </p>
         </div>
@@ -67,7 +67,7 @@ function Sidebar({ onNavigate }: SidebarProps) {
           onClick={() => setProjectMenuOpen((open) => !open)}
           className="flex w-full cursor-pointer items-center gap-2.5 rounded-md border border-background-600/70 bg-background-800/50 px-3 py-2.5 text-left transition hover:border-background-500 hover:bg-background-700/60"
         >
-          <span className="flex h-7 w-7 items-center justify-center rounded-sm bg-secondary-700/70 font-label text-[11px] font-semibold text-secondary-100">
+          <span className="flex h-7 w-7 items-center justify-center rounded-sm bg-secondary-700/70 text-[11px] font-semibold text-secondary-100">
             {project.name.slice(0, 2)}
           </span>
           <span className="min-w-0 flex-1">
@@ -121,7 +121,7 @@ function Sidebar({ onNavigate }: SidebarProps) {
       </div>
 
       <nav className="mt-6 flex-1 overflow-y-auto px-3">
-        <p className="px-2 pb-2 font-label text-[11px] uppercase tracking-[0.2em] text-foreground-600">
+        <p className="px-2 pb-2 text-[11px] uppercase tracking-[0.2em] text-foreground-600">
           Workspace
         </p>
         <ul className="space-y-0.5">
@@ -144,7 +144,7 @@ function Sidebar({ onNavigate }: SidebarProps) {
                     </span>
                     <span className="flex-1 whitespace-nowrap">{item.label}</span>
                     {item.to === '/notifications' && unreadCount > 0 && (
-                      <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-primary-500 px-1 font-label text-[11px] font-semibold text-background-950">
+                      <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-primary-500 px-1 text-[11px] font-semibold text-background-950">
                         {unreadCount}
                       </span>
                     )}
@@ -155,7 +155,7 @@ function Sidebar({ onNavigate }: SidebarProps) {
           ))}
         </ul>
 
-        <p className="px-2 pb-2 pt-6 font-label text-[11px] uppercase tracking-[0.2em] text-foreground-600">
+        <p className="px-2 pb-2 pt-6 text-[11px] uppercase tracking-[0.2em] text-foreground-600">
           Govern
         </p>
         <ul className="space-y-0.5">
@@ -183,7 +183,7 @@ function Sidebar({ onNavigate }: SidebarProps) {
                   <i className={`${item.icon} text-[16px]`} />
                 </span>
                 <span className="flex-1 whitespace-nowrap text-left">{item.label}</span>
-                <span className="font-label text-[10px] uppercase tracking-wider text-foreground-600">
+                <span className="text-[10px] uppercase tracking-wider text-foreground-600">
                   soon
                 </span>
               </button>
@@ -224,7 +224,7 @@ function Sidebar({ onNavigate }: SidebarProps) {
             />
             <div className="panel relative w-full max-w-[420px] p-6 shadow-panel">
               <div className="mb-4 flex items-center justify-between">
-                <p className="font-heading text-[18px] text-foreground-50">새 프로젝트</p>
+                <p className="text-[18px] text-foreground-50">새 프로젝트</p>
                 <button
                   type="button"
                   onClick={() => setCreateOpen(false)}

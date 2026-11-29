@@ -37,7 +37,7 @@ function ImpactSection() {
               <Reveal key={stat.label} delay={i * 90}>
                 <div className="flex flex-col gap-3 border-t border-foreground-50/10 py-8 md:py-10">
                   <div className="flex items-end justify-between gap-6">
-                    <dd className="font-heading text-[clamp(2.6rem,6vw,4.6rem)] font-light leading-[0.9] tracking-[-0.05em] text-foreground-50">
+                    <dd className="text-[clamp(2.6rem,6vw,4.6rem)] font-light leading-[0.9] tracking-[-0.05em] text-foreground-50">
                       {stat.value}
                     </dd>
                     <div className="flex max-w-[15rem] flex-col items-end gap-1 pb-1 text-right">

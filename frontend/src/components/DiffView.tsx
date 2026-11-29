@@ -11,7 +11,7 @@ interface DiffViewProps {
 
 function AuthorTag({ author, version }: { author: string; version: string | null }) {
   return (
-    <span className="mt-2 inline-flex items-center gap-1 rounded-full border border-background-600/70 bg-background-900/70 px-2 py-0.5 font-label text-[11px] text-foreground-400">
+    <span className="mt-2 inline-flex items-center gap-1 rounded-full border border-background-600/70 bg-background-900/70 px-2 py-0.5 text-[11px] text-foreground-400">
       <span className="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-secondary-700/70 text-[8px] text-secondary-100">
         {author.slice(0, 1)}
       </span>
@@ -27,16 +27,16 @@ function newRowClass(p: ParagraphDiff) {
 function Legend({ oldLabel, newLabel }: Pick<DiffViewProps, 'oldLabel' | 'newLabel'>) {
   return (
     <div className="sticky top-[68px] z-10 mb-3 flex flex-wrap items-center gap-2 rounded-md border border-background-700/70 bg-background-950/90 px-3 py-2 backdrop-blur-md">
-      <span className="flex items-center gap-1.5 font-label text-[11.5px] uppercase tracking-[0.14em] text-foreground-500">
+      <span className="flex items-center gap-1.5 text-[11.5px] uppercase tracking-[0.14em] text-foreground-500">
         <span className="h-1.5 w-1.5 rounded-full bg-foreground-500" />
         {oldLabel}
       </span>
       <i className="ri-arrow-right-line text-[11px] text-foreground-600" />
-      <span className="flex items-center gap-1.5 font-label text-[11.5px] uppercase tracking-[0.14em] text-primary-300">
+      <span className="flex items-center gap-1.5 text-[11.5px] uppercase tracking-[0.14em] text-primary-300">
         <span className="h-1.5 w-1.5 rounded-full bg-primary-400" />
         {newLabel}
       </span>
-      <span className="ml-auto flex flex-wrap items-center gap-2.5 font-label text-[11px] text-foreground-500">
+      <span className="ml-auto flex flex-wrap items-center gap-2.5 text-[11px] text-foreground-500">
         <span className="flex items-center gap-1">
           <span className="h-2 w-2 rounded-sm bg-accent-500/70" /> 추가
         </span>
@@ -104,7 +104,7 @@ function DiffView({ mode, oldLabel, newLabel, paragraphs }: DiffViewProps) {
                 {before ? (
                   <p className="text-[16px] leading-[1.75] text-red-200/90">{before}</p>
                 ) : (
-                  <p className="font-label text-[11.5px] uppercase tracking-[0.14em] text-foreground-700">
+                  <p className="text-[11.5px] uppercase tracking-[0.14em] text-foreground-700">
                     이전 버전에 없던 문단
                   </p>
                 )}
@@ -116,7 +116,7 @@ function DiffView({ mode, oldLabel, newLabel, paragraphs }: DiffViewProps) {
                     {p.author && <AuthorTag author={p.author} version={p.version} />}
                   </>
                 ) : (
-                  <p className="flex items-center gap-1.5 font-label text-[11.5px] uppercase tracking-[0.14em] text-red-300/80">
+                  <p className="flex items-center gap-1.5 text-[11.5px] uppercase tracking-[0.14em] text-red-300/80">
                     <i className="ri-delete-bin-6-line text-[12px]" /> 이 문단이 삭제되었습니다
                   </p>
                 )}

@@ -50,10 +50,10 @@ function DocumentReviewPage() {
       <section className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="font-heading text-[26px] leading-tight text-foreground-50 md:text-[32px]">
+            <h1 className="text-[26px] leading-tight text-foreground-50 md:text-[32px]">
               {review.name}
             </h1>
-            <span className="flex items-center gap-1 font-label text-[12px]">
+            <span className="flex items-center gap-1 text-[12px]">
               <span className="rounded-sm border border-background-600 bg-background-800/70 px-1.5 py-0.5 text-foreground-300">
                 HEAD {review.headVersion}
               </span>
@@ -85,7 +85,7 @@ function DocumentReviewPage() {
                 key={item.key}
                 type="button"
                 onClick={() => setMode(item.key)}
-                className={`h-7 cursor-pointer whitespace-nowrap rounded-full px-3 font-label text-[12px] transition ${mode === item.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
+                className={`h-7 cursor-pointer whitespace-nowrap rounded-full px-3 text-[12px] transition ${mode === item.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
               >
                 {item.label}
               </button>
@@ -152,7 +152,7 @@ function DocumentReviewPage() {
           <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-background-700/60 pt-3 text-[12px] text-foreground-500">
             <i className="ri-information-line text-[13px]" />
             텍스트 문단만 비교합니다. 서식과 문서 안 이미지 변경은 추적하지 않습니다.
-            <span className="ml-auto font-label uppercase tracking-[0.14em] text-foreground-600">
+            <span className="ml-auto uppercase tracking-[0.14em] text-foreground-600">
               {review.parser.engine} 파싱 · 문단 {review.parser.paragraphCount}개
             </span>
           </div>

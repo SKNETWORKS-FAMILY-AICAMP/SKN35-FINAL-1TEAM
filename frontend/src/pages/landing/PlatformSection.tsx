@@ -31,7 +31,7 @@ function PlatformSection() {
         </div>
 
         <Reveal delay={80} className="mt-20 md:mt-28 lg:ml-auto lg:max-w-[720px]">
-          <blockquote className="border-l border-primary-500/40 pl-6 font-heading text-[clamp(1.5rem,2.8vw,2.2rem)] font-light leading-[1.4] tracking-[-0.03em] text-foreground-100">
+          <blockquote className="border-l border-primary-500/40 pl-6 text-[clamp(1.5rem,2.8vw,2.2rem)] font-light leading-[1.4] tracking-[-0.03em] text-foreground-100">
             “결정은 한 곳에 쌓이고,
             <br />
             <span className="text-foreground-500">확인은 각자의 자리에서.</span>”

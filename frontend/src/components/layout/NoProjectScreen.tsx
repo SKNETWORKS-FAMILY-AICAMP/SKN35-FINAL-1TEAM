@@ -18,7 +18,7 @@ function NoProjectScreen({ onLogout }: NoProjectScreenProps) {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center gap-3 px-4 py-12 text-center">
       <p className="overline">no project</p>
-      <h1 className="font-heading text-[24px] font-light text-foreground-50">
+      <h1 className="text-[24px] font-light text-foreground-50">
         {canCreateProject ? '첫 프로젝트를 만들어 주세요' : '참여 중인 프로젝트가 없습니다'}
       </h1>
       <p className="text-[13.5px] text-foreground-500">

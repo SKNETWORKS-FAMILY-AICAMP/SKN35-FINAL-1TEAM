@@ -54,7 +54,7 @@ function CapabilitiesSection() {
               className="grid gap-8 border-t border-foreground-50/[0.08] py-14 md:py-20 lg:grid-cols-12 lg:items-center lg:gap-8"
             >
               <Reveal className="flex flex-col lg:col-span-5">
-                <span className="font-label text-[13px] tabular-nums tracking-[0.16em] text-foreground-500">
+                <span className="text-[13px] tabular-nums tracking-[0.16em] text-foreground-500">
                   {item.num} / 03
                 </span>
                 <h3 className="mt-5 text-[clamp(1.6rem,2.6vw,2.2rem)] font-light leading-[1.2] tracking-[-0.03em] text-foreground-50">

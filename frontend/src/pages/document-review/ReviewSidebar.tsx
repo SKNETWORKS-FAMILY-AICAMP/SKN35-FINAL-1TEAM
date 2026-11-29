@@ -54,8 +54,8 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
     <aside className="space-y-3 xl:sticky xl:top-[96px] xl:self-start">
       <div className="panel p-4">
         <div className="flex items-center justify-between">
-          <h2 className="font-heading text-[15px] font-medium text-foreground-50">변경 요약</h2>
-          <span className="font-label text-[11px] uppercase tracking-[0.14em] text-foreground-600">
+          <h2 className="text-[15px] font-medium text-foreground-50">변경 요약</h2>
+          <span className="text-[11px] uppercase tracking-[0.14em] text-foreground-600">
             총 {review.changeItems.length}건
           </span>
         </div>
@@ -95,7 +95,7 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
 
       <div className="panel p-4">
         <div className="flex items-center justify-between">
-          <h2 className="font-heading text-[15px] font-medium text-foreground-50">3줄 요약</h2>
+          <h2 className="text-[15px] font-medium text-foreground-50">3줄 요약</h2>
           {review.verification.passed && (
             <Badge tone="accent" icon="ri-checkbox-circle-line">
               검증 통과
@@ -105,7 +105,7 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
         <ol className="mt-3 space-y-2">
           {review.summary.map((line, i) => (
             <li key={line} className="flex gap-2 text-[12.5px] leading-relaxed text-foreground-300">
-              <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-background-700/80 font-label text-[9px] text-foreground-400">
+              <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-background-700/80 text-[9px] text-foreground-400">
                 {i + 1}
               </span>
               {line}
@@ -121,8 +121,8 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
 
       <div className="panel p-4">
         <div className="flex items-center justify-between">
-          <h2 className="font-heading text-[15px] font-medium text-foreground-50">영향 팀 확인</h2>
-          <span className="font-label text-[11.5px] text-foreground-500">
+          <h2 className="text-[15px] font-medium text-foreground-50">영향 팀 확인</h2>
+          <span className="text-[11.5px] text-foreground-500">
             {doneCount}/{review.teams.length} 확인
           </span>
         </div>
@@ -157,7 +157,7 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
       </div>
 
       <div className="panel p-4">
-        <h2 className="font-heading text-[15px] font-medium text-foreground-50">승인 상태</h2>
+        <h2 className="text-[15px] font-medium text-foreground-50">승인 상태</h2>
         <p className={`mt-2 flex items-center gap-1.5 text-[13px] ${status.color}`}>
           <i className={status.icon} />
           {status.label}

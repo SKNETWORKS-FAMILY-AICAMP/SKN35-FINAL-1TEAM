@@ -187,7 +187,7 @@ function UploadStep({
         )}
 
         <div className="mt-5">
-          <p className="font-label text-[11px] uppercase tracking-[0.18em] text-foreground-600">
+          <p className="text-[11px] uppercase tracking-[0.18em] text-foreground-600">
             문서 연결
           </p>
           <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -243,7 +243,7 @@ function UploadStep({
         </div>
 
         <div className="mt-5">
-          <p className="font-label text-[11px] uppercase tracking-[0.18em] text-foreground-600">
+          <p className="text-[11px] uppercase tracking-[0.18em] text-foreground-600">
             승인자
           </p>
           {approvers.length > 0 ? (
@@ -288,7 +288,7 @@ function UploadStep({
             type="button"
             disabled={!file || !approverId || submitting}
             onClick={onStart}
-            className="ml-auto flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-foreground-50 px-4 font-label text-[13px] font-medium text-background-950 transition hover:bg-foreground-100 disabled:cursor-not-allowed disabled:opacity-40"
+            className="ml-auto flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-foreground-50 px-4 text-[13px] font-medium text-background-950 transition hover:bg-foreground-100 disabled:cursor-not-allowed disabled:opacity-40"
           >
             {submitting ? '업로드 중' : '분석 시작'}{' '}
             <i className="ri-arrow-right-line text-[13px]" />
@@ -298,7 +298,7 @@ function UploadStep({
 
       <aside className="space-y-3">
         <div className="panel p-4">
-          <h2 className="font-heading text-[15.5px] text-foreground-50">제출 전 확인</h2>
+          <h2 className="text-[15.5px] text-foreground-50">제출 전 확인</h2>
           <ul className="mt-3 space-y-2 text-[12.5px] leading-relaxed text-foreground-400">
             {CHECKLIST.map((item) => (
               <li key={item} className="flex gap-2">
@@ -310,14 +310,14 @@ function UploadStep({
         </div>
 
         <div className="panel p-4">
-          <h2 className="font-heading text-[15.5px] text-foreground-50">이 프로젝트의 문서</h2>
+          <h2 className="text-[15.5px] text-foreground-50">이 프로젝트의 문서</h2>
           <ul className="mt-2 divide-y divide-background-700/60">
             {documents.slice(0, PROJECT_DOC_PREVIEW).map((doc) => (
               <li key={doc.id} className="flex items-center justify-between gap-2 py-2">
                 <span className="min-w-0 truncate text-[12.5px] text-foreground-300">
                   {doc.name}
                 </span>
-                <span className="flex shrink-0 items-center gap-1 font-label text-[11px] text-foreground-500">
+                <span className="flex shrink-0 items-center gap-1 text-[11px] text-foreground-500">
                   v{doc.version}
                   {doc.pending && <span className="h-1.5 w-1.5 rounded-full bg-red-400" />}
                 </span>

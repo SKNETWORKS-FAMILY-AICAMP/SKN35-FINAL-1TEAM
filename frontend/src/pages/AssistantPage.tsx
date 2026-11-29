@@ -81,7 +81,7 @@ function AssistantPage() {
       <section className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <p className="overline">SHOP · 쇼핑몰 구축 · 어시스턴트</p>
-          <h1 className="mt-3 font-heading text-[28px] leading-tight text-foreground-50 md:text-[34px]">
+          <h1 className="mt-3 text-[28px] leading-tight text-foreground-50 md:text-[34px]">
             <span className="font-semibold">기준 문서</span>{' '}
             <span className="font-light text-foreground-200">어시스턴트</span>
           </h1>
@@ -109,7 +109,7 @@ function AssistantPage() {
               </span>
               <p className="text-[13px] text-foreground-200">LangGraph 질의 응답 에이전트</p>
             </div>
-            <span className="flex items-center gap-1.5 font-label text-[11px] uppercase tracking-[0.14em] text-foreground-600">
+            <span className="flex items-center gap-1.5 text-[11px] uppercase tracking-[0.14em] text-foreground-600">
               <span className="h-1.5 w-1.5 rounded-full bg-accent-400" /> head only
             </span>
           </div>
@@ -125,7 +125,7 @@ function AssistantPage() {
                     </p>
                     {!!message.sources?.length && (
                       <div className="mt-2 space-y-1.5">
-                        <p className="font-label text-[10.5px] uppercase tracking-[0.16em] text-foreground-600">
+                        <p className="text-[10.5px] uppercase tracking-[0.16em] text-foreground-600">
                           출처
                         </p>
                         {message.sources.map((source) => (
@@ -135,7 +135,7 @@ function AssistantPage() {
                           >
                             <i className="ri-file-text-line text-[13px] text-primary-400" />
                             <span className="text-[12px] text-foreground-200">{source.doc}</span>
-                            <span className="rounded-sm px-1.5 py-0.5 font-label text-[10.5px] text-primary-300">
+                            <span className="rounded-sm px-1.5 py-0.5 text-[10.5px] text-primary-300">
                               {source.version}
                             </span>
                             <span className="text-[11.5px] text-foreground-500">
@@ -210,7 +210,7 @@ function AssistantPage() {
 
         <aside className="space-y-3">
           <div className="panel p-4">
-            <h2 className="font-heading text-[15px] text-foreground-50">답변 규칙</h2>
+            <h2 className="text-[15px] text-foreground-50">답변 규칙</h2>
             <ul className="mt-3 space-y-2 text-[12px] leading-relaxed text-foreground-400">
               {ANSWER_RULES.map((rule) => (
                 <li key={rule} className="flex gap-1.5">
@@ -222,7 +222,7 @@ function AssistantPage() {
           </div>
 
           <div className="panel p-4">
-            <h2 className="font-heading text-[15px] text-foreground-50">질문 예시</h2>
+            <h2 className="text-[15px] text-foreground-50">질문 예시</h2>
             <div className="mt-2.5 space-y-1.5">
               {SAMPLE_QUESTIONS.map((q) => (
                 <button
@@ -243,7 +243,7 @@ function AssistantPage() {
               <span className="flex h-6 w-6 items-center justify-center rounded-sm border border-background-600 text-foreground-400">
                 <i className="ri-plug-2-line text-[13px]" />
               </span>
-              <h2 className="font-heading text-[15px] text-foreground-50">MCP로 쓰기</h2>
+              <h2 className="text-[15px] text-foreground-50">MCP로 쓰기</h2>
             </div>
             <p className="mt-2 text-[11.5px] leading-relaxed text-foreground-500">
               Cursor·Claude Code에서 개인 토큰으로 HEAD 문서를 조회합니다. 게스트는 사용할 수 없고,
@@ -252,7 +252,7 @@ function AssistantPage() {
             {/* TODO: MCP 개인 토큰 발급 API 연결 */}
             <button
               type="button"
-              className="mt-2.5 h-8 w-full cursor-pointer whitespace-nowrap rounded-md border border-background-600/80 font-label text-[12px] text-foreground-200 transition hover:border-primary-500/40 hover:text-primary-200"
+              className="mt-2.5 h-8 w-full cursor-pointer whitespace-nowrap rounded-md border border-background-600/80 text-[12px] text-foreground-200 transition hover:border-primary-500/40 hover:text-primary-200"
             >
               토큰 발급
             </button>

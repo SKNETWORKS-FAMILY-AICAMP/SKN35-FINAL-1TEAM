@@ -38,7 +38,7 @@ function AnalyzingStep({ fileName, compareLabel, analysis, onRetry }: AnalyzingS
           />
         </span>
         <div>
-          <h2 className="font-heading text-[17px] text-foreground-50">
+          <h2 className="text-[17px] text-foreground-50">
             {failed ? '분석에 실패했어요' : '변경 내용을 분석하고 있어요'}
           </h2>
           <p className="mt-0.5 text-[12.5px] text-foreground-500">
@@ -75,7 +75,7 @@ function AnalyzingStep({ fileName, compareLabel, analysis, onRetry }: AnalyzingS
                 <p className="mt-0.5 text-[11.5px] text-foreground-500">{step.detail}</p>
               </div>
               {state === 'done' && (
-                <span className="font-label text-[11px] text-accent-400">완료</span>
+                <span className="text-[11px] text-accent-400">완료</span>
               )}
             </div>
           )

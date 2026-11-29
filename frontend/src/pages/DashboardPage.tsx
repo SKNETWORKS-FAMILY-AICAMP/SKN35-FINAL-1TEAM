@@ -34,7 +34,7 @@ function DashboardPage() {
         </p>
         <div className="mt-6 flex flex-col gap-8 lg:flex-row lg:items-end lg:justify-between">
           <div>
-            <h1 className="font-heading text-[34px] font-light leading-[1.1] tracking-[-0.035em] text-foreground-50 md:text-[46px]">
+            <h1 className="text-[34px] font-light leading-[1.1] tracking-[-0.035em] text-foreground-50 md:text-[46px]">
               {project.name}
             </h1>
             <p className="mt-4 max-w-md text-[15.5px] leading-[1.85] text-foreground-400">
@@ -69,9 +69,9 @@ function DashboardPage() {
             <p className="text-[12px] uppercase tracking-[0.18em] text-foreground-500">
               {metric.label}
             </p>
-            <p className="mt-5 font-heading text-[46px] font-light leading-none tracking-[-0.05em] text-foreground-50 md:text-[54px]">
+            <p className="mt-5 text-[46px] font-light leading-none tracking-[-0.05em] text-foreground-50 md:text-[54px]">
               {metric.value}
-              <span className="ml-1.5 font-body text-[14px] font-normal tracking-normal text-foreground-500">
+              <span className="ml-1.5 text-[14px] font-normal tracking-normal text-foreground-500">
                 {metric.unit}
               </span>
             </p>
@@ -83,7 +83,7 @@ function DashboardPage() {
       <section>
         <div className="flex flex-wrap items-end justify-between gap-3 border-b border-background-700/60 pb-5">
           <div>
-            <h2 className="font-heading text-[19px] font-normal tracking-[-0.02em] text-foreground-50">
+            <h2 className="text-[19px] font-normal tracking-[-0.02em] text-foreground-50">
               확정된 변경
             </h2>
             <p className="mt-2 text-[13.5px] text-foreground-500">
@@ -119,7 +119,7 @@ function DashboardPage() {
                     >
                       {change.doc}
                     </Link>
-                    <span className="font-label text-[12px] text-foreground-500">
+                    <span className="text-[12px] text-foreground-500">
                       {change.from} → <span className="text-primary-300">{change.to}</span>
                     </span>
                     <span className="text-[12.5px] text-foreground-600">{change.time}</span>
@@ -154,7 +154,7 @@ function DashboardPage() {
 
       <section className="max-w-3xl">
         <div className="flex items-baseline justify-between gap-3">
-          <h2 className="font-heading text-[17px] font-normal tracking-[-0.02em] text-foreground-50">
+          <h2 className="text-[17px] font-normal tracking-[-0.02em] text-foreground-50">
             승인 대기
           </h2>
           <span className="text-[12.5px] text-foreground-500">{approvals.length}건</span>

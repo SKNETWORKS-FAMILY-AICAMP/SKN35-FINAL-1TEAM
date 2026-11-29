@@ -163,7 +163,7 @@ function SignupForm({ kind, loggingIn, onComplete }: SignupFormProps) {
 
   return (
     <form onSubmit={handleSubmit} className="mt-5 space-y-3" noValidate>
-      <ol className="flex items-center gap-2 font-label text-[10.5px]">
+      <ol className="flex items-center gap-2 text-[10.5px]">
         {STEP_LABELS.map((s, i) => (
           <li
             key={s.key}
@@ -250,7 +250,7 @@ function SignupForm({ kind, loggingIn, onComplete }: SignupFormProps) {
         <>
           <div className="rounded-md border border-background-600/70 bg-background-800/30 px-3 py-2 text-[11px] text-foreground-400">
             <p className="text-foreground-200">{verified.company_name ?? '회사'}</p>
-            <p className="mt-0.5 font-label">{verified.email}</p>
+            <p className="mt-0.5">{verified.email}</p>
           </div>
           <label className="block">
             <span className="mb-1.5 block text-[10.5px] text-foreground-500">이름</span>
@@ -326,7 +326,7 @@ function SignupForm({ kind, loggingIn, onComplete }: SignupFormProps) {
       <button
         type="submit"
         disabled={pending}
-        className="h-10 w-full cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 font-label text-[12.5px] font-semibold text-background-950 transition hover:bg-foreground-100 disabled:cursor-default disabled:opacity-60"
+        className="h-10 w-full cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 text-[12.5px] font-semibold text-background-950 transition hover:bg-foreground-100 disabled:cursor-default disabled:opacity-60"
       >
         {loggingIn ? '로그인 중…' : submitLabel}
       </button>

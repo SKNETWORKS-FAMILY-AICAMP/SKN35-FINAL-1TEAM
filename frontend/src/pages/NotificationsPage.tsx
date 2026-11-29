@@ -129,7 +129,7 @@ function NotificationsPage() {
       <section className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <p className="overline">SHOP · 쇼핑몰 구축 · 알림</p>
-          <h1 className="mt-3 font-heading text-[28px] leading-tight text-foreground-50 md:text-[34px]">
+          <h1 className="mt-3 text-[28px] leading-tight text-foreground-50 md:text-[34px]">
             <span className="font-semibold">변경</span>{' '}
             <span className="font-light text-foreground-200">알림</span>
           </h1>
@@ -144,7 +144,7 @@ function NotificationsPage() {
               key={item.key}
               type="button"
               onClick={() => setTab(item.key)}
-              className={`h-7 cursor-pointer whitespace-nowrap rounded-full px-3.5 font-label text-[12.5px] transition ${tab === item.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
+              className={`h-7 cursor-pointer whitespace-nowrap rounded-full px-3.5 text-[12.5px] transition ${tab === item.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
             >
               {item.label}
             </button>
@@ -182,7 +182,7 @@ function NotificationsPage() {
                       >
                         {n.doc}
                       </Link>
-                      <span className="rounded-sm border border-primary-500/30 bg-primary-500/10 px-1.5 py-0.5 font-label text-[11px] text-primary-300">
+                      <span className="rounded-sm border border-primary-500/30 bg-primary-500/10 px-1.5 py-0.5 text-[11px] text-primary-300">
                         HEAD {n.version}
                       </span>
                       {n.overdue && (
@@ -224,14 +224,14 @@ function NotificationsPage() {
                     <button
                       type="button"
                       onClick={() => respond.mutate({ id: n.id, response: '확인 완료' })}
-                      className="h-7 cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 px-3 font-label text-[12px] font-medium text-background-950 transition hover:bg-foreground-100"
+                      className="h-7 cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 px-3 text-[12px] font-medium text-background-950 transition hover:bg-foreground-100"
                     >
                       확인 완료
                     </button>
                     <button
                       type="button"
                       onClick={() => respond.mutate({ id: n.id, response: '영향 없음' })}
-                      className="h-7 cursor-pointer whitespace-nowrap rounded-md border border-background-600/80 px-3 font-label text-[12px] text-foreground-200 transition hover:border-background-500 hover:text-foreground-50"
+                      className="h-7 cursor-pointer whitespace-nowrap rounded-md border border-background-600/80 px-3 text-[12px] text-foreground-200 transition hover:border-background-500 hover:text-foreground-50"
                     >
                       영향 없음
                     </button>
@@ -269,7 +269,7 @@ function NotificationsPage() {
                       >
                         {change.doc}
                       </Link>
-                      <span className="rounded-sm border border-primary-500/30 bg-primary-500/10 px-1.5 py-0.5 font-label text-[11px] text-primary-300">
+                      <span className="rounded-sm border border-primary-500/30 bg-primary-500/10 px-1.5 py-0.5 text-[11px] text-primary-300">
                         검토 {change.version}
                       </span>
                       <Badge tone={change.status === '확인 완료' ? 'accent' : 'warning'}>
@@ -280,7 +280,7 @@ function NotificationsPage() {
                       <i className="ri-upload-cloud-2-line text-[12px]" /> 내가 제출 · {change.time}
                     </p>
                   </div>
-                  <span className="shrink-0 font-label text-[12px] text-foreground-400">
+                  <span className="shrink-0 text-[12px] text-foreground-400">
                     확인 {doneCount} / {change.targetTeams.length}
                   </span>
                 </div>
@@ -288,7 +288,7 @@ function NotificationsPage() {
                 <SummaryLines lines={change.summary} />
 
                 <div className="mt-3.5 flex flex-wrap items-center gap-1.5 border-t border-background-700/60 pt-3">
-                  <span className="mr-1 font-label text-[11px] uppercase tracking-[0.14em] text-foreground-600">
+                  <span className="mr-1 text-[11px] uppercase tracking-[0.14em] text-foreground-600">
                     영향 팀
                   </span>
                   {change.targetTeams.map((team) => (

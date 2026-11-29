@@ -55,12 +55,12 @@ function Header({ onOpenMenu }: HeaderProps) {
         </button>
 
         <div className="hidden items-center gap-2 md:flex">
-          <span className="font-label text-[12px] uppercase tracking-[0.16em] text-foreground-500">
+          <span className="text-[12px] uppercase tracking-[0.16em] text-foreground-500">
             {project.name}
           </span>
           <i className="ri-arrow-right-s-line text-foreground-600" />
           <span className="text-[14.5px] text-foreground-200">{title}</span>
-          <span className="ml-2 inline-flex items-center gap-1.5 rounded-full border border-accent-500/25 bg-accent-500/10 px-2 py-0.5 font-label text-[11px] uppercase tracking-wider text-accent-400">
+          <span className="ml-2 inline-flex items-center gap-1.5 rounded-full border border-accent-500/25 bg-accent-500/10 px-2 py-0.5 text-[11px] uppercase tracking-wider text-accent-400">
             <span className="h-1.5 w-1.5 rounded-full bg-accent-400" /> live
           </span>
         </div>
@@ -75,7 +75,7 @@ function Header({ onOpenMenu }: HeaderProps) {
             placeholder="문서·팀 검색"
             className="h-9 w-full rounded-md border border-background-600/70 bg-background-800/60 pl-9 pr-14 text-[13.5px] text-foreground-100 outline-none transition placeholder:text-foreground-600 focus:border-primary-500/60 focus:bg-background-800"
           />
-          <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded-sm border border-background-500/70 px-1.5 py-0.5 font-label text-[11px] text-foreground-500">
+          <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded-sm border border-background-500/70 px-1.5 py-0.5 text-[11px] text-foreground-500">
             ⌘K
           </span>
           {keyword.trim() && (
@@ -94,7 +94,7 @@ function Header({ onOpenMenu }: HeaderProps) {
                     <span className="min-w-0 flex-1 truncate text-[13.5px] text-foreground-200">
                       {doc.name}
                     </span>
-                    <span className="font-label text-[11px] text-foreground-500">
+                    <span className="text-[11px] text-foreground-500">
                       v{doc.version}
                     </span>
                   </Link>
@@ -113,7 +113,7 @@ function Header({ onOpenMenu }: HeaderProps) {
           >
             <i className="ri-notification-3-line text-[16px]" />
             {unread.length > 0 && (
-              <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full border border-background-950 bg-red-500 px-1 font-label text-[10px] font-semibold text-white">
+              <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full border border-background-950 bg-red-500 px-1 text-[10px] font-semibold text-white">
                 {unread.length}
               </span>
             )}
@@ -122,7 +122,7 @@ function Header({ onOpenMenu }: HeaderProps) {
           {alertsOpen && (
             <div className="absolute right-0 top-11 w-[320px] overflow-hidden rounded-md border border-background-600/70 shadow-panel backdrop-blur-xl">
               <div className="flex items-center justify-between border-b border-background-700/80 px-3.5 py-2.5">
-                <p className="font-label text-[12px] uppercase tracking-[0.16em] text-foreground-400">
+                <p className="text-[12px] uppercase tracking-[0.16em] text-foreground-400">
                   미확인 변경
                 </p>
                 <Link

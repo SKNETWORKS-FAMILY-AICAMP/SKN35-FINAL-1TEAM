@@ -32,12 +32,12 @@ function Stepper({ current }: { current: number }) {
         return (
           <div key={label} className="flex flex-1 items-center gap-2">
             <span
-              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border font-label text-[11px] ${STEP_BADGE[state]}`}
+              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-[11px] ${STEP_BADGE[state]}`}
             >
               {state === 'done' ? <i className="ri-check-line text-[13px]" /> : i + 1}
             </span>
             <span
-              className={`whitespace-nowrap font-label text-[12px] ${state === 'idle' ? 'text-foreground-500' : 'text-foreground-100'}`}
+              className={`whitespace-nowrap text-[12px] ${state === 'idle' ? 'text-foreground-500' : 'text-foreground-100'}`}
             >
               {label}
             </span>
@@ -121,7 +121,7 @@ function SubmitPage() {
     <div className="space-y-6 pb-16">
       <section>
         <p className="overline">{project.name} · 변경 제출</p>
-        <h1 className="mt-3 font-heading text-[28px] leading-tight text-foreground-50 md:text-[34px]">
+        <h1 className="mt-3 text-[28px] leading-tight text-foreground-50 md:text-[34px]">
           <span className="font-semibold">변경</span>{' '}
           <span className="font-light text-foreground-200">제출</span>
         </h1>
@@ -176,7 +176,7 @@ function SubmitPage() {
           <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-accent-500/40 text-accent-300">
             <i className="ri-checkbox-circle-line text-xl" />
           </span>
-          <h2 className="mt-4 font-heading text-[19px] text-foreground-50">
+          <h2 className="mt-4 text-[19px] text-foreground-50">
             승인 요청을 보냈습니다
           </h2>
           <p className="mt-1.5 text-[13px] leading-relaxed text-foreground-400">

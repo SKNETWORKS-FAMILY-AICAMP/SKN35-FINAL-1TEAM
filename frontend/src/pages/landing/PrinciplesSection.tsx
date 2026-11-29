@@ -41,10 +41,10 @@ function PrinciplesSection() {
             <Reveal key={item.title} delay={i * 80}>
               <div className="flex flex-col gap-3 border-t border-foreground-50/10 py-8 md:py-10">
                 <div className="flex items-baseline justify-between gap-4">
-                  <h3 className="font-heading text-[19px] font-normal tracking-[-0.02em] text-foreground-50">
+                  <h3 className="text-[19px] font-normal tracking-[-0.02em] text-foreground-50">
                     {item.title}
                   </h3>
-                  <span className="font-label text-[12px] tabular-nums text-foreground-600">
+                  <span className="text-[12px] tabular-nums text-foreground-600">
                     0{i + 1}
                   </span>
                 </div>

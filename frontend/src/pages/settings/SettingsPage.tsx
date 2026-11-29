@@ -17,7 +17,7 @@ function SettingsPage() {
         <p className="overline">
           조직 관리 · {PROJECT_STATUS_LABEL[project.status]} · {formatDate(project.created_at)} 시작
         </p>
-        <h1 className="mt-4 font-heading text-[30px] font-light leading-[1.15] tracking-[-0.03em] text-foreground-50 md:text-[38px]">
+        <h1 className="mt-4 text-[30px] font-light leading-[1.15] tracking-[-0.03em] text-foreground-50 md:text-[38px]">
           {project.name}
         </h1>
         <p className="mt-3 max-w-xl text-[14.5px] leading-[1.8] text-foreground-400">
@@ -27,7 +27,7 @@ function SettingsPage() {
       </section>
 
       <section className="space-y-4">
-        <h2 className="font-heading text-[20px] text-foreground-50">팀 · 멤버</h2>
+        <h2 className="text-[20px] text-foreground-50">팀 · 멤버</h2>
         <TeamList />
       </section>
 
@@ -62,7 +62,7 @@ function SettingsPage() {
       )}
 
       <section className="space-y-4">
-        <h2 className="font-heading text-[20px] text-foreground-50">회사 부서</h2>
+        <h2 className="text-[20px] text-foreground-50">회사 부서</h2>
         <p className="text-[12.5px] text-foreground-500">
           직원은 가입할 때 이 목록에서 부서를 고릅니다.
           {user.user_type === 'ADMIN' ? '' : ' 부서 등록은 회사 관리자만 할 수 있습니다.'}

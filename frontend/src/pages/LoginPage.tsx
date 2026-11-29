@@ -123,15 +123,15 @@ function LoginPage() {
             <i className="ri-brain-line text-base" />
           </span>
           <div>
-            <p className="font-heading text-[14px] font-semibold leading-none text-foreground-50">
+            <p className="text-[14px] font-semibold leading-none text-foreground-50">
               헤디
             </p>
-            <p className="mt-1 font-label text-[9.5px] uppercase tracking-[0.2em] text-foreground-500">
+            <p className="mt-1 text-[9.5px] uppercase tracking-[0.2em] text-foreground-500">
               hedy
             </p>
           </div>
         </div>
-        <p className="font-label text-[10px] uppercase tracking-[0.18em] text-foreground-600">
+        <p className="text-[10px] uppercase tracking-[0.18em] text-foreground-600">
           mockup · 2026.11
         </p>
       </header>
@@ -139,7 +139,7 @@ function LoginPage() {
       <main className="mx-auto grid w-full max-w-[1120px] flex-1 grid-cols-1 items-center gap-10 px-4 py-8 md:px-10 lg:grid-cols-2 lg:gap-16">
         <section className="hidden lg:block">
           <p className="overline">변경 전파 누락을 없애는 한 곳</p>
-          <h1 className="mt-4 font-heading text-[44px] leading-[1.12] text-foreground-50">
+          <h1 className="mt-4 text-[44px] leading-[1.12] text-foreground-50">
             <span className="font-semibold">확정</span>은 여기서,
             <br />
             <span className="font-light text-foreground-200">전달</span>은 자동으로.
@@ -176,14 +176,14 @@ function LoginPage() {
                   setMode(tab.key)
                   setError('')
                 }}
-                className={`h-full flex-1 cursor-pointer whitespace-nowrap rounded-full font-label text-[11.5px] transition ${mode === tab.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
+                className={`h-full flex-1 cursor-pointer whitespace-nowrap rounded-full text-[11.5px] transition ${mode === tab.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
               >
                 {tab.label}
               </button>
             ))}
           </div>
 
-          <h2 className="mt-5 font-heading text-[20px] text-foreground-50">
+          <h2 className="mt-5 text-[20px] text-foreground-50">
             {MODE_COPY[mode].title}
           </h2>
           <p className="mt-1 text-[11.5px] leading-relaxed text-foreground-500">
@@ -227,7 +227,7 @@ function LoginPage() {
               <button
                 type="submit"
                 disabled={loginMutation.isPending}
-                className="h-10 w-full cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 font-label text-[12.5px] font-semibold text-background-950 transition hover:bg-foreground-100"
+                className="h-10 w-full cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 text-[12.5px] font-semibold text-background-950 transition hover:bg-foreground-100"
               >
                 로그인
               </button>
@@ -236,7 +236,7 @@ function LoginPage() {
 
           {SHOW_DEMO_ACCOUNTS && (
             <div className="mt-5">
-              <p className="font-label text-[10.5px] uppercase tracking-[0.18em] text-foreground-600">
+              <p className="text-[10.5px] uppercase tracking-[0.18em] text-foreground-600">
                 데모 계정
               </p>
               <div className="mt-2 space-y-1.5">
@@ -251,11 +251,11 @@ function LoginPage() {
                       <span className="block truncate text-[12px] text-foreground-100">
                         {account.name} · {account.team}
                       </span>
-                      <span className="block truncate font-label text-[10.5px] text-foreground-500">
+                      <span className="block truncate text-[10.5px] text-foreground-500">
                         {account.email}
                       </span>
                     </span>
-                    <span className="shrink-0 rounded-full border border-background-600/70 px-2 py-0.5 font-label text-[10.5px] text-foreground-300">
+                    <span className="shrink-0 rounded-full border border-background-600/70 px-2 py-0.5 text-[10.5px] text-foreground-300">
                       {account.role}
                     </span>
                   </button>
