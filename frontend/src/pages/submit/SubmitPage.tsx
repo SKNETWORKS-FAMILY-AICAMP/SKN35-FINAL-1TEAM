@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 
 import { documentQueries, uploadDocument } from '../../api/documents'
+import { projectQueries } from '../../api/project'
 import {
   createSubmission,
   requestApproval,
@@ -55,6 +56,7 @@ function SubmitPage() {
   const [documentId, setDocumentId] = useState<string | null>(null)
   const [submissionId, setSubmissionId] = useState<string | null>(null)
   const [approvalSent, setApprovalSent] = useState<{ teamCount: number } | null>(null)
+  const [approverId, setApproverId] = useState<number | null>(null)
 
   const { data: documents = [] } = useQuery(documentQueries.list())
   // 새 버전은 내 팀 문서에만 올릴 수 있다
@@ -65,9 +67,26 @@ function SubmitPage() {
       ? (teamDocuments.find((d) => d.id === documentId) ?? teamDocuments[0])
       : undefined
 
+  // 승인권자(is_approval=Y) 중 본인 제외. 백엔드도 본인 승인을 막는다
+  const { data: members = [] } = useQuery(projectQueries.members(project.project_id))
+  const approvers = members.filter((m) => m.is_approval === 'Y' && m.user_id !== user.user_id)
+  const selectedApprover = approvers.find((m) => m.project_member_id === approverId) ?? approvers[0]
+
   const create = useMutation({
     mutationFn: async (target: File) => {
-      const uploaded = await uploadDocument(target, user.user_id, project.project_id)
+      if (!project.my_project_team_id) throw new Error('소속 팀이 없어 제출할 수 없습니다.')
+      if (!selectedApprover) throw new Error('승인자를 선택해 주세요.')
+      if (selectedDoc && (selectedDoc.documentId == null || selectedDoc.headVersionId == null)) {
+        throw new Error('이 문서의 버전 정보가 없어 새 버전을 올릴 수 없습니다.')
+      }
+      const uploaded = await uploadDocument({
+        file: target,
+        projectId: project.project_id,
+        projectTeamId: project.my_project_team_id,
+        approverMemberId: selectedApprover.project_member_id,
+        documentId: selectedDoc?.documentId,
+        baseVersionId: selectedDoc?.headVersionId,
+      })
       return createSubmission({
         fileName: uploaded.original_filename,
         storedFilename: uploaded.stored_filename,
@@ -120,11 +139,14 @@ function SubmitPage() {
           mode={selectedMode}
           teamDocuments={teamDocuments}
           selectedDoc={selectedDoc}
+          approvers={approvers}
+          approverId={selectedApprover?.project_member_id ?? null}
           submitting={create.isPending}
           error={create.error?.message ?? ''}
           onFileChange={setFile}
           onModeChange={setMode}
           onDocumentChange={setDocumentId}
+          onApproverChange={setApproverId}
           onStart={() => file && create.mutate(file)}
         />
       )}

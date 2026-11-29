@@ -82,6 +82,49 @@ function findProjectForUser(projectId: number, userId: number | null) {
   return project && member ? { project, member } : null
 }
 
+// backend/app/documents/service.py _upload_document 의 검사 중 화면에서 겪을 만한 것만 흉내 낸다
+let nextVersionId = 100
+async function uploadDocument(request: Request) {
+  const userId = getUserId(request)
+  if (!userId) return unauthorized()
+  const form = await request.formData()
+  const file = form.get('file')
+  if (!(file instanceof File)) {
+    return HttpResponse.json({ detail: '올바르지 않은 파일명입니다.' }, { status: 400 })
+  }
+  const projectId = Number(form.get('project_id'))
+  const approver = membersOf(projectId).find(
+    (m) => m.project_member_id === Number(form.get('to_user_id')),
+  )
+  if (!approver) {
+    return HttpResponse.json({ detail: '프로젝트 승인자를 찾을 수 없습니다.' }, { status: 404 })
+  }
+  if (approver.is_approval !== 'Y') {
+    return HttpResponse.json({ detail: '선택한 멤버에게 승인 권한이 없습니다.' }, { status: 403 })
+  }
+  if (approver.user_id === userId) {
+    return HttpResponse.json({ detail: '본인을 승인자로 지정할 수 없습니다.' }, { status: 400 })
+  }
+  const storedFilename = `${crypto.randomUUID().replaceAll('-', '')}${file.name.slice(file.name.lastIndexOf('.')).toLowerCase()}`
+  await delay(400)
+  return HttpResponse.json(
+    {
+      document_id: Number(form.get('document_id')) || 900 + nextVersionId,
+      version_id: nextVersionId++,
+      approval_id: nextVersionId,
+      version_number: null,
+      status: 'PENDING',
+      original_filename: file.name,
+      stored_filename: storedFilename,
+      file_path: `storage/temp/${storedFilename}`,
+      file_size: file.size,
+      user_id: userId,
+      project_id: projectId,
+    },
+    { status: 201 },
+  )
+}
+
 const submissions = new Map<
   string,
   { fileName: string; mode: CreateSubmissionBody['mode']; startedAt: number }
@@ -196,27 +239,14 @@ export const implementedHandlers = [
     return HttpResponse.json({ teams })
   }),
 
-  http.post(`${API}/documents/upload-document`, async ({ request }) => {
-    const form = await request.formData()
-    const file = form.get('file')
-    if (!(file instanceof File)) {
-      return HttpResponse.json({ detail: '파일명이 존재하지 않습니다.' }, { status: 400 })
-    }
-    const dot = file.name.lastIndexOf('.')
-    const storedFilename = `${file.name.slice(0, dot)}_${Date.now()}${file.name.slice(dot)}`
-    await delay(400)
-    return HttpResponse.json(
-      {
-        original_filename: file.name,
-        stored_filename: storedFilename,
-        file_path: `storage/temp/${storedFilename}`,
-        file_size: file.size,
-        user_id: Number(form.get('user_id')),
-        project_id: Number(form.get('project_id')),
-      },
-      { status: 201 },
-    )
+  http.get<{ projectId: string }>(`${API}/projects/:projectId/members`, ({ params, request }) => {
+    const found = findProjectForUser(Number(params.projectId), getUserId(request))
+    if (!found) return forbidden()
+    return HttpResponse.json({ members: membersOf(found.project.project_id) })
   }),
+
+  http.post(`${API}/documents/upload-document/new`, ({ request }) => uploadDocument(request)),
+  http.post(`${API}/documents/upload-document/update`, ({ request }) => uploadDocument(request)),
 ]
 
 // 백엔드에 아직 없는 API 의 목업

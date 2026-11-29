@@ -3,10 +3,11 @@ import { useState, type DragEvent } from 'react'
 import { Link } from 'react-router'
 
 import { documentQueries, type DocumentSummary } from '../../api/documents'
+import type { ProjectMember } from '../../api/project'
 import type { SubmissionMode } from '../../api/submissions'
 import Badge from '../../components/Badge'
 
-const ACCEPTED_EXTENSIONS = ['pdf', 'docx', 'pptx', 'hwpx', 'xlsx', 'md', 'txt']
+const ACCEPTED_EXTENSIONS = ['pdf', 'docx', 'pptx', 'hwp', 'hwpx', 'xlsx', 'md', 'txt']
 const PROJECT_DOC_PREVIEW = 4
 
 const EXT_ICON: Record<string, string> = {
@@ -37,11 +38,14 @@ interface UploadStepProps {
   mode: SubmissionMode
   teamDocuments: DocumentSummary[]
   selectedDoc: DocumentSummary | undefined
+  approvers: ProjectMember[]
+  approverId: number | null
   submitting: boolean
   error: string
   onFileChange: (file: File | null) => void
   onModeChange: (mode: SubmissionMode) => void
   onDocumentChange: (documentId: string) => void
+  onApproverChange: (projectMemberId: number) => void
   onStart: () => void
 }
 
@@ -81,11 +85,14 @@ function UploadStep({
   mode,
   teamDocuments,
   selectedDoc,
+  approvers,
+  approverId,
   submitting,
   error,
   onFileChange,
   onModeChange,
   onDocumentChange,
+  onApproverChange,
   onStart,
 }: UploadStepProps) {
   const [dragging, setDragging] = useState(false)
@@ -235,6 +242,37 @@ function UploadStep({
           )}
         </div>
 
+        <div className="mt-5">
+          <p className="font-label text-[11px] uppercase tracking-[0.18em] text-foreground-600">
+            승인자
+          </p>
+          {approvers.length > 0 ? (
+            <label className="mt-2.5 block sm:max-w-[calc(50%-4px)]">
+              <span className="sr-only">승인자 선택</span>
+              <select
+                value={approverId ?? ''}
+                onChange={(e) => onApproverChange(Number(e.target.value))}
+                className="h-9 w-full cursor-pointer rounded-md border border-background-600/70 bg-background-800/50 px-2.5 text-[13px] text-foreground-100 outline-none focus:border-primary-500/60"
+              >
+                {approvers.map((m) => (
+                  <option key={m.project_member_id} value={m.project_member_id}>
+                    {m.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <p className="mt-2.5 flex items-center gap-1.5 text-[11.5px] text-red-300">
+              <i className="ri-error-warning-line text-[13px]" />
+              지정할 수 있는 승인자가 없습니다. 프로젝트 설정에서 승인권자를 추가해 주세요.
+            </p>
+          )}
+          <p className="mt-2 flex items-center gap-1.5 text-[11.5px] text-foreground-500">
+            <i className="ri-information-line text-[13px] text-primary-400" />
+            업로드할 때 승인자가 함께 지정됩니다. 본인은 승인자로 지정할 수 없습니다.
+          </p>
+        </div>
+
         <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-background-700/60 pt-4">
           {error ? (
             <p className="flex items-center gap-1 text-[11.5px] text-red-300">
@@ -248,7 +286,7 @@ function UploadStep({
           )}
           <button
             type="button"
-            disabled={!file || submitting}
+            disabled={!file || !approverId || submitting}
             onClick={onStart}
             className="ml-auto flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-foreground-50 px-4 font-label text-[13px] font-medium text-background-950 transition hover:bg-foreground-100 disabled:cursor-not-allowed disabled:opacity-40"
           >
