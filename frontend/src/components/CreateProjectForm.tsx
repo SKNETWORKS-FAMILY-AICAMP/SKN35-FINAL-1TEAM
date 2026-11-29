@@ -44,25 +44,25 @@ function CreateProjectForm({ onCreated }: CreateProjectFormProps) {
   return (
     <form onSubmit={handleSubmit} className="space-y-3 text-left" noValidate>
       <label className="block">
-        <span className="mb-1.5 block text-[12px] text-foreground-500">프로젝트 이름</span>
+        <span className="mb-1.5 block text-small text-foreground-500">프로젝트 이름</span>
         <input
           value={name}
           onChange={(e) => setName(e.target.value)}
           maxLength={MAX_PROJECT_NAME_LENGTH}
           placeholder="예: 쇼핑몰 구축"
           autoFocus
-          className="h-10 w-full rounded-md border border-background-600/70 bg-background-800/50 px-3 text-[13.5px] text-foreground-100 outline-none transition focus:border-primary-500/60"
+          className="h-10 w-full rounded-md border border-background-600/70 bg-background-800/50 px-3 text-body text-foreground-100 outline-none transition focus:border-primary-500/60"
         />
       </label>
       {error && (
-        <p className="flex items-center gap-1.5 rounded-md border border-red-400/30 bg-red-400/10 px-2.5 py-2 text-[12px] text-red-200">
-          <i className="ri-error-warning-line text-[13px]" /> {error}
+        <p className="flex items-center gap-1.5 rounded-md border border-red-400/30 bg-red-400/10 px-2.5 py-2 text-small text-red-200">
+          <i className="ri-error-warning-line text-body" /> {error}
         </p>
       )}
       <button
         type="submit"
         disabled={mutation.isPending}
-        className="h-10 w-full cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 text-[13.5px] font-medium text-background-950 transition hover:bg-foreground-100 disabled:cursor-default disabled:opacity-60"
+        className="h-10 w-full cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 text-body font-medium text-background-950 transition hover:bg-foreground-100 disabled:cursor-default disabled:opacity-60"
       >
         {mutation.isPending ? '만드는 중…' : '프로젝트 만들기'}
       </button>

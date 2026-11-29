@@ -58,7 +58,7 @@ const DEMO_ACCOUNTS = [
 const MIN_PASSWORD_LENGTH = 6
 
 const inputClass =
-  'h-10 w-full rounded-md border border-background-600/70 bg-background-800/50 px-3 text-[12.5px] text-foreground-100 outline-none transition focus:border-primary-500/60'
+  'h-10 w-full rounded-md border border-background-600/70 bg-background-800/50 px-3 text-small text-foreground-100 outline-none transition focus:border-primary-500/60'
 
 function LoginPage() {
   const navigate = useNavigate()
@@ -123,15 +123,15 @@ function LoginPage() {
             <i className="ri-brain-line text-base" />
           </span>
           <div>
-            <p className="text-[14px] font-semibold leading-none text-foreground-50">
+            <p className="text-lead font-semibold leading-none text-foreground-50">
               헤디
             </p>
-            <p className="mt-1 text-[9.5px] uppercase tracking-[0.2em] text-foreground-500">
+            <p className="mt-1 text-caption uppercase tracking-[0.2em] text-foreground-500">
               hedy
             </p>
           </div>
         </div>
-        <p className="text-[10px] uppercase tracking-[0.18em] text-foreground-600">
+        <p className="text-caption uppercase tracking-[0.18em] text-foreground-600">
           mockup · 2026.11
         </p>
       </header>
@@ -144,7 +144,7 @@ function LoginPage() {
             <br />
             <span className="font-light text-foreground-200">전달</span>은 자동으로.
           </h1>
-          <p className="mt-4 max-w-md text-[13.5px] leading-[1.85] text-foreground-400">
+          <p className="mt-4 max-w-md text-body leading-[1.85] text-foreground-400">
             팀 안 작업은 원래 쓰던 도구에서 그대로. 확정하려는 산출물만 한 번 올리면, 승인된 문서가
             기준(HEAD)이 되고 영향받는 팀에 검증된 3줄 요약이 먼저 도착합니다.
           </p>
@@ -152,16 +152,16 @@ function LoginPage() {
             {FEATURES.map((feature) => (
               <div key={feature.title} className="flex items-start gap-3">
                 <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-background-600/70 bg-background-800/50 text-primary-300">
-                  <i className={`${feature.icon} text-[15px]`} />
+                  <i className={`${feature.icon} text-subtitle`} />
                 </span>
                 <div>
-                  <p className="text-[12.5px] text-foreground-100">{feature.title}</p>
-                  <p className="mt-0.5 text-[11px] text-foreground-500">{feature.desc}</p>
+                  <p className="text-small text-foreground-100">{feature.title}</p>
+                  <p className="mt-0.5 text-caption text-foreground-500">{feature.desc}</p>
                 </div>
               </div>
             ))}
           </div>
-          <p className="mt-8 border-l-2 border-primary-500/40 pl-3 text-[11.5px] leading-relaxed text-foreground-500">
+          <p className="mt-8 border-l-2 border-primary-500/40 pl-3 text-caption leading-relaxed text-foreground-500">
             상대에게 먼저 알려주는 push 방식. 사람이 물어봐야 답하는 검색 도구와 다릅니다.
           </p>
         </section>
@@ -176,17 +176,17 @@ function LoginPage() {
                   setMode(tab.key)
                   setError('')
                 }}
-                className={`h-full flex-1 cursor-pointer whitespace-nowrap rounded-full text-[11.5px] transition ${mode === tab.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
+                className={`h-full flex-1 cursor-pointer whitespace-nowrap rounded-full text-caption transition ${mode === tab.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
               >
                 {tab.label}
               </button>
             ))}
           </div>
 
-          <h2 className="mt-5 text-[20px] text-foreground-50">
+          <h2 className="mt-5 text-heading text-foreground-50">
             {MODE_COPY[mode].title}
           </h2>
-          <p className="mt-1 text-[11.5px] leading-relaxed text-foreground-500">
+          <p className="mt-1 text-caption leading-relaxed text-foreground-500">
             {MODE_COPY[mode].desc}
           </p>
 
@@ -200,7 +200,7 @@ function LoginPage() {
           ) : (
             <form onSubmit={handleSubmit} className="mt-5 space-y-3" noValidate>
               <label className="block">
-                <span className="mb-1.5 block text-[10.5px] text-foreground-500">회사 이메일</span>
+                <span className="mb-1.5 block text-caption text-foreground-500">회사 이메일</span>
                 <input
                   type="email"
                   value={email}
@@ -210,7 +210,7 @@ function LoginPage() {
                 />
               </label>
               <label className="block">
-                <span className="mb-1.5 block text-[10.5px] text-foreground-500">비밀번호</span>
+                <span className="mb-1.5 block text-caption text-foreground-500">비밀번호</span>
                 <input
                   type="password"
                   value={password}
@@ -220,14 +220,14 @@ function LoginPage() {
                 />
               </label>
               {error && (
-                <p className="flex items-center gap-1.5 rounded-md border border-red-400/30 bg-red-400/10 px-2.5 py-2 text-[11px] text-red-200">
-                  <i className="ri-error-warning-line text-[13px]" /> {error}
+                <p className="flex items-center gap-1.5 rounded-md border border-red-400/30 bg-red-400/10 px-2.5 py-2 text-caption text-red-200">
+                  <i className="ri-error-warning-line text-body" /> {error}
                 </p>
               )}
               <button
                 type="submit"
                 disabled={loginMutation.isPending}
-                className="h-10 w-full cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 text-[12.5px] font-semibold text-background-950 transition hover:bg-foreground-100"
+                className="h-10 w-full cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 text-small font-semibold text-background-950 transition hover:bg-foreground-100"
               >
                 로그인
               </button>
@@ -236,7 +236,7 @@ function LoginPage() {
 
           {SHOW_DEMO_ACCOUNTS && (
             <div className="mt-5">
-              <p className="text-[10.5px] uppercase tracking-[0.18em] text-foreground-600">
+              <p className="text-caption uppercase tracking-[0.18em] text-foreground-600">
                 데모 계정
               </p>
               <div className="mt-2 space-y-1.5">
@@ -248,14 +248,14 @@ function LoginPage() {
                     className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border px-3 py-2 text-left transition ${email === account.email ? 'border-primary-500/50 bg-primary-500/10' : 'border-background-600/70 hover:border-background-500 hover:bg-background-800/60'}`}
                   >
                     <span className="min-w-0">
-                      <span className="block truncate text-[12px] text-foreground-100">
+                      <span className="block truncate text-small text-foreground-100">
                         {account.name} · {account.team}
                       </span>
-                      <span className="block truncate text-[10.5px] text-foreground-500">
+                      <span className="block truncate text-caption text-foreground-500">
                         {account.email}
                       </span>
                     </span>
-                    <span className="shrink-0 rounded-full border border-background-600/70 px-2 py-0.5 text-[10.5px] text-foreground-300">
+                    <span className="shrink-0 rounded-full border border-background-600/70 px-2 py-0.5 text-caption text-foreground-300">
                       {account.role}
                     </span>
                   </button>
@@ -265,8 +265,8 @@ function LoginPage() {
           )}
 
           <div className="mt-5 border-t border-background-700/60 pt-4">
-            <p className="flex items-center gap-1.5 text-[10.5px] leading-relaxed text-foreground-500">
-              <i className="ri-information-line text-[12px] text-primary-400" />
+            <p className="flex items-center gap-1.5 text-caption leading-relaxed text-foreground-500">
+              <i className="ri-information-line text-small text-primary-400" />
               게스트(고객사)는 초대받은 프로젝트의 ‘외부 공유’ 문서만 열람합니다.
             </p>
           </div>

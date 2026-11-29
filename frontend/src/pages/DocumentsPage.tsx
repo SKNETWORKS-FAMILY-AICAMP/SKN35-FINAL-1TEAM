@@ -63,16 +63,16 @@ function DocumentsPage() {
             <span className="font-semibold">기준</span>{' '}
             <span className="font-light text-foreground-200">문서</span>
           </h1>
-          <p className="mt-2 max-w-xl text-[14px] leading-relaxed text-foreground-400">
+          <p className="mt-2 max-w-xl text-lead leading-relaxed text-foreground-400">
             승인된 HEAD 버전과 공개 범위를 확인합니다. 버전은 문서마다 따로 매겨지고, 승인 대기 중인
             제출본은 ‘검토 중’으로 표시됩니다.
           </p>
         </div>
         <Link
           to="/submit"
-          className="flex h-9 w-fit cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-foreground-50 px-4 text-[13.5px] font-medium text-background-950 transition hover:bg-foreground-100"
+          className="flex h-9 w-fit cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-foreground-50 px-4 text-body font-medium text-background-950 transition hover:bg-foreground-100"
         >
-          <i className="ri-upload-cloud-2-line text-[16px]" /> 변경 제출
+          <i className="ri-upload-cloud-2-line text-subtitle" /> 변경 제출
         </Link>
       </section>
 
@@ -83,7 +83,7 @@ function DocumentsPage() {
               key={name}
               type="button"
               onClick={() => setTeam(name)}
-              className={`h-7 cursor-pointer whitespace-nowrap rounded-full px-3 text-[12.5px] transition ${team === name ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
+              className={`h-7 cursor-pointer whitespace-nowrap rounded-full px-3 text-small transition ${team === name ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
             >
               {name}
             </button>
@@ -91,25 +91,25 @@ function DocumentsPage() {
         </div>
         <div className="relative min-w-[200px] flex-1 md:max-w-[280px]">
           <span className="pointer-events-none absolute left-3 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center text-foreground-500">
-            <i className="ri-search-line text-[14px]" />
+            <i className="ri-search-line text-lead" />
           </span>
           <input
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
             placeholder="문서명 또는 요약 검색"
-            className="h-9 w-full rounded-md border border-background-600/70 bg-background-800/50 pl-9 pr-3 text-[13.5px] text-foreground-100 outline-none transition placeholder:text-foreground-600 focus:border-primary-500/60"
+            className="h-9 w-full rounded-md border border-background-600/70 bg-background-800/50 pl-9 pr-3 text-body text-foreground-100 outline-none transition placeholder:text-foreground-600 focus:border-primary-500/60"
           />
         </div>
         <button
           type="button"
           onClick={() => setPendingOnly((v) => !v)}
           aria-pressed={pendingOnly}
-          className={`flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-3 text-[12.5px] transition ${pendingOnly ? 'border-primary-500/50 bg-primary-500/10 text-primary-200' : 'border-background-600/70 text-foreground-400 hover:text-foreground-100'}`}
+          className={`flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-3 text-small transition ${pendingOnly ? 'border-primary-500/50 bg-primary-500/10 text-primary-200' : 'border-background-600/70 text-foreground-400 hover:text-foreground-100'}`}
         >
-          <i className={`text-[14px] ${pendingOnly ? 'ri-filter-3-fill' : 'ri-filter-3-line'}`} />
+          <i className={`text-lead ${pendingOnly ? 'ri-filter-3-fill' : 'ri-filter-3-line'}`} />
           승인 대기만
         </button>
-        <span className="ml-auto text-[12px] text-foreground-500">
+        <span className="ml-auto text-small text-foreground-500">
           {filtered.length} / {documents.length} 건
         </span>
       </section>
@@ -123,24 +123,24 @@ function DocumentsPage() {
           >
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2">
-                <span className="flex h-8 w-8 items-center justify-center rounded-sm border border-background-600/70 bg-background-800/70 text-[14px] text-foreground-400">
+                <span className="flex h-8 w-8 items-center justify-center rounded-sm border border-background-600/70 bg-background-800/70 text-lead text-foreground-400">
                   <i className={EXT_ICON[doc.ext] ?? 'ri-markdown-line'} />
                 </span>
                 <div className="min-w-0">
-                  <p className="flex items-center gap-1.5 truncate text-[14px] text-foreground-50 transition group-hover:text-primary-200">
+                  <p className="flex items-center gap-1.5 truncate text-lead text-foreground-50 transition group-hover:text-primary-200">
                     {doc.name}
                     {doc.pending && <span className="h-1.5 w-1.5 rounded-full bg-red-400" />}
                   </p>
-                  <p className="text-[11.5px] text-foreground-600">
+                  <p className="text-caption text-foreground-600">
                     {doc.team} · {doc.owner}
                   </p>
                 </div>
               </div>
-              <span className="shrink-0 rounded-sm border border-background-600/70 px-1.5 py-0.5 text-[11px] text-foreground-400">
+              <span className="shrink-0 rounded-sm border border-background-600/70 px-1.5 py-0.5 text-caption text-foreground-400">
                 {doc.ext}
               </span>
             </div>
-            <p className="mt-3 line-clamp-2 text-[13px] leading-relaxed text-foreground-400">
+            <p className="mt-3 line-clamp-2 text-body leading-relaxed text-foreground-400">
               {doc.summary}
             </p>
             <div className="mt-3 flex flex-wrap items-center gap-1.5">
@@ -152,12 +152,12 @@ function DocumentsPage() {
                 </Badge>
               )}
             </div>
-            <div className="mt-auto flex items-center justify-between border-t border-background-700/60 pt-2.5 text-[11.5px] text-foreground-600">
+            <div className="mt-auto flex items-center justify-between border-t border-background-700/60 pt-2.5 text-caption text-foreground-600">
               <span>
                 {doc.updatedAt} 반영 · {doc.size}
               </span>
               <span className="flex items-center gap-1 text-foreground-500 transition group-hover:text-primary-300">
-                변경 {doc.changes}건 <i className="ri-arrow-right-up-line text-[13px]" />
+                변경 {doc.changes}건 <i className="ri-arrow-right-up-line text-body" />
               </span>
             </div>
           </Link>
@@ -169,11 +169,11 @@ function DocumentsPage() {
           <span className="flex h-10 w-10 items-center justify-center rounded-full border border-background-600/70 text-foreground-500">
             <i className="ri-file-search-line text-lg" />
           </span>
-          <p className="text-[14px] text-foreground-300">조건에 맞는 문서가 없습니다.</p>
+          <p className="text-lead text-foreground-300">조건에 맞는 문서가 없습니다.</p>
           <button
             type="button"
             onClick={resetFilters}
-            className="mt-1 cursor-pointer text-[12.5px] text-primary-300 hover:text-primary-200"
+            className="mt-1 cursor-pointer text-small text-primary-300 hover:text-primary-200"
           >
             필터 초기화
           </button>
@@ -181,21 +181,21 @@ function DocumentsPage() {
       )}
 
       <section className="panel p-5">
-        <h2 className="text-[16px] font-medium text-foreground-50">공개 범위 정책</h2>
+        <h2 className="text-subtitle font-medium text-foreground-50">공개 범위 정책</h2>
         <ul className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
           {SCOPE_POLICIES.map((policy) => (
             <li key={policy.scope} className="flex items-start gap-2.5">
               <Badge tone={SCOPE_TONE[policy.scope]} className="shrink-0">
                 {policy.scope}
               </Badge>
-              <span className="text-[12.5px] leading-relaxed text-foreground-400">
+              <span className="text-small leading-relaxed text-foreground-400">
                 {policy.desc}
               </span>
             </li>
           ))}
         </ul>
-        <p className="mt-4 flex items-start gap-1.5 rounded-md border border-background-600/60 bg-background-800/40 p-2.5 text-[11.5px] leading-relaxed text-foreground-500">
-          <i className="ri-shield-check-line mt-px text-[14px] text-primary-400" />
+        <p className="mt-4 flex items-start gap-1.5 rounded-md border border-background-600/60 bg-background-800/40 p-2.5 text-caption leading-relaxed text-foreground-500">
+          <i className="ri-shield-check-line mt-px text-lead text-primary-400" />
           권한 판정은 모델이 아니라 DB 규칙으로 처리되고, 검색 단계에서 필터가 적용됩니다.
         </p>
       </section>

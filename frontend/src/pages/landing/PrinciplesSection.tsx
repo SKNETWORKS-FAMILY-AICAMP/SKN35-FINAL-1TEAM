@@ -21,7 +21,7 @@ const PRINCIPLES = [
 
 function PrinciplesSection() {
   return (
-    <section className="relative overflow-hidden border-t border-foreground-50/[0.06] py-24 md:py-36">
+    <section className="relative overflow-hidden border-t border-foreground-50/[0.06] py-20 md:py-28">
       <div className="landing-glow pointer-events-none absolute inset-0" aria-hidden />
       <div className="relative mx-auto w-full max-w-[1280px] px-5 md:px-10">
         <div className="flex max-w-xl flex-col gap-5">

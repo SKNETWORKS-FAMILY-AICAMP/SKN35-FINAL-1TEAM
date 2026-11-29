@@ -20,7 +20,7 @@ const TESTIMONIALS = [
 
 function TestimonialsSection() {
   return (
-    <section className="relative py-24 md:py-36">
+    <section className="relative py-20 md:py-28">
       <div className="mx-auto w-full max-w-[1280px] px-5 md:px-10">
         <div className="grid gap-14 lg:grid-cols-12 lg:gap-8">
           <Reveal className="flex flex-col lg:col-span-4">

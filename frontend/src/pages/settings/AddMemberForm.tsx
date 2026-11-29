@@ -59,7 +59,7 @@ function AddMemberForm() {
   })
 
   if (teamOptions.length === 0) {
-    return <p className="text-[13px] text-foreground-500">먼저 팀을 만들어 주세요.</p>
+    return <p className="text-body text-foreground-500">먼저 팀을 만들어 주세요.</p>
   }
 
   const handleSubmit = (e: FormEvent) => {
@@ -79,7 +79,7 @@ function AddMemberForm() {
   return (
     <form onSubmit={handleSubmit} className="space-y-3" noValidate>
       <label className="block">
-        <span className="mb-1.5 block text-[12px] text-foreground-500">팀</span>
+        <span className="mb-1.5 block text-small text-foreground-500">팀</span>
         <select
           value={selectedTeamId}
           onChange={(e) => setTeamId(e.target.value)}
@@ -95,7 +95,7 @@ function AddMemberForm() {
         </select>
       </label>
       <label className="block">
-        <span className="mb-1.5 block text-[12px] text-foreground-500">직원</span>
+        <span className="mb-1.5 block text-small text-foreground-500">직원</span>
         <select value={userId} onChange={(e) => setUserId(e.target.value)} className={selectClass}>
           <option value="">
             {candidates.length === 0 ? '추가할 수 있는 직원이 없습니다' : '직원 선택'}
@@ -112,7 +112,7 @@ function AddMemberForm() {
           {(['MEMBER', 'LEADER'] as const).map((r) => (
             <label
               key={r}
-              className="flex cursor-pointer items-center gap-2 text-[13px] text-foreground-300"
+              className="flex cursor-pointer items-center gap-2 text-body text-foreground-300"
             >
               <input
                 type="radio"
@@ -125,7 +125,7 @@ function AddMemberForm() {
             </label>
           ))}
           {role === 'LEADER' && (
-            <label className="flex cursor-pointer items-center gap-2 text-[13px] text-foreground-300">
+            <label className="flex cursor-pointer items-center gap-2 text-body text-foreground-300">
               <input
                 type="checkbox"
                 checked={isApproval}
@@ -137,7 +137,7 @@ function AddMemberForm() {
           )}
         </div>
       )}
-      {error && <p className="text-[12px] text-red-300">{error}</p>}
+      {error && <p className="text-small text-red-300">{error}</p>}
       <button type="submit" disabled={mutation.isPending} className={`${submitClass} w-full`}>
         {mutation.isPending ? '추가하는 중…' : '멤버 추가'}
       </button>

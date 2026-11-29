@@ -21,7 +21,7 @@ function NoProjectScreen({ onLogout }: NoProjectScreenProps) {
       <h1 className="text-[24px] font-light text-foreground-50">
         {canCreateProject ? '첫 프로젝트를 만들어 주세요' : '참여 중인 프로젝트가 없습니다'}
       </h1>
-      <p className="text-[13.5px] text-foreground-500">
+      <p className="text-body text-foreground-500">
         {canCreateProject
           ? '프로젝트를 만들면 오너가 되어 팀과 멤버를 구성할 수 있습니다.'
           : '프로젝트 오너에게 멤버 추가를 요청해 주세요.'}
@@ -35,7 +35,7 @@ function NoProjectScreen({ onLogout }: NoProjectScreenProps) {
 
       {isAdmin && (
         <div className="panel mt-2 w-full max-w-[420px] p-6">
-          <p className="mb-3 text-left text-[14px] text-foreground-100">회사 부서</p>
+          <p className="mb-3 text-left text-lead text-foreground-100">회사 부서</p>
           <DepartmentsPanel canCreate />
         </div>
       )}
@@ -43,7 +43,7 @@ function NoProjectScreen({ onLogout }: NoProjectScreenProps) {
       <button
         type="button"
         onClick={onLogout}
-        className="mt-4 h-9 cursor-pointer rounded-md border border-background-600/80 px-4 text-[13px] text-foreground-200 transition hover:bg-background-800/60"
+        className="mt-4 h-9 cursor-pointer rounded-md border border-background-600/80 px-4 text-body text-foreground-200 transition hover:bg-background-800/60"
       >
         로그아웃
       </button>

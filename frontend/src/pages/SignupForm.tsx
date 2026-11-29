@@ -27,7 +27,7 @@ const STEP_LABELS: { key: Step; label: string }[] = [
 ]
 
 const inputClass =
-  'h-10 w-full rounded-md border border-background-600/70 bg-background-800/50 px-3 text-[12.5px] text-foreground-100 outline-none transition focus:border-primary-500/60 read-only:text-foreground-400'
+  'h-10 w-full rounded-md border border-background-600/70 bg-background-800/50 px-3 text-small text-foreground-100 outline-none transition focus:border-primary-500/60 read-only:text-foreground-400'
 
 interface SignupFormProps {
   kind: SignupKind
@@ -163,14 +163,14 @@ function SignupForm({ kind, loggingIn, onComplete }: SignupFormProps) {
 
   return (
     <form onSubmit={handleSubmit} className="mt-5 space-y-3" noValidate>
-      <ol className="flex items-center gap-2 text-[10.5px]">
+      <ol className="flex items-center gap-2 text-caption">
         {STEP_LABELS.map((s, i) => (
           <li
             key={s.key}
             className={`flex items-center gap-1.5 ${i <= stepIndex ? 'text-primary-300' : 'text-foreground-600'}`}
           >
             <span
-              className={`flex h-4 w-4 items-center justify-center rounded-full border text-[9.5px] ${i <= stepIndex ? 'border-primary-500/60' : 'border-background-600'}`}
+              className={`flex h-4 w-4 items-center justify-center rounded-full border text-caption ${i <= stepIndex ? 'border-primary-500/60' : 'border-background-600'}`}
             >
               {i + 1}
             </span>
@@ -184,7 +184,7 @@ function SignupForm({ kind, loggingIn, onComplete }: SignupFormProps) {
         <>
           {kind === 'company' && (
             <label className="block">
-              <span className="mb-1.5 block text-[10.5px] text-foreground-500">회사명</span>
+              <span className="mb-1.5 block text-caption text-foreground-500">회사명</span>
               <input
                 value={companyName}
                 onChange={(e) => setCompanyName(e.target.value)}
@@ -195,7 +195,7 @@ function SignupForm({ kind, loggingIn, onComplete }: SignupFormProps) {
             </label>
           )}
           <label className="block">
-            <span className="mb-1.5 block text-[10.5px] text-foreground-500">회사 이메일</span>
+            <span className="mb-1.5 block text-caption text-foreground-500">회사 이메일</span>
             <input
               type="email"
               value={email}
@@ -210,7 +210,7 @@ function SignupForm({ kind, loggingIn, onComplete }: SignupFormProps) {
       {step === 'code' && (
         <>
           <label className="block">
-            <span className="mb-1.5 flex items-center justify-between text-[10.5px] text-foreground-500">
+            <span className="mb-1.5 flex items-center justify-between text-caption text-foreground-500">
               회사 이메일
               <button
                 type="button"
@@ -223,7 +223,7 @@ function SignupForm({ kind, loggingIn, onComplete }: SignupFormProps) {
             <input value={email.trim()} readOnly className={inputClass} />
           </label>
           <label className="block">
-            <span className="mb-1.5 flex items-center justify-between text-[10.5px] text-foreground-500">
+            <span className="mb-1.5 flex items-center justify-between text-caption text-foreground-500">
               인증번호
               <button
                 type="button"
@@ -248,12 +248,12 @@ function SignupForm({ kind, loggingIn, onComplete }: SignupFormProps) {
 
       {step === 'profile' && verified && (
         <>
-          <div className="rounded-md border border-background-600/70 bg-background-800/30 px-3 py-2 text-[11px] text-foreground-400">
+          <div className="rounded-md border border-background-600/70 bg-background-800/30 px-3 py-2 text-caption text-foreground-400">
             <p className="text-foreground-200">{verified.company_name ?? '회사'}</p>
             <p className="mt-0.5">{verified.email}</p>
           </div>
           <label className="block">
-            <span className="mb-1.5 block text-[10.5px] text-foreground-500">이름</span>
+            <span className="mb-1.5 block text-caption text-foreground-500">이름</span>
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -264,7 +264,7 @@ function SignupForm({ kind, loggingIn, onComplete }: SignupFormProps) {
           </label>
           {kind === 'employee' && (
             <label className="block">
-              <span className="mb-1.5 block text-[10.5px] text-foreground-500">부서</span>
+              <span className="mb-1.5 block text-caption text-foreground-500">부서</span>
               <select
                 value={deptId}
                 onChange={(e) => setDeptId(e.target.value)}
@@ -280,7 +280,7 @@ function SignupForm({ kind, loggingIn, onComplete }: SignupFormProps) {
             </label>
           )}
           <label className="block">
-            <span className="mb-1.5 block text-[10.5px] text-foreground-500">
+            <span className="mb-1.5 block text-caption text-foreground-500">
               비밀번호 ({MIN_PASSWORD_LENGTH}자 이상)
             </span>
             <input
@@ -292,7 +292,7 @@ function SignupForm({ kind, loggingIn, onComplete }: SignupFormProps) {
             />
           </label>
           <label className="block">
-            <span className="mb-1.5 block text-[10.5px] text-foreground-500">비밀번호 확인</span>
+            <span className="mb-1.5 block text-caption text-foreground-500">비밀번호 확인</span>
             <input
               type="password"
               value={passwordConfirm}
@@ -305,13 +305,13 @@ function SignupForm({ kind, loggingIn, onComplete }: SignupFormProps) {
       )}
 
       {notice && !error && (
-        <p className="flex items-center gap-1.5 rounded-md border border-primary-500/30 bg-primary-500/10 px-2.5 py-2 text-[11px] text-primary-100">
-          <i className="ri-mail-send-line text-[13px]" /> {notice}
+        <p className="flex items-center gap-1.5 rounded-md border border-primary-500/30 bg-primary-500/10 px-2.5 py-2 text-caption text-primary-100">
+          <i className="ri-mail-send-line text-body" /> {notice}
         </p>
       )}
       {error && (
-        <p className="flex items-center gap-1.5 rounded-md border border-red-400/30 bg-red-400/10 px-2.5 py-2 text-[11px] text-red-200">
-          <i className="ri-error-warning-line text-[13px]" /> {error}
+        <p className="flex items-center gap-1.5 rounded-md border border-red-400/30 bg-red-400/10 px-2.5 py-2 text-caption text-red-200">
+          <i className="ri-error-warning-line text-body" /> {error}
           {step === 'profile' && (
             <button
               type="button"
@@ -326,7 +326,7 @@ function SignupForm({ kind, loggingIn, onComplete }: SignupFormProps) {
       <button
         type="submit"
         disabled={pending}
-        className="h-10 w-full cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 text-[12.5px] font-semibold text-background-950 transition hover:bg-foreground-100 disabled:cursor-default disabled:opacity-60"
+        className="h-10 w-full cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 text-small font-semibold text-background-950 transition hover:bg-foreground-100 disabled:cursor-default disabled:opacity-60"
       >
         {loggingIn ? '로그인 중…' : submitLabel}
       </button>

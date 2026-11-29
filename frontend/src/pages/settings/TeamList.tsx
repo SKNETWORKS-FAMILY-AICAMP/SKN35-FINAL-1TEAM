@@ -25,7 +25,7 @@ function TeamList() {
 
   if (teams.length === 0) {
     return (
-      <p className="rounded-md border border-background-700/70 px-4 py-6 text-center text-[13.5px] text-foreground-500">
+      <p className="rounded-md border border-background-700/70 px-4 py-6 text-center text-body text-foreground-500">
         아직 팀이 없습니다.
         {isOwner ? ' 아래에서 첫 팀을 만들어 주세요.' : ' 프로젝트 오너가 팀을 만들면 표시됩니다.'}
       </p>
@@ -34,7 +34,7 @@ function TeamList() {
 
   return (
     <div className="space-y-3">
-      {error && <p className="text-[12.5px] text-red-300">{error}</p>}
+      {error && <p className="text-small text-red-300">{error}</p>}
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         {teams.map((team) => {
           const teamMembers = members.filter((m) => m.project_team_id === team.project_team_id)
@@ -45,10 +45,10 @@ function TeamList() {
             <div key={team.project_team_id} className="panel p-5">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="truncate text-[15px] text-foreground-50">
+                  <p className="truncate text-subtitle text-foreground-50">
                     {team.name ?? '이름 없는 팀'}
                   </p>
-                  <p className="mt-0.5 text-[12.5px] text-foreground-500">
+                  <p className="mt-0.5 text-small text-foreground-500">
                     대표 팀장 {team.team_leader_name ?? '-'} · {team.member_count}명
                   </p>
                 </div>
@@ -63,7 +63,7 @@ function TeamList() {
                       })
                     }
                     aria-label={`${team.name} 대표 팀장`}
-                    className="h-8 cursor-pointer rounded-md border border-background-600/70 bg-background-800/50 px-2 text-[12.5px] text-foreground-200 outline-none"
+                    className="h-8 cursor-pointer rounded-md border border-background-600/70 bg-background-800/50 px-2 text-small text-foreground-200 outline-none"
                   >
                     {leaderCandidates.map((m) => (
                       <option key={m.user_id} value={m.user_id}>
@@ -76,14 +76,14 @@ function TeamList() {
               <ul className="mt-4 divide-y divide-background-700/60">
                 {teamMembers.map((m) => (
                   <li key={m.project_member_id} className="flex items-center gap-3 py-2.5">
-                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-primary-500/25 bg-primary-500/10 text-[12px] text-primary-200">
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-primary-500/25 bg-primary-500/10 text-small text-primary-200">
                       {m.name.slice(0, 1)}
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[13.5px] text-foreground-100">
+                      <span className="block truncate text-body text-foreground-100">
                         {m.name}
                       </span>
-                      <span className="block truncate text-[11.5px] text-foreground-500">
+                      <span className="block truncate text-caption text-foreground-500">
                         {m.email}
                       </span>
                     </span>

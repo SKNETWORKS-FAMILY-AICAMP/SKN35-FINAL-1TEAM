@@ -33,7 +33,7 @@ function BotAvatar({ className = '' }: { className?: string }) {
     <span
       className={`flex h-7 w-7 items-center justify-center rounded-full border border-primary-500/25 bg-primary-500/10 text-primary-300 ${className}`}
     >
-      <i className="ri-brain-line text-[14px]" />
+      <i className="ri-brain-line text-lead" />
     </span>
   )
 }
@@ -85,7 +85,7 @@ function AssistantPage() {
             <span className="font-semibold">기준 문서</span>{' '}
             <span className="font-light text-foreground-200">어시스턴트</span>
           </h1>
-          <p className="mt-2 max-w-2xl text-[14px] leading-relaxed text-foreground-400">
+          <p className="mt-2 max-w-2xl text-lead leading-relaxed text-foreground-400">
             “어떤 게 최신이야?”를 묻지 않아도 됩니다. 승인 대기 제출본은 검색하지 않고, 열람 권한
             범위 안에서만 답합니다.
           </p>
@@ -105,11 +105,11 @@ function AssistantPage() {
           <div className="flex items-center justify-between border-b border-background-700/60 px-4 py-2.5">
             <div className="flex items-center gap-2">
               <span className="flex h-6 w-6 items-center justify-center rounded-sm text-primary-300">
-                <i className="ri-sparkling-2-line text-[14px]" />
+                <i className="ri-sparkling-2-line text-lead" />
               </span>
-              <p className="text-[13px] text-foreground-200">LangGraph 질의 응답 에이전트</p>
+              <p className="text-body text-foreground-200">LangGraph 질의 응답 에이전트</p>
             </div>
-            <span className="flex items-center gap-1.5 text-[11px] uppercase tracking-[0.14em] text-foreground-600">
+            <span className="flex items-center gap-1.5 text-caption uppercase tracking-[0.14em] text-foreground-600">
               <span className="h-1.5 w-1.5 rounded-full bg-accent-400" /> head only
             </span>
           </div>
@@ -120,12 +120,12 @@ function AssistantPage() {
                 <div key={message.id} className="flex gap-2.5">
                   <BotAvatar className="shrink-0" />
                   <div className="min-w-0 max-w-[92%]">
-                    <p className="rounded-lg rounded-tl-sm border border-background-700/70 bg-background-800/50 px-3.5 py-3 text-[13.5px] leading-[1.75] text-foreground-200">
+                    <p className="rounded-lg rounded-tl-sm border border-background-700/70 bg-background-800/50 px-3.5 py-3 text-body leading-[1.75] text-foreground-200">
                       {message.text}
                     </p>
                     {!!message.sources?.length && (
                       <div className="mt-2 space-y-1.5">
-                        <p className="text-[10.5px] uppercase tracking-[0.16em] text-foreground-600">
+                        <p className="text-caption uppercase tracking-[0.16em] text-foreground-600">
                           출처
                         </p>
                         {message.sources.map((source) => (
@@ -133,12 +133,12 @@ function AssistantPage() {
                             key={`${source.doc}-${source.section}`}
                             className="flex flex-wrap items-center gap-1.5 rounded-md border border-background-700/70 bg-background-900/60 px-2.5 py-1.5"
                           >
-                            <i className="ri-file-text-line text-[13px] text-primary-400" />
-                            <span className="text-[12px] text-foreground-200">{source.doc}</span>
-                            <span className="rounded-sm px-1.5 py-0.5 text-[10.5px] text-primary-300">
+                            <i className="ri-file-text-line text-body text-primary-400" />
+                            <span className="text-small text-foreground-200">{source.doc}</span>
+                            <span className="rounded-sm px-1.5 py-0.5 text-caption text-primary-300">
                               {source.version}
                             </span>
-                            <span className="text-[11.5px] text-foreground-500">
+                            <span className="text-caption text-foreground-500">
                               {source.section}
                             </span>
                           </div>
@@ -149,10 +149,10 @@ function AssistantPage() {
                 </div>
               ) : (
                 <div key={message.id} className="flex justify-end gap-2.5">
-                  <p className="max-w-[80%] rounded-lg rounded-tr-sm border border-primary-500/25 bg-primary-500/10 px-3.5 py-2.5 text-[13.5px] leading-relaxed text-foreground-100">
+                  <p className="max-w-[80%] rounded-lg rounded-tr-sm border border-primary-500/25 bg-primary-500/10 px-3.5 py-2.5 text-body leading-relaxed text-foreground-100">
                     {message.text}
                   </p>
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-background-600 bg-background-800 text-[11px] text-foreground-300">
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-background-600 bg-background-800 text-caption text-foreground-300">
                     {me.name.slice(0, 1)}
                   </span>
                 </div>
@@ -183,7 +183,7 @@ function AssistantPage() {
                   key={q}
                   type="button"
                   onClick={() => send(q)}
-                  className="cursor-pointer whitespace-nowrap rounded-full border border-background-600/70 px-2.5 py-1 text-[11.5px] text-foreground-400 transition hover:border-primary-500/40 hover:text-primary-200"
+                  className="cursor-pointer whitespace-nowrap rounded-full border border-background-600/70 px-2.5 py-1 text-caption text-foreground-400 transition hover:border-primary-500/40 hover:text-primary-200"
                 >
                   {q}
                 </button>
@@ -194,7 +194,7 @@ function AssistantPage() {
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 placeholder="기준 문서에 대해 물어보세요 (예: 현재 무료배송 기준은?)"
-                className="h-10 flex-1 rounded-md border border-background-600/70 bg-background-800/50 px-3 text-[13.5px] text-foreground-100 outline-none transition placeholder:text-foreground-600 focus:border-primary-500/60"
+                className="h-10 flex-1 rounded-md border border-background-600/70 bg-background-800/50 px-3 text-body text-foreground-100 outline-none transition placeholder:text-foreground-600 focus:border-primary-500/60"
               />
               <button
                 type="submit"
@@ -202,7 +202,7 @@ function AssistantPage() {
                 aria-label="질문 보내기"
                 className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-md bg-primary-500 text-background-950 transition hover:bg-primary-400 disabled:cursor-not-allowed disabled:opacity-40"
               >
-                <i className="ri-arrow-up-line text-[16px]" />
+                <i className="ri-arrow-up-line text-subtitle" />
               </button>
             </form>
           </div>
@@ -210,8 +210,8 @@ function AssistantPage() {
 
         <aside className="space-y-3">
           <div className="panel p-4">
-            <h2 className="text-[15px] text-foreground-50">답변 규칙</h2>
-            <ul className="mt-3 space-y-2 text-[12px] leading-relaxed text-foreground-400">
+            <h2 className="text-subtitle text-foreground-50">답변 규칙</h2>
+            <ul className="mt-3 space-y-2 text-small leading-relaxed text-foreground-400">
               {ANSWER_RULES.map((rule) => (
                 <li key={rule} className="flex gap-1.5">
                   <i className="ri-check-line mt-0.5 text-primary-400" />
@@ -222,17 +222,17 @@ function AssistantPage() {
           </div>
 
           <div className="panel p-4">
-            <h2 className="text-[15px] text-foreground-50">질문 예시</h2>
+            <h2 className="text-subtitle text-foreground-50">질문 예시</h2>
             <div className="mt-2.5 space-y-1.5">
               {SAMPLE_QUESTIONS.map((q) => (
                 <button
                   key={q}
                   type="button"
                   onClick={() => send(q)}
-                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm border border-background-700/70 px-2.5 py-2 text-left text-[12px] text-foreground-300 transition hover:border-primary-500/40 hover:text-primary-200"
+                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm border border-background-700/70 px-2.5 py-2 text-left text-small text-foreground-300 transition hover:border-primary-500/40 hover:text-primary-200"
                 >
                   <span className="truncate">{q}</span>
-                  <i className="ri-arrow-right-up-line shrink-0 text-[12px]" />
+                  <i className="ri-arrow-right-up-line shrink-0 text-small" />
                 </button>
               ))}
             </div>
@@ -241,18 +241,18 @@ function AssistantPage() {
           <div className="panel p-4">
             <div className="flex items-center gap-2">
               <span className="flex h-6 w-6 items-center justify-center rounded-sm border border-background-600 text-foreground-400">
-                <i className="ri-plug-2-line text-[13px]" />
+                <i className="ri-plug-2-line text-body" />
               </span>
-              <h2 className="text-[15px] text-foreground-50">MCP로 쓰기</h2>
+              <h2 className="text-subtitle text-foreground-50">MCP로 쓰기</h2>
             </div>
-            <p className="mt-2 text-[11.5px] leading-relaxed text-foreground-500">
+            <p className="mt-2 text-caption leading-relaxed text-foreground-500">
               Cursor·Claude Code에서 개인 토큰으로 HEAD 문서를 조회합니다. 게스트는 사용할 수 없고,
               모든 조회는 감사 로그에 남습니다.
             </p>
             {/* TODO: MCP 개인 토큰 발급 API 연결 */}
             <button
               type="button"
-              className="mt-2.5 h-8 w-full cursor-pointer whitespace-nowrap rounded-md border border-background-600/80 text-[12px] text-foreground-200 transition hover:border-primary-500/40 hover:text-primary-200"
+              className="mt-2.5 h-8 w-full cursor-pointer whitespace-nowrap rounded-md border border-background-600/80 text-small text-foreground-200 transition hover:border-primary-500/40 hover:text-primary-200"
             >
               토큰 발급
             </button>

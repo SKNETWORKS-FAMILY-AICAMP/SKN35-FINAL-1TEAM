@@ -7,6 +7,8 @@ function ClosingSection() {
     <section className="relative isolate overflow-hidden pb-20 pt-28 md:pb-28 md:pt-40">
       <img
         src={closingImage}
+        loading="lazy"
+        decoding="async"
         alt="검은 지평선 위에 놓인 하나의 유리 큐브"
         className="absolute inset-0 -z-20 h-full w-full object-cover object-center"
       />

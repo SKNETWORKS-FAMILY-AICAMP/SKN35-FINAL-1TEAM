@@ -23,7 +23,7 @@ const FAQS = [
 
 function FaqSection() {
   return (
-    <section id="faq" className="border-t border-foreground-50/[0.06] py-24 md:py-32">
+    <section id="faq" className="border-t border-foreground-50/[0.06] py-20 md:py-28">
       <div className="mx-auto grid w-full max-w-[1280px] gap-10 px-5 md:px-10 lg:grid-cols-12 lg:gap-8">
         <div className="flex flex-col gap-5 lg:col-span-4">
           <span className="landing-kicker">FAQ</span>

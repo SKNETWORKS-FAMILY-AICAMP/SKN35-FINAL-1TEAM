@@ -32,12 +32,12 @@ function Stepper({ current }: { current: number }) {
         return (
           <div key={label} className="flex flex-1 items-center gap-2">
             <span
-              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-[11px] ${STEP_BADGE[state]}`}
+              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-caption ${STEP_BADGE[state]}`}
             >
-              {state === 'done' ? <i className="ri-check-line text-[13px]" /> : i + 1}
+              {state === 'done' ? <i className="ri-check-line text-body" /> : i + 1}
             </span>
             <span
-              className={`whitespace-nowrap text-[12px] ${state === 'idle' ? 'text-foreground-500' : 'text-foreground-100'}`}
+              className={`whitespace-nowrap text-small ${state === 'idle' ? 'text-foreground-500' : 'text-foreground-100'}`}
             >
               {label}
             </span>
@@ -125,7 +125,7 @@ function SubmitPage() {
           <span className="font-semibold">변경</span>{' '}
           <span className="font-light text-foreground-200">제출</span>
         </h1>
-        <p className="mt-2 max-w-2xl text-[13px] leading-relaxed text-foreground-400">
+        <p className="mt-2 max-w-2xl text-body leading-relaxed text-foreground-400">
           팀 안 작업은 원래 쓰던 도구에서 그대로 하고, 확정하려는 산출물만 여기에 한 번 올립니다.
           승인 전 제출본은 제출자·승인자·같은 팀만 볼 수 있습니다.
         </p>
@@ -176,10 +176,10 @@ function SubmitPage() {
           <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-accent-500/40 text-accent-300">
             <i className="ri-checkbox-circle-line text-xl" />
           </span>
-          <h2 className="mt-4 text-[19px] text-foreground-50">
+          <h2 className="mt-4 text-heading text-foreground-50">
             승인 요청을 보냈습니다
           </h2>
-          <p className="mt-1.5 text-[13px] leading-relaxed text-foreground-400">
+          <p className="mt-1.5 text-body leading-relaxed text-foreground-400">
             {selectedDoc ? `${selectedDoc.name} v${selectedDoc.version + 1}` : file?.name} · 알림
             대상 {approvalSent?.teamCount}팀 · 승인자에게 알림이 갔습니다. 승인되면 검증된 3줄
             요약이 팀에 발송됩니다.
@@ -187,14 +187,14 @@ function SubmitPage() {
           <div className="mt-5 flex flex-wrap justify-center gap-2">
             <Link
               to={selectedDoc ? `/documents/${selectedDoc.id}` : '/documents'}
-              className="flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-foreground-50 px-4 text-[13px] font-medium text-background-950 transition hover:bg-foreground-100"
+              className="flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-foreground-50 px-4 text-body font-medium text-background-950 transition hover:bg-foreground-100"
             >
-              검토 화면 보기 <i className="ri-arrow-right-line text-[13px]" />
+              검토 화면 보기 <i className="ri-arrow-right-line text-body" />
             </Link>
             <button
               type="button"
               onClick={restart}
-              className="flex h-9 cursor-pointer items-center whitespace-nowrap rounded-md border border-background-600/80 px-4 text-[13px] text-foreground-200 transition hover:bg-background-800/60"
+              className="flex h-9 cursor-pointer items-center whitespace-nowrap rounded-md border border-background-600/80 px-4 text-body text-foreground-200 transition hover:bg-background-800/60"
             >
               다른 파일 제출
             </button>

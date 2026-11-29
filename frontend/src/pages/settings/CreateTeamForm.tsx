@@ -58,7 +58,7 @@ function CreateTeamForm() {
   return (
     <form onSubmit={handleSubmit} className="space-y-3" noValidate>
       <label className="block">
-        <span className="mb-1.5 block text-[12px] text-foreground-500">팀 이름</span>
+        <span className="mb-1.5 block text-small text-foreground-500">팀 이름</span>
         <input
           value={name}
           onChange={(e) => setName(e.target.value)}
@@ -68,7 +68,7 @@ function CreateTeamForm() {
         />
       </label>
       <label className="block">
-        <span className="mb-1.5 block text-[12px] text-foreground-500">대표 팀장</span>
+        <span className="mb-1.5 block text-small text-foreground-500">대표 팀장</span>
         <select
           value={leaderId}
           onChange={(e) => setLeaderId(e.target.value)}
@@ -82,7 +82,7 @@ function CreateTeamForm() {
           ))}
         </select>
       </label>
-      <label className="flex cursor-pointer items-center gap-2 text-[13px] text-foreground-300">
+      <label className="flex cursor-pointer items-center gap-2 text-body text-foreground-300">
         <input
           type="checkbox"
           checked={isApproval}
@@ -91,7 +91,7 @@ function CreateTeamForm() {
         />
         대표 팀장을 승인권자로 지정
       </label>
-      {error && <p className="text-[12px] text-red-300">{error}</p>}
+      {error && <p className="text-small text-red-300">{error}</p>}
       <button type="submit" disabled={mutation.isPending} className={`${submitClass} w-full`}>
         {mutation.isPending ? '만드는 중…' : '팀 만들기'}
       </button>

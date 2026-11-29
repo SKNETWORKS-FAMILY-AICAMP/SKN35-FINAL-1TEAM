@@ -30,8 +30,8 @@ function OwnerResponsePanel({ review, team, onNotify }: OwnerResponsePanelProps)
     <section className="panel border-primary-500/25 p-5 md:p-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-[17px] font-medium text-foreground-50">영향 팀 확인</h2>
-          <p className="mt-1 text-[12.5px] text-foreground-500">
+          <h2 className="text-title font-medium text-foreground-50">영향 팀 확인</h2>
+          <p className="mt-1 text-small text-foreground-500">
             {team} 담당자로 응답합니다. 응답은 확인 현황과 변경 알림에 바로 반영됩니다.
           </p>
         </div>
@@ -41,8 +41,8 @@ function OwnerResponsePanel({ review, team, onNotify }: OwnerResponsePanelProps)
       </div>
 
       {myTeam?.state === 'done' ? (
-        <div className="mt-4 flex flex-wrap items-center gap-2 rounded-md border border-accent-500/30 bg-accent-500/10 px-3.5 py-3 text-[13px] text-accent-200">
-          <i className="ri-checkbox-circle-line text-[16px]" />
+        <div className="mt-4 flex flex-wrap items-center gap-2 rounded-md border border-accent-500/30 bg-accent-500/10 px-3.5 py-3 text-body text-accent-200">
+          <i className="ri-checkbox-circle-line text-subtitle" />
           {team} 확인 완료
           {myTeam.response && myTeam.response !== '확인 완료' && (
             <span className="text-foreground-400">· {myTeam.response}</span>
@@ -54,17 +54,17 @@ function OwnerResponsePanel({ review, team, onNotify }: OwnerResponsePanelProps)
             type="button"
             onClick={() => respond.mutate('확인 완료')}
             disabled={respond.isPending}
-            className="flex h-10 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-5 text-[13.5px] font-semibold text-background-950 shadow-glow transition hover:bg-primary-400"
+            className="flex h-10 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-5 text-body font-semibold text-background-950 shadow-glow transition hover:bg-primary-400"
           >
-            <i className="ri-check-line text-[15px]" /> 확인 완료
+            <i className="ri-check-line text-subtitle" /> 확인 완료
           </button>
           <button
             type="button"
             onClick={() => respond.mutate('영향 없음')}
             disabled={respond.isPending}
-            className="flex h-10 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-600/80 px-5 text-[13.5px] text-foreground-200 transition hover:border-background-500 hover:text-foreground-50"
+            className="flex h-10 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-600/80 px-5 text-body text-foreground-200 transition hover:border-background-500 hover:text-foreground-50"
           >
-            <i className="ri-check-double-line text-[15px]" /> 영향 없음
+            <i className="ri-check-double-line text-subtitle" /> 영향 없음
           </button>
         </div>
       )}

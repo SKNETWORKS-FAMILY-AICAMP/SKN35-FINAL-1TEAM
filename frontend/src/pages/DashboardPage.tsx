@@ -37,20 +37,20 @@ function DashboardPage() {
             <h1 className="text-[34px] font-light leading-[1.1] tracking-[-0.035em] text-foreground-50 md:text-[46px]">
               {project.name}
             </h1>
-            <p className="mt-4 max-w-md text-[15.5px] leading-[1.85] text-foreground-400">
+            <p className="mt-4 max-w-md text-subtitle leading-[1.85] text-foreground-400">
               승인된 산출물만 기준(HEAD)이 되고, 확정된 변경은 영향 팀에 세 줄로 전달됩니다.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Link
               to="/documents"
-              className="flex h-10 cursor-pointer items-center whitespace-nowrap rounded-[3px] border border-background-600/80 px-4 text-[13.5px] text-foreground-200 transition hover:border-background-500 hover:bg-background-800/60"
+              className="flex h-10 cursor-pointer items-center whitespace-nowrap rounded-[3px] border border-background-600/80 px-4 text-body text-foreground-200 transition hover:border-background-500 hover:bg-background-800/60"
             >
               기준 문서
             </Link>
             <Link
               to="/submit"
-              className="flex h-10 cursor-pointer items-center whitespace-nowrap rounded-[3px] bg-foreground-50 px-4 text-[13.5px] font-medium text-background-950 transition hover:bg-foreground-100"
+              className="flex h-10 cursor-pointer items-center whitespace-nowrap rounded-[3px] bg-foreground-50 px-4 text-body font-medium text-background-950 transition hover:bg-foreground-100"
             >
               변경 제출
             </Link>
@@ -66,16 +66,16 @@ function DashboardPage() {
             style={{ animationDelay: `${i * 70}ms` }}
             className="animate-fade-up cursor-pointer bg-background-950/70 px-6 py-8 transition hover:bg-background-900/70 md:px-7 md:py-10"
           >
-            <p className="text-[12px] uppercase tracking-[0.18em] text-foreground-500">
+            <p className="text-small uppercase tracking-[0.18em] text-foreground-500">
               {metric.label}
             </p>
             <p className="mt-5 text-[46px] font-light leading-none tracking-[-0.05em] text-foreground-50 md:text-[54px]">
               {metric.value}
-              <span className="ml-1.5 text-[14px] font-normal tracking-normal text-foreground-500">
+              <span className="ml-1.5 text-lead font-normal tracking-normal text-foreground-500">
                 {metric.unit}
               </span>
             </p>
-            <p className="mt-4 text-[13.5px] text-foreground-500">{metric.hint}</p>
+            <p className="mt-4 text-body text-foreground-500">{metric.hint}</p>
           </Link>
         ))}
       </section>
@@ -83,16 +83,16 @@ function DashboardPage() {
       <section>
         <div className="flex flex-wrap items-end justify-between gap-3 border-b border-background-700/60 pb-5">
           <div>
-            <h2 className="text-[19px] font-normal tracking-[-0.02em] text-foreground-50">
+            <h2 className="text-heading font-normal tracking-[-0.02em] text-foreground-50">
               확정된 변경
             </h2>
-            <p className="mt-2 text-[13.5px] text-foreground-500">
+            <p className="mt-2 text-body text-foreground-500">
               승인 후 영향 팀에 발송된 알림과 확인 현황입니다.
             </p>
           </div>
           <Link
             to="/notifications"
-            className="flex cursor-pointer items-center gap-1 whitespace-nowrap text-[13px] text-foreground-400 transition hover:text-primary-300"
+            className="flex cursor-pointer items-center gap-1 whitespace-nowrap text-body text-foreground-400 transition hover:text-primary-300"
           >
             알림 전체 <i className="ri-arrow-right-line" />
           </Link>
@@ -115,35 +115,35 @@ function DashboardPage() {
                     )}
                     <Link
                       to={`/documents/${change.docId}`}
-                      className="cursor-pointer truncate text-[16px] text-foreground-100 transition hover:text-primary-300"
+                      className="cursor-pointer truncate text-subtitle text-foreground-100 transition hover:text-primary-300"
                     >
                       {change.doc}
                     </Link>
-                    <span className="text-[12px] text-foreground-500">
+                    <span className="text-small text-foreground-500">
                       {change.from} → <span className="text-primary-300">{change.to}</span>
                     </span>
-                    <span className="text-[12.5px] text-foreground-600">{change.time}</span>
+                    <span className="text-small text-foreground-600">{change.time}</span>
                   </div>
-                  <p className="mt-2.5 line-clamp-1 text-[14.5px] leading-relaxed text-foreground-400">
+                  <p className="mt-2.5 line-clamp-1 text-lead leading-relaxed text-foreground-400">
                     {change.summary[0]}
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-6">
                   <div className="flex flex-col items-end gap-1">
                     <span
-                      className={`text-[13px] ${allDone ? 'text-accent-400' : 'text-foreground-400'}`}
+                      className={`text-body ${allDone ? 'text-accent-400' : 'text-foreground-400'}`}
                     >
                       확인 {doneCount} / {change.teams.length}
                     </span>
-                    <span className="text-[12px] text-foreground-600">
+                    <span className="text-small text-foreground-600">
                       영향 팀 {change.teams.length}
                     </span>
                   </div>
                   <Link
                     to={`/documents/${change.docId}`}
-                    className="flex h-8 cursor-pointer items-center gap-1 whitespace-nowrap rounded-[3px] border border-background-700/80 px-3 text-[12.5px] text-foreground-300 transition group-hover:border-background-500 hover:text-foreground-50"
+                    className="flex h-8 cursor-pointer items-center gap-1 whitespace-nowrap rounded-[3px] border border-background-700/80 px-3 text-small text-foreground-300 transition group-hover:border-background-500 hover:text-foreground-50"
                   >
-                    변경 보기 <i className="ri-arrow-right-s-line text-[14px]" />
+                    변경 보기 <i className="ri-arrow-right-s-line text-lead" />
                   </Link>
                 </div>
               </article>
@@ -154,10 +154,10 @@ function DashboardPage() {
 
       <section className="max-w-3xl">
         <div className="flex items-baseline justify-between gap-3">
-          <h2 className="text-[17px] font-normal tracking-[-0.02em] text-foreground-50">
+          <h2 className="text-title font-normal tracking-[-0.02em] text-foreground-50">
             승인 대기
           </h2>
-          <span className="text-[12.5px] text-foreground-500">{approvals.length}건</span>
+          <span className="text-small text-foreground-500">{approvals.length}건</span>
         </div>
         <ul className="mt-3">
           {approvals.map((approval) => (
@@ -167,19 +167,19 @@ function DashboardPage() {
                 className="flex cursor-pointer items-center justify-between gap-4 py-4 transition hover:text-primary-200"
               >
                 <span className="min-w-0">
-                  <span className="block truncate text-[14.5px] text-foreground-200">
+                  <span className="block truncate text-lead text-foreground-200">
                     {approval.doc} <span className="text-foreground-600">{approval.version}</span>
                   </span>
-                  <span className="mt-1 block truncate text-[12.5px] text-foreground-600">
+                  <span className="mt-1 block truncate text-small text-foreground-600">
                     {approval.submitter} · {approval.team} · {approval.time}
                   </span>
                 </span>
-                <i className="ri-arrow-right-s-line shrink-0 text-[16px] text-foreground-600" />
+                <i className="ri-arrow-right-s-line shrink-0 text-subtitle text-foreground-600" />
               </Link>
             </li>
           ))}
         </ul>
-        <p className="mt-4 text-[12.5px] text-foreground-600">
+        <p className="mt-4 text-small text-foreground-600">
           미확인 알림 {unreadCount}건 · 승인 대기 문서는 승인권자만 처리할 수 있습니다.
         </p>
       </section>

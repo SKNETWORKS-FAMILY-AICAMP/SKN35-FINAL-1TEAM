@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Navigate, Outlet, useLocation } from 'react-router'
 
 import { useLogout, useSession } from '../../hooks/useAuth'
+import { useApplyTheme } from '../../hooks/useTheme'
 import Header from './Header'
 import NoProjectScreen from './NoProjectScreen'
 import Sidebar from './Sidebar'
@@ -12,6 +13,7 @@ function AppLayout() {
 
   const session = useSession()
   const logout = useLogout()
+  useApplyTheme()
 
   if (session.unauthenticated) {
     return <Navigate to="/login" replace state={{ from: location.pathname }} />
