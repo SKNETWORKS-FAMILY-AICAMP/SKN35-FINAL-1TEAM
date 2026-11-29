@@ -1,11 +1,11 @@
 import anyio
 import hashlib
+import logging
 from uuid import uuid4
 import shutil
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 
-from fastapi import UploadFile
 from fastapi.responses import FileResponse
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,16 +13,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import (
     AppError, ConflictError, ContentTooLargeError, ForbiddenError, NotFoundError,
 )
-from app.core.enums import YN
+from app.core.enums import ApprovalStatus, YN
 
 from app.documents.schemas import (
     DocumentUploadResponse, DocumentApproveResponse,
     NewDocumentUploadRequest, UpdateDocumentUploadRequest,
+    DocumentResubmitRequest, DocumentRejectResponse,
 )
 from app.organizations.models import User
 from app.documents import repository as doc_repo
 
-from app.utils import file_hash
+
+logger = logging.getLogger(__name__)
 
 # backend 디렉터리
 BASE_DIR = Path(__file__).resolve().parents[2]
@@ -50,14 +52,47 @@ async def upload_updated_document(
     return await _upload_document(db, body, current_user)
 
 
+async def resubmit_document(
+    db: AsyncSession, body: DocumentResubmitRequest, current_user: User,
+):
+    return await _upload_document(db, body, current_user)
+
+
 async def _upload_document(
     db: AsyncSession,
-    body: NewDocumentUploadRequest | UpdateDocumentUploadRequest,
+    body: NewDocumentUploadRequest | UpdateDocumentUploadRequest | DocumentResubmitRequest,
     current_user: User,
 ):
     stored_path = None
     file_created = False
+
     try:
+        document = None
+        rejected_version = None
+        rejected_approval = None
+
+        if isinstance(body, DocumentResubmitRequest):
+            rejected_version = await doc_repo.get_version(db, body.version_id)
+            if rejected_version is None:
+                raise NotFoundError("재제출할 버전을 찾을 수 없습니다.")
+            
+            document = await doc_repo.get_document_for_update(db, rejected_version.document_id)
+            if document is None or document.is_deleted == YN.Y:
+                raise NotFoundError("문서를 찾을 수 없습니다.")
+            
+            rejected_approval = await doc_repo.get_approval_for_version(db, rejected_version.version_id)
+
+            # 프로젝트·팀·공개 범위는 반려된 제출에서 가져온다.
+            body = NewDocumentUploadRequest(
+                file=body.file, 
+                project_id=document.project_id,
+                project_team_id=rejected_version.project_team_id,
+                to_user_id=body.to_user_id,
+                name=body.name if body.name is not None else rejected_version.name,
+                change_note=body.change_note,
+                document_grade=rejected_version.document_grade,
+            )
+
         original_filename = body.file.filename
         if (
             not original_filename or original_filename in {".", ".."}
@@ -95,10 +130,24 @@ async def _upload_document(
         if approver.project_member_id == uploader.project_member_id:
             raise AppError("본인을 승인자로 지정할 수 없습니다.")
 
-        document = None
         base_version_id = None
-        version_number = 1
-        if isinstance(body, UpdateDocumentUploadRequest):
+        version_number = None  # 신규·수정·재제출 모두 승인할 때 번호를 부여한다.
+
+        if rejected_version is not None:
+            if rejected_version.upload_user != uploader.project_member_id:
+                raise ForbiddenError("원래 제출자만 재제출할 수 있습니다.")
+            
+            if rejected_approval is None or rejected_approval.status != ApprovalStatus.REJECTED:
+                raise ConflictError("반려된 제출만 재제출할 수 있습니다.")
+            
+            if document.head_version_id != rejected_version.base_version_id:
+                raise ConflictError("반려 이후 HEAD가 변경되었습니다. 현재 HEAD를 기준으로 수정본을 제출해주세요.")
+            
+            if await doc_repo.has_pending_approval(db, document.document_id):
+                raise ConflictError("이미 승인 대기 중인 버전이 있습니다.")
+            
+            base_version_id = rejected_version.base_version_id
+        elif isinstance(body, UpdateDocumentUploadRequest):
             document = await doc_repo.get_document_for_update(db, body.document_id)
             if (
                 document is None or document.project_id != body.project_id
@@ -180,7 +229,6 @@ async def _upload_document(
 
         # commit 실패까지 이 범위에서 처리해야 임시 파일도 함께 정리할 수 있다.
         await db.commit()
-
         return response
     except Exception:
         try:
@@ -223,71 +271,152 @@ async def download_document(file_name: str):
     )
 
 
-async def approve_document(db, wait_id, project_id, created_user, name):
-    upload_dir = HEAD_DIR
-    await anyio.to_thread.run_sync(
-        lambda: upload_dir.mkdir(
-            parents=True,
-            exist_ok=True,
+async def _get_pending_approval(db: AsyncSession, approval_id: int, current_user: User):
+    approval = await doc_repo.get_approval(db, approval_id)
+    if approval is None:
+        raise NotFoundError("승인 요청을 찾을 수 없습니다.")
+    
+    version = await doc_repo.get_version(db, approval.version_id)
+    if version is None:
+        raise NotFoundError("제출 버전을 찾을 수 없습니다.")
+    
+    # 승인·반려·재제출은 같은 순서로 문서와 승인 요청을 잠근다.
+    document = await doc_repo.get_document_for_update(db, version.document_id)
+    if document is None or document.is_deleted == YN.Y:
+        raise NotFoundError("문서를 찾을 수 없습니다.")
+    
+    project = await doc_repo.get_project(db, document.project_id)
+    if project is None or project.company_id != current_user.company_id:
+        raise NotFoundError("프로젝트를 찾을 수 없습니다.")
+    
+    approver = await doc_repo.get_member(db, document.project_id, current_user.user_id)
+    approval = await doc_repo.get_approval_for_version(db, version.version_id)
+    if approval is None:
+        raise NotFoundError("승인 요청을 찾을 수 없습니다.")
+    if (
+        approver is None or approver.is_approval != YN.Y
+        or approval.to_user_id != approver.project_member_id
+        or approval.from_user_id == approver.project_member_id
+        or version.upload_user == approver.project_member_id
+    ):
+        raise ForbiddenError("지정된 승인자만 처리할 수 있습니다.")
+    
+    if approval.status != ApprovalStatus.PENDING:
+        raise ConflictError("이미 처리된 승인 요청입니다.")
+    
+    return document, version, approval
+
+
+async def approve_document(
+    db: AsyncSession, approval_id: int, current_user: User,
+):
+    moved_from = None
+    moved_to = None
+
+    try:
+        document, version, approval = await _get_pending_approval(db, approval_id, current_user)
+        if document.head_version_id != version.base_version_id:
+            raise ConflictError("현재 HEAD와 기준 버전이 다릅니다.")
+        
+        if not version.s3_path:
+            raise NotFoundError("제출 파일을 찾을 수 없습니다.")
+        
+        source = (BASE_DIR / version.s3_path).resolve()
+        if not source.is_relative_to(STORAGE_DIR.resolve()) or not source.is_file():
+            raise NotFoundError("제출 파일을 찾을 수 없습니다.")
+
+        number = await doc_repo.next_version_number(db, document.document_id)
+        await anyio.to_thread.run_sync(lambda: HEAD_DIR.mkdir(parents=True, exist_ok=True))
+
+        target = HEAD_DIR / source.name
+        if target.exists():
+            raise ConflictError("동일한 저장 파일이 이미 존재합니다.")
+        
+        await anyio.to_thread.run_sync(lambda: shutil.move(source, target))
+
+        moved_from, moved_to = source, target
+        version.s3_path = target.relative_to(BASE_DIR).as_posix()
+        version.version_number = number
+        approval.status = ApprovalStatus.APPROVED
+        approval.decided_at = datetime.now(timezone.utc)
+        document.head_version_id = version.version_id
+
+        await db.flush()
+
+        response = DocumentApproveResponse(
+            document_id=document.document_id, version_id=version.version_id,
+            version_number=number, approval_id=approval.approval_id,
+            status=approval.status, name=version.name,
         )
-    )
-    
-    # 1. HEAD로 문서 이동
-    wait_approval = await doc_repo.get_wait_approval(db, wait_id)
-    if not wait_approval:
-        raise NotFoundError("데이터를 조회할 수 없습니다.")
 
-    document_name = wait_approval.document_name
+        await db.commit()
+        return response
+    except Exception:
+        try:
+            await db.rollback()
+        finally:
+            if moved_to is not None:
+                await anyio.to_thread.run_sync(lambda: shutil.move(moved_to, moved_from))
+        raise
 
-    temp_path = STORAGE_DIR / document_name
-    head_path = HEAD_DIR / document_name
 
-    shutil.move(temp_path, head_path)
-    print('승인 파일 HEAD 이동 완료')
-    
-    # 2. 새 문서 정보 document table 적재
-    current_version_id = 1
-    is_deleted: YN = 'N'
-    now = datetime.now()
-    file_hash_sha256 = file_hash.generate_file_hash(head_path)
-    
-    try:
-        document = await doc_repo.create_document(db, project_id, created_user, name, current_version_id, is_deleted, now)
-    except Exception as e:
-        raise e
-    
-    # 3. document_id를 받아 document_versions table 적재
-    s3_path = head_path.relative_to(BASE_DIR).as_posix().replace(document_name, '')
-    document_id = document.document_id
+async def reject_document(
+    db: AsyncSession, approval_id: int, reject_reason: str, current_user: User,
+):
+    original_path = None
+    staged_path = None
 
     try:
-        document_version = await doc_repo.create_document_versions(
-            db, 
-            document_id,
-            created_user, 
-            current_version_id, 
-            None, 
-            s3_path,
-            file_hash_sha256,
-            'change_note', # 문서 parsing pipeline 적용 필요
-            'PROJECT_PRIVATE',
-            now
+        reject_reason = reject_reason.strip()
+
+        if not reject_reason:
+            raise AppError("반려 사유를 입력해주세요.")
+        
+        document, version, approval = await _get_pending_approval(db, approval_id, current_user)
+
+        if version.s3_path:
+            source = (BASE_DIR / version.s3_path).resolve()
+            if not source.is_relative_to(STORAGE_DIR.resolve()):
+                raise AppError("허용되지 않은 제출 파일 경로입니다.")
+            
+            # commit 전에는 이름만 바꿔두고, 실패하면 복구한다.
+            if source.is_file():
+                staged = STORAGE_DIR / f".{uuid4().hex}.rejected"
+                await anyio.to_thread.run_sync(lambda: source.rename(staged))
+                original_path, staged_path = source, staged
+        
+        version.s3_path = None
+        version.version_number = None
+        approval.status = ApprovalStatus.REJECTED
+        approval.reject_reason = reject_reason
+        approval.decided_at = datetime.now(timezone.utc)
+
+        # document와 기존 HEAD, 제출 버전과 승인 이력은 삭제하지 않는다.
+        await db.flush()
+
+        response = DocumentRejectResponse(
+            document_id=document.document_id, 
+            version_id=version.version_id,
+            approval_id=approval.approval_id, 
+            status=approval.status,
+            reject_reason=approval.reject_reason, 
+            decided_at=approval.decided_at,
         )
-    except Exception as e:
-        raise e
+        await db.commit()
+    except Exception:
+        try:
+            await db.rollback()
+        finally:
+            if staged_path is not None:
+                await anyio.to_thread.run_sync(lambda: staged_path.rename(original_path))
+        raise
 
-    print(f'document_version = {document_version}')
-
-    # 4. wait_approval 데이터 삭제
-    try:
-        result = await doc_repo.delete_wait_approval(db, wait_id)
-    except:
-        raise e
-
-    if not result:
-        raise AppError("데이터를 삭제하지 못했습니다.")
-
-    return DocumentApproveResponse(
-        document_id=document_id,
-        name=document_name
-    )
+    # DB에서 반려가 확정된 뒤 실제 파일을 삭제한다.
+    # 삭제 실패를 승인 상태 rollback으로 취급하지 않고, 잔여 경로를 로그로 남긴다.
+    if staged_path is not None:
+        try:
+            await anyio.to_thread.run_sync(lambda: staged_path.unlink(missing_ok=True))
+        except OSError:
+            logger.exception("반려된 임시 파일 삭제 실패: %s", staged_path)
+    
+    return response

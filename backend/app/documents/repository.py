@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.enums import ApprovalStatus, DocumentGrade
@@ -33,6 +33,27 @@ async def get_document_for_update(db: AsyncSession, document_id: int):
 
 async def get_version(db: AsyncSession, version_id: int):
     return await db.get(DocumentVersion, version_id)
+
+
+async def get_approval_for_version(db: AsyncSession, version_id: int):
+    return await db.scalar(select(DocumentApproval).where(
+        DocumentApproval.version_id == version_id,
+    ).with_for_update().execution_options(populate_existing=True))
+
+
+async def get_approval(db: AsyncSession, approval_id: int):
+    return await db.get(DocumentApproval, approval_id)
+
+
+async def next_version_number(db: AsyncSession, document_id: int) -> int:
+    # 호출자는 document 행을 잠가 승인 번호 부여를 직렬화해야 한다.
+    maximum = await db.scalar(select(func.max(DocumentVersion.version_number)).join(
+        DocumentApproval, DocumentApproval.version_id == DocumentVersion.version_id,
+    ).where(
+        DocumentVersion.document_id == document_id,
+        DocumentApproval.status == ApprovalStatus.APPROVED,
+    ))
+    return (maximum or 0) + 1
 
 
 async def has_pending_approval(db: AsyncSession, document_id: int) -> bool:

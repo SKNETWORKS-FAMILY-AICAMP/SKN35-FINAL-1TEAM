@@ -1,5 +1,6 @@
-from pydantic import BaseModel, Field
-from typing import Text
+from datetime import datetime
+
+from pydantic import BaseModel, Field, field_validator
 from fastapi import File, Form, UploadFile
 from app.core.enums import ApprovalStatus, DocumentGrade
 
@@ -60,21 +61,43 @@ class UpdateDocumentUploadRequest(NewDocumentUploadRequest):
             change_note=change_note, document_grade=document_grade,
         )
 
-class NewDocumentApproveRequest(BaseModel):
-    wait_id: int
-    project_id: int
-    name: str
+class DocumentResubmitRequest(BaseModel):
+    file: UploadFile
+    version_id: int = Field(gt=0, description="반려된 제출 버전 ID")
+    to_user_id: int = Field(gt=0, description="승인자의 project_member_id")
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    change_note: str | None = None
 
-class UpdateDocumentApproveRequest(BaseModel):
-    wait_id: int
-    document_id: int
-    created_user: int
-    version_number: int
-    base_version: int
-    s3_path: str
-    file_hash: str
-    change_note: Text
-    document_grade: DocumentGrade
+    @classmethod
+    def as_form(
+        cls,
+        file: UploadFile = File(...),
+        version_id: int = Form(..., gt=0),
+        to_user_id: int = Form(..., gt=0),
+        name: str | None = Form(None, min_length=1, max_length=255),
+        change_note: str | None = Form(None),
+    ) -> "DocumentResubmitRequest":
+        return cls(
+            file=file, version_id=version_id, to_user_id=to_user_id,
+            name=name, change_note=change_note,
+        )
+
+
+class DocumentApproveRequest(BaseModel):
+    approval_id: int = Field(gt=0)
+
+
+class DocumentRejectRequest(BaseModel):
+    approval_id: int = Field(gt=0)
+    reject_reason: str = Field(min_length=1)
+
+    @field_validator("reject_reason")
+    @classmethod
+    def validate_reject_reason(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("반려 사유를 입력해주세요.")
+        return value
 
 
 # Response
@@ -93,4 +116,17 @@ class DocumentUploadResponse(BaseModel):
 
 class DocumentApproveResponse(BaseModel):
     document_id: int
+    version_id: int
+    version_number: int
+    approval_id: int
+    status: ApprovalStatus
     name: str
+
+
+class DocumentRejectResponse(BaseModel):
+    document_id: int
+    version_id: int
+    approval_id: int
+    status: ApprovalStatus
+    reject_reason: str
+    decided_at: datetime
