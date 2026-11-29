@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # 수정판 kordoc 빌드 (macOS·Linux) — 원본 chrisryugj/kordoc 3b3f960 + kordoc-fork-3b3f960.patch
 #
-#   사용: bash build_kordoc.sh [설치 폴더]        (기본: 이 스크립트 옆 build/ — 루트 .gitignore의 build/로 제외됨)
-#   결과: <설치 폴더>/dist/cli.js  → 백엔드 .env 의 KORDOC_CLI 에 이 경로를 넣는다
-#         (기본: backend/tools/kordoc/build/dist/cli.js)
+#   사용: bash build_kordoc.sh [설치 폴더]        (기본: ~/.cache/skn35-kordoc — 저장소 밖)
+#   결과: <설치 폴더>/dist/cli.js  → 백엔드 .env 의 KORDOC_CLI 에 이 절대 경로를 넣는다 (마지막에 출력됨)
+#         Docker 에서는 예: bash build_kordoc.sh /opt/kordoc
 #   필요: git, Node.js 20 이상
 #
 # 원본을 받아 패치를 적용하고 빌드한다. npm 설치 스크립트는 실행하지 않는다(--ignore-scripts).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-DEST="${1:-$HERE/build}"
+DEST="${1:-${XDG_CACHE_HOME:-$HOME/.cache}/skn35-kordoc}"
+mkdir -p "$(dirname "$DEST")"
+DEST="$(cd "$(dirname "$DEST")" && pwd)/$(basename "$DEST")"   # 절대 경로로
 BASE_COMMIT="3b3f960"
 PATCH="$HERE/kordoc-fork-$BASE_COMMIT.patch"
 

@@ -1,11 +1,11 @@
 ﻿# 수정판 kordoc 빌드 (Windows PowerShell) — 원본 chrisryugj/kordoc 3b3f960 + kordoc-fork-3b3f960.patch
 #
-#   사용: powershell -ExecutionPolicy Bypass -File build_kordoc.ps1 [-Dest 설치폴더]   (기본: 이 스크립트 옆 build\ — 루트 .gitignore의 build/로 제외됨)
-#   결과: <설치폴더>\dist\cli.js  → 백엔드 .env 의 KORDOC_CLI 에 이 경로를 넣는다
-#         (기본: backend\tools\kordoc\build\dist\cli.js)
+#   사용: powershell -ExecutionPolicy Bypass -File build_kordoc.ps1 [-Dest 설치폴더]   (기본: %LOCALAPPDATA%\skn35-kordoc — 저장소 밖)
+#   결과: <설치폴더>\dist\cli.js  → 백엔드 .env 의 KORDOC_CLI 에 이 절대 경로를 넣는다 (마지막에 출력됨)
 #   필요: git, Node.js 20 이상
-param([string]$Dest = (Join-Path $PSScriptRoot "build"))
+param([string]$Dest = (Join-Path $env:LOCALAPPDATA "skn35-kordoc"))
 $ErrorActionPreference = "Stop"
+$Dest = [System.IO.Path]::GetFullPath($Dest)   # 절대 경로로 (KORDOC_CLI 에 그대로 넣을 수 있게)
 
 $BaseCommit = "3b3f960"
 $Patch = Join-Path $PSScriptRoot "kordoc-fork-$BaseCommit.patch"
