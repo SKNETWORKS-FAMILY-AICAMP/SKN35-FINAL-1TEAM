@@ -10,7 +10,7 @@ from pptx import Presentation
 from pptx.util import Pt
 
 from app.pipeline.models import BlockKind
-from app.pipeline.parsing.docling.base import ParseError
+from app.pipeline.parsing.structured.base import ParseError
 from app.pipeline.parsing.structured import parser_for
 
 

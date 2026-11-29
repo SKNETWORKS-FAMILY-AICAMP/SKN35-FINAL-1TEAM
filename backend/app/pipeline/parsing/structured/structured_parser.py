@@ -1,23 +1,126 @@
-import argparse
-import json
-import sys
-from dataclasses import asdict
+"""DOCX / PPTX / PDF / XLSX 구조 추출 실행 파일.
 
-from .docling_parser import _numbered_reference_text
-from . import parser_for
+- 파일을 직접 실행하면 경로를 물어본다: python structured_parser.py
+- 경로를 인자로 줘도 된다:              python structured_parser.py "파일.docx"
+- 결과는 parsing/str_test/<원본파일명>.txt 에 사람이 읽는 텍스트 형식으로 저장된다.
+"""
+
+import argparse
+import re
+import sys
+from dataclasses import fields
+from pathlib import Path
+
+# 직접 실행 시 backend/ 를 import 경로에 추가 (structured → parsing → pipeline → app → backend)
+_BACKEND = Path(__file__).resolve().parents[4]
+if str(_BACKEND) not in sys.path:
+    sys.path.insert(0, str(_BACKEND))
+
+from app.pipeline.models import Block, BlockKind, Location, ParsedDocument  # noqa: E402
+from app.pipeline.parsing.structured import parser_for  # noqa: E402
+
+SUPPORTED = {".docx", ".pptx", ".pdf", ".xlsx"}
+OUTPUT_DIR = Path(__file__).resolve().parents[1] / "str_test"
+
+
+def _parent_cell_range(location: Location) -> str:
+    start, end = location.parent_table_cell, location.parent_table_cell_end
+    return f"{start}:{end}" if end and end != start else start or ""
+
+
+def _numbered_reference_text(block: Block, table_numbers: dict) -> str | None:
+    if block.table_reference_text is None:
+        return None
+
+    def renumber(match):
+        child_key = (*block.location.table_key[:3], int(match[1]) - 1)
+        number = table_numbers.get(child_key)
+        return f"[중첩 표 {number} 참조]" if number is not None else match[0]
+
+    return re.sub(r"\[중첩 표 (\d+) 참조\]", renumber, block.table_reference_text)
+
+
+def _heading_path_line(pad: str, headings: tuple[str, ...]) -> str:
+    path = " > ".join(" ".join(title.splitlines()) for title in headings)
+    return f"{pad}    제목 경로: [{path}]"
+
+
+def _format_result(target: str, result: ParsedDocument) -> str:
+    lines = [
+        f"파일: {target}",
+        f"형식={result.source_format}  블록={len(result.blocks)}개  경고={list(result.warnings)}",
+        "-" * 70,
+    ]
+    depth: dict[tuple, int] = {}
+    numbers = {
+        block.location.table_key: block.table_number for block in result.blocks if block.kind.is_table
+    }
+    opened = set()
+    for block in result.blocks:
+        location = block.location
+        key = location.table_key
+        nested = location.parent_table_index is not None
+        level = depth.get((*key[:3], location.parent_table_index), 0) + 1 if nested else 0
+        pad = " " * (level * 6)
+        is_table = block.kind.is_table
+        if is_table and key not in opened:
+            opened.add(key)
+            if location.index is not None:
+                depth[key] = level
+            scope = ", ".join(
+                f"{name}={value}" for name in ("page", "slide")
+                if (value := getattr(location, name)) is not None
+            )
+            if nested and (cell_range := _parent_cell_range(location)):
+                scope = ", ".join(filter(None, (scope, f"parent_table_cell={cell_range}")))
+            heading = "중첩 표" if nested else "table"
+            lines.extend(("", f"{pad}[{heading} {block.table_number}]" + (f" ({scope})" if scope else "")))
+            if block.heading_path:
+                lines.append(_heading_path_line(pad, block.heading_path))
+        if is_table:
+            pad += "    "
+        else:
+            lines.append("")
+        shown = {
+            field.name: repr(value) for field in fields(location)
+            if (value := getattr(location, field.name)) is not None
+        }
+        for start, end in (("row", "end_row"), ("table_row", "table_end_row")):
+            if start in shown and end in shown:
+                shown[start] += f"~{shown.pop(end)}"
+        where = ", ".join(f"{name}={value}" for name, value in shown.items())
+        lines.append(f"{pad}[{block.kind.value}] Location({where})")
+        if block.heading_path and not is_table and block.kind != BlockKind.HEADING:
+            lines.append(_heading_path_line(pad, block.heading_path))
+        display_text = _numbered_reference_text(block, numbers) or block.text
+        lines.extend(f"{pad}    {line}" for line in display_text.splitlines())
+    return "\n".join(lines) + "\n"
 
 
 def main():
     cli = argparse.ArgumentParser(description="DOCX / PPTX / PDF / XLSX 구조 추출")
-    cli.add_argument("path", help="원본 파일")
+    cli.add_argument("path", nargs="?", help="원본 파일 (생략하면 입력받음)")
     args = cli.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
-    result = parser_for(args.path).parse(args.path)
-    payload = asdict(result)
-    numbers = {block.location.table_key: block.table_number for block in result.blocks if block.kind.is_table}
-    for block, item in zip(result.blocks, payload["blocks"]):
-        item["table_reference_text"] = _numbered_reference_text(block, numbers)
-    print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+    raw = args.path or input("파일 경로: ")
+    path = Path(raw.strip().strip('"').strip("'"))
+    if not path.is_file():
+        # 확장자를 빼고 입력한 경우: 같은 이름의 지원 파일을 찾는다
+        found = [p for p in path.parent.glob(path.name + ".*") if p.suffix.lower() in SUPPORTED]
+        if not found:
+            sys.exit(f"파일을 찾을 수 없습니다: {path}")
+        if len(found) > 1:
+            names = ", ".join(p.name for p in found)
+            sys.exit(f"같은 이름의 파일이 여러 개입니다. 확장자까지 입력하세요: {names}")
+        path = found[0]
+
+    result = parser_for(str(path)).parse(str(path))
+
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    out = OUTPUT_DIR / f"{path.stem}_{path.suffix.lstrip('.').lower()}.txt"
+    out.write_text(_format_result(str(path), result), encoding="utf-8")
+    print(f"블록 {len(result.blocks)}개 추출 → 저장: {out}")
 
 
 if __name__ == "__main__":

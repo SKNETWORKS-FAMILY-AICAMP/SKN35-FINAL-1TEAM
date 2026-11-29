@@ -20,14 +20,14 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Pt, RGBColor
 
 from app.pipeline.models import Block, BlockKind, Location, ParsedDocument
-from app.pipeline.parsing.docling.docling_parser import DoclingParser, _format_result, _reading_order
-from app.pipeline.parsing.docling.docx_tables import _Styles, read_word_table
+from app.pipeline.parsing.structured.docling_parser import DoclingParser, _format_result, _reading_order
+from app.pipeline.parsing.structured.docx_tables import _Styles, read_word_table
 from app.pipeline.parsing.structured import parser_for
 from app.pipeline.parsing.structured.pdf_parser import PdfParser as StructuredPdfParser, find_tables
-from app.pipeline.parsing.docling.pdf_tables import (
+from app.pipeline.parsing.structured.pdf_tables import (
     find_missing_pdf_tables, page_chars, read_camelot_tables, read_pdf_tables, repair_pdf_grid,
 )
-from app.pipeline.parsing.docling.table_grid import Grid, GridCell, grid_blocks, is_caption
+from app.pipeline.parsing.structured.table_grid import Grid, GridCell, grid_blocks, is_caption
 
 
 def _blocks(grid: Grid):
@@ -66,7 +66,7 @@ def test_two_row_header_from_merged_cells():
     blocks = _word_blocks(build)
     assert _texts(blocks, BlockKind.TABLE_HEADER) == ["구분  |  일정\n일정: 시작 / 종료"]
     assert {cell.range for cell in blocks[0].group_cells} == {"A1:A2", "B1:C1"}
-    assert _texts(blocks, BlockKind.TABLE_ROW) == ["구분: 설계  |  일정: [분리 셀] 3/1 / 3/5"]
+    assert _texts(blocks, BlockKind.TABLE_ROW) == ["구분: 설계  |  일정: [열 방향 분할·왼쪽→오른쪽] 3/1 / 3/5"]
 
 
 @pytest.mark.parametrize("structured", [False, True])
@@ -135,18 +135,29 @@ def test_headerless_key_value_table():
 def test_only_split_rows_get_split_cell_label():
     grid = Grid(4, 3, [
         GridCell(0, 0, 1, 1, "항목"), GridCell(0, 1, 1, 3, "내용"),
-        GridCell(1, 0, 2, 1, "A"), GridCell(1, 1, 2, 3, "한 칸"),
+        GridCell(1, 0, 2, 1, "A"), GridCell(1, 1, 2, 3, "한 칸\n줄바꿈"),
         GridCell(2, 0, 3, 1, "B"), GridCell(2, 1, 3, 2, "왼쪽"), GridCell(2, 2, 3, 3, "오른쪽"),
         GridCell(3, 0, 4, 1, "C"), GridCell(3, 2, 4, 3, "하나뿐"),
     ])
     blocks = _blocks(grid)
     assert _texts(blocks, BlockKind.TABLE_HEADER) == ["항목  |  내용"]
     assert _texts(blocks, BlockKind.TABLE_ROW) == [
-        "항목: A  |  내용: 한 칸",
-        "항목: B  |  내용: [분리 셀] 왼쪽 / 오른쪽",
+        "항목: A  |  내용: 한 칸\n줄바꿈",
+        "항목: B  |  내용: [열 방향 분할·왼쪽→오른쪽] 왼쪽 / 오른쪽",
         "항목: C  |  내용: 하나뿐",
     ]
     assert blocks[-1].context == "항목, 내용"
+
+
+def test_vertical_split_labels_reading_direction():
+    grid = Grid(3, 2, [
+        GridCell(0, 0, 1, 1, "항목"), GridCell(0, 1, 1, 2, "내용"),
+        GridCell(1, 0, 3, 1, "A"), GridCell(1, 1, 2, 2, "위"),
+        GridCell(2, 1, 3, 2, "아래"),
+    ], header_hint=1)
+    assert _texts(_blocks(grid), BlockKind.TABLE_ROW) == [
+        "항목: A  |  내용: [행 방향 분할·위→아래] 위 / 아래",
+    ]
 
 
 @pytest.mark.parametrize("fmt", ["docx", "pptx", "pdf", "xlsx"])
@@ -170,7 +181,7 @@ def test_first_row_alone_defines_logical_columns(fmt):
     assert [(cell.range, cell.column_indexes) for cell in first_row.table_cells] == [
         ("A2", (0,)), ("B2", (0,)), ("C2:D2", (1, 2)), ("E2", (3,)),
     ]
-    assert "프로세스 ID: [분리 셀] P-01 / 나나" in first_row.text
+    assert "프로세스 ID: [열 방향 분할·왼쪽→오른쪽] P-01 / 나나" in first_row.text
     assert second_row.table_cells[-1].column_indexes == ()
     assert "추가 원본 값" in second_row.text
     output = _format_result(f"example.{fmt}", ParsedDocument(tuple(blocks), fmt))
@@ -253,6 +264,68 @@ def test_xlsx_blank_row_hidden_row_and_two_row_header(tmp_path: Path):
     assert "코드: A02  |  이름: 배" in rows
     assert not any("비밀" in row for row in rows)
     assert any("숨긴" in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize(("data", "row_number", "expected"), [
+    (
+        [["요구사항정의서", None], ["프로젝트명", "온라인몰 구축"], ["발주처", "가나유통"]],
+        2, "프로젝트명: 온라인몰 구축",
+    ),
+    (
+        [["버전", "일자", "변경 내용"], ["v1", "2026-10-06", "최초 작성"]],
+        2, "버전: v1  |  일자: 2026-10-06  |  변경 내용: 최초 작성",
+    ),
+    (
+        [["이름", "이메일"], ["홍길동", "a@example.com"]],
+        2, "이름: 홍길동  |  이메일: a@example.com",
+    ),
+    (
+        [[None, "회원", "관리자"], ["조회", "O", "X"], ["수정", "△", "O"]],
+        2, "조회 / 회원: O  |  조회 / 관리자: X",
+    ),
+    (
+        [["Alpha", "Beta"], ["Gamma", "Delta"]],
+        1, "열 1: Alpha  |  열 2: Beta",
+    ),
+    (
+        [["Navigation", None], ["1. Search", "1. Find results"], ["2) Details", "2) Show details"]],
+        2, "1. Search: 1. Find results",
+    ),
+    (
+        [["1. Search", "1. Find results"], ["2. Details", "3. Show details"]],
+        1, "열 1: 1. Search  |  열 2: 1. Find results",
+    ),
+])
+def test_xlsx_infers_header_direction_without_losing_source_row(data, row_number, expected):
+    blocks = grid_blocks(
+        _grid(data), Location(sheet="Sheet1"), (), iter(range(10)).__next__,
+        prefix="열 ", loose_title=True,
+    )
+    row = next(b for b in blocks if b.kind == BlockKind.TABLE_ROW and b.location.row == row_number)
+    assert row.text == expected
+    assert row.table_rows == (tuple(data[row_number - 1]),)
+
+
+def test_vertical_merge_references_follow_covered_rows():
+    grid = _grid([
+        ["Entry", "Detail", "Status"],
+        ["One", "Shared detail", "Open"],
+        ["Two", None, "Shared status"],
+        ["Three", None, None],
+        ["Four", "Separate detail", "Done"],
+    ], header_hint=1)
+    for cell in grid.cells:
+        if (cell.row, cell.column) in {(1, 1), (2, 2)}:
+            cell.end_row = 4
+    blocks = grid_blocks(grid, Location(sheet="Example"), (), iter(range(10)).__next__)
+    assert _texts(blocks, BlockKind.TABLE_ROW_GROUP) == [
+        "- Entry: One  |  Detail (병합 셀 B2:B4): Shared detail  |  Status: Open\n"
+        "- Entry: Two  |  Detail: [병합 셀 B2:B4 참조]  |  Status (병합 셀 C3:C4): Shared status\n"
+        "- Entry: Three  |  Detail: [병합 셀 B2:B4 참조]  |  Status: [병합 셀 C3:C4 참조]"
+    ]
+    assert _texts(blocks, BlockKind.TABLE_ROW) == [
+        "Entry: Four  |  Detail: Separate detail  |  Status: Done"
+    ]
 
 
 def _write_pdf(path: Path, stream: str) -> None:

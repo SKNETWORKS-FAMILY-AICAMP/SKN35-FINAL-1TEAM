@@ -36,7 +36,7 @@ class WorkbookParser(FormatParser):
                 blocks.append(Block(kind, location, part.text, heading_path=headings.get(part.sheet, ())))
                 continue
             table = self._grid_blocks(
-                part.grid, replace(location, index=next(sequence)), headings.get(part.sheet, ()), sequence.__next__,
+                part.grid, location, headings.get(part.sheet, ()), sequence.__next__,
                 prefix="열 ", loose_title=True,
                 row_numbers=part.row_numbers, column_numbers=part.column_numbers,
             )

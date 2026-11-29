@@ -335,7 +335,7 @@ class DoclingParser:
                 blocks.append(Block(kind, location, part.text, heading_path=headings.get(part.sheet, ())))
                 continue
             table = grid_blocks(
-                part.grid, replace(location, index=next(sequence)), headings.get(part.sheet, ()), sequence.__next__,
+                part.grid, location, headings.get(part.sheet, ()), sequence.__next__,
                 prefix="열 ", loose_title=True,
                 row_numbers=part.row_numbers, column_numbers=part.column_numbers,
             )
@@ -597,7 +597,7 @@ class DoclingParser:
 # 터미널에서 파서를 간단히 시험해 볼 때 쓴다. (서비스 코드에서는 호출되지 않음)
 #
 # 실행 (backend 폴더에서):
-#   python -m app.pipeline.parsing.docling.docling_parser
+#   python -m app.pipeline.parsing.structured.docling_parser
 #
 # 주의: "python docling_parser.py" 처럼 파일을 직접 실행하면
 #       "from app.pipeline..." import가 실패한다. 반드시 -m 으로 실행할 것.
@@ -666,18 +666,12 @@ def _format_result(target: str, result: ParsedDocument) -> str:
             if start in shown and end in shown:
                 shown[start] += f"~{shown.pop(end)}"
         where = ", ".join(f"{name}={value}" for name, value in shown.items())
-        lines.append(f"{pad}[{block.kind.value} {block.kind_number}] Location({where})")
+        lines.append(f"{pad}[{block.kind.value}] Location({where})")
         if block.heading_path and not is_table and block.kind != BlockKind.HEADING:
             path_text = " > ".join(" ".join(title.splitlines()) for title in block.heading_path)
             lines.append(f"{pad}    제목 경로: [{path_text}]")
         display_text = _numbered_reference_text(block, numbers) or block.text
         lines.extend(f"{pad}    {line}" for line in display_text.splitlines())
-        for cell in block.group_cells:
-            if block.kind != BlockKind.TABLE_HEADER and cell.range not in display_text:
-                source = next((value for value in block.table_cells if value.range == cell.range), None)
-                if source and len(source.column_indexes) == 1 and source.row == source.end_row:
-                    continue
-                lines.append(f"{pad}    병합 셀 {cell.range}")
     return "\n".join(lines) + "\n"
 
 

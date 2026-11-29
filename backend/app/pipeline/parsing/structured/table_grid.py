@@ -15,7 +15,7 @@ from functools import partial
 
 from openpyxl.utils.cell import get_column_letter
 
-from app.pipeline.models import Block, BlockKind, GroupCell, Location, TableCell
+from app.pipeline.models import Block, BlockKind, Location, TableCell
 
 
 @dataclass
@@ -42,11 +42,12 @@ class Grid:
 
 _CAPTION = re.compile(r"^\s*[\[<〈【(]?\s*(?:표|Table|TABLE)\s*[\dIVX]+(?:[-.]\d+)*(?:[\]>〉】).:]|\s|$)")
 # 첫 칸이 이런 값이면 열 이름이 아니라 데이터일 가능성이 크다.
+_NUMBERED_ITEM = re.compile(r"^(\d+)[.)]\s+(.+)", re.DOTALL)
 _DATA_PATTERNS = (
     re.compile(r"^[+-]?[\d,]+(?:\.\d+)?%?$"),                    # 숫자
     re.compile(r"^\d{4}[-./]\d{1,2}[-./]\d{1,2}.*$"),            # 날짜
     re.compile(r"^[A-Za-z]{1,6}[-_]?\d{1,6}(?:[-_.]\d+)*$"),     # ID (A01, FR-001)
-    re.compile(r"^\d+[.)]\s"),                                   # 번호 목록
+    _NUMBERED_ITEM,                                             # 번호 목록
 )
 # 두 열짜리 '항목: 값' 표에서 첫 칸에 흔히 오는 이름
 _KEY_LABELS = {
@@ -54,6 +55,11 @@ _KEY_LABELS = {
     "최초작성일", "최종수정일", "검토자", "승인자", "발주처", "수행사", "공개범위", "버전", "담당자",
 }
 _GENERIC_HEADERS = {"내용", "값", "설명", "비고", "정보", "상세", "이름", "일자"} | _KEY_LABELS
+_XLSX_HEADERS = _GENERIC_HEADERS | {
+    "코드", "변경내용", "구분", "항목", "날짜", "이메일", "기능", "역할",
+    "code", "label", "name", "email", "date", "version", "description",
+}
+_MATRIX_MARKS = {"O", "○", "△", "X", "×", "✓", "✔", "✗", "●", "–", "-"}
 
 
 def is_caption(text: str) -> bool:
@@ -194,6 +200,111 @@ def header_row_count(grid: Grid, first: int = 0) -> int:
     return count if count < available else 1
 
 
+def _aligned_numbered_items(rows: Collection[dict[int, GridCell]]) -> bool:
+    """Both columns use the same ascending item numbers on each row."""
+    previous = None
+    for row in rows:
+        if 0 not in row or 1 not in row:
+            return False
+        key = _NUMBERED_ITEM.match(row[0].text.strip())
+        value = _NUMBERED_ITEM.match(row[1].text.strip())
+        if not key or not value or key[1] != value[1] or len(key[2]) > 40:
+            return False
+        # Compare digit strings without converting arbitrary spreadsheet text to integers.
+        digits = key[1].lstrip("0") or "0"
+        number = (len(digits), digits)
+        if previous is not None and number <= previous:
+            return False
+        previous = number
+    return len(rows) >= 2
+
+
+def _xlsx_headers(grid: Grid, first: int) -> tuple[int, bool, tuple[int, ...]] | None:
+    """Return header row count, whether this is a key/value table, and matrix columns."""
+    cells = [c for c in grid.cells if c.row >= first]
+    if grid.hint_is_explicit or grid.header_hint is not None or is_pair_table(grid, first) or any(
+        c.end_row != c.row + 1 or c.end_column != c.column + 1 or c.children for c in cells
+    ):
+        return None
+    if grid.columns < 2 or grid.rows - first < 2:
+        return None
+
+    rows = defaultdict(dict)
+    for cell in cells:
+        if cell.text:
+            rows[cell.row][cell.column] = cell
+    top = rows.get(first, {})
+    body = [row for number, row in rows.items() if number > first]
+    left = [row[0] for row in rows.values() if 0 in row]
+    interior = [c for row in body for col, c in row.items() if col > 0]
+    if not top or not body or not interior:
+        return 0, False, ()
+    if grid.columns == 2 and _aligned_numbered_items([rows[number] for number in sorted(rows)]):
+        return 0, True, ()
+
+    def name(cell):
+        return "".join(cell.text.casefold().split())
+
+    def label(cell):
+        return len(cell.text) <= 40 and data_pattern(cell.text) is None
+
+    def styled(edge, rest):
+        return bool(edge and rest) and any(
+            all(getattr(c, attr) for c in edge) and not any(getattr(c, attr) for c in rest)
+            for attr in ("bold", "shaded")
+        )
+
+    top_cells = list(top.values())
+    body_cells = [c for row in body for c in row.values()]
+    top_score = 0
+    if len(top) == grid.columns and all(label(c) for c in top_cells):
+        top_score += 3 * styled(top_cells, body_cells)
+        top_score += 2 * (sum(name(c) in _XLSX_HEADERS for c in top_cells) * 2 >= len(top_cells))
+        for col, heading in top.items():
+            values = [row[col] for row in body if col in row]
+            if values and len(values) * 2 >= len(body):
+                kind = data_pattern(values[0].text)
+                if kind is not None and all(data_pattern(c.text) == kind for c in values):
+                    top_score += 1
+                elif name(heading) in {"이메일", "email"} and all("@" in c.text for c in values):
+                    top_score += 1
+
+    row_labels = [row[0] for row in body if 0 in row]
+    matrix_columns = []
+    for col, heading in top.items():
+        if col == 0 or not label(heading) or heading.text.strip().upper() in _MATRIX_MARKS:
+            continue
+        marks = [row[col].text.strip().upper() for row in body if col in row]
+        if len(marks) >= 2 and len(marks) * 2 >= len(body) and set(marks) <= _MATRIX_MARKS:
+            matrix_columns.append(col)
+    if (
+        len(matrix_columns) >= 2 and len(row_labels) == len(body)
+        and all(c.text.strip().upper() not in _MATRIX_MARKS for c in row_labels)
+        and len({name(c) for c in row_labels}) == len(row_labels)
+        and len({name(top[col]) for col in matrix_columns}) == len(matrix_columns)
+    ):
+        return 1, False, tuple(matrix_columns)
+
+    left_score = 0
+    if grid.columns == 2 and len(left) == len(body) + 1 and all(label(c) for c in left):
+        if len({name(c) for c in left}) == len(left):
+            right = [row[1] for row in rows.values() if 1 in row]
+            if len(right) * 2 >= len(left):
+                left_score += 3 * styled(left, right)
+                if sum(name(c) in _KEY_LABELS for c in left) >= max(2, (len(left) + 1) // 2):
+                    left_score += 4
+                if len(left) >= 3 and sum(len(c.text) for c in right) * len(left) >= (
+                    2 * sum(len(c.text) for c in left) * len(right)
+                ):
+                    left_score += 1
+
+    if left_score >= 3 and left_score > top_score:
+        return 0, True, ()
+    if top_score >= 2 and top_score > left_score:
+        return 1, False, ()
+    return 0, False, ()
+
+
 def first_row_columns(grid: Grid, row: int) -> tuple[tuple[int, int], ...]:
     """Use cell boundaries from the first table row only."""
     bounds = []
@@ -219,12 +330,61 @@ def logical_rows(
     return tuple(tuple("\n".join(parts) or None for parts in values[row]) for row in row_numbers)
 
 
+def _split_row_line(
+    group_cells: list[TableCell], first_row: int, last_row: int,
+    columns: tuple[str, ...], references: Mapping[str, str],
+) -> str | None:
+    """한 행의 칸 하나만 위아래로 나뉜 경우 한 줄로 만든다.
+
+    Word 등은 칸이 나뉘면 이웃 칸을 세로 병합으로 기록한다. 나뉜 열이 정확히 하나이고
+    나머지 칸이 모두 그룹 전체를 가로지르면 병합이 아니라 '분리 셀'이 있는 한 행으로 본다.
+    그렇지 않으면 None (행마다 따로 출력하는 기존 방식).
+    """
+    by_column: dict[int, list[TableCell]] = defaultdict(list)
+    for cell in group_cells:
+        if len(cell.column_indexes) == 1:
+            by_column[cell.column_indexes[0]].append(cell)
+    split_columns = [
+        index for index, cells in by_column.items()
+        if len(cells) > 1 and len({cell.row for cell in cells}) > 1
+    ]
+    if len(split_columns) != 1:
+        return None
+    split_cells = sorted(by_column[split_columns[0]], key=lambda cell: cell.row)
+    others = [cell for cell in group_cells if cell not in split_cells]
+    if any(cell.row != first_row or cell.end_row != last_row for cell in others):
+        return None
+
+    marker = "[분리 셀]"
+    if all(upper.end_row < lower.row for upper, lower in zip(split_cells, split_cells[1:])):
+        marker = "[행 방향 분할·위→아래]"
+    pairs = []
+    for cell in sorted(group_cells, key=lambda cell: (min(cell.column_indexes, default=0), cell.row)):
+        if cell in split_cells:
+            if cell is not split_cells[0]:
+                continue
+            parts = [
+                " ".join(filter(None, (part.value, references.get(part.range)))) or "[빈 셀]"
+                for part in split_cells
+            ]
+            pairs.append(f"{columns[split_columns[0]]}: {marker} {' / '.join(parts)}")
+            continue
+        reference = references.get(cell.range)
+        value = " ".join(filter(None, (cell.value, reference)))
+        if not value:
+            continue
+        label = " + ".join(cell_labels(cell, columns)) or f"첫 행 범위 밖 ({cell.range})"
+        if reference and cell.column_indexes:
+            label = f"{label} ({cell.range})"
+        pairs.append(f"{label}: {value}")
+    return "  |  ".join(pairs)
+
+
 def table_row_blocks(
     cells: list[TableCell],
     columns: tuple[str, ...],
     location: Location,
     heading_path: tuple[str, ...],
-    header_rows: int,
     *,
     row_numbers: list[int],
     column_spans: tuple[tuple[int, int], ...],
@@ -244,8 +404,10 @@ def table_row_blocks(
         lines = []
         merged = []
         group_cells = []
+        spanning = []
         while end < len(row_numbers) and row_numbers[end] <= last_row:
-            active = by_row[row_numbers[end]]
+            row = row_numbers[end]
+            active = by_row[row]
             group_cells.extend(active)
             split = defaultdict(list)
             for cell in active:
@@ -253,11 +415,22 @@ def table_row_blocks(
                     split[cell.column_indexes[0]].append(cell)
             pairs = []
             rendered = set()
-            for cell in active:
-                last_row = max(last_row, cell.end_row)
+            spanning = [cell for cell in spanning if cell.end_row >= row]
+            display_cells = sorted(
+                [*active, *spanning],
+                key=lambda cell: min(cell.column_indexes, default=len(columns)),
+            ) if spanning else active
+            for cell in display_cells:
                 labels = cell_labels(cell, columns)
+                label = " + ".join(labels) or f"첫 행 범위 밖 ({cell.range})"
+                if cell.row < row:
+                    pairs.append(f"{label}: [병합 셀 {cell.range} 참조]")
+                    continue
+                last_row = max(last_row, cell.end_row)
+                if cell.end_row > row:
+                    spanning.append(cell)
                 if ":" in cell.range:
-                    merged.append(GroupCell(cell.range, labels, cell.value))
+                    merged.append(cell.range)
                 reference = references.get(cell.range)
                 index = cell.column_indexes[0] if len(cell.column_indexes) == 1 else None
                 if index is not None and len(split[index]) > 1:
@@ -270,23 +443,32 @@ def table_row_blocks(
                         if child := references.get(part.range):
                             value = " ".join(filter(None, (value, child)))
                         parts.append(value or "[빈 셀]")
-                    pairs.append(f"{columns[index]}: [분리 셀] {' / '.join(parts)}")
+                    marker = (
+                        "[열 방향 분할·왼쪽→오른쪽]"
+                        if all(part.end_row == cell.end_row for part in split[index])
+                        else "[분리 셀]"
+                    )
+                    pairs.append(f"{columns[index]}: {marker} {' / '.join(parts)}")
                     continue
                 value = " ".join(filter(None, (cell.value, reference)))
-                if not value:
+                if not value and cell.end_row == row:
                     continue
-                label = " + ".join(labels) or f"첫 행 범위 밖 ({cell.range})"
                 if len(labels) > 1 or cell.row != cell.end_row:
                     label = f"{label} (병합 셀 {cell.range})"
                 elif reference and labels:
                     span = f"병합 셀 {cell.range}" if ":" in cell.range else cell.range
                     label = f"{label} ({span})"
-                pairs.append(f"{label}: {value}")
+                pairs.append(f"{label}: {value or '[빈 셀]'}")
             if pairs:
                 lines.append("  |  ".join(pairs))
             end += 1
 
         grouped = end > start + 1
+        split_line = (
+            _split_row_line(group_cells, row_numbers[start], last_row, columns, references) if grouped else None
+        )
+        if split_line:
+            lines = [split_line]
         if lines or merged or row_numbers[start] in keep_rows:
             first_row = row_numbers[start]
             row_location = (
@@ -295,12 +477,12 @@ def table_row_blocks(
                 replace(location, table_row=first_row, table_end_row=last_row if grouped else None)
             )
             blocks.append(Block(
-                BlockKind.TABLE_ROW_GROUP if grouped else BlockKind.TABLE_ROW,
-                row_location, "\n".join(f"- {line}" if grouped else line for line in lines),
-                heading_path=heading_path, group_cell=merged[0] if merged else None,
-                context=", ".join(columns), table_columns=columns, table_header_rows=header_rows,
+                BlockKind.TABLE_ROW_GROUP if grouped and not split_line else BlockKind.TABLE_ROW,
+                row_location, "\n".join(f"- {line}" if grouped and not split_line else line for line in lines),
+                heading_path=heading_path,
+                context=", ".join(columns), table_columns=columns,
                 table_rows=logical_rows(group_cells, row_numbers[start:end], len(columns)),
-                group_cells=tuple(merged), table_cells=tuple(group_cells), table_column_spans=column_spans,
+                table_column_spans=column_spans,
             ))
         start = end
     return blocks
@@ -328,20 +510,28 @@ def grid_blocks(
     sheet = location.sheet is not None
     row_numbers = row_numbers or list(range(1, grid.rows + 1))
     column_numbers = column_numbers or list(range(1, grid.columns + 1))
-    if not sheet or preserve_structure or location.parent_table_index is not None or any(c.children for c in grid.cells):
+    if not sheet or location.index is None or location.parent_table_index is not None:
         location = replace(location, index=next_index())
 
+    key_value = False
+    matrix_columns = ()
     if inherited_columns:
         titles, count = 0, 0
         columns, column_spans = inherited_columns, inherited_spans or first_row_columns(grid, 0)
     else:
         titles = title_rows(grid, loose=loose_title)
+        inferred = _xlsx_headers(grid, titles) if sheet else None
         if preserve_structure and grid.hint_is_explicit:
             titles = 0
             count = min(grid.rows, grid.header_hint or 0)
+        elif inferred is not None:
+            count, key_value, matrix_columns = inferred
         else:
             count = header_row_count(grid, titles)
-        column_spans = first_row_columns(grid, titles)
+        column_spans = (
+            tuple((col, col + 1) for col in range(grid.columns))
+            if inferred is not None else first_row_columns(grid, titles)
+        )
         labels = {c.column: " ".join(c.text.split()) for c in grid.cells if c.row == titles and c.text}
         names = [labels.get(left, f"{prefix}{index}") if count else f"{prefix}{index}"
                  for index, (left, _) in enumerate(column_spans, start=1)]
@@ -353,10 +543,23 @@ def grid_blocks(
             columns.append(f"{name}({seen[name]})" if duplicates[name] > 1 else name)
         columns = tuple(columns)
     data_start = titles + count
+    matrix_label = columns.index("기능") if matrix_columns and "기능" in columns else 0
+    matrix_has_corner = bool(matrix_columns) and any(
+        c.row == titles and c.column == 0 and c.text for c in grid.cells
+    )
     references: dict[str, str] = {}
 
     def at(row: int) -> Location:
         return replace(location, row=row_numbers[row]) if sheet else location
+
+    # 분리 셀 행이 흡수한 행 번호. 칸 주소(A9 등)도 table_row와 같은 번호 체계를 쓰도록 당긴다.
+    absorbed: set[int] = set()
+
+    def shifted(row: int) -> int:
+        return row - sum(1 for number in absorbed if number < row)
+
+    def cell_address(row: int, column: int) -> str:
+        return f"{get_column_letter(column_numbers[column])}{shifted(row_numbers[row])}"
 
     def children_of(cells) -> list[Block]:
         found = []
@@ -365,10 +568,8 @@ def grid_blocks(
                 child_location = replace(
                     location,
                     parent_table_index=location.index,
-                    parent_table_cell=f"{get_column_letter(column_numbers[cell.column])}{row_numbers[cell.row]}",
-                    parent_table_cell_end=(
-                        f"{get_column_letter(column_numbers[cell.end_column - 1])}{row_numbers[cell.end_row - 1]}"
-                    ),
+                    parent_table_cell=cell_address(cell.row, cell.column),
+                    parent_table_cell_end=cell_address(cell.end_row - 1, cell.end_column - 1),
                     table_row=None, table_end_row=None, row=None, end_row=None,
                 )
                 child_blocks = grid_blocks(
@@ -383,8 +584,8 @@ def grid_blocks(
         return found
 
     def projected_cell(cell: GridCell) -> TableCell:
-        first = f"{get_column_letter(column_numbers[cell.column])}{row_numbers[cell.row]}"
-        last = f"{get_column_letter(column_numbers[cell.end_column - 1])}{row_numbers[cell.end_row - 1]}"
+        first = cell_address(cell.row, cell.column)
+        last = cell_address(cell.end_row - 1, cell.end_column - 1)
         indexes = tuple(index for index, (left, right) in enumerate(column_spans)
                         if left < cell.end_column and cell.column < right)
         return TableCell(
@@ -395,13 +596,9 @@ def grid_blocks(
     def project(cells):
         return [projected_cell(cell) for cell in sorted(cells, key=lambda cell: (cell.row, cell.column))]
 
-    def merge_info(cells):
-        return tuple(GroupCell(cell.range, cell_labels(cell, columns), cell.value)
-                     for cell in cells if ":" in cell.range)
-
     blocks: list[Block] = []
     shared = dict(
-        heading_path=heading_path, table_columns=columns, table_column_spans=column_spans, table_header_rows=count,
+        heading_path=heading_path, table_columns=columns, table_column_spans=column_spans,
     )
     if grid.title:
         blocks.append(Block(BlockKind.TABLE_TITLE, at(0), grid.title, **shared))
@@ -413,7 +610,6 @@ def grid_blocks(
         title_cell = projected_cell(cell)
         details = dict(
             table_rows=logical_rows([title_cell], [row_numbers[row]], len(columns)),
-            table_cells=(title_cell,), group_cells=merge_info([title_cell]),
         ) if preserve_structure else {}
         blocks.append(Block(BlockKind.TABLE_TITLE, title_location, cell.text, **shared, **details))
 
@@ -456,7 +652,7 @@ def grid_blocks(
             references.clear()
         blocks.append(Block(
             BlockKind.TABLE_HEADER, header_location, header_text,
-            table_rows=header_rows, table_cells=tuple(header_data), group_cells=merge_info(header_data),
+            table_rows=header_rows,
             table_reference_text=reference_header, **shared,
         ))
         blocks.extend(children)
@@ -469,26 +665,64 @@ def grid_blocks(
 
     def row_blocks(refs=None):
         return table_row_blocks(
-            projected, columns, location, heading_path, count,
+            projected, columns, location, heading_path,
             row_numbers=numbers, column_spans=column_spans,
             keep_rows=numbers if preserve_structure else {row_numbers[cell.row] for cell in nested},
             references=refs,
         )
 
+    if not sheet:
+        # 먼저 한 번 돌려 분리 셀 행이 흡수하는 행을 찾고, 칸 주소를 그에 맞춰 다시 만든다.
+        for probe in row_blocks():
+            top, bottom = probe.location.table_row, probe.location.table_end_row
+            if probe.kind == BlockKind.TABLE_ROW and bottom and bottom > top:
+                absorbed.update(range(top + 1, bottom + 1))
+        if absorbed:
+            projected = project(data_cells)
+
     display_positions = {}
+    shift = 0  # 분리 셀 행이 흡수한 원본 행 수만큼 뒤 행 번호를 당긴다 (번호에 빈 칸이 없도록)
     for block in row_blocks():
         first = block.location.row if sheet else block.location.table_row
         last = (block.location.end_row if sheet else block.location.table_end_row) or first
+        key = block.location
+        is_split_row = block.kind == BlockKind.TABLE_ROW and last > first
         if pairs:
             row = block.table_rows[0]
             text = "  |  ".join(
                 f"{name or ''}: {value or ''}" for name, value in zip(row[::2], row[1::2]) if name or value
             )
             block = replace(block, text=text)
+        elif key_value:
+            label, value = block.table_rows[0]
+            if label and value is not None:
+                block = replace(block, text=f"{label}: {value}")
+        elif matrix_columns:
+            row = block.table_rows[0]
+            label = row[matrix_label] or row[0]
+            if label:
+                text = "  |  ".join(
+                    f"{label} / {column}: {value}" if col in matrix_columns else f"{column}: {value}"
+                    for col, (column, value) in enumerate(zip(columns, row))
+                    if value is not None and (col != 0 or matrix_has_corner)
+                )
+                block = replace(block, text=text)
         inside = [cell for cell in nested if first <= row_numbers[cell.row] <= last]
         if inside:
-            display_positions[block.location] = len(blocks)
+            display_positions[key] = len(blocks)
             block = replace(block, kind=BlockKind.TABLE_ROW_GROUP)
+        if is_split_row or shift:
+            # 분리 셀 행은 한 행이므로 범위를 지운다. docx·pptx·pdf는 뒤 행 번호도 당긴다.
+            # xlsx의 row는 실제 시트 행 번호라서 당기지 않는다.
+            loc = block.location
+            if sheet:
+                loc = replace(loc, end_row=None if is_split_row else loc.end_row)
+            else:
+                end = None if is_split_row or loc.table_end_row is None else loc.table_end_row - shift
+                loc = replace(loc, table_row=loc.table_row - shift, table_end_row=end)
+            block = replace(block, location=loc)
+        if is_split_row and not sheet:
+            shift += last - first
         blocks.append(block)
         blocks.extend(children_of(inside))
     if references:

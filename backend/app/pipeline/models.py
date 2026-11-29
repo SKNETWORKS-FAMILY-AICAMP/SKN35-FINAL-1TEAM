@@ -4,7 +4,6 @@
 # 추출·비교·판정 사이에서 오가는 값 객체입니다.
 
 
-from collections import Counter
 from dataclasses import dataclass, replace
 from enum import Enum
 
@@ -43,14 +42,6 @@ class Location:
         return self.page, self.slide, self.sheet, self.index
 
 
-# 병합 셀 그룹 정보
-@dataclass(frozen=True)
-class GroupCell:
-    range: str                      # 병합 범위 (ex:"A4:B6")
-    headers: tuple[str, ...]        # ex: ("구분", "용어/역할"),
-    value: str                      # 내용 (ex: "역할" )
-
-
 @dataclass(frozen=True)
 class TableCell:
     row: int
@@ -67,16 +58,11 @@ class Block:
     location: Location      #위치
     text: str               # 원문 
     heading_path: tuple[str, ...] = ()      #제목 경로
-    group_cell: GroupCell | None = None         #표의 병합 범위·헤더·값
     context: str = ""        #표 헤더, 시트명 등 검색용 접두 정보
     table_columns: tuple[str, ...] = ()
-    table_header_rows: int = 0
     table_rows: tuple[tuple[str | None, ...], ...] = ()  # table_columns 순서, 빈 셀은 None
-    group_cells: tuple[GroupCell, ...] = ()
     table_reference_text: str | None = None
-    kind_number: int | None = None
     table_number: int | None = None
-    table_cells: tuple[TableCell, ...] = ()
     table_column_spans: tuple[tuple[int, int], ...] = ()  # 원본 격자의 [시작, 끝) 열
 
 
@@ -88,15 +74,13 @@ class ParsedDocument:
     warnings: tuple[str, ...] = ()      #파싱 중 경고(스캔본 의심, 병합셀 등)
 
     def __post_init__(self) -> None:
-        counts = Counter()
         tables = {}
         numbered = []
         for block in self.blocks:
-            counts[block.kind] += 1
             table_number = None
             if block.kind.is_table:
                 table_number = tables.setdefault(block.location.table_key, len(tables) + 1)
-            numbered.append(replace(block, kind_number=counts[block.kind], table_number=table_number))
+            numbered.append(replace(block, table_number=table_number))
         object.__setattr__(self, "blocks", tuple(numbered))
 
 
