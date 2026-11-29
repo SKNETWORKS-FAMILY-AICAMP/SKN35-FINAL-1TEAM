@@ -1,10 +1,11 @@
 import { useQuery } from '@tanstack/react-query'
-import { useState, type DragEvent, type SelectHTMLAttributes } from 'react'
+import { useState, type DragEvent } from 'react'
 import { Link } from 'react-router'
 
 import { documentQueries, type DocumentSummary } from '../../api/documents'
 import type { ProjectMember } from '../../api/project'
 import type { SubmissionMode } from '../../api/submissions'
+import SelectBox from '../../components/SelectBox'
 
 const ACCEPTED_EXTENSIONS = ['pdf', 'docx', 'pptx', 'hwp', 'hwpx', 'xlsx', 'md', 'txt']
 const PROJECT_DOC_PREVIEW = 4
@@ -46,22 +47,6 @@ interface UploadStepProps {
   onDocumentChange: (documentId: string) => void
   onApproverChange: (projectMemberId: number) => void
   onStart: () => void
-}
-
-// 브라우저 기본 화살표는 오른쪽 끝에 붙어서, 여백을 맞춘 아이콘으로 바꾼다
-function SelectBox(props: SelectHTMLAttributes<HTMLSelectElement>) {
-  return (
-    <span className="relative block">
-      <select
-        {...props}
-        className="h-10 w-full cursor-pointer appearance-none rounded-md border border-background-600/70 bg-background-800/50 pl-3 pr-10 text-body text-foreground-100 outline-none transition hover:border-background-500 focus:border-primary-500/60"
-      />
-      <i
-        className="ri-arrow-down-s-line pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-subtitle text-foreground-500"
-        aria-hidden
-      />
-    </span>
-  )
 }
 
 function ModeOption({

@@ -10,6 +10,7 @@ import {
   type EmailVerificationConfirmResponse,
 } from '../api/auth'
 import { errorMessage } from '../api/client'
+import SelectBox from '../components/SelectBox'
 
 export type SignupKind = 'employee' | 'company'
 type Step = 'email' | 'code' | 'profile'
@@ -265,18 +266,14 @@ function SignupForm({ kind, loggingIn, onComplete }: SignupFormProps) {
           {kind === 'employee' && (
             <label className="block">
               <span className="mb-1.5 block text-caption text-foreground-500">부서</span>
-              <select
-                value={deptId}
-                onChange={(e) => setDeptId(e.target.value)}
-                className={`${inputClass} cursor-pointer`}
-              >
+              <SelectBox value={deptId} onChange={(e) => setDeptId(e.target.value)}>
                 <option value="">부서 선택</option>
                 {verified.departments.map((dept) => (
                   <option key={dept.dept_id} value={dept.dept_id}>
                     {dept.name}
                   </option>
                 ))}
-              </select>
+              </SelectBox>
             </label>
           )}
           <label className="block">

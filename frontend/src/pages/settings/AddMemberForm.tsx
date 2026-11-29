@@ -9,8 +9,9 @@ import {
   projectQueries,
   type ProjectMemberCreateItem,
 } from '../../api/project'
+import SelectBox from '../../components/SelectBox'
 import { useCurrentUser } from '../../hooks/useAuth'
-import { selectClass, submitClass } from './formStyles'
+import { submitClass } from './formStyles'
 
 type AddableRole = ProjectMemberCreateItem['role']
 
@@ -80,11 +81,10 @@ function AddMemberForm() {
     <form onSubmit={handleSubmit} className="space-y-3" noValidate>
       <label className="block">
         <span className="mb-1.5 block text-small text-foreground-500">팀</span>
-        <select
+        <SelectBox
           value={selectedTeamId}
           onChange={(e) => setTeamId(e.target.value)}
           disabled={teamOptions.length === 1}
-          className={selectClass}
         >
           <option value="">팀 선택</option>
           {teamOptions.map((t) => (
@@ -92,11 +92,11 @@ function AddMemberForm() {
               {t.name}
             </option>
           ))}
-        </select>
+        </SelectBox>
       </label>
       <label className="block">
         <span className="mb-1.5 block text-small text-foreground-500">직원</span>
-        <select value={userId} onChange={(e) => setUserId(e.target.value)} className={selectClass}>
+        <SelectBox value={userId} onChange={(e) => setUserId(e.target.value)}>
           <option value="">
             {candidates.length === 0 ? '추가할 수 있는 직원이 없습니다' : '직원 선택'}
           </option>
@@ -105,7 +105,7 @@ function AddMemberForm() {
               {u.name} · {u.email}
             </option>
           ))}
-        </select>
+        </SelectBox>
       </label>
       {isOwner && (
         <div className="flex flex-wrap items-center gap-4">

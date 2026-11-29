@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { errorMessage } from '../../api/client'
 import { PROJECT_ROLE_LABEL, projectQueries, updateTeamLeader } from '../../api/project'
 import Badge from '../../components/Badge'
+import SelectBox from '../../components/SelectBox'
 import { useCurrentUser } from '../../hooks/useAuth'
 
 function TeamList() {
@@ -53,7 +54,9 @@ function TeamList() {
                   </p>
                 </div>
                 {isOwner && leaderCandidates.length > 1 && (
-                  <select
+                  <SelectBox
+                    compact
+                    wrapperClassName="block w-36 shrink-0"
                     value={team.team_leader ?? ''}
                     disabled={leaderMutation.isPending}
                     onChange={(e) =>
@@ -63,14 +66,13 @@ function TeamList() {
                       })
                     }
                     aria-label={`${team.name} 대표 팀장`}
-                    className="h-8 cursor-pointer rounded-md border border-background-600/70 bg-background-800/50 px-2 text-small text-foreground-200 outline-none"
                   >
                     {leaderCandidates.map((m) => (
                       <option key={m.user_id} value={m.user_id}>
                         {m.name}
                       </option>
                     ))}
-                  </select>
+                  </SelectBox>
                 )}
               </div>
               <ul className="mt-4 divide-y divide-background-700/60">

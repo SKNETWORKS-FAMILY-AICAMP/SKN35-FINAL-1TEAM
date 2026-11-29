@@ -4,8 +4,9 @@ import { useState, type FormEvent } from 'react'
 import { errorMessage } from '../../api/client'
 import { organizationQueries } from '../../api/organizations'
 import { createProjectTeam, projectQueries } from '../../api/project'
+import SelectBox from '../../components/SelectBox'
 import { useCurrentUser } from '../../hooks/useAuth'
-import { inputClass, selectClass, submitClass } from './formStyles'
+import { inputClass, submitClass } from './formStyles'
 
 // backend/app/projects/schemas.py 의 ProjectTeamCreateRequest
 const MAX_TEAM_NAME_LENGTH = 50
@@ -69,18 +70,14 @@ function CreateTeamForm() {
       </label>
       <label className="block">
         <span className="mb-1.5 block text-small text-foreground-500">대표 팀장</span>
-        <select
-          value={leaderId}
-          onChange={(e) => setLeaderId(e.target.value)}
-          className={selectClass}
-        >
+        <SelectBox value={leaderId} onChange={(e) => setLeaderId(e.target.value)}>
           <option value="">직원 선택</option>
           {candidates.map((u) => (
             <option key={u.user_id} value={u.user_id}>
               {u.name} · {u.email}
             </option>
           ))}
-        </select>
+        </SelectBox>
       </label>
       <label className="flex cursor-pointer items-center gap-2 text-body text-foreground-300">
         <input
