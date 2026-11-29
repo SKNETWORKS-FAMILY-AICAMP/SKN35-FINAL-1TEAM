@@ -1,11 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
-import { useState, type DragEvent } from 'react'
+import { useState, type DragEvent, type SelectHTMLAttributes } from 'react'
 import { Link } from 'react-router'
 
 import { documentQueries, type DocumentSummary } from '../../api/documents'
 import type { ProjectMember } from '../../api/project'
 import type { SubmissionMode } from '../../api/submissions'
-import Badge from '../../components/Badge'
 
 const ACCEPTED_EXTENSIONS = ['pdf', 'docx', 'pptx', 'hwp', 'hwpx', 'xlsx', 'md', 'txt']
 const PROJECT_DOC_PREVIEW = 4
@@ -49,6 +48,22 @@ interface UploadStepProps {
   onStart: () => void
 }
 
+// 브라우저 기본 화살표는 오른쪽 끝에 붙어서, 여백을 맞춘 아이콘으로 바꾼다
+function SelectBox(props: SelectHTMLAttributes<HTMLSelectElement>) {
+  return (
+    <span className="relative block">
+      <select
+        {...props}
+        className="h-10 w-full cursor-pointer appearance-none rounded-md border border-background-600/70 bg-background-800/50 pl-3 pr-10 text-body text-foreground-100 outline-none transition hover:border-background-500 focus:border-primary-500/60"
+      />
+      <i
+        className="ri-arrow-down-s-line pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-subtitle text-foreground-500"
+        aria-hidden
+      />
+    </span>
+  )
+}
+
 function ModeOption({
   selected,
   disabled = false,
@@ -70,12 +85,12 @@ function ModeOption({
       className={`cursor-pointer rounded-md border px-3.5 py-3 text-left transition disabled:cursor-not-allowed disabled:opacity-40 ${selected ? 'border-primary-500/50' : 'border-background-600/70 hover:border-background-500'}`}
     >
       <span className="flex items-center justify-between">
-        <span className="text-[14px] text-foreground-100">{title}</span>
+        <span className="text-lead text-foreground-100">{title}</span>
         <span
           className={`h-3.5 w-3.5 rounded-full border ${selected ? 'border-primary-400 bg-primary-400' : 'border-background-500'}`}
         />
       </span>
-      <span className="mt-1 block text-[11.5px] text-foreground-500">{desc}</span>
+      <span className="mt-1 block text-caption text-foreground-500">{desc}</span>
     </button>
   )
 }
@@ -120,74 +135,73 @@ function UploadStep({
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_330px]">
       <section className="panel p-4 md:p-5">
-        <div
-          onDragOver={(e) => {
-            e.preventDefault()
-            setDragging(true)
-          }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={handleDrop}
-          className={`flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed px-6 py-12 text-center transition ${dragging ? 'border-primary-500' : 'border-background-500/80 bg-background-900/40 hover:border-primary-500/50'}`}
-        >
-          <span className="flex h-12 w-12 items-center justify-center rounded-full border border-background-600 bg-background-800/70 text-primary-300">
-            <i className="ri-upload-cloud-2-line text-xl" />
-          </span>
-          <div>
-            <p className="text-[15.5px] text-foreground-100">파일을 끌어다 놓거나 선택하세요</p>
-            <p className="mt-1 text-[12.5px] text-foreground-500">
-              {ACCEPTED_EXTENSIONS.map((e) => e.toUpperCase()).join(' · ')} (텍스트 추출 가능한
-              파일)
-            </p>
+        {file ? (
+          <div className="flex items-center gap-3 rounded-lg border border-background-600/70 bg-background-800/40 px-4 py-5 md:px-5">
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-background-600/70 bg-background-900/60 text-title text-primary-300">
+              <i className={EXT_ICON[ext] ?? 'ri-file-text-line'} aria-hidden />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-subtitle text-foreground-100">{file.name}</p>
+              <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-small text-foreground-500">
+                <span className="whitespace-nowrap">
+                  {ext.toUpperCase()} · {formatSize(file.size)}
+                </span>
+                <span className="inline-flex items-center gap-1 whitespace-nowrap text-accent-400">
+                  <i className="ri-checkbox-circle-line" aria-hidden /> 업로드 준비됨
+                </span>
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onFileChange(null)}
+              className="flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-background-600/80 px-3 text-small text-foreground-300 transition hover:border-red-400/60 hover:text-red-300"
+            >
+              <i className="ri-delete-bin-line text-body" aria-hidden /> 삭제
+            </button>
           </div>
-          <label className="mt-1 flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-background-600/80 px-3 text-[12.5px] text-foreground-200 transition hover:border-primary-500/50 hover:text-primary-200">
-            <i className="ri-folder-open-line text-[13px]" /> 파일 선택
-            <input
-              type="file"
-              accept={ACCEPTED_EXTENSIONS.map((e) => `.${e}`).join(',')}
-              className="hidden"
-              onChange={(e) => {
-                selectFile(e.target.files?.[0])
-                e.target.value = ''
-              }}
-            />
-          </label>
-        </div>
+        ) : (
+          <div
+            onDragOver={(e) => {
+              e.preventDefault()
+              setDragging(true)
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={handleDrop}
+            className={`flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed px-6 py-12 text-center transition ${dragging ? 'border-primary-500' : 'border-background-500/80 bg-background-900/40 hover:border-primary-500/50'}`}
+          >
+            <span className="flex h-12 w-12 items-center justify-center rounded-full border border-background-600 bg-background-800/70 text-primary-300">
+              <i className="ri-upload-cloud-2-line text-xl" />
+            </span>
+            <div>
+              <p className="text-subtitle text-foreground-100">파일을 끌어다 놓거나 선택하세요</p>
+              <p className="mt-1 text-small text-foreground-500">
+                {ACCEPTED_EXTENSIONS.map((e) => e.toUpperCase()).join(' · ')} (텍스트 추출 가능한
+                파일, 1개)
+              </p>
+            </div>
+            <label className="mt-1 flex h-9 cursor-pointer items-center gap-1.5 rounded-md border border-background-600/80 px-3 text-small text-foreground-200 transition hover:border-primary-500/50 hover:text-primary-200">
+              <i className="ri-folder-open-line text-body" /> 파일 선택
+              <input
+                type="file"
+                accept={ACCEPTED_EXTENSIONS.map((e) => `.${e}`).join(',')}
+                className="hidden"
+                onChange={(e) => {
+                  selectFile(e.target.files?.[0])
+                  e.target.value = ''
+                }}
+              />
+            </label>
+          </div>
+        )}
 
         {fileError && (
-          <p className="mt-3 flex items-center gap-1.5 text-[12px] text-red-300">
-            <i className="ri-error-warning-line text-[13px]" /> {fileError}
+          <p className="mt-3 flex items-center gap-1.5 text-small text-red-300">
+            <i className="ri-error-warning-line text-body" /> {fileError}
           </p>
         )}
 
-        {file && (
-          <div className="mt-4 rounded-md border border-background-700/70 bg-background-800/40 p-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="flex h-8 w-8 items-center justify-center rounded-sm border border-background-600/70 text-[15.5px] text-foreground-400">
-                <i className={EXT_ICON[ext] ?? 'ri-file-text-line'} />
-              </span>
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-[14px] text-foreground-100">{file.name}</p>
-                <p className="text-[11.5px] text-foreground-500">
-                  {ext.toUpperCase()} · {formatSize(file.size)} · 업로드 준비됨
-                </p>
-              </div>
-              <Badge tone="accent" icon="ri-check-line">
-                형식 확인
-              </Badge>
-              <button
-                type="button"
-                onClick={() => onFileChange(null)}
-                aria-label="파일 제거"
-                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm text-foreground-500 transition hover:bg-background-700/70 hover:text-foreground-100"
-              >
-                <i className="ri-close-line text-[15.5px]" />
-              </button>
-            </div>
-          </div>
-        )}
-
         <div className="mt-5">
-          <p className="text-[11px] uppercase tracking-[0.18em] text-foreground-600">
+          <p className="text-caption uppercase tracking-[0.18em] text-foreground-600">
             문서 연결
           </p>
           <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -213,73 +227,68 @@ function UploadStep({
           {mode === 'existing' && selectedDoc ? (
             <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
               <label className="block">
-                <span className="mb-1 block text-[11.5px] text-foreground-500">우리 팀 문서</span>
-                <select
-                  value={selectedDoc.id}
-                  onChange={(e) => onDocumentChange(e.target.value)}
-                  className="h-9 w-full cursor-pointer rounded-md border border-background-600/70 bg-background-800/50 px-2.5 text-[13px] text-foreground-100 outline-none focus:border-primary-500/60"
-                >
+                <span className="mb-1 block text-caption text-foreground-500">우리 팀 문서</span>
+                <SelectBox value={selectedDoc.id} onChange={(e) => onDocumentChange(e.target.value)}>
                   {teamDocuments.map((doc) => (
                     <option key={doc.id} value={doc.id}>
                       {doc.name}
                     </option>
                   ))}
-                </select>
+                </SelectBox>
               </label>
               <label className="block">
-                <span className="mb-1 block text-[11.5px] text-foreground-500">기준 버전 선택</span>
-                <select className="h-9 w-full cursor-pointer rounded-md border border-background-600/70 bg-background-800/50 px-2.5 text-[13px] text-foreground-100 outline-none focus:border-primary-500/60">
+                <span className="mb-1 block text-caption text-foreground-500">기준 버전 선택</span>
+                <SelectBox>
                   <option>HEAD v{selectedDoc.version} (자동 기록)</option>
                   <option>메신저로 받음 · 직접 선택</option>
-                </select>
+                </SelectBox>
               </label>
             </div>
           ) : (
-            <p className="mt-3 flex items-center gap-1.5 text-[11.5px] leading-relaxed text-foreground-500">
-              <i className="ri-information-line text-[13px] text-primary-400" />새 문서는 파일명으로
+            <p className="mt-3 flex items-center gap-1.5 text-caption leading-relaxed text-foreground-500">
+              <i className="ri-information-line text-body text-primary-400" />새 문서는 파일명으로
               등록됩니다. 문서명과 기준 문서는 따로 입력하지 않습니다.
             </p>
           )}
         </div>
 
         <div className="mt-5">
-          <p className="text-[11px] uppercase tracking-[0.18em] text-foreground-600">
+          <p className="text-caption uppercase tracking-[0.18em] text-foreground-600">
             승인자
           </p>
           {approvers.length > 0 ? (
             <label className="mt-2.5 block sm:max-w-[calc(50%-4px)]">
               <span className="sr-only">승인자 선택</span>
-              <select
+              <SelectBox
                 value={approverId ?? ''}
                 onChange={(e) => onApproverChange(Number(e.target.value))}
-                className="h-9 w-full cursor-pointer rounded-md border border-background-600/70 bg-background-800/50 px-2.5 text-[13px] text-foreground-100 outline-none focus:border-primary-500/60"
               >
                 {approvers.map((m) => (
                   <option key={m.project_member_id} value={m.project_member_id}>
                     {m.name}
                   </option>
                 ))}
-              </select>
+              </SelectBox>
             </label>
           ) : (
-            <p className="mt-2.5 flex items-center gap-1.5 text-[11.5px] text-red-300">
-              <i className="ri-error-warning-line text-[13px]" />
+            <p className="mt-2.5 flex items-center gap-1.5 text-caption text-red-300">
+              <i className="ri-error-warning-line text-body" />
               지정할 수 있는 승인자가 없습니다. 프로젝트 설정에서 승인권자를 추가해 주세요.
             </p>
           )}
-          <p className="mt-2 flex items-center gap-1.5 text-[11.5px] text-foreground-500">
-            <i className="ri-information-line text-[13px] text-primary-400" />
+          <p className="mt-2 flex items-center gap-1.5 text-caption text-foreground-500">
+            <i className="ri-information-line text-body text-primary-400" />
             업로드할 때 승인자가 함께 지정됩니다. 본인은 승인자로 지정할 수 없습니다.
           </p>
         </div>
 
         <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-background-700/60 pt-4">
           {error ? (
-            <p className="flex items-center gap-1 text-[11.5px] text-red-300">
+            <p className="flex items-center gap-1 text-caption text-red-300">
               <i className="ri-error-warning-line" /> 업로드에 실패했습니다. {error}
             </p>
           ) : (
-            <p className="flex items-center gap-1 text-[11.5px] text-foreground-600">
+            <p className="flex items-center gap-1 text-caption text-foreground-600">
               <i className="ri-info-card-line" /> 병합 셀·수식이 많은 XLSX는 추출 정확도가 낮을 수
               있습니다.
             </p>
@@ -288,18 +297,18 @@ function UploadStep({
             type="button"
             disabled={!file || !approverId || submitting}
             onClick={onStart}
-            className="ml-auto flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-foreground-50 px-4 text-[13px] font-medium text-background-950 transition hover:bg-foreground-100 disabled:cursor-not-allowed disabled:opacity-40"
+            className="ml-auto flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-foreground-50 px-4 text-body font-medium text-background-950 transition hover:bg-foreground-100 disabled:cursor-not-allowed disabled:opacity-40"
           >
             {submitting ? '업로드 중' : '분석 시작'}{' '}
-            <i className="ri-arrow-right-line text-[13px]" />
+            <i className="ri-arrow-right-line text-body" />
           </button>
         </div>
       </section>
 
       <aside className="space-y-3">
         <div className="panel p-4">
-          <h2 className="text-[15.5px] text-foreground-50">제출 전 확인</h2>
-          <ul className="mt-3 space-y-2 text-[12.5px] leading-relaxed text-foreground-400">
+          <h2 className="text-subtitle text-foreground-50">제출 전 확인</h2>
+          <ul className="mt-3 space-y-2 text-small leading-relaxed text-foreground-400">
             {CHECKLIST.map((item) => (
               <li key={item} className="flex gap-2">
                 <i className="ri-check-line mt-0.5 text-primary-400" />
@@ -310,14 +319,14 @@ function UploadStep({
         </div>
 
         <div className="panel p-4">
-          <h2 className="text-[15.5px] text-foreground-50">이 프로젝트의 문서</h2>
+          <h2 className="text-subtitle text-foreground-50">이 프로젝트의 문서</h2>
           <ul className="mt-2 divide-y divide-background-700/60">
             {documents.slice(0, PROJECT_DOC_PREVIEW).map((doc) => (
               <li key={doc.id} className="flex items-center justify-between gap-2 py-2">
-                <span className="min-w-0 truncate text-[12.5px] text-foreground-300">
+                <span className="min-w-0 truncate text-small text-foreground-300">
                   {doc.name}
                 </span>
-                <span className="flex shrink-0 items-center gap-1 text-[11px] text-foreground-500">
+                <span className="flex shrink-0 items-center gap-1 text-caption text-foreground-500">
                   v{doc.version}
                   {doc.pending && <span className="h-1.5 w-1.5 rounded-full bg-red-400" />}
                 </span>
@@ -326,7 +335,7 @@ function UploadStep({
           </ul>
           <Link
             to="/documents"
-            className="mt-2 flex cursor-pointer items-center gap-1 text-[12px] text-primary-300 hover:text-primary-200"
+            className="mt-2 flex cursor-pointer items-center gap-1 text-small text-primary-300 hover:text-primary-200"
           >
             전체 보기 <i className="ri-arrow-right-line" />
           </Link>
