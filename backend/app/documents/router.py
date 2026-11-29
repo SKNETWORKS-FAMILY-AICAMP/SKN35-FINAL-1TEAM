@@ -1,10 +1,11 @@
-from fastapi import APIRouter, status
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, status
 from fastapi.responses import FileResponse
+from app.auth.dependencies import CurrentUser
 from app.db.session import SessionDep
 from app.documents import service
 from app.documents.schemas import (
-    DocumentUploadRequest,
+    NewDocumentUploadRequest,
+    UpdateDocumentUploadRequest,
     DocumentUploadResponse,
     NewDocumentApproveRequest,
     UpdateDocumentApproveRequest,
@@ -14,19 +15,32 @@ from app.documents.schemas import (
 router = APIRouter(prefix="/documents", tags=["documents"])
 
 
-# 파일 업로드
+# 신규 문서 업로드
 @router.post(
-    "/upload-document",
+    "/upload-document/new",
     response_model=DocumentUploadResponse,
     status_code=status.HTTP_201_CREATED
 )
-async def upload_document(db: SessionDep, body: DocumentUploadRequest = Depends(DocumentUploadRequest.as_form)):
-    file = body.file
-    user_id = body.user_id
-    project_id = body.project_id
+async def upload_new_document(
+    db: SessionDep,
+    current_user: CurrentUser,
+    body: NewDocumentUploadRequest = Depends(NewDocumentUploadRequest.as_form),
+):
+    return await service.upload_new_document(db, body, current_user)
 
-    result = await service.upload_document(db, file, user_id, project_id)
-    return result
+
+# 기존 문서의 수정본 업로드
+@router.post(
+    "/upload-document/update",
+    response_model=DocumentUploadResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_updated_document(
+    db: SessionDep,
+    current_user: CurrentUser,
+    body: UpdateDocumentUploadRequest = Depends(UpdateDocumentUploadRequest.as_form),
+):
+    return await service.upload_updated_document(db, body, current_user)
 
 
 # 파일 다운로드 : 승인 대기 파일
