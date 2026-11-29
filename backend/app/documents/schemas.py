@@ -1,8 +1,11 @@
-from datetime import date
-from pydantic import BaseModel, Field, field_validator
+from datetime import datetime
+from pydantic import BaseModel, Field, field_validator, ConfigDict
+from typing import Literal, Text
 from fastapi import File, Form, UploadFile
+from app.core.enums import DocumentGrade, YN
 
 
+# Request
 class DocumentUploadRequest(BaseModel):
     file: UploadFile
     user_id: int = Field(gt=0)
@@ -21,9 +24,24 @@ class DocumentUploadRequest(BaseModel):
             project_id=project_id,
         )
 
-class DocumentDownloadRequest(BaseModel):
-    filename: str = Field(min_length=1)
+class NewDocumentApproveRequest(BaseModel):
+    wait_id: int
+    project_id: int
+    name: str
 
+class UpdateDocumentApproveRequest(BaseModel):
+    wait_id: int
+    document_id: int
+    created_user: int
+    version_number: int
+    base_version: int
+    s3_path: str
+    file_hash: str
+    change_note: Text
+    document_grade: DocumentGrade
+
+
+# Response
 class DocumentUploadResponse(BaseModel):
     original_filename: str
     stored_filename: str
@@ -31,3 +49,7 @@ class DocumentUploadResponse(BaseModel):
     file_size: int
     user_id: int
     project_id: int
+
+class DocumentApproveResponse(BaseModel):
+    document_id: int
+    name: str
