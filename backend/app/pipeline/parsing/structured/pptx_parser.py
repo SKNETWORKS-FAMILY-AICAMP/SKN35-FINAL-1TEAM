@@ -14,7 +14,7 @@ from pptx.oxml.ns import qn
 from pptx.util import Pt
 
 from app.pipeline.models import Block, BlockKind, Location
-from .docling_parser import _reading_order
+from .docling_parser import _paged_table_blocks, _reading_order
 from .base import FormatParser
 from .pptx_tables import nest_overlapping, read_slide_table
 from .table_grid import Grid, GridCell, grid_blocks, is_caption, structured_blocks
@@ -24,11 +24,13 @@ _CHROME = {PP_PLACEHOLDER.FOOTER, PP_PLACEHOLDER.DATE, PP_PLACEHOLDER.SLIDE_NUMB
 _SMARTART = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
 
 
+# PPTX 도형 속성에서 숨김 표시를 확인한다.
 def _hidden(shape) -> bool:
     properties = next(shape._element.iter(qn("p:cNvPr")), None)
     return properties is not None and properties.get("hidden") in ("1", "true")
 
 
+# 도형의 위치와 크기를 읽어 사각형 좌표로 바꾼다.
 def _box(shape) -> tuple[float, float, float, float] | None:
     if None in (shape.left, shape.top, shape.width, shape.height):
         return None
@@ -67,6 +69,7 @@ def _shapes(shapes, groups=()):
         yield shape, box
 
 
+# 도형에 연결된 SmartArt에서 표시할 텍스트를 읽는다.
 def _smartart_texts(shape, slide) -> list[str]:
     reference = next(shape._element.iter(f"{{{_SMARTART}}}relIds"), None)
     if reference is None:
@@ -76,6 +79,7 @@ def _smartart_texts(shape, slide) -> list[str]:
     return [text for text in texts if text]
 
 
+# 도형의 텍스트를 문단별로 읽어 블록 종류와 함께 반환한다.
 def _paragraphs(shape) -> list[tuple[BlockKind, str]]:
     found = []
     for paragraph in shape.text_frame.paragraphs:
@@ -122,6 +126,7 @@ class SlideXmlParser(FormatParser):
     extensions = ("pptx",)
     _package = "python-pptx"
 
+    # 슬라이드의 실제 표 도형에서 표 격자와 위치 정보를 읽는다.
     def _tables(self, number, items, title):
         tables = {
             shape.shape_id: (number, *read_slide_table(shape))
@@ -132,7 +137,9 @@ class SlideXmlParser(FormatParser):
     def _read(self, path: str, warnings: list[str]) -> list[Block]:
         blocks: list[Block] = []
         table_number = 0
+        previous_table = None
 
+        # 다음 표에 사용할 위치 번호를 반환한다.
         def next_index() -> int:
             nonlocal table_number
             table_number += 1
@@ -172,7 +179,11 @@ class SlideXmlParser(FormatParser):
                 location = Location(slide=number)
                 if shape.shape_id in tables:
                     grid = tables[shape.shape_id][1]
-                    blocks.extend(self._grid_blocks(grid, location, heading, next_index))
+                    box = tuple(value / Pt(1) for value in _box_) if _box_ else None
+                    table, previous_table = _paged_table_blocks(
+                        grid, location, box, heading, next_index, self._grid_blocks, previous_table, blocks,
+                    )
+                    blocks.extend(table)
                     continue
                 found = _paragraphs(shape) if shape.has_text_frame else [
                     (BlockKind.PARAGRAPH, text) for text in _smartart_texts(shape, slide)
@@ -184,6 +195,7 @@ class SlideXmlParser(FormatParser):
 _ALIGNMENT_TOLERANCE = Pt(3)
 
 
+# 도형에서 텍스트를 읽고 줄바꿈과 앞뒤 공백을 정리한다.
 def _text(shape):
     return shape.text_frame.text.replace("\v", "\n").strip() if shape.has_text_frame else ""
 
@@ -230,6 +242,7 @@ class PptxParser(SlideXmlParser):
     name = "new2-pptx"
     _grid_blocks = staticmethod(structured_blocks)
 
+    # 실제 표와 표처럼 배열된 그룹 도형을 찾고 캡션과 중첩 관계를 연결한다.
     def _tables(self, number, items, title):
         tables, groups, captions, skipped = {}, defaultdict(list), [], set()
         for shape, box in items:

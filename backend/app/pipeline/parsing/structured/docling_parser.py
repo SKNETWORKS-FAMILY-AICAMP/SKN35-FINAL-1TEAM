@@ -29,6 +29,7 @@ from pathlib import Path
 from statistics import median
 
 from pypdfium2 import PdfDocument
+from pptx.util import Pt
 from docling.datamodel.base_models import ConversionStatus, InputFormat
 from docling.datamodel.pipeline_options import PdfPipelineOptions
 from docling.document_converter import (
@@ -66,6 +67,7 @@ from .pdf_tables import (
 )
 from .pptx_headings import pptx_headings
 from .pptx_tables import SlideTableBackend, nest_overlapping
+from .structured_parser import _table_location_ranges
 from .table_grid import (
     Grid,
     data_pattern,
@@ -130,8 +132,19 @@ def _update_heading_stack(stack: list[str], title_depth: int, level: int, text: 
     return stack[:keep] + [text]
 
 
+# 문장 비교에 쓸 수 있도록 공백을 모두 제거한다.
 def _squash(text: str) -> str:
     return re.sub(r"\s+", "", text)
+
+
+def _looks_like_pdf_heading(text, box, size, baseline, below):
+    """PDF 본문보다 크고 다음 내용과 분리된 짧은 줄을 제목 후보로 본다."""
+    return (
+        bool(text) and len(text) <= 100 and not text.endswith((".", "다."))
+        and not is_caption(text) and size >= 1.3 * baseline
+        and below[1] - box[3] >= 0.35 * size
+        and min(box[2], below[2]) > max(box[0], below[0])
+    )
 
 
 def _pdf_visual_headings(items, placed, chars, claimed):
@@ -163,10 +176,7 @@ def _pdf_visual_headings(items, placed, chars, claimed):
                 continue
             text = item.text.strip()
             if (
-                item.label in _SKIP_LABELS or not text or len(text) > 100
-                or text.endswith((".", "다.")) or is_caption(text)
-                or size < 1.3 * baseline or below[1] - box[3] < 0.35 * size
-                or min(box[2], below[2]) <= max(box[0], below[0])
+                item.label in _SKIP_LABELS or not _looks_like_pdf_heading(text, box, size, baseline, below)
                 or len(repeated[_squash(text), round(box[0] / 12), round(box[1] / 12)]) > 1
             ):
                 continue
@@ -174,6 +184,7 @@ def _pdf_visual_headings(items, placed, chars, claimed):
     return headings
 
 
+# 표 캡션이 여러 조각이면 빈 조각을 빼고 줄바꿈으로 이어 붙인다.
 def _caption_text(table: TableItem, doc) -> str:
     return "\n".join(
         caption.text.strip()
@@ -223,7 +234,7 @@ def _order_slides(items: list, doc) -> list:
 
 @dataclass
 class _Previous:
-    """페이지를 넘어 이어지는 표를 알아보기 위한 직전 PDF 표 정보."""
+    """페이지나 슬라이드를 넘어 이어지는 표의 직전 조각 정보."""
     page: int
     end: int                        # 이 표를 낸 직후의 블록 수
     box: tuple[float, float, float, float]
@@ -232,33 +243,101 @@ class _Previous:
     grid_width: int
     header_styled: bool
     first_value_pattern: int | None
+    index: int
+    last_row: int
+    heading: tuple[str, ...]
+    header_labels: tuple[str, ...]
 
 
+# 첫 행의 내용이 있는 셀이 모두 굵거나 모두 배경색을 가지는지 확인한다.
 def _styled_first_row(grid: Grid) -> bool:
     cells = [c for c in grid.cells if c.row == 0 and c.text]
     return bool(cells) and (all(c.bold for c in cells) or all(c.shaded for c in cells))
 
 
-def _continued_columns(previous: _Previous | None, page: int, box, grid: Grid, end: int) -> tuple[str, ...]:
-    """앞 페이지 표가 머리글 없이 이어진 것이면 그 열 이름을 돌려준다."""
+def _continuation_header_rows(previous: _Previous | None, page: int, box, grid: Grid, end: int, *, slide: bool) -> int | None:
+    """이어지는 표라면 생략할 반복 헤더 행 수를 반환한다."""
     if (
         previous is None or page != previous.page + 1 or end != previous.end
-        or grid.columns != previous.grid_width
+        or grid.columns != previous.grid_width or grid.title
         or abs(box[0] - previous.box[0]) > 8 or abs(box[2] - previous.box[2]) > 8
     ):
-        return ()
+        return None
     first = sorted((c for c in grid.cells if c.row == 0 and c.text), key=lambda c: c.column)
+    labels = tuple(" ".join(c.text.split()).casefold() for c in first)
+    if labels and labels == previous.header_labels:
+        if all(c.end_row == 1 and not c.children for c in grid.cells if c.row == 0):
+            return 1
+        return None
     if not first or _styled_first_row(grid) or title_rows(grid):
-        return ()
-    if "  |  ".join(c.text for c in first) == "  |  ".join(dict.fromkeys(previous.columns)):
-        return ()       # 머리글이 반복된 경우는 보통의 헤더로 처리
+        return None
     same_kind = (
         previous.first_value_pattern is not None
         and data_pattern(first[0].text) == previous.first_value_pattern
     )
+    if slide:
+        return 0 if not grid.header_hint and same_kind else None
     if previous.header_styled or same_kind or grid.header_hint == 0:
-        return previous.columns
-    return ()
+        return 0
+    return None
+
+
+def _paged_table_blocks(grid, location, box, heading, next_index, grid_blocks, previous, blocks):
+    """표 조각을 변환하고 다음 페이지나 슬라이드에 이어갈 위치를 저장한다."""
+    end = len(blocks)
+    slide = location.slide is not None
+    page = location.slide if slide else location.page
+    if slide and (
+        previous is None or heading != previous.heading or box is None or previous.box is None
+    ):
+        previous = None
+    adjacent_end = end
+    if slide and heading and blocks and blocks[-1].kind == BlockKind.HEADING and blocks[-1].location.slide == page:
+        adjacent_end -= 1
+    repeat = _continuation_header_rows(previous, page, box, grid, adjacent_end, slide=slide)
+    continued = repeat is not None
+    if repeat:
+        grid = replace(grid, rows=grid.rows - repeat, cells=[
+            replace(cell, row=cell.row - repeat, end_row=cell.end_row - repeat)
+            for cell in grid.cells if cell.row >= repeat
+        ])
+    index = previous.index if continued else None
+    offset = previous.last_row if continued else 0
+    if not grid.rows:
+        return [], replace(previous, page=page, box=box, end=end) if continued else previous
+    blocks = grid_blocks(
+        grid, replace(location, index=index), heading, next_index,
+        inherited_columns=previous.columns if continued else (),
+        inherited_spans=previous.column_spans if continued else (),
+        row_numbers=list(range(offset + 1, offset + grid.rows + 1)) if continued else None,
+    )
+    if not blocks:
+        return blocks, previous
+    root = blocks[0].location.index
+    last_row = max(
+        (block.location.table_end_row or block.location.table_row or offset
+         for block in blocks if block.location.index == root),
+        default=offset,
+    )
+    data_start = 0
+    if not continued:
+        titles = title_rows(grid)
+        data_start = titles + header_row_count(grid, titles)
+    first_data = next(
+        (c.text for c in grid.cells if c.column == 0 and c.row >= data_start and c.text), "",
+    )
+    header_labels = previous.header_labels if continued else ()
+    if not continued and data_start > titles:
+        header_labels = tuple(
+            " ".join(cell.text.split()).casefold()
+            for cell in sorted(grid.cells, key=lambda cell: cell.column)
+            if cell.row == titles and cell.text
+        )
+    return blocks, _Previous(
+        page, end + len(blocks), box, blocks[0].table_columns, blocks[0].table_column_spans,
+        grid.columns, previous.header_styled if continued else _styled_first_row(grid),
+        data_pattern(first_data), root, last_row, heading, header_labels,
+    )
 
 
 # ───────────────────────── 파서 본체 ─────────────────────────
@@ -286,6 +365,7 @@ class DoclingParser:
         """Docling 패키지 버전. 문서 버전 기록에 저장된다."""
         return _docling_version()
 
+    # 문서 변환기를 처음 필요할 때 만들고 이후 호출에서도 재사용한다.
     def _get_converter(self) -> DocumentConverter:
         if self._converter is None:
             self._converter = DocumentConverter(format_options={
@@ -320,6 +400,7 @@ class DoclingParser:
             warnings.append("추출된 텍스트가 없음 (스캔본 또는 빈 문서 의심)")
         return ParsedDocument(blocks=tuple(blocks), source_format=fmt, warnings=tuple(warnings))
 
+    # 엑셀 시트에서 읽은 제목과 문단, 표를 공통 블록으로 변환한다.
     def _parse_xlsx(self, path: str, warnings: list[str]) -> list[Block]:
         parts, found = read_workbook(path)
         warnings.extend(found)
@@ -372,6 +453,7 @@ class DoclingParser:
         title_depth = 0                  # 문서 제목(Title)이 스택에서 차지하는 칸 수
         sequence = count()               # DOCX는 항목 순번, PDF·PPTX는 표 번호
 
+        # 다음 문단이나 표에 쓸 위치 번호를 반환한다.
         def next_index() -> int:
             return next(sequence)
 
@@ -423,6 +505,7 @@ class DoclingParser:
         model_results: dict[int, list[PdfTable]] = {}
         model_failed = False
 
+        # 페이지별 Camelot 표 분석 결과를 재사용하고 분석 실패를 경고에 기록한다.
         def model_tables(page: int) -> list[PdfTable]:
             nonlocal model_failed
             if page not in model_results and not model_failed:
@@ -468,29 +551,13 @@ class DoclingParser:
             pdf_headings = _pdf_visual_headings(items, placed_items, pdf_chars, known)
         pending = deque((page, table) for page, tables in recovered.items() for table in tables)
 
+        # PDF 표를 블록으로 추가하고 다음 표가 이어지는지 판단할 정보를 저장한다.
         def emit_pdf_grid(grid: Grid, page: int, box, heading: tuple[str, ...]) -> None:
             nonlocal previous_table
-            inherited = _continued_columns(previous_table, page, box, grid, len(blocks))
-            table = self._grid_blocks(
-                grid, Location(page=page), heading, next_index, inherited_columns=inherited,
-                inherited_spans=previous_table.column_spans if inherited else (),
+            table, previous_table = _paged_table_blocks(
+                grid, Location(page=page), box, heading, next_index, self._grid_blocks, previous_table, blocks,
             )
             blocks.extend(table)
-            if not table:
-                return
-            data_start = 0
-            if not inherited:
-                titles = title_rows(grid)
-                data_start = titles + header_row_count(grid, titles)
-            first_data = next(
-                (c.text for c in grid.cells if c.column == 0 and c.row >= data_start and c.text), "",
-            )
-            previous_table = _Previous(
-                page, len(blocks), box, tuple(inherited or table[0].table_columns),
-                table[0].table_column_spans, grid.columns,
-                previous_table.header_styled if inherited else _styled_first_row(grid),
-                data_pattern(first_data),
-            )
 
         slide_number = None
         for item in items:
@@ -542,7 +609,15 @@ class DoclingParser:
                     grid = grids[item.self_ref]
                     grid.title = grid.title or caption
                     base = Location(slide=page) if fmt == "pptx" and page is not None else Location()
-                    blocks.extend(grid_blocks(grid, base, path_now, next_index))
+                    if base.slide is not None:
+                        geometry = slide_tables[item.self_ref][2]
+                        box = tuple(value / Pt(1) for value in geometry["box"]) if geometry.get("box") else None
+                        table, previous_table = _paged_table_blocks(
+                            grid, base, box, path_now, next_index, grid_blocks, previous_table, blocks,
+                        )
+                        blocks.extend(table)
+                    else:
+                        blocks.extend(grid_blocks(grid, base, path_now, next_index))
                 elif placed:
                     number, box = placed
                     chars = pdf_chars[number - 1]
@@ -606,10 +681,12 @@ def _parent_cell_range(location: Location) -> str:
     return f"{start}:{end}" if end and end != start else start or ""
 
 
+# 본문의 중첩 표 참조 번호를 출력에 쓰는 표 번호로 바꾼다.
 def _numbered_reference_text(block: Block, table_numbers: dict) -> str | None:
     if block.table_reference_text is None:
         return None
 
+    # 같은 페이지, 슬라이드 또는 시트에서 참조한 중첩 표의 출력 번호를 찾는다.
     def renumber(match):
         child_key = (*block.location.table_key[:3], int(match[1]) - 1)
         number = table_numbers.get(child_key)
@@ -618,6 +695,7 @@ def _numbered_reference_text(block: Block, table_numbers: dict) -> str | None:
     return re.sub(r"\[중첩 표 (\d+) 참조\]", renumber, block.table_reference_text)
 
 
+# 파싱한 블록을 위치와 제목 경로가 포함된 텍스트로 만든다.
 def _format_result(target: str, result: ParsedDocument) -> str:
     lines = [
         f"파일: {target}",
@@ -629,6 +707,7 @@ def _format_result(target: str, result: ParsedDocument) -> str:
         block.location.table_key: block.table_number for block in result.blocks if block.kind.is_table
     }
     opened = set()
+    location_ranges = _table_location_ranges(result)
     for block in result.blocks:
         location = block.location
         level = 0
@@ -638,15 +717,12 @@ def _format_result(target: str, result: ParsedDocument) -> str:
             level = depth.get((*key[:3], location.parent_table_index), 0) + 1
         pad = " " * (level * 6)
         is_table = block.kind.is_table
-        if is_table and key not in opened:
-            opened.add(key)
-            if location.index is not None:
-                depth[key] = level
+        if is_table and location.index is not None:
+            depth[key] = level
+        if is_table and block.table_number not in opened:
+            opened.add(block.table_number)
             label = block.table_number
-            scope = ", ".join(
-                f"{name}={value}" for name in ("page", "slide")
-                if (value := getattr(location, name)) is not None
-            )
+            scope = location_ranges.get(block.table_number, "")
             if nested and (cell_range := _parent_cell_range(location)):
                 scope = ", ".join(filter(None, (scope, f"parent_table_cell={cell_range}")))
             heading = f"중첩 표 {label}" if nested else f"table {label}"
@@ -675,6 +751,7 @@ def _format_result(target: str, result: ParsedDocument) -> str:
     return "\n".join(lines) + "\n"
 
 
+# 파싱 결과를 parsing_test 폴더의 UTF-8 텍스트 파일로 저장한다.
 def _write_parsed_result(target: str, result: ParsedDocument) -> Path:
     output_dir = Path(__file__).resolve().parent.parent / "parsing_test"
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -683,6 +760,7 @@ def _write_parsed_result(target: str, result: ParsedDocument) -> Path:
     return output_path
 
 
+# 사용자가 입력한 파일을 차례로 파싱하고 결과 파일 경로를 안내한다.
 def main() -> None:
     import sys
 
@@ -701,3 +779,7 @@ def main() -> None:
             break
         except (ParseError, OSError) as exc:
             print(exc, file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

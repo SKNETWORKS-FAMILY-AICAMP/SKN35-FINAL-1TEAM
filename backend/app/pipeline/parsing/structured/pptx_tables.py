@@ -9,6 +9,7 @@ from pptx.oxml.ns import qn
 from .table_grid import Grid, GridCell, encode_grid
 
 
+# 슬라이드 표 셀에서 텍스트와 굵은 글자 정보를 읽는다.
 def _cell(cell, row: int, column: int) -> GridCell:
     total = bold = 0
     lines = []
@@ -58,6 +59,7 @@ def read_slide_table(shape) -> tuple[Grid, dict]:
 
 
 class SlideTableBackend(MsPowerpointDocumentBackend):
+    # 슬라이드 표 도형을 읽어 셀 구조를 Docling 문서에 등록한다.
     def _handle_tables(self, shape, parent_slide, slide_ind, doc, slide_size):
         if not shape.has_table:
             return

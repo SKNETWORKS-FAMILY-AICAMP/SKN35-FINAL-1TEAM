@@ -51,6 +51,7 @@ def _format(value, number_format: str) -> str:
     return str(value).strip()
 
 
+# 시트에서 숨겨진 행 번호와 열 번호를 모은다.
 def _hidden(sheet) -> tuple[set[int], set[int]]:
     rows = {number for number, d in sheet.row_dimensions.items() if d.hidden}
     columns = set()
@@ -61,11 +62,13 @@ def _hidden(sheet) -> tuple[set[int], set[int]]:
     return rows, columns
 
 
+# 셀의 네 변 중 하나라도 테두리가 그려졌는지 확인한다.
 def _bordered(cell) -> bool:
     border = cell.border
     return any(side is not None and side.style for side in (border.left, border.right, border.top, border.bottom))
 
 
+# 셀 배경에 흰색 외의 단색 채우기가 적용됐는지 확인한다.
 def _shaded(cell) -> bool:
     fill = cell.fill
     if fill is None or fill.fill_type != "solid":
@@ -116,6 +119,7 @@ def _continues(upper, lower, cells) -> bool:
     if bottom == top or right == left:
         return False
 
+    # 지정한 행과 열 범위에서 값이 있는 셀 정보를 모은다.
     def row(number):
         return [cells[number, c] for c in range(left, right + 1) if (number, c) in cells and cells[number, c][0]]
 
@@ -247,6 +251,7 @@ def read_workbook(path: str, *, preserve_structure: bool = False) -> tuple[list[
         sizes = [float(cell.font.sz) for cell in stored.values() if cell.value is not None and cell.font.sz]
         baseline = median(sizes) if sizes else 11
 
+        # 셀의 텍스트와 서식을 보고 시트의 제목인지 판단한다.
         def is_heading(row, column):
             cell = sheet.cell(row_numbers[row], column_numbers[column])
             text = cells[row, column][0]

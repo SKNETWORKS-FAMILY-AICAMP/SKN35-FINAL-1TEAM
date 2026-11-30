@@ -21,6 +21,7 @@ class WorkbookParser(FormatParser):
     _package = "openpyxl"
     _read_workbook = staticmethod(read_workbook)
 
+    # 시트에서 읽은 제목, 문단, 표를 위치 정보가 있는 블록으로 바꾼다.
     def _read(self, path: str, warnings: list[str]) -> list[Block]:
         parts, found = self._read_workbook(path)
         warnings.extend(found)

@@ -87,9 +87,11 @@ class WordXmlParser(FormatParser):
         blocks: list[Block] = []
         headings: list[tuple[int, str]] = []    # (단계, 글자)
 
+        # 현재 문단이 속한 제목 계층을 순서대로 반환한다.
         def path_now() -> tuple[str, ...]:
             return tuple(text for _level, text in headings)
 
+        # 현재 제목 경로와 위치 번호를 붙여 문단 블록을 등록한다.
         def add(kind: BlockKind, text: str) -> None:
             blocks.append(Block(kind, Location(index=next(sequence)), text, heading_path=path_now()))
 

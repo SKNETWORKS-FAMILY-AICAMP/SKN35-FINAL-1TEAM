@@ -17,6 +17,7 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+# 파일 확장자에 맞는 파서 클래스를 불러와 인스턴스를 반환한다.
 def parser_for(path: str) -> DocumentParser:
     suffix = Path(path).suffix.lower().lstrip(".")
     class_name = _PARSERS.get(suffix)

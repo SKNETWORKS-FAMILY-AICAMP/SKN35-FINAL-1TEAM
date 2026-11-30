@@ -34,6 +34,7 @@ def _children(element, tag: str):
             yield from _children(child, tag)
 
 
+# 워드 XML에서 바로 아래에 있는 문단과 표만 문서 순서대로 꺼낸다.
 def _blocks(element):
     for child in element:
         if child.tag in (qn("w:p"), qn("w:tbl")):
@@ -43,9 +44,11 @@ def _blocks(element):
 
 
 class _Styles:
+    # 스타일을 ID로 빠르게 찾을 수 있도록 문서의 스타일 목록을 정리한다.
     def __init__(self, document) -> None:
         self._by_id = {s.style_id: s for s in document.styles} if document is not None else {}
 
+    # ID에 해당하는 워드 스타일을 조회한다.
     def get(self, style_id):
         return self._by_id.get(style_id)
 
@@ -58,6 +61,7 @@ class _Styles:
         return None
 
 
+# 지정한 XML 경로에서 워드 스타일 ID를 읽는다.
 def _style_id(element, path: str) -> str | None:
     found = element.find(path)
     return None if found is None else found.get(qn("w:val"))
@@ -69,6 +73,7 @@ def _paragraph(paragraph, styles: _Styles) -> tuple[str, int, int]:
     parts, total, bold = [], 0, 0
     strike = red = False
 
+    # 글자 조각에 취소선과 빨간색 적용 여부를 함께 기록한다.
     def add(text):
         parts.append((strike, red, text))
 
@@ -229,16 +234,19 @@ def _caption_before(element, styles: _Styles) -> str:
 
 
 class WordTableBackend(MsWordDocumentBackend):
+    # 워드 문서의 스타일 조회 객체를 한 번 만들어 재사용한다.
     @cached_property
     def _word_styles(self):
         return _Styles(self.docx_obj)
 
+    # 수식이나 텍스트 상자를 포함한 문단도 추출해 Docling이 받는 형태로 반환한다.
     def _get_paragraph_elements(self, paragraph):
         if any(node.tag in {_MATH_TEXT, qn("w:txbxContent")} for node in paragraph._p.iter()):
             text = "".join(text for text, _, _ in super()._get_paragraph_elements(paragraph))
             return [(text, None, None)]
         return [(self._get_paragraph_text(paragraph), None, None)]
 
+    # 일반 문단은 워드 XML에서 읽고 수식이나 텍스트 상자가 있으면 기본 추출기를 사용한다.
     def _get_paragraph_text(self, paragraph):
         if any(node.tag in {_MATH_TEXT, qn("w:txbxContent")} for node in paragraph._p.iter()):
             return super()._get_paragraph_text(paragraph)
@@ -254,6 +262,7 @@ class WordTableBackend(MsWordDocumentBackend):
             return "Heading", 1
         return label, level
 
+    # 워드 표의 셀 구조와 캡션을 읽어 Docling 문서에 등록한다.
     def _handle_tables(self, element, doc):
         styles = self._word_styles
         grid = read_word_table(element, styles)

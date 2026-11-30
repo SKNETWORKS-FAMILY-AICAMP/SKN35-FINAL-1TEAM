@@ -2,7 +2,6 @@
 
 - 파일을 직접 실행하면 경로를 물어본다: python structured_parser.py
 - 경로를 인자로 줘도 된다:              python structured_parser.py "파일.docx"
-- 결과는 parsing/str_test/<원본파일명>.txt 에 사람이 읽는 텍스트 형식으로 저장된다.
 """
 
 import argparse
@@ -20,18 +19,20 @@ from app.pipeline.models import Block, BlockKind, Location, ParsedDocument  # no
 from app.pipeline.parsing.structured import parser_for  # noqa: E402
 
 SUPPORTED = {".docx", ".pptx", ".pdf", ".xlsx"}
-OUTPUT_DIR = Path(__file__).resolve().parents[1] / "str_test"
 
 
+# 안쪽 표를 담은 셀의 주소를 단일 주소 또는 범위로 표시한다.
 def _parent_cell_range(location: Location) -> str:
     start, end = location.parent_table_cell, location.parent_table_cell_end
     return f"{start}:{end}" if end and end != start else start or ""
 
 
+# 본문의 중첩 표 참조를 출력용 표 번호로 바꾼다.
 def _numbered_reference_text(block: Block, table_numbers: dict) -> str | None:
     if block.table_reference_text is None:
         return None
 
+    # 참조한 중첩 표의 키를 만들어 출력 번호를 조회한다.
     def renumber(match):
         child_key = (*block.location.table_key[:3], int(match[1]) - 1)
         number = table_numbers.get(child_key)
@@ -40,11 +41,31 @@ def _numbered_reference_text(block: Block, table_numbers: dict) -> str | None:
     return re.sub(r"\[중첩 표 (\d+) 참조\]", renumber, block.table_reference_text)
 
 
+# 제목 계층을 한 줄로 정리해 읽는 순서대로 연결한다.
 def _heading_path_line(pad: str, headings: tuple[str, ...]) -> str:
     path = " > ".join(" ".join(title.splitlines()) for title in headings)
     return f"{pad}    제목 경로: [{path}]"
 
 
+def _table_location_ranges(result: ParsedDocument) -> dict[int, str]:
+    """같은 표 번호를 가진 블록의 페이지나 슬라이드 범위를 표시한다."""
+    positions: dict[int, dict[str, set[int]]] = {}
+    for block in result.blocks:
+        if block.table_number is None:
+            continue
+        for name in ("page", "slide"):
+            if (position := getattr(block.location, name)) is not None:
+                positions.setdefault(block.table_number, {}).setdefault(name, set()).add(position)
+    return {
+        number: ", ".join(
+            f"{name}={min(found)}" + (f"~{max(found)}" if len(found) > 1 else "")
+            for name, found in by_name.items()
+        )
+        for number, by_name in positions.items()
+    }
+
+
+# 파싱 결과를 블록 종류와 위치가 표시된 텍스트로 만든다.
 def _format_result(target: str, result: ParsedDocument) -> str:
     lines = [
         f"파일: {target}",
@@ -56,6 +77,7 @@ def _format_result(target: str, result: ParsedDocument) -> str:
         block.location.table_key: block.table_number for block in result.blocks if block.kind.is_table
     }
     opened = set()
+    location_ranges = _table_location_ranges(result)
     for block in result.blocks:
         location = block.location
         key = location.table_key
@@ -63,14 +85,11 @@ def _format_result(target: str, result: ParsedDocument) -> str:
         level = depth.get((*key[:3], location.parent_table_index), 0) + 1 if nested else 0
         pad = " " * (level * 6)
         is_table = block.kind.is_table
-        if is_table and key not in opened:
-            opened.add(key)
-            if location.index is not None:
-                depth[key] = level
-            scope = ", ".join(
-                f"{name}={value}" for name in ("page", "slide")
-                if (value := getattr(location, name)) is not None
-            )
+        if is_table and location.index is not None:
+            depth[key] = level
+        if is_table and block.table_number not in opened:
+            opened.add(block.table_number)
+            scope = location_ranges.get(block.table_number, "")
             if nested and (cell_range := _parent_cell_range(location)):
                 scope = ", ".join(filter(None, (scope, f"parent_table_cell={cell_range}")))
             heading = "중첩 표" if nested else "table"
@@ -115,13 +134,10 @@ def main():
             sys.exit(f"같은 이름의 파일이 여러 개입니다. 확장자까지 입력하세요: {names}")
         path = found[0]
 
+
     result = parser_for(str(path)).parse(str(path))
-
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    out = OUTPUT_DIR / f"{path.stem}_{path.suffix.lstrip('.').lower()}.txt"
-    out.write_text(_format_result(str(path), result), encoding="utf-8")
-    print(f"블록 {len(result.blocks)}개 추출 → 저장: {out}")
-
+    
+    print(f"블록 {len(result.blocks)}개 추출")
 
 if __name__ == "__main__":
     main()

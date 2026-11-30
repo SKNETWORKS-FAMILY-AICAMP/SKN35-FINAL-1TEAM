@@ -51,13 +51,13 @@
     [table_header] Location(slide=3, index=2, table_row=1)
         화면 ID  |  화면명  |  경로(URL)  |  사용자  |  관련 요구사항  |  담당 개발팀
     [table_row] Location(slide=3, index=2, table_row=2)
-        화면 ID: SCR-001  |  화면명: 로그인  |  경로(URL): /login  |  사용자: 비회원  |  관련 요구사항: FR-003, FR-024  |  담당 개발팀: 회원·상품 업무개발
+        화면 ID: SCR-001  |  화면명: [열 방향 분할·왼쪽→오른쪽] 로그인 / 배고파  |  경로(URL): /login  |  사용자: 비회원  |  관련 요구사항: FR-003, FR-024  |  담당 개발팀: 회원·상품 업무개발
     [table_row_group] Location(slide=3, index=2, table_row=3~4)
-        - 화면 ID: SCR-002  |  화면명 (병합 셀 B3:B4): 회원가입
-        비밀번호 재설정  |  경로(URL): [열 방향 분할·왼쪽→오른쪽] /signup / AA  |  사용자: 비회원  |  관련 요구사항: FR-001, FR-002  |  담당 개발팀: 회원·상품 업무개발
-        - 화면 ID: SCR-003  |  화면명: [병합 셀 B3:B4 참조]  |  경로(URL): /password/reset  |  사용자: 비회원  |  관련 요구사항: FR-004  |  담당 개발팀: 회원·상품 업무개발
+        - 화면 ID: SCR-002  |  화면명 + 경로(URL) (병합 셀 B3:D4): 회원가입
+        /signup  |  사용자: 비회원  |  관련 요구사항: FR-001, FR-002  |  담당 개발팀: 회원·상품 업무개발
+        - 화면 ID: SCR-003  |  화면명 + 경로(URL): [병합 셀 B3:D4 참조]  |  사용자: 비회원  |  관련 요구사항: FR-004  |  담당 개발팀: 회원·상품 업무개발
     [table_row] Location(slide=3, index=2, table_row=5)
-        화면 ID: SCR-004  |  화면명: 상품 목록·검색  |  경로(URL): [행 방향 분할·위→아래] /products / BB  |  사용자: 비회원  |  관련 요구사항: FR-007, FR-008  |  담당 개발팀: 회원·상품 업무개발
+        화면 ID: SCR-004  |  화면명: 상품 목록·검색  |  경로(URL): /products  |  사용자: 비회원  |  관련 요구사항: FR-007, FR-008  |  담당 개발팀: 회원·상품 업무개발
     [table_row] Location(slide=3, index=2, table_row=6)
         화면 ID: SCR-005  |  화면명: 상품 상세  |  경로(URL): /products/{productId}  |  사용자: 비회원  |  관련 요구사항: FR-009, FR-021, FR-026  |  담당 개발팀: 회원·상품 업무개발
     [table_row] Location(slide=3, index=2, table_row=7)

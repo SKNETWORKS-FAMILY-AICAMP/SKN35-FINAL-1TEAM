@@ -68,11 +68,13 @@ def is_caption(text: str) -> bool:
     return len(text) <= 100 and not text.endswith("다.") and bool(_CAPTION.match(text))
 
 
+# 텍스트에 해당하는 데이터 패턴의 번호를 찾는다.
 def data_pattern(text: str) -> int | None:
     text = text.strip()
     return next((i for i, pattern in enumerate(_DATA_PATTERNS) if pattern.match(text)), None)
 
 
+# 지정한 행에서 시작하며 텍스트나 중첩 표가 있는 셀을 찾는다.
 def _starting(grid: Grid, row: int) -> list[GridCell]:
     return [cell for cell in grid.cells if cell.row == row and (cell.text or cell.children)]
 
@@ -242,12 +244,15 @@ def _xlsx_headers(grid: Grid, first: int) -> tuple[int, bool, tuple[int, ...]] |
     if grid.columns == 2 and _aligned_numbered_items([rows[number] for number in sorted(rows)]):
         return 0, True, ()
 
+    # 헤더를 비교할 때 공백과 대소문자 차이를 없앤다.
     def name(cell):
         return "".join(cell.text.casefold().split())
 
+    # 짧고 숫자나 ID 같은 데이터 패턴이 아닌 셀을 헤더 후보로 본다.
     def label(cell):
         return len(cell.text) <= 40 and data_pattern(cell.text) is None
 
+    # 가장자리 셀에만 공통 서식이 있는지 확인한다.
     def styled(edge, rest):
         return bool(edge and rest) and any(
             all(getattr(c, attr) for c in edge) and not any(getattr(c, attr) for c in rest)
@@ -257,7 +262,7 @@ def _xlsx_headers(grid: Grid, first: int) -> tuple[int, bool, tuple[int, ...]] |
     top_cells = list(top.values())
     body_cells = [c for row in body for c in row.values()]
     top_score = 0
-    if len(top) == grid.columns and all(label(c) for c in top_cells):
+    if len(top) >= 2 and all(label(c) for c in top_cells):
         top_score += 3 * styled(top_cells, body_cells)
         top_score += 2 * (sum(name(c) in _XLSX_HEADERS for c in top_cells) * 2 >= len(top_cells))
         for col, heading in top.items():
@@ -305,21 +310,25 @@ def _xlsx_headers(grid: Grid, first: int) -> tuple[int, bool, tuple[int, ...]] |
     return 0, False, ()
 
 
-def first_row_columns(grid: Grid, row: int) -> tuple[tuple[int, int], ...]:
+def first_row_columns(grid: Grid, row: int, *, fill_gaps: bool = False) -> tuple[tuple[int, int], ...]:
     """Use cell boundaries from the first table row only."""
     bounds = []
     cursor = 0
     for cell in sorted((cell for cell in grid.cells if cell.row == row), key=lambda cell: cell.column):
         if cell.end_column > cursor:
+            if fill_gaps and bounds and cell.column > cursor:
+                bounds[-1] = (bounds[-1][0], cell.column)
             bounds.append((max(cursor, cell.column), cell.end_column))
             cursor = cell.end_column
     return tuple(bounds)
 
 
+# 셀이 걸치는 논리 열의 이름을 모은다.
 def cell_labels(cell: TableCell, columns: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(columns[index] for index in cell.column_indexes)
 
 
+# 셀 값을 행 번호와 논리 열 순서에 맞춰 배치한다.
 def logical_rows(
     cells: list[TableCell], row_numbers: list[int], width: int,
 ) -> tuple[tuple[str | None, ...], ...]:
@@ -380,6 +389,7 @@ def _split_row_line(
     return "  |  ".join(pairs)
 
 
+# 병합된 행을 묶고 표의 데이터 행을 블록으로 변환한다.
 def table_row_blocks(
     cells: list[TableCell],
     columns: tuple[str, ...],
@@ -482,6 +492,7 @@ def table_row_blocks(
                 heading_path=heading_path,
                 context=", ".join(columns), table_columns=columns,
                 table_rows=logical_rows(group_cells, row_numbers[start:end], len(columns)),
+                table_cells=tuple(group_cells),
                 table_column_spans=column_spans,
             ))
         start = end
@@ -504,13 +515,13 @@ def grid_blocks(
 ) -> list[Block]:
     """Grid 하나(와 그 안의 표)를 읽기 순서의 Block 목록으로 만든다.
 
-    row_numbers / column_numbers는 XLSX의 원본 행·열 번호(1부터)다. 없으면 표 안 순번을 쓴다.
-    inherited_columns가 있으면 헤더 없이 이어지는 표(PDF 페이지 넘김)로 보고 그 이름을 쓴다.
+    row_numbers / column_numbers는 XLSX 원본 좌표나 이어지는 표의 행 순번에 쓴다.
+    inherited_columns가 있으면 앞 페이지나 슬라이드 표의 열 이름과 인덱스를 이어받는다.
     """
     sheet = location.sheet is not None
     row_numbers = row_numbers or list(range(1, grid.rows + 1))
     column_numbers = column_numbers or list(range(1, grid.columns + 1))
-    if not sheet or location.index is None or location.parent_table_index is not None:
+    if location.index is None or location.parent_table_index is not None or (not sheet and not inherited_columns):
         location = replace(location, index=next_index())
 
     key_value = False
@@ -530,7 +541,8 @@ def grid_blocks(
             count = header_row_count(grid, titles)
         column_spans = (
             tuple((col, col + 1) for col in range(grid.columns))
-            if inferred is not None else first_row_columns(grid, titles)
+            if inferred is not None and (not count or matrix_columns)
+            else first_row_columns(grid, titles, fill_gaps=bool(count))
         )
         labels = {c.column: " ".join(c.text.split()) for c in grid.cells if c.row == titles and c.text}
         names = [labels.get(left, f"{prefix}{index}") if count else f"{prefix}{index}"
@@ -549,18 +561,22 @@ def grid_blocks(
     )
     references: dict[str, str] = {}
 
+    # 엑셀에서는 시트 행 번호를 붙이고 다른 형식에서는 표 위치를 그대로 사용한다.
     def at(row: int) -> Location:
         return replace(location, row=row_numbers[row]) if sheet else location
 
     # 분리 셀 행이 흡수한 행 번호. 칸 주소(A9 등)도 table_row와 같은 번호 체계를 쓰도록 당긴다.
     absorbed: set[int] = set()
 
+    # 분할 셀이 흡수한 앞쪽 행 수만큼 출력용 행 번호를 당긴다.
     def shifted(row: int) -> int:
         return row - sum(1 for number in absorbed if number < row)
 
+    # 격자 좌표를 출력에 쓰는 A1 형식의 셀 주소로 바꾼다.
     def cell_address(row: int, column: int) -> str:
         return f"{get_column_letter(column_numbers[column])}{shifted(row_numbers[row])}"
 
+    # 셀 안의 중첩 표를 읽어 블록으로 변환하고 참조를 기록한다.
     def children_of(cells) -> list[Block]:
         found = []
         for cell in sorted(cells, key=lambda c: (c.row, c.column)):
@@ -583,6 +599,7 @@ def grid_blocks(
                 found.extend(child_blocks)
         return found
 
+    # 격자 셀을 주소, 논리 열 번호, 값이 들어 있는 TableCell로 바꾼다.
     def projected_cell(cell: GridCell) -> TableCell:
         first = cell_address(cell.row, cell.column)
         last = cell_address(cell.end_row - 1, cell.end_column - 1)
@@ -593,6 +610,7 @@ def grid_blocks(
             first if first == last else f"{first}:{last}", indexes, cell.text,
         )
 
+    # 격자 셀을 행과 열 순서로 정렬한 다음 TableCell로 변환한다.
     def project(cells):
         return [projected_cell(cell) for cell in sorted(cells, key=lambda cell: (cell.row, cell.column))]
 
@@ -610,6 +628,7 @@ def grid_blocks(
         title_cell = projected_cell(cell)
         details = dict(
             table_rows=logical_rows([title_cell], [row_numbers[row]], len(columns)),
+            table_cells=(title_cell,),
         ) if preserve_structure else {}
         blocks.append(Block(BlockKind.TABLE_TITLE, title_location, cell.text, **shared, **details))
 
@@ -652,7 +671,7 @@ def grid_blocks(
             references.clear()
         blocks.append(Block(
             BlockKind.TABLE_HEADER, header_location, header_text,
-            table_rows=header_rows,
+            table_rows=header_rows, table_cells=tuple(header_data),
             table_reference_text=reference_header, **shared,
         ))
         blocks.extend(children)
@@ -663,6 +682,7 @@ def grid_blocks(
     numbers = row_numbers[data_start:]
     pairs = not inherited_columns and is_pair_table(grid, titles)
 
+    # 표의 데이터 행을 블록으로 바꾸고 필요할 때 중첩 표 참조를 넣는다.
     def row_blocks(refs=None):
         return table_row_blocks(
             projected, columns, location, heading_path,
@@ -671,6 +691,7 @@ def grid_blocks(
             references=refs,
         )
 
+    source_cells = {}
     if not sheet:
         # 먼저 한 번 돌려 분리 셀 행이 흡수하는 행을 찾고, 칸 주소를 그에 맞춰 다시 만든다.
         for probe in row_blocks():
@@ -678,7 +699,9 @@ def grid_blocks(
             if probe.kind == BlockKind.TABLE_ROW and bottom and bottom > top:
                 absorbed.update(range(top + 1, bottom + 1))
         if absorbed:
+            original = projected
             projected = project(data_cells)
+            source_cells = dict(zip(projected, original, strict=True))
 
     display_positions = {}
     shift = 0  # 분리 셀 행이 흡수한 원본 행 수만큼 뒤 행 번호를 당긴다 (번호에 빈 칸이 없도록)
@@ -723,6 +746,8 @@ def grid_blocks(
             block = replace(block, location=loc)
         if is_split_row and not sheet:
             shift += last - first
+        if source_cells:
+            block = replace(block, table_cells=tuple(source_cells[cell] for cell in block.table_cells))
         blocks.append(block)
         blocks.extend(children_of(inside))
     if references:
@@ -732,6 +757,7 @@ def grid_blocks(
     return blocks
 
 
+# 표 제목과 셀 텍스트를 모으고 중첩 표의 텍스트도 포함한다.
 def grid_texts(grid: Grid) -> list[str]:
     texts = [grid.title]
     for cell in grid.cells:
@@ -745,15 +771,18 @@ def grid_texts(grid: Grid) -> list[str]:
 _MARK = "GRID\x1f"
 
 
+# 표 격자와 부가 정보를 전용 표시가 붙은 JSON 문자열로 저장한다.
 def encode_grid(grid: Grid, extra: dict | None = None) -> str:
     return _MARK + json.dumps({"grid": asdict(grid), "extra": extra or {}}, ensure_ascii=False)
 
 
+# 전용 표시가 붙은 문자열에서 표 격자와 부가 정보를 읽는다.
 def decode_grid(text: str) -> tuple[Grid, dict] | None:
     if not text.startswith(_MARK):
         return None
     data = json.loads(text[len(_MARK):])
 
+    # 저장된 셀 데이터로 격자를 복원하고 중첩 표도 같은 방식으로 복원한다.
     def build(raw: dict) -> Grid:
         cells = [
             GridCell(**{**cell, "children": [build(child) for child in cell["children"]]})

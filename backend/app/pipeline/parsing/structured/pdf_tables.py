@@ -24,14 +24,17 @@ class PdfTable:
     grid: Grid
 
 
+# 사각형 좌표에서 가로와 세로의 가운데 지점을 계산한다.
 def center(item) -> tuple[float, float]:
     return (item["x0"] + item["x1"]) / 2, (item["top"] + item["bottom"]) / 2
 
 
+# 점이 사각형 안이나 경계에 있는지 확인한다.
 def contains(box: Box, point: tuple[float, float]) -> bool:
     return box[0] <= point[0] <= box[2] and box[1] <= point[1] <= box[3]
 
 
+# 서로 가까운 좌표는 하나로 묶고 대표 좌표를 오름차순으로 반환한다.
 def _coordinates(values) -> list[float]:
     result: list[float] = []
     for value in sorted(values):
@@ -40,6 +43,7 @@ def _coordinates(values) -> list[float]:
     return result
 
 
+# 입력값에 가장 가까운 좌표의 위치를 반환한다.
 def _index(coordinates: list[float], value: float) -> int:
     return min(range(len(coordinates)), key=lambda i: abs(coordinates[i] - value))
 
@@ -99,6 +103,7 @@ def _page_chars(text, height: float) -> list[dict]:
     return chars
 
 
+# 글자를 세로 위치에 따라 줄로 묶고 각 줄은 왼쪽부터 정렬한다.
 def _lines(chars):
     lines = []
     for char in sorted(chars, key=lambda c: c["bottom"]):
@@ -108,6 +113,7 @@ def _lines(chars):
     return [sorted(line, key=lambda c: c["x0"]) for _, line in lines]
 
 
+# 공백과 글자 사이 간격을 기준으로 한 줄을 단어로 나눈다.
 def _line_words(line) -> list[dict]:
     found = []
     word = None
@@ -126,10 +132,12 @@ def _line_words(line) -> list[dict]:
     return found
 
 
+# 글자를 줄과 단어로 나눠 읽는 순서대로 반환한다.
 def words(chars) -> list[dict]:
     return [word for line in _lines(chars) for word in _line_words(line)]
 
 
+# 셀 안의 각 줄을 공백으로 연결한 텍스트로 만든다.
 def cell_lines(chars) -> list[str]:
     return [" ".join(word["text"] for word in _line_words(line)) for line in _lines(chars)]
 
@@ -157,6 +165,7 @@ def join_lines(chars, box: Box) -> str:
     return value
 
 
+# 공백을 제외한 글자의 절반보다 많이 굵으면 굵은 글자로 판단한다.
 def _is_bold(chars) -> bool | None:
     visible = [c for c in chars if not c["text"].isspace()]
     if not visible:
@@ -186,6 +195,7 @@ def _line_tables(page, crop: Box | None):
     lines = cv2.bitwise_or(horizontal, vertical)
     _, labels, stats, _ = cv2.connectedComponentsWithStats(lines)
 
+    # 이미지 좌표와 크기를 PDF 페이지의 사각형 좌표로 바꾼다.
     def to_pdf(x0, y0, w, h):
         return ((x + x0) / scale, (y + y0) / scale, (x + x0 + w) / scale, (y + y0 + h) / scale)
 
@@ -234,27 +244,32 @@ def read_pdf_tables(page, chars: list[dict], crop: Box | None = None) -> list[Pd
     return tables
 
 
+# 사각형의 가로 길이와 세로 길이로 넓이를 계산한다.
 def _area(box: Box) -> float:
     return (box[2] - box[0]) * (box[3] - box[1])
 
 
+# 1포인트 오차를 허용해 안쪽 사각형이 바깥 사각형에 들어가는지 확인한다.
 def _inside(inner: Box, outer: Box) -> bool:
     return (outer[0] - 1 <= inner[0] and outer[1] - 1 <= inner[1]
             and inner[2] <= outer[2] + 1 and inner[3] <= outer[3] + 1
             and _area(inner) < 0.97 * _area(outer))
 
 
+# 안쪽 사각형 전체가 바깥 사각형의 경계 안에 있는지 확인한다.
 def box_contains(outer: Box, inner: Box) -> bool:
     return (outer[0] <= inner[0] and outer[1] <= inner[1]
             and inner[2] <= outer[2] and inner[3] <= outer[3])
 
 
+# 두 사각형이 넓이를 가진 영역에서 겹치는지 확인한다.
 def boxes_overlap(a: Box, b: Box) -> bool:
     return min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
 
 
 def find_missing_pdf_tables(
     page, chars: list[dict], known: list[Box], captions: Sequence[Box] = (),
+    *, include_header_only: bool = False,
 ) -> list[PdfTable]:
     """Docling이 놓친 선 표와 캡션이 있는 정렬 표를 찾는다."""
     if not chars:
@@ -272,8 +287,15 @@ def find_missing_pdf_tables(
             ruled = [
                 table for table in read_pdf_tables(page, chars)
                 if not any(boxes_overlap(table.box, box) for box in known)
-                and table.grid.rows >= 2 and table.grid.columns >= 2
-                and sum(bool(cell.text or cell.children) for cell in table.grid.cells) >= 3
+                and table.grid.columns >= 2
+                and (
+                    (table.grid.rows >= 2 and sum(bool(cell.text or cell.children) for cell in table.grid.cells) >= 3)
+                    or (
+                        include_header_only and table.grid.rows == 1
+                        and len(table.grid.cells) >= 2
+                        and all(cell.text and cell.bold for cell in table.grid.cells)
+                    )
+                )
             ]
             break
     found = list(ruled)
@@ -326,6 +348,7 @@ def grid_from_docling(table, page, chars: list[dict]) -> Grid:
     return Grid(table.data.num_rows, table.data.num_cols, cells, header_hint=hint or None)
 
 
+# 한 줄의 단어를 큰 가로 간격을 기준으로 묶음으로 나눈다.
 def _line_runs(line):
     runs = []
     for word in _line_words(line):
@@ -335,6 +358,7 @@ def _line_runs(line):
     return runs
 
 
+# 이미 찾은 표를 제외한 영역에 표처럼 나뉜 줄이 둘 이상 있는지 확인한다.
 def has_unclaimed_table_text(chars: list[dict], known: Sequence[Box]) -> bool:
     outside = [c for c in chars if not any(contains(box, center(c)) for box in known)]
     return sum(len(_line_runs(line)) >= 2 for line in _lines(outside)) >= 2
@@ -430,11 +454,13 @@ def _aligned_grid(chars: list[dict]) -> Grid | None:
     ])
 
 
+# 원본과 추출 결과의 글자 빈도를 비교해 빠진 글자와 추가된 글자의 수를 센다.
 def _coverage(grid: Grid, original: Counter) -> tuple[int, int]:
     extracted = Counter(c for text in grid_texts(grid) for c in text if not c.isspace())
     return sum((original - extracted).values()), sum((extracted - original).values())
 
 
+# 각 셀이 격자에서 차지하는 시작과 끝 좌표를 모은다.
 def _spans(grid: Grid) -> set[tuple[int, int, int, int]]:
     return {(c.row, c.column, c.end_row, c.end_column) for c in grid.cells}
 

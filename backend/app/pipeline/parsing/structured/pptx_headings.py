@@ -26,11 +26,13 @@ class _Candidate:
     explicit: bool
     items: list[TextItem]
 
+    # 반복되는 제목을 찾기 쉽도록 텍스트의 공백과 대소문자를 통일한다.
     @property
     def normalized_text(self) -> str:
         return " ".join(" ".join(item.text.split()) for item in self.items).casefold()
 
 
+# 두 제목 후보의 위치와 크기가 허용 오차 안에서 비슷한지 확인한다.
 def _same_layout(left: _Candidate, right: _Candidate) -> bool:
     return (
         abs(left.left - right.left) <= 0.035
@@ -41,6 +43,7 @@ def _same_layout(left: _Candidate, right: _Candidate) -> bool:
     )
 
 
+# 같은 문구와 비슷한 배치가 여러 슬라이드에서 반복되는지 확인한다.
 def _layout_repeats(candidate: _Candidate, peers: list[_Candidate]) -> tuple[bool, bool]:
     repeated_slides = {
         peer.slide for peer in peers if peer.normalized_text == candidate.normalized_text

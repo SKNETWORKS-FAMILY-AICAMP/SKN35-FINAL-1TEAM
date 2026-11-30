@@ -1,3 +1,4 @@
+import re
 from collections import Counter
 from contextlib import closing
 from itertools import count
@@ -7,7 +8,7 @@ from pypdfium2 import PdfDocument, raw
 
 from app.pipeline.models import Block, BlockKind, Location, ParsedDocument
 from .base import ParseError
-from .docling_parser import DoclingParser
+from .docling_parser import DoclingParser, _looks_like_pdf_heading, _paged_table_blocks, _update_heading_stack
 from .pdf_tables import (
     PdfTable,
     _aligned_grid,
@@ -27,6 +28,7 @@ from .pdf_tables import (
 from .table_grid import data_pattern, is_caption, structured_blocks
 
 
+# 주어진 글자를 모두 포함하는 가장 작은 사각형 좌표를 구한다.
 def _bounds(chars):
     return (
         min(c["x0"] for c in chars), min(c["top"] for c in chars),
@@ -51,8 +53,8 @@ def _unclaimed_alignment(chars, claimed):
         yield pending
 
 
-def find_tables(page, chars, known, captions):
-    found = find_missing_pdf_tables(page, chars, known, captions)
+def find_tables(page, chars, known, captions, *, include_header_only=False):
+    found = find_missing_pdf_tables(page, chars, known, captions, include_header_only=include_header_only)
     claimed = [*known, *(table.box for table in found)]
     for segment in _unclaimed_alignment(chars, claimed):
         region = [char for line, _, _ in segment for char in line]
@@ -102,6 +104,8 @@ def repair_grid(grid, page, box, chars, model_tables):
 def _native_blocks(path, warnings):
     """Keep text and geometric tables available when layout models fail."""
     blocks, sequence = [], count()
+    previous_table = None
+    heading_stack, title_depth = [], 0
     with PdfDocument(path) as pdf:
         for number in range(1, len(pdf) + 1):
             location = Location(page=number)
@@ -115,8 +119,9 @@ def _native_blocks(path, warnings):
                     box = _bounds(line)
                     lines.append((box, join_lines(line, box), line))
                 captions = [box for box, text, _ in lines if is_caption(text)]
-                tables = find_tables(page, chars, [], captions)
-            items = []
+                tables = find_tables(page, chars, [], captions, include_header_only=True)
+                page_center = page.get_width() / 2
+            entries = []
             for box, text, line in lines:
                 if is_caption(text):
                     targets = [
@@ -129,12 +134,49 @@ def _native_blocks(path, warnings):
                         continue
                 kept = [c for c in line if not any(contains(table.box, center(c)) for table in tables)]
                 if kept and (text := join_lines(kept, box)):
-                    items.append((box, [Block(BlockKind.PARAGRAPH, location, text)]))
+                    sizes = [c["size"] for c in kept if not c["text"].isspace()]
+                    entries.append((box, text, median(sizes) if sizes else 0, None))
             # Allocate indices in reading order, including tables nested inside each entry.
-            entries = [(box, found, None) for box, found in items]
-            entries.extend((table.box, [], table.grid) for table in tables)
-            for _, found, grid in sorted(entries, key=lambda entry: (entry[0][1], entry[0][0])):
-                blocks.extend(found if grid is None else structured_blocks(grid, location, (), sequence.__next__))
+            entries.extend((table.box, "", 0, table.grid) for table in tables)
+            entries.sort(key=lambda entry: (entry[0][1], entry[0][0]))
+            baseline = median(c["size"] for c in chars)
+            if number == 1:
+                # 첫 페이지의 가운데 정렬된 문서 제목은 여러 줄이어도 한 제목으로 읽는다.
+                while len(entries) > 2:
+                    (top, title, size, grid), (below, line, line_size, below_grid) = entries[:2]
+                    combined_box = (min(top[0], below[0]), top[1], max(top[2], below[2]), below[3])
+                    combined_title = f"{title} {line}"
+                    if (
+                        grid is not None or below_grid is not None
+                        or not _looks_like_pdf_heading(combined_title, combined_box, size, baseline, entries[2][0])
+                        or abs(size - line_size) > 0.1 * size
+                        or not 0 <= below[1] - top[3] <= 0.9 * size
+                        or any(abs((box[0] + box[2]) / 2 - page_center) > 0.4 * size for box in (top, below))
+                        or re.match(r"^\d+[.)]", title) or re.match(r"^\d+[.)]", line)
+                    ):
+                        break
+                    entries[:2] = [(combined_box, combined_title, size, None)]
+            for index, (box, text, size, grid) in enumerate(entries):
+                if grid is not None:
+                    found, previous_table = _paged_table_blocks(
+                        grid, location, box, tuple(heading_stack), sequence.__next__, structured_blocks,
+                        previous_table, blocks,
+                    )
+                    blocks.extend(found)
+                    continue
+                kind = BlockKind.PARAGRAPH
+                if (
+                    index + 1 < len(entries) and not text.isdecimal()
+                    and _looks_like_pdf_heading(text, box, size, baseline, entries[index + 1][0])
+                ):
+                    kind = BlockKind.HEADING
+                    section = re.match(r"^(\d+(?:\.\d+)*)(?:[.)])?\s+\S", text)
+                    if not blocks and section is None:
+                        heading_stack, title_depth = [text], 1
+                    else:
+                        level = section[1].count(".") + 1 if section else 1
+                        heading_stack = _update_heading_stack(heading_stack, title_depth, level, text)
+                blocks.append(Block(kind, location, text, heading_path=tuple(heading_stack)))
     return blocks
 
 
@@ -142,6 +184,7 @@ class DoclingPdfParser(DoclingParser):
     name = "pdf-docling"
     extensions = ("pdf",)
 
+    # 경로가 PDF 확장자인지 확인한 다음 공통 파서로 분석한다.
     def parse(self, path: str) -> ParsedDocument:
         if not path.lower().endswith(".pdf"):
             raise ParseError(f"지원하지 않는 형식: {path}")
@@ -156,6 +199,7 @@ class PdfParser(DoclingPdfParser):
     _find_missing_pdf_tables = staticmethod(find_tables)
     _repair_pdf_grid = staticmethod(repair_grid)
 
+    # Docling 분석이 실패하면 PDF의 원본 글자 좌표를 사용해 다시 추출한다.
     def _parse_flow(self, path, fmt, warnings):
         try:
             return super()._parse_flow(path, fmt, warnings)
