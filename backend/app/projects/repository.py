@@ -46,6 +46,18 @@ async def get_project_member(
     )
 
 
+# 해당 프로젝트에 속한 멤버를 project_member_id로 조회
+async def get_project_member_by_id(
+    db: AsyncSession, project_id: int, project_member_id: int
+) -> ProjectMember | None:
+    return await db.scalar(
+        select(ProjectMember).where(
+            ProjectMember.project_id == project_id,
+            ProjectMember.project_member_id == project_member_id,
+        )
+    )
+
+
 # 전달한 사용자 중 이미 프로젝트 멤버인 user_id 조회
 async def get_existing_member_user_ids(
     db: AsyncSession, project_id: int, user_ids: list[int]
@@ -115,7 +127,9 @@ async def create_project_team(
 async def team_name_exists(db: AsyncSession, project_id: int, name: str) -> bool:
     return await db.scalar(
         select(
-            exists().where(ProjectTeam.project_id == project_id, ProjectTeam.name == name)
+            exists().where(
+                ProjectTeam.project_id == project_id, ProjectTeam.name == name
+            )
         )
     )
 

@@ -6,9 +6,11 @@ from app.projects.schemas import (
     ProjectCreateResponse,
     ProjectDetailResponse,
     ProjectListResponse,
+    ProjectMemberDetail,
     ProjectMemberListResponse,
     ProjectMembersCreateRequest,
     ProjectMembersCreateResponse,
+    ProjectMemberUpdateRequest,
     ProjectTeamCreateRequest,
     ProjectTeamLeaderUpdateRequest,
     ProjectTeamListResponse,
@@ -71,6 +73,23 @@ async def get_project_members(
     return {"members": members}
 
 
+# 프로젝트 멤버 수정: OWNER만 가능, 역할·승인권자 변경
+@router.patch(
+    "/{project_id}/members/{project_member_id}",
+    response_model=ProjectMemberDetail,
+)
+async def update_project_member(
+    project_id: int,
+    project_member_id: int,
+    body: ProjectMemberUpdateRequest,
+    db: SessionDep,
+    current_user: CurrentUser,
+):
+    return await service.update_project_member(
+        db, current_user, project_id, project_member_id, body
+    )
+
+
 # 프로젝트 팀 생성: OWNER만 가능, 대표 팀장을 LEADER 멤버로 함께 등록
 @router.post(
     "/{project_id}/teams",
@@ -88,9 +107,7 @@ async def create_project_team(
 
 # 프로젝트 팀 목록 조회: 프로젝트 멤버·OWNER만 가능
 @router.get("/{project_id}/teams", response_model=ProjectTeamListResponse)
-async def get_project_teams(
-    project_id: int, db: SessionDep, current_user: CurrentUser
-):
+async def get_project_teams(project_id: int, db: SessionDep, current_user: CurrentUser):
     teams = await service.get_project_teams(db, current_user, project_id)
     return {"teams": teams}
 
