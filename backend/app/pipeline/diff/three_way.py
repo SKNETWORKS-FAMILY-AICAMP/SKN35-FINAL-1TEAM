@@ -15,9 +15,16 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from enum import Enum
 
-from app.pipeline.diff.diff import Change, ChangeType, DocumentDiff, ParagraphRef, _ratio, diff_documents
+from app.pipeline.diff.diff import (
+    Change,
+    ChangeType,
+    DocumentDiff,
+    ParagraphRef,
+    diff_documents,
+)
 from app.pipeline.models import ParsedDocument
 
 
@@ -97,7 +104,7 @@ def check_overwrite(base: ParsedDocument, head: ParsedDocument, mine: ParsedDocu
             losses.append(Loss(LossKind.EDIT_LOST, hc))
         elif mc.type == ChangeType.DELETED:
             continue                                    # 내가 일부러 지움 → 경고 안 함
-        elif _closer_to_head(mc.new.norm, hc.old.norm, hc.new.norm):
+        elif _keeps_head_edit(mc.new.norm, hc.old.norm, hc.new.norm):
             continue                                    # HEAD 글자를 받아 그 위에 더 고친 것
         else:
             losses.append(Loss(LossKind.CONFLICT, hc, mc.new))
@@ -111,7 +118,19 @@ def _take(counter: Counter, key: str) -> bool:
     return False
 
 
-def _closer_to_head(mine: str, base: str, head: str) -> bool:
-    """내 문단이 기준 글자보다 HEAD 글자에 더 가까우면 HEAD 변경을 받아 그 위에서 고친 것으로 본다.
-    (HEAD에서 바뀐 부분을 내 문단이 담고 있으면 HEAD 쪽 유사도가 더 높다.)"""
-    return _ratio(mine, head) > _ratio(mine, base)
+_CONTEXT = 3   # HEAD가 바꾼 조각 앞뒤로 같이 확인할 글자 수
+
+
+def _keeps_head_edit(mine: str, base: str, head: str) -> bool:
+    """기준 → HEAD에서 바뀐 조각마다, 그 조각(앞뒤 몇 글자 포함)이 내 문단에 그대로 있으면
+    HEAD 변경을 받아 그 위에서 고친 것으로 본다.
+
+    유사도만 비교하면 같은 자리를 다른 값으로 고친 경우(HEAD 30일 · 내 파일 60일)를
+    'HEAD에 더 가깝다'고 보고 놓친다. HEAD가 지운 곳은 지운 자리 앞뒤가 이어진 글자로 확인한다.
+    HEAD 변경 바로 옆(앞뒤 몇 글자 안)을 내가 또 고쳤으면 충돌로 본다 (놓치는 것보다 안전).
+    """
+    sm = SequenceMatcher(None, base, head, autojunk=False)
+    for op, _, _, j1, j2 in sm.get_opcodes():
+        if op != "equal" and head[max(0, j1 - _CONTEXT):j2 + _CONTEXT] not in mine:
+            return False
+    return True

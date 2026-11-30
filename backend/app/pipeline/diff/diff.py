@@ -11,13 +11,18 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from enum import Enum
 
-from app.pipeline.models import Block, BlockKind, Location, Paragraph, ParsedDocument
-from app.pipeline.normalizing.normalize import content_key, finalize_blocks, normalize_text
+from app.pipeline.models import Block, BlockKind, Location, ParsedDocument
+from app.pipeline.normalizing.normalize import (
+    content_key,
+    finalize_blocks,
+    normalize_text,
+)
 
 SIMILARITY = 0.5           # 이 이상 비슷하면 '수정', 아니면 삭제+추가
 _UNSTABLE_ORDER = {"pdf", "pptx"}
@@ -166,20 +171,64 @@ def _same_page(o: ParagraphRef, n: ParagraphRef) -> bool:
     return (lo.page is not None and lo.page == ln_.page) or (lo.slide is not None and lo.slide == ln_.slide)
 
 
+_MAX_EXACT_PAIRS = 250_000   # 이보다 큰 구간(약 500×500 문단)은 가까운 위치끼리만 짝을 찾는다
+
+
+def _too_large(olds: list, news: list) -> bool:
+    return len(olds) * len(news) > _MAX_EXACT_PAIRS
+
+
+def _scored_pairs(olds: list[ParagraphRef], news: list[ParagraphRef], threshold: float) -> list[tuple[float, int, int]]:
+    """유사도 ≥ threshold 인 (유사도, i, j)를 유사도 높은 순(같으면 i, j 순)으로.
+
+    모든 쌍을 정확히 계산하면 문단 수의 제곱으로 느려진다 (거의 전부 바뀐 2000문단: 3분).
+    결과는 그대로 두고 확실히 안 되는 쌍만 먼저 거른다:
+      ① 길이 상한 2·min/(la+lb) — 길이로 정렬해 범위 밖은 보지 않음
+      ② 글자 수 상한 quick_ratio — 새 문단 쪽 글자 정보는 SequenceMatcher가 한 번만 만든다
+      ③ 정확한 ratio
+    그래도 구간이 너무 크면(_too_large) 위치가 비슷한 문단끼리만 본다 (호출하는 쪽이 경고를 남긴다).
+    """
+    if not olds or not news:
+        return []
+    order = sorted(range(len(olds)), key=lambda i: len(olds[i].norm))
+    lengths = [len(olds[i].norm) for i in order]
+    window = _MAX_EXACT_PAIRS // (2 * len(news)) if _too_large(olds, news) else None
+    scale = len(olds) / len(news)
+    t = threshold
+    scored: list[tuple[float, int, int]] = []
+    for j, n in enumerate(news):
+        lb = len(n.norm)
+        lo = bisect_left(lengths, lb * t / (2 - t) - 1e-9)
+        hi = bisect_right(lengths, lb * (2 - t) / t + 1e-9)
+        if lo >= hi:
+            continue
+        sm = SequenceMatcher(None, autojunk=False)
+        sm.set_seq2(n.norm)
+        center = j * scale
+        for k in range(lo, hi):
+            i = order[k]
+            if window is not None and abs(i - center) > window:
+                continue
+            sm.set_seq1(olds[i].norm)
+            if sm.real_quick_ratio() >= t and sm.quick_ratio() >= t and (r := sm.ratio()) >= t:
+                scored.append((r, i, j))
+    scored.sort(key=lambda x: (-x[0], x[1], x[2]))
+    return scored
+
+
 def _pair_similar(olds: list[ParagraphRef], news: list[ParagraphRef]) -> tuple[list[Change], list, list]:
     """같은 구간 안에서 비슷한 문단끼리 짝 (점수 높은 순, 순서가 꼬이지 않게)."""
-    scored = sorted(
-        ((r, i, j) for i, o in enumerate(olds) for j, n in enumerate(news)
-         if (r := _ratio(o.norm, n.norm)) >= SIMILARITY),
-        key=lambda x: -x[0],
-    )
-    matched: list[tuple[int, int, float]] = []
-    for r, i, j in scored:
+    matched: list[tuple[int, int, float]] = []     # i 순으로 정렬 유지 → j도 오름차순 (교차 없음)
+    keys: list[int] = []
+    for r, i, j in _scored_pairs(olds, news, SIMILARITY):
         # 이미 맞춘 짝과 순서가 엇갈리면 건너뛴다 (교차 짝은 이동+수정이라 판단이 흐려짐)
-        if any(i == a or j == b or (i < a) != (j < b) for a, b, _ in matched):
+        k = bisect_left(keys, i)
+        if k < len(keys) and keys[k] == i:
             continue
-        matched.append((i, j, r))
-    matched.sort()
+        if (k > 0 and matched[k - 1][1] >= j) or (k < len(keys) and matched[k][1] <= j):
+            continue
+        keys.insert(k, i)
+        matched.insert(k, (i, j, r))
     changes = [_modified(olds[i], news[j], r) for i, j, r in matched]
     used_o = {i for i, _, _ in matched}
     used_n = {j for _, j, _ in matched}
@@ -232,9 +281,11 @@ def diff_documents(old: ParsedDocument, new: ParsedDocument) -> DocumentDiff:
     # ③④ 구간마다 수정 짝을 찾고 나머지는 추가·삭제
     leftovers_o: list[ParagraphRef] = []
     leftovers_n: list[ParagraphRef] = []
+    limited = False
     for olds, news in regions:
         olds = [o for o in olds if o.order not in moved_old]
         news = [n for n in news if n.order not in moved_new]
+        limited |= _too_large(olds, news)
         mods, rest_o, rest_n = _pair_similar(olds, news)
         changes.extend(mods)
         pairs.extend((c.old.order, c.new.order) for c in mods)
@@ -242,7 +293,11 @@ def diff_documents(old: ParsedDocument, new: ParsedDocument) -> DocumentDiff:
         leftovers_n.extend(rest_n)
 
     # 구간을 넘어 옮겨진 뒤 고친 문단: 아주 비슷할 때만 (이동+수정 → 수정으로 낸다)
+    limited |= _too_large(leftovers_o, leftovers_n)
     cross, leftovers_o, leftovers_n = _pair_cross(leftovers_o, leftovers_n)
+    if limited:
+        warnings.append("바뀐 부분이 너무 많아 수정된 문단은 가까운 위치끼리만 찾았습니다. "
+                        "멀리 옮긴 뒤 고친 문단은 삭제와 추가로 나올 수 있습니다.")
     changes.extend(cross)
     pairs.extend((c.old.order, c.new.order) for c in cross)
     changes.extend(Change(ChangeType.DELETED, o, None) for o in leftovers_o)
@@ -342,10 +397,8 @@ def _mark_moved_modifications(changes: list[Change], pairs: list[tuple[int, int]
 
 
 def _pair_cross(olds: list[ParagraphRef], news: list[ParagraphRef], threshold: float = 0.8):
-    scored = sorted(((r, i, j) for i, o in enumerate(olds) for j, n in enumerate(news)
-                     if (r := _ratio(o.norm, n.norm)) >= threshold), key=lambda x: -x[0])
     used_o, used_n, out = set(), set(), []
-    for r, i, j in scored:
+    for r, i, j in _scored_pairs(olds, news, threshold):
         if i in used_o or j in used_n:
             continue
         used_o.add(i)
