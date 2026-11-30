@@ -1,0 +1,162 @@
+"""
+* MD 파서: Markdown을 직접 읽는다 (Docling은 API 서버에 설치하지 않으므로)
+
+- 제목: '# …' (1~6단계), 밑줄 제목('===' 1단계, '---' 2단계)
+- 표: '| a | b |' 다음 줄이 '|---|---|' 구분선이면 표. 첫 행이 열 이름 (pipe_table_blocks)
+- 목록: '- ', '* ', '+ ', '1. ', '1) ' → LIST_ITEM. 들여쓴 이어지는 줄은 같은 항목
+- 코드 블록(``` / ~~~): 한 줄이 한 문단 (mermaid 다이어그램 등. 글자 그대로 비교, 기호만 있는 줄 제외)
+- 인용(>)은 기호를 떼고 문단으로. 가로줄·HTML 주석은 건너뛴다
+- 꾸밈 기호(**굵게**, *기울임*, `코드`, [링크](주소))는 떼고 글자만 남긴다. 이미지는 읽지 않는다
+- 위치: 제목 경로 + 문단 순번(Location.index)
+"""
+
+from __future__ import annotations
+
+import re
+from itertools import count
+
+from app.pipeline.models import Block, BlockKind, Location
+from app.pipeline.parsing.structured.base import FormatParser
+from app.pipeline.parsing.structured.table_grid import is_caption
+from app.pipeline.parsing.text.txt_parser import (
+    HeadingStack,
+    decode_text,
+    pipe_table_blocks,
+    split_cells,
+)
+
+_ATX = re.compile(r"^ {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$")
+_SETEXT = re.compile(r"^ {0,3}(=+|-+)\s*$")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_RULE = re.compile(r"^ {0,3}([-*_])(\s*\1){2,}\s*$")
+_TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$")
+_LIST = re.compile(r"^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$")
+_QUOTE = re.compile(r"^ {0,3}>\s?")
+_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+_WORD = re.compile(r"\w")
+
+_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+_EMPHASIS = re.compile(r"(\*\*|__|\*|_|~~)(?=\S)(.+?)(?<=\S)\1")
+_CODE = re.compile(r"`([^`]+)`")
+
+
+def inline_text(text: str) -> str:
+    """꾸밈 기호를 떼고 글자만 (원문 내용은 바꾸지 않는다)"""
+    text = _IMAGE.sub("", text)
+    text = _LINK.sub(r"\1", text)
+    text = _CODE.sub(r"\1", text)
+    text = _EMPHASIS.sub(r"\2", text)
+    text = re.sub(r" {2,}", " ", text)   # 이미지를 뗀 자리 등 겹친 공백 (MD에서 공백 수는 의미 없음)
+    return text.replace("\\|", "|").strip()
+
+
+def _is_table_start(line: str, nxt: str) -> bool:
+    return "|" in line and bool(_TABLE_SEP.match(nxt)) and "-" in nxt
+
+
+def parse_md(text: str) -> list[Block]:
+    lines = [line.rstrip() for line in _COMMENT.sub("", text).splitlines()]
+    sequence = count()
+    headings = HeadingStack()
+    blocks: list[Block] = []
+    para: list[str] = []
+    item: list[str] = []
+
+    def add(kind: BlockKind, body: str) -> None:
+        if body.strip():
+            blocks.append(Block(kind, Location(index=next(sequence)), body.strip(), heading_path=headings.path))
+
+    def flush() -> None:
+        if para:
+            add(BlockKind.PARAGRAPH, inline_text(" ".join(s.strip() for s in para)))
+            para.clear()
+        if item:
+            add(BlockKind.LIST_ITEM, inline_text(" ".join(s.strip() for s in item)))
+            item.clear()
+
+    def heading(level: int, raw: str) -> None:
+        flush()
+        text = inline_text(raw)
+        if text:
+            blocks.append(Block(BlockKind.HEADING, Location(index=next(sequence)), text,
+                                heading_path=headings.push(level, text)))
+
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        nxt = lines[i + 1] if i + 1 < len(lines) else ""
+
+        fence = _FENCE.match(line)
+        if fence:
+            flush()
+            mark, body = fence.group(1), []
+            i += 1
+            while i < len(lines) and not lines[i].strip().startswith(mark):
+                body.append(lines[i])
+                i += 1
+            # 코드는 한 줄이 한 단위 (mermaid 관계·컬럼 한 줄 추가를 정확히 잡도록). 꾸밈 기호는 떼지 않는다
+            for code_line in body:
+                if _WORD.search(code_line):     # '}' 같은 기호만 있는 줄은 뺀다
+                    add(BlockKind.PARAGRAPH, code_line)
+            i += 1
+            continue
+        if not line.strip():
+            flush()
+            i += 1
+            continue
+        atx = _ATX.match(line)
+        if atx:
+            heading(len(atx.group(1)), atx.group(2))
+            i += 1
+            continue
+        if para and len(para) == 1 and not item and _SETEXT.match(line):
+            raw = para.pop()
+            heading(1 if line.strip().startswith("=") else 2, raw)
+            i += 1
+            continue
+        if _RULE.match(line):
+            flush()
+            i += 1
+            continue
+        if _is_table_start(line, nxt):
+            title = ""
+            if len(para) == 1 and is_caption(inline_text(para[0])):
+                title = inline_text(para.pop())
+            flush()
+            rows = [[inline_text(c) for c in split_cells(line)]]
+            i += 2
+            while i < len(lines) and lines[i].strip() and "|" in lines[i]:
+                rows.append([inline_text(c) for c in split_cells(lines[i])])
+                i += 1
+            blocks.extend(pipe_table_blocks(rows, title, headings.path, lambda: next(sequence),
+                                            explicit_header=True))
+            continue
+        listed = _LIST.match(line)
+        if listed:
+            flush()
+            item.append(listed.group(3))
+            i += 1
+            continue
+        if item and line.startswith((" ", "\t")):
+            item.append(line)      # 목록 항목의 이어지는 줄
+            i += 1
+            continue
+        if item:
+            flush()
+        para.append(_QUOTE.sub("", line))
+        i += 1
+    flush()
+    return blocks
+
+
+class MarkdownParser(FormatParser):
+    """MD: 외부 패키지 없이 직접 읽는다."""
+
+    name = "md-plain"
+    version = "1.0"     # 분할 규칙이 바뀌면 올린다 (문서 버전 기록에 남음)
+    extensions = ("md", "markdown")
+
+    def _read(self, path: str, warnings: list[str]) -> list[Block]:
+        with open(path, "rb") as f:
+            return parse_md(decode_text(f.read()))
