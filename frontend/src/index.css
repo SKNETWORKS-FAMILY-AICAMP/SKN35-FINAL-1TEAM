@@ -2,9 +2,24 @@
 @import 'remixicon/fonts/remixicon.css';
 
 @theme {
-  --font-heading: 'Inter Tight', 'Pretendard Variable', Pretendard, system-ui, sans-serif;
-  --font-body: 'Pretendard Variable', Pretendard, 'Inter Tight', system-ui, sans-serif;
-  --font-label: 'Inter Tight', 'Pretendard Variable', Pretendard, system-ui, sans-serif;
+  /* 글꼴은 Pretendard 하나로 통일 (Tailwind 기본 font-sans) */
+  --font-sans: 'Pretendard Variable', Pretendard, system-ui, sans-serif;
+
+  /* 글자 크기 단계 (앱 화면). 가장 작은 글자는 12px — 이보다 작게 쓰지 않는다 */
+  --text-caption: 0.75rem; /* 12px  배지·보조 표시 */
+  --text-caption--line-height: 1.5;
+  --text-small: 0.8125rem; /* 13px  보조 설명 */
+  --text-small--line-height: 1.55;
+  --text-body: 0.875rem; /* 14px  본문 */
+  --text-body--line-height: 1.6;
+  --text-lead: 0.9375rem; /* 15px  메뉴·강조 본문 */
+  --text-lead--line-height: 1.6;
+  --text-subtitle: 1rem; /* 16px  카드 제목 */
+  --text-subtitle--line-height: 1.5;
+  --text-title: 1.125rem; /* 18px  섹션 제목 */
+  --text-title--line-height: 1.45;
+  --text-heading: 1.25rem; /* 20px  패널 제목 */
+  --text-heading--line-height: 1.4;
 
   --color-background-50: oklch(0.965 0.006 264);
   --color-background-100: oklch(0.91 0.012 264);
@@ -23,9 +38,9 @@
   --color-foreground-200: oklch(0.88 0.014 264);
   --color-foreground-300: oklch(0.8 0.016 264);
   --color-foreground-400: oklch(0.715 0.018 264);
-  --color-foreground-500: oklch(0.65 0.02 264);
-  --color-foreground-600: oklch(0.58 0.02 264);
-  --color-foreground-700: oklch(0.5 0.022 264);
+  --color-foreground-500: oklch(0.7 0.02 264);
+  --color-foreground-600: oklch(0.64 0.02 264);
+  --color-foreground-700: oklch(0.6 0.022 264);
   --color-foreground-800: oklch(0.26 0.022 264);
   --color-foreground-900: oklch(0.19 0.02 264);
   --color-foreground-950: oklch(0.14 0.018 265);
@@ -109,7 +124,11 @@
 }
 
 :root {
+  color-scheme: dark;
   --bg-deep-teal: oklch(27% 0.045 220);
+  --scrollbar-thumb: #ffffff1f;
+  --scrollbar-thumb-hover: #ffffff38;
+  --selection-bg: #22d3ee40;
   --bg-glass: color-mix(in oklab, var(--color-background-900) 72%, transparent);
 
   --border-subtle: #ffffff12;
@@ -122,6 +141,105 @@
   --diff-removed-bg: #f871711c;
   --diff-modified: #fbbf24;
   --diff-modified-bg: #fbbf241a;
+  --diff-modified-text: #fcd34d;
+}
+
+/* 밝은 테마 — 앱 화면(로그인 후)에서만 쓴다. html[data-theme='light'] 은 AppLayout 이 붙이고 뗀다.
+   색 단계 이름은 그대로 두고 값만 뒤집는다: background-950 = 가장 바깥 배경, foreground-50 = 가장 진한 글자.
+   보조 글자(foreground-500~700)는 흰 배경·패널 배경 위에서 4.5:1 이상. */
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  --color-background-50: oklch(0.2 0.02 265);
+  --color-background-100: oklch(0.3 0.02 265);
+  --color-background-200: oklch(0.42 0.02 264);
+  --color-background-300: oklch(0.55 0.02 264);
+  --color-background-400: oklch(0.66 0.018 264);
+  --color-background-500: oklch(0.78 0.014 264);
+  --color-background-600: oklch(0.86 0.01 264);
+  --color-background-700: oklch(0.91 0.008 264);
+  --color-background-800: oklch(0.945 0.006 264);
+  --color-background-900: oklch(0.97 0.004 264);
+  --color-background-950: oklch(0.985 0.003 264);
+
+  --color-foreground-50: oklch(0.2 0.02 265);
+  --color-foreground-100: oklch(0.25 0.02 265);
+  --color-foreground-200: oklch(0.32 0.02 264);
+  --color-foreground-300: oklch(0.38 0.02 264);
+  --color-foreground-400: oklch(0.43 0.02 264);
+  --color-foreground-500: oklch(0.47 0.02 264);
+  --color-foreground-600: oklch(0.5 0.02 264);
+  --color-foreground-700: oklch(0.52 0.02 264);
+  --color-foreground-800: oklch(0.86 0.01 264);
+  --color-foreground-900: oklch(0.93 0.006 264);
+  --color-foreground-950: oklch(0.97 0.004 264);
+
+  /* 포인트 색: 글자로 쓰는 단계(200~400)는 진하게, 배경 단계(500)는 흰 글자가 읽히게 */
+  --color-primary-50: oklch(0.3 0.06 215);
+  --color-primary-100: oklch(0.35 0.07 214);
+  --color-primary-200: oklch(0.4 0.08 213);
+  --color-primary-300: oklch(0.45 0.09 212);
+  --color-primary-400: oklch(0.48 0.1 212);
+  --color-primary-500: oklch(0.52 0.11 212);
+  --color-primary-600: oklch(0.6 0.12 212);
+  --color-primary-700: oklch(0.72 0.11 210);
+  --color-primary-800: oklch(0.84 0.07 208);
+  --color-primary-900: oklch(0.92 0.04 206);
+  --color-primary-950: oklch(0.96 0.02 205);
+
+  --color-accent-50: oklch(0.3 0.06 163);
+  --color-accent-100: oklch(0.35 0.07 163);
+  --color-accent-200: oklch(0.4 0.08 163);
+  --color-accent-300: oklch(0.45 0.1 163);
+  --color-accent-400: oklch(0.5 0.11 163);
+  --color-accent-500: oklch(0.55 0.12 163);
+  --color-accent-600: oklch(0.62 0.13 163);
+  --color-accent-700: oklch(0.74 0.12 164);
+  --color-accent-800: oklch(0.85 0.08 165);
+  --color-accent-900: oklch(0.92 0.05 165);
+  --color-accent-950: oklch(0.96 0.02 165);
+
+  --color-secondary-50: oklch(0.22 0.026 221);
+  --color-secondary-100: oklch(0.3 0.03 221);
+  --color-secondary-200: oklch(0.4 0.035 221);
+  --color-secondary-300: oklch(0.5 0.04 220);
+  --color-secondary-400: oklch(0.6 0.042 220);
+  --color-secondary-500: oklch(0.7 0.04 220);
+  --color-secondary-600: oklch(0.8 0.032 220);
+  --color-secondary-700: oklch(0.88 0.024 220);
+  --color-secondary-800: oklch(0.93 0.016 220);
+  --color-secondary-900: oklch(0.96 0.01 220);
+  --color-secondary-950: oklch(0.98 0.006 220);
+
+  /* 상태 색: 글자로 쓰는 200·300 은 진한 빨강·호박색 */
+  --color-red-200: #991b1b;
+  --color-red-300: #b91c1c;
+  --color-red-400: #dc2626;
+  --color-red-500: #b91c1c;
+  --color-amber-100: #6b2a0c;
+  --color-amber-200: #7c2d12;
+  --color-amber-300: #92400e;
+  --color-amber-400: #d97706;
+
+  --shadow-glow: 0 0 0 1px #0891b21f;
+  --shadow-panel: 0 12px 32px -18px #0f172a40;
+
+  --bg-deep-teal: oklch(0.95 0.025 210);
+  --bg-glass: color-mix(in oklab, #ffffff 86%, transparent);
+  --border-subtle: #0f172a0f;
+  --border-default: #0f172a1a;
+  --border-strong: #0f172a33;
+  --scrollbar-thumb: #0f172a26;
+  --scrollbar-thumb-hover: #0f172a40;
+  --selection-bg: #0891b233;
+
+  --diff-added: #047857;
+  --diff-added-bg: #05966914;
+  --diff-removed: #b91c1c;
+  --diff-removed-bg: #dc262612;
+  --diff-modified: #b45309;
+  --diff-modified-bg: #d9770614;
+  --diff-modified-text: #92400e;
 }
 
 @layer base {
@@ -132,7 +250,7 @@
   }
 
   html {
-    font-family: var(--font-body);
+    font-family: var(--font-sans);
     background-color: var(--color-background-950);
     scroll-behavior: smooth;
   }
@@ -154,7 +272,7 @@
 
   ::selection {
     color: var(--color-foreground-50);
-    background: #22d3ee40;
+    background: var(--selection-bg);
   }
 
   :focus-visible {
@@ -176,13 +294,13 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    background: #ffffff1f padding-box content-box;
+    background: var(--scrollbar-thumb) padding-box content-box;
     border: 3px solid transparent;
     border-radius: 999px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: #ffffff38 padding-box content-box;
+    background: var(--scrollbar-thumb-hover) padding-box content-box;
   }
 }
 
@@ -201,8 +319,7 @@
   }
 
   .overline {
-    font-family: var(--font-label);
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 500;
     letter-spacing: 0.2em;
     text-transform: uppercase;
@@ -210,7 +327,6 @@
   }
 
   .stat-value {
-    font-family: var(--font-heading);
     font-variant-numeric: tabular-nums;
     letter-spacing: -0.03em;
   }
@@ -238,7 +354,7 @@
 
   .diff-removed .diff-text {
     color: var(--diff-removed);
-    text-decoration: line-through #f8717180;
+    text-decoration: line-through color-mix(in oklab, var(--diff-removed) 50%, transparent);
   }
 
   .diff-modified {
@@ -247,11 +363,10 @@
   }
 
   .diff-modified .diff-text {
-    color: #fcd34d;
+    color: var(--diff-modified-text);
   }
 
   .landing-kicker {
-    font-family: var(--font-label);
     font-size: 12px;
     font-weight: 500;
     letter-spacing: 0.24em;

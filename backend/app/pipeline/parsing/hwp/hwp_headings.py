@@ -47,6 +47,22 @@ def heading_kind(text: str) -> str | None:
     return None
 
 
+def _emphasis_kind(block: Block) -> str | None:
+    """글자 모양(굵게·큰 글자)으로 강조된 짧은 문단 → '강조:크기'. 문장으로 끝나면 제목이 아니다."""
+    size = block.get("emphasis")
+    t = block.get("text", "").strip()
+    if size is None or not t or len(t) > _MAX_TITLE_LEN or "\n" in t or _SENTENCE_END.search(t):
+        return None
+    return f"강조:{size}"
+
+
+def _rank(kind: str) -> int:
+    """패턴 제목이 먼저, 그다음 강조 문단(글자가 클수록 상위)"""
+    if kind.startswith("강조:"):
+        return len(_PATTERNS) + 100000 - int(kind.split(":")[1])
+    return _RANK[kind]
+
+
 def _is_body(block: Block) -> bool:
     return block.get("locator", {}).get("kind", "paragraph") == "paragraph"
 
@@ -60,24 +76,26 @@ def apply_headings(blocks: list[Block]) -> list[Block]:
             (b, kind)
             for b in blocks
             if b["type"] == "paragraph" and _is_body(b)
-            and (kind := heading_kind(b.get("text", ""))) is not None
+            and (kind := heading_kind(b.get("text", "")) or _emphasis_kind(b)) is not None
         ]
         # 법령 문서(편·장·절·관이 있음)에서 "1." "가."는 조 아래 호·목(목록)이지 제목이 아니다
         if any(kind in _LEGAL for _, kind in found):
             found = [(b, kind) for b, kind in found if kind in _LEGAL]
-        present = sorted({kind for _, kind in found}, key=_RANK.__getitem__)
+        present = sorted({kind for _, kind in found}, key=_rank)
         level_of = {kind: i + 1 for i, kind in enumerate(present)}
         for b, kind in found:
             b["type"] = "heading"
             b["level"] = level_of[kind]
-            b["heading_source"] = "pattern"
+            b["heading_source"] = "emphasis" if kind.startswith("강조:") else "pattern"
 
-    stack: list[str] = []
+    stack: list[tuple[int, str]] = []  # (단계, 제목) — 단계가 건너뛰어도(1 → 4) 형제가 부모로 끼지 않게
     for b in blocks:
+        b.pop("emphasis", None)
         if b["type"] == "heading":
-            parent = stack[: b["level"] - 1]
-            b["heading_path"] = list(parent)
-            stack = parent + [b["text"]]
+            while stack and stack[-1][0] >= b["level"]:
+                stack.pop()
+            b["heading_path"] = [t for _, t in stack]
+            stack.append((b["level"], b["text"]))
         else:
-            b["heading_path"] = list(stack)
+            b["heading_path"] = [t for _, t in stack]
     return blocks

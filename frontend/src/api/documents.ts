@@ -3,7 +3,7 @@ import { queryOptions } from '@tanstack/react-query'
 import { request } from './client'
 
 export type Scope = '사내 공개' | '프로젝트 내부' | '팀 내부' | '외부 공유'
-export type FileExt = 'DOCX' | 'PPTX' | 'XLSX' | 'MD' | 'PDF' | 'HWPX' | 'TXT'
+export type FileExt = 'DOCX' | 'PPTX' | 'XLSX' | 'MD' | 'PDF' | 'HWP' | 'HWPX' | 'TXT'
 
 // backend/app/pipeline/models.py 의 Location 과 같은 모양
 export interface Location {
@@ -56,6 +56,9 @@ export interface DocumentSummary {
   summary: string
   ext: FileExt
   size: string
+  // 새 버전 업로드에 필요한 DB id. 백엔드 GET /documents 미구현이라 목업 값 (없으면 새 버전 업로드 불가)
+  documentId?: number
+  headVersionId?: number
 }
 
 export interface DocumentReview {
@@ -115,6 +118,11 @@ export function respondToChange(docId: string, team: string, response: TeamRespo
 
 // backend/app/documents/schemas.py 의 DocumentUploadResponse
 export interface DocumentUploadResponse {
+  document_id: number
+  version_id: number
+  approval_id: number
+  version_number: number | null // 승인할 때 확정된다
+  status: 'PENDING' | 'APPROVED' | 'REJECTED'
   original_filename: string
   stored_filename: string
   file_path: string
@@ -123,13 +131,29 @@ export interface DocumentUploadResponse {
   project_id: number
 }
 
-export function uploadDocument(file: File, userId: number, projectId: number) {
+export interface UploadDocumentBody {
+  file: File
+  projectId: number
+  projectTeamId: number
+  approverMemberId: number // 승인자의 project_member_id
+  // 기존 문서의 새 버전일 때만. 둘 다 있으면 /update, 없으면 /new
+  documentId?: number
+  baseVersionId?: number
+}
+
+export function uploadDocument(body: UploadDocumentBody) {
   const form = new FormData()
-  form.append('file', file)
-  form.append('user_id', String(userId))
-  form.append('project_id', String(projectId))
-  return request<DocumentUploadResponse>('/documents/upload-document', {
-    method: 'POST',
-    body: form,
-  })
+  form.append('file', body.file)
+  form.append('project_id', String(body.projectId))
+  form.append('project_team_id', String(body.projectTeamId))
+  form.append('to_user_id', String(body.approverMemberId))
+  const isUpdate = body.documentId != null && body.baseVersionId != null
+  if (isUpdate) {
+    form.append('document_id', String(body.documentId))
+    form.append('base_version_id', String(body.baseVersionId))
+  }
+  return request<DocumentUploadResponse>(
+    isUpdate ? '/documents/upload-document/update' : '/documents/upload-document/new',
+    { method: 'POST', body: form },
+  )
 }

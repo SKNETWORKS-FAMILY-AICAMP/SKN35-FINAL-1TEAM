@@ -20,17 +20,17 @@ const TESTIMONIALS = [
 
 function TestimonialsSection() {
   return (
-    <section className="relative py-24 md:py-36">
+    <section className="relative py-20 md:py-28">
       <div className="mx-auto w-full max-w-[1280px] px-5 md:px-10">
         <div className="grid gap-14 lg:grid-cols-12 lg:gap-8">
           <Reveal className="flex flex-col lg:col-span-4">
             <span className="landing-kicker">In practice</span>
-            <h2 className="mt-6 max-w-xs font-heading text-[clamp(1.6rem,2.6vw,2.2rem)] font-light leading-[1.2] tracking-[-0.03em] text-foreground-50">
+            <h2 className="mt-6 max-w-xs text-[clamp(1.6rem,2.6vw,2.2rem)] font-light leading-[1.2] tracking-[-0.03em] text-foreground-50">
               쓰는 사람들의 문장
             </h2>
           </Reveal>
           <Reveal delay={80} className="lg:col-span-8">
-            <blockquote className="font-heading text-[clamp(1.5rem,2.8vw,2.2rem)] font-light leading-[1.42] tracking-[-0.03em] text-foreground-100">
+            <blockquote className="text-[clamp(1.5rem,2.8vw,2.2rem)] font-light leading-[1.42] tracking-[-0.03em] text-foreground-100">
               “회의에서 ‘그거 최신본 맞아?’라는 질문이 사라졌습니다. 기준이 하나니까요.”
             </blockquote>
             <figcaption className="mt-7 flex flex-col gap-0.5">

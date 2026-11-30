@@ -24,7 +24,7 @@ function LandingFooter() {
     <footer className="border-t border-foreground-50/[0.08]">
       <div className="mx-auto flex w-full max-w-[1280px] flex-col gap-8 px-5 py-14 md:flex-row md:items-start md:justify-between md:px-10">
         <div className="flex flex-col gap-2">
-          <span className="font-heading text-[16px] font-medium tracking-[-0.02em] text-foreground-100">
+          <span className="text-[16px] font-medium tracking-[-0.02em] text-foreground-100">
             헤디
           </span>
           <p className="max-w-xs text-[13.5px] leading-relaxed text-foreground-500">
