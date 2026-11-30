@@ -4,7 +4,7 @@
 # 추출·비교·판정 사이에서 오가는 값 객체입니다.
 
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 
 
@@ -12,7 +12,14 @@ class BlockKind(str, Enum):
     HEADING = "heading"
     PARAGRAPH = "paragraph"
     LIST_ITEM = "list_item"
+    TABLE_TITLE = "table_title"
+    TABLE_HEADER = "table_header"
     TABLE_ROW = "table_row"
+    TABLE_ROW_GROUP = "table_row_group"     # 병합 셀 그룹
+
+    @property
+    def is_table(self) -> bool:
+        return self.value.startswith("table_")
 
 
 @dataclass(frozen=True)
@@ -23,6 +30,25 @@ class Location:
     sheet: str | None = None    #xlsx 시트명
     row: int | None = None      #xlsx 행 번호
     index: int | None = None    #Docx, md, txt, hwpx 문단 번호
+    end_row:int | None = None   #Xlsx 그룹의 마지막 행
+    parent_table_index: int | None = None  # DOCX 중첩 표를 담는 바깥 표
+    parent_table_cell: str | None = None  # DOCX 바깥 표의 셀 주소 (예: A2)
+    parent_table_cell_end: str | None = None    # 안쪽 표의 병합 셀의 마지막 행
+    table_row: int | None = None  # DOCX 표의 원본 행 번호
+    table_end_row: int | None = None
+
+    @property
+    def table_key(self) -> tuple[int | None, int | None, str | None, int | None]:
+        return self.page, self.slide, self.sheet, self.index
+
+# 셀 하나의 값과 위치
+@dataclass(frozen=True)
+class TableCell:
+    row: int
+    end_row: int
+    range: str
+    column_indexes: tuple[int, ...]  # table_columns의 0-based 인덱스
+    value: str
 
 
 @dataclass(frozen=True)
@@ -33,6 +59,12 @@ class Block:
     text: str               # 원문 
     heading_path: tuple[str, ...] = ()      #제목 경로
     context: str = ""        #표 헤더, 시트명 등 검색용 접두 정보
+    table_columns: tuple[str, ...] = ()
+    table_rows: tuple[tuple[str | None, ...], ...] = ()  # table_columns 순서, 빈 셀은 None
+    table_reference_text: str | None = None     # 	중첩 표 참조를 넣은 출력용 문장
+    table_number: int | None = None     # 표 번호
+    table_column_spans: tuple[tuple[int, int], ...] = ()  # 원본 격자의 [시작, 끝) 열
+    table_cells: tuple[TableCell, ...] = ()     # 개별 셀의 원본 주소와 값
 
 
 @dataclass(frozen=True)
@@ -41,6 +73,20 @@ class ParsedDocument:
     blocks: tuple[Block, ...]       #list 대신 tuple
     source_format: str      #pdf | docx | pptx | xlsx
     warnings: tuple[str, ...] = ()      #파싱 중 경고(스캔본 의심, 병합셀 등)
+
+    def __post_init__(self) -> None:
+        tables = {}
+        numbered = []
+        for block in self.blocks:
+            table_number = None
+            if block.kind.is_table:
+                key = block.location.table_key
+                # PDF·PPTX에서 이어지는 표는 페이지나 슬라이드가 바뀌어도 문서 내 인덱스를 유지한다.
+                if self.source_format in {"pdf", "pptx"} and block.location.index is not None:
+                    key = (None, None, *key[2:])
+                table_number = tables.setdefault(key, len(tables) + 1)
+            numbered.append(replace(block, table_number=table_number))
+        object.__setattr__(self, "blocks", tuple(numbered))
 
 
 

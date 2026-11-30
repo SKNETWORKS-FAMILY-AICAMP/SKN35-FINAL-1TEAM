@@ -126,6 +126,8 @@ export const documents: DocumentSummary[] = [
     summary: '무료배송 기준 금액과 안내 문구, 적용 시점을 정리했습니다.',
     ext: 'DOCX',
     size: '1.2 MB',
+    documentId: 1,
+    headVersionId: 10,
   },
   {
     id: 'ui-guide',
@@ -140,6 +142,8 @@ export const documents: DocumentSummary[] = [
     summary: '장바구니 무료배송 배지 위치를 결제 버튼 위로 이동했습니다.',
     ext: 'PPTX',
     size: '9.6 MB',
+    documentId: 2,
+    headVersionId: 20,
   },
   {
     id: 'shipping-api',
@@ -154,6 +158,8 @@ export const documents: DocumentSummary[] = [
     summary: '도서산간 추가 배송비가 5,000원으로 조정되었습니다.',
     ext: 'MD',
     size: '92 KB',
+    documentId: 3,
+    headVersionId: 30,
   },
   {
     id: 'order-table',
@@ -168,6 +174,8 @@ export const documents: DocumentSummary[] = [
     summary: '주문·배송 테이블 컬럼과 무료배송 여부 플래그를 정의합니다.',
     ext: 'XLSX',
     size: '486 KB',
+    documentId: 4,
+    headVersionId: 40,
   },
   {
     id: 'qa-case',
@@ -182,6 +190,8 @@ export const documents: DocumentSummary[] = [
     summary: '무료배송 경계값 케이스 4건이 추가되었습니다.',
     ext: 'XLSX',
     size: '1.1 MB',
+    documentId: 5,
+    headVersionId: 50,
   },
 ]
 

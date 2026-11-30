@@ -1,30 +1,121 @@
-from datetime import datetime
-
-from sqlalchemy import exists, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.enums import YN
-from app.documents.models import WaitApproval, Document, DocumentVersions
+from app.core.enums import ApprovalStatus, DocumentGrade
+from app.documents.models import Document, DocumentApproval, DocumentVersion
+from app.projects.models import Project, ProjectMember, ProjectTeam
 
 
-# 사용자 행 생성 후 반환
-async def create_wait_approval(
-    db: AsyncSession,
-    user_id: int,
-    project_id: int,
-    created_date: datetime,
-    s3_path: str,
-    document_name: str
-) -> WaitApproval:
-    document = WaitApproval(
-        user_id=user_id,
-        project_id=project_id,
-        created_date=created_date,
-        s3_path=s3_path,
-        document_name=document_name,
-    )
+async def get_project(db: AsyncSession, project_id: int):
+    return await db.get(Project, project_id)
 
+
+async def get_member(db: AsyncSession, project_id: int, user_id: int):
+    return await db.scalar(select(ProjectMember).where(
+        ProjectMember.project_id == project_id, ProjectMember.user_id == user_id,
+    ))
+
+
+async def get_approver(db: AsyncSession, member_id: int):
+    return await db.get(ProjectMember, member_id)
+
+
+async def get_team(db: AsyncSession, team_id: int):
+    return await db.get(ProjectTeam, team_id)
+
+
+async def get_document_for_update(db: AsyncSession, document_id: int):
+    # 같은 문서의 동시 업로드를 직렬화한다.
+    return await db.scalar(select(Document).where(
+        Document.document_id == document_id,
+    ).with_for_update())
+
+
+async def get_version(db: AsyncSession, version_id: int):
+    return await db.get(DocumentVersion, version_id)
+
+
+async def get_approval_for_version(db: AsyncSession, version_id: int):
+    return await db.scalar(select(DocumentApproval).where(
+        DocumentApproval.version_id == version_id,
+    ).with_for_update().execution_options(populate_existing=True))
+
+
+async def get_approval(db: AsyncSession, approval_id: int):
+    return await db.get(DocumentApproval, approval_id)
+
+
+async def next_version_number(db: AsyncSession, document_id: int) -> int:
+    # 호출자는 document 행을 잠가 승인 번호 부여를 직렬화해야 한다.
+    maximum = await db.scalar(select(func.max(DocumentVersion.version_number)).join(
+        DocumentApproval, DocumentApproval.version_id == DocumentVersion.version_id,
+    ).where(
+        DocumentVersion.document_id == document_id,
+        DocumentApproval.status == ApprovalStatus.APPROVED,
+    ))
+    return (maximum or 0) + 1
+
+
+async def has_pending_approval(db: AsyncSession, document_id: int) -> bool:
+    return await db.scalar(select(DocumentApproval.approval_id).join(
+        DocumentVersion, DocumentApproval.version_id == DocumentVersion.version_id,
+    ).where(
+        DocumentVersion.document_id == document_id,
+        DocumentApproval.status == ApprovalStatus.PENDING,
+    ).limit(1)) is not None
+
+
+async def create_document(db: AsyncSession, project_id: int) -> Document:
+    document = Document(project_id=project_id, head_version_id=None)
     db.add(document)
     await db.flush()
-
     return document
+
+
+async def create_document_version(
+    db: AsyncSession, 
+    *, 
+    document_id: int, 
+    project_team_id: int, 
+    name: str,
+    upload_user: int,
+    version_number: int | None, 
+    base_version_id: int | None,
+    s3_path: str, 
+    file_hash: str, 
+    change_note: str | None,
+    document_grade: DocumentGrade,
+) -> DocumentVersion:
+    version = DocumentVersion(
+        document_id=document_id, 
+        project_team_id=project_team_id, 
+        name=name,
+        upload_user=upload_user, 
+        version_number=version_number,
+        base_version_id=base_version_id, 
+        s3_path=s3_path, 
+        file_hash=file_hash,
+        change_note=change_note, 
+        document_grade=document_grade,
+    )
+    db.add(version)
+    await db.flush()
+    return version
+
+
+async def create_document_approval(
+    db: AsyncSession,
+    *, 
+    version_id: int, 
+    to_user_id: int, 
+    from_user_id: int,
+) -> DocumentApproval:
+    approval = DocumentApproval(
+        version_id=version_id, 
+        to_user_id=to_user_id, 
+        from_user_id=from_user_id,
+        status=ApprovalStatus.PENDING,
+    )
+    db.add(approval)
+    await db.flush()
+    return approval
