@@ -5,13 +5,17 @@ from app.db.session import SessionDep
 from app.organizations import service
 from app.organizations.schemas import (
     CompanyResponse,
+    CompanyUserResponse,
     CompanyUsersResponse,
     DepartmentCreateRequest,
     DepartmentListResponse,
     DepartmentResponse,
+    MeResponse,
+    UserTypeUpdateRequest,
 )
 
 router = APIRouter(prefix="/companies", tags=["companies"])
+users_router = APIRouter(prefix="/users", tags=["users"])
 
 
 # 내 회사 조회
@@ -25,6 +29,17 @@ async def get_my_company(db: SessionDep, current_user: CurrentUser):
 async def get_company_users(db: SessionDep, current_user: CurrentUser):
     users = await service.get_company_users(db, current_user)
     return {"users": users}
+
+
+# 직원 권한 변경: ADMIN만 가능, LIMITED·MANAGER 사이에서만 변경
+@router.patch("/users/{user_id}/user-type", response_model=CompanyUserResponse)
+async def update_user_type(
+    user_id: int,
+    body: UserTypeUpdateRequest,
+    db: SessionDep,
+    current_user: CurrentUser,
+):
+    return await service.update_user_type(db, current_user, user_id, body.user_type)
 
 
 @router.post(
@@ -45,3 +60,9 @@ async def create_department(
 async def get_departments(db: SessionDep, current_user: CurrentUser):
     departments = await service.get_company_departments(db, current_user)
     return {"departments": departments}
+
+
+# 내 정보 조회: 로그인 사용자 본인
+@users_router.get("/me", response_model=MeResponse)
+async def get_me(current_user: CurrentUser):
+    return current_user

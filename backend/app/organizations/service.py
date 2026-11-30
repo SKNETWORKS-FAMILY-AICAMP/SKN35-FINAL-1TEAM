@@ -80,6 +80,30 @@ async def get_company_users(db: AsyncSession, current_user: User) -> list[User]:
     return await org_repo.get_active_company_users(db, current_user.company_id)
 
 
+# 직원 권한 변경: ADMIN만 가능. 본인과 다른 ADMIN은 바꿀 수 없음
+async def update_user_type(
+    db: AsyncSession, current_user: User, user_id: int, user_type: UserLevel
+) -> User:
+    if current_user.user_type != UserLevel.ADMIN:
+        raise ForbiddenError("직원 권한을 변경할 권한이 없습니다.")
+
+    if user_id == current_user.user_id:
+        raise ForbiddenError("본인 권한은 변경할 수 없습니다.")
+
+    target = await org_repo.get_active_user_by_id(db, user_id)
+
+    if target is None or target.company_id != current_user.company_id:
+        raise NotFoundError("사용자를 찾을 수 없습니다.")
+
+    if target.user_type == UserLevel.ADMIN:
+        raise ForbiddenError("ADMIN 권한은 변경할 수 없습니다.")
+
+    target.user_type = user_type
+    await db.flush()
+
+    return target
+
+
 # 회사 내의 부서 생성
 async def create_department(
     db: AsyncSession, current_user: User, name: str, description: str
