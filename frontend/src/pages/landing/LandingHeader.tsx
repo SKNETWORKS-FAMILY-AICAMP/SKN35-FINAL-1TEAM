@@ -30,7 +30,7 @@ function LandingHeader() {
           <span className="flex h-7 w-7 items-center justify-center rounded-sm border border-primary-400/30 bg-primary-500/10 text-primary-300">
             <i className="ri-brain-line text-[15px]" />
           </span>
-          <span className="whitespace-nowrap text-[16px] font-medium tracking-[-0.02em] text-foreground-50">
+          <span className="whitespace-nowrap font-heading text-[16px] font-medium tracking-[-0.02em] text-foreground-50">
             헤디
           </span>
         </Link>

@@ -38,10 +38,10 @@ function AnalyzingStep({ fileName, compareLabel, analysis, onRetry }: AnalyzingS
           />
         </span>
         <div>
-          <h2 className="text-title text-foreground-50">
+          <h2 className="font-heading text-[17px] text-foreground-50">
             {failed ? '분석에 실패했어요' : '변경 내용을 분석하고 있어요'}
           </h2>
-          <p className="mt-0.5 text-small text-foreground-500">
+          <p className="mt-0.5 text-[12.5px] text-foreground-500">
             {fileName} · {compareLabel} · 보통 20~40초 소요
           </p>
         </div>
@@ -59,23 +59,23 @@ function AnalyzingStep({ fileName, compareLabel, analysis, onRetry }: AnalyzingS
                 className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full ${STEP_STYLE[state].icon}`}
               >
                 {state === 'done' ? (
-                  <i className="ri-check-line text-body" />
+                  <i className="ri-check-line text-[13px]" />
                 ) : state === 'active' ? (
-                  <i className="ri-loader-4-line animate-spin text-body" />
+                  <i className="ri-loader-4-line animate-spin text-[13px]" />
                 ) : (
                   <span className="h-1.5 w-1.5 rounded-full bg-current" />
                 )}
               </span>
               <div className="min-w-0 flex-1">
                 <p
-                  className={`text-lead ${state === 'idle' ? 'text-foreground-500' : 'text-foreground-100'}`}
+                  className={`text-[14px] ${state === 'idle' ? 'text-foreground-500' : 'text-foreground-100'}`}
                 >
                   {step.label}
                 </p>
-                <p className="mt-0.5 text-caption text-foreground-500">{step.detail}</p>
+                <p className="mt-0.5 text-[11.5px] text-foreground-500">{step.detail}</p>
               </div>
               {state === 'done' && (
-                <span className="text-caption text-accent-400">완료</span>
+                <span className="font-label text-[11px] text-accent-400">완료</span>
               )}
             </div>
           )
@@ -93,9 +93,9 @@ function AnalyzingStep({ fileName, compareLabel, analysis, onRetry }: AnalyzingS
         <button
           type="button"
           onClick={onRetry}
-          className="mt-5 flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-600/80 px-4 text-body text-foreground-200 transition hover:bg-background-800/60"
+          className="mt-5 flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-600/80 px-4 text-[13px] text-foreground-200 transition hover:bg-background-800/60"
         >
-          <i className="ri-arrow-left-line text-body" /> 다시 제출하기
+          <i className="ri-arrow-left-line text-[13px]" /> 다시 제출하기
         </button>
       )}
     </section>

@@ -32,10 +32,6 @@ class ConflictError(AppError):
     status_code = status.HTTP_409_CONFLICT
     detail = "이미 존재하는 데이터입니다."
 
-class ContentTooLargeError(AppError):
-    status_code = status.HTTP_413_CONTENT_TOO_LARGE
-    detail = "데이터의 크기가 서버 허용 한도를 초과했습니다."
-
 
 class ServiceUnavailableError(AppError):
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE

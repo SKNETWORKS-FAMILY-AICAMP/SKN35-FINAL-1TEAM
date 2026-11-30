@@ -3,7 +3,7 @@ interface ToastProps {
   textSize?: string
 }
 
-function Toast({ message, textSize = 'text-body' }: ToastProps) {
+function Toast({ message, textSize = 'text-[13px]' }: ToastProps) {
   if (!message) return null
 
   return (

@@ -54,8 +54,8 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
     <aside className="space-y-3 xl:sticky xl:top-[96px] xl:self-start">
       <div className="panel p-4">
         <div className="flex items-center justify-between">
-          <h2 className="text-subtitle font-medium text-foreground-50">변경 요약</h2>
-          <span className="text-caption uppercase tracking-[0.14em] text-foreground-600">
+          <h2 className="font-heading text-[15px] font-medium text-foreground-50">변경 요약</h2>
+          <span className="font-label text-[11px] uppercase tracking-[0.14em] text-foreground-600">
             총 {review.changeItems.length}건
           </span>
         </div>
@@ -65,10 +65,10 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
               key={type}
               className="rounded-md border border-background-700/70 bg-background-800/40 px-2 py-2 text-center"
             >
-              <p className={`stat-value text-heading leading-none ${CHANGE_STYLE[type].text}`}>
+              <p className={`stat-value text-[19px] leading-none ${CHANGE_STYLE[type].text}`}>
                 {counts[type]}
               </p>
-              <p className="mt-1 text-caption text-foreground-500">{type}</p>
+              <p className="mt-1 text-[11.5px] text-foreground-500">{type}</p>
             </div>
           ))}
         </div>
@@ -83,10 +83,10 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
                 <span
                   className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${CHANGE_STYLE[item.type].bar}`}
                 />
-                <span className="min-w-0 flex-1 text-small leading-relaxed text-foreground-300">
+                <span className="min-w-0 flex-1 text-[12.5px] leading-relaxed text-foreground-300">
                   {item.label}
                 </span>
-                <i className="ri-arrow-down-s-line mt-0.5 text-body text-foreground-600" />
+                <i className="ri-arrow-down-s-line mt-0.5 text-[13px] text-foreground-600" />
               </button>
             </li>
           ))}
@@ -95,7 +95,7 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
 
       <div className="panel p-4">
         <div className="flex items-center justify-between">
-          <h2 className="text-subtitle font-medium text-foreground-50">3줄 요약</h2>
+          <h2 className="font-heading text-[15px] font-medium text-foreground-50">3줄 요약</h2>
           {review.verification.passed && (
             <Badge tone="accent" icon="ri-checkbox-circle-line">
               검증 통과
@@ -104,16 +104,16 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
         </div>
         <ol className="mt-3 space-y-2">
           {review.summary.map((line, i) => (
-            <li key={line} className="flex gap-2 text-small leading-relaxed text-foreground-300">
-              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-background-700/80 text-caption text-foreground-400">
+            <li key={line} className="flex gap-2 text-[12.5px] leading-relaxed text-foreground-300">
+              <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-background-700/80 font-label text-[9px] text-foreground-400">
                 {i + 1}
               </span>
               {line}
             </li>
           ))}
         </ol>
-        <p className="mt-3 flex items-center gap-1 border-t border-background-700/60 pt-2.5 text-caption text-foreground-600">
-          <i className="ri-robot-2-line text-body text-primary-400" />
+        <p className="mt-3 flex items-center gap-1 border-t border-background-700/60 pt-2.5 text-[11px] text-foreground-600">
+          <i className="ri-robot-2-line text-[13px] text-primary-400" />
           {review.verification.agent} · 재작성 {review.verification.rewrites}회 ·{' '}
           {review.verification.checkedAt}
         </p>
@@ -121,8 +121,8 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
 
       <div className="panel p-4">
         <div className="flex items-center justify-between">
-          <h2 className="text-subtitle font-medium text-foreground-50">영향 팀 확인</h2>
-          <span className="text-caption text-foreground-500">
+          <h2 className="font-heading text-[15px] font-medium text-foreground-50">영향 팀 확인</h2>
+          <span className="font-label text-[11.5px] text-foreground-500">
             {doneCount}/{review.teams.length} 확인
           </span>
         </div>
@@ -132,42 +132,42 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
               key={team.name}
               className="flex items-center justify-between gap-2 rounded-md border border-background-700/70 bg-background-800/30 px-2.5 py-2"
             >
-              <span className="flex items-center gap-1.5 text-body text-foreground-100">
+              <span className="flex items-center gap-1.5 text-[13px] text-foreground-100">
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${team.state === 'done' ? 'bg-accent-400' : 'bg-amber-400'}`}
                 />
                 {team.name}
               </span>
               {team.state === 'done' ? (
-                <span className="flex items-center gap-1 text-caption text-accent-400">
+                <span className="flex items-center gap-1 text-[11.5px] text-accent-400">
                   <i className="ri-check-line" /> 확인 완료
                   {team.response && team.response !== '확인 완료' && (
                     <span className="text-foreground-500">· {team.response}</span>
                   )}
                 </span>
               ) : (
-                <span className="text-caption text-amber-300">미확인</span>
+                <span className="text-[11.5px] text-amber-300">미확인</span>
               )}
             </li>
           ))}
         </ul>
-        <p className="mt-2.5 text-caption leading-relaxed text-foreground-600">
+        <p className="mt-2.5 text-[11px] leading-relaxed text-foreground-600">
           확인 응답은 담당자만 남길 수 있습니다. 이 영역은 현황만 표시합니다.
         </p>
       </div>
 
       <div className="panel p-4">
-        <h2 className="text-subtitle font-medium text-foreground-50">승인 상태</h2>
-        <p className={`mt-2 flex items-center gap-1.5 text-body ${status.color}`}>
+        <h2 className="font-heading text-[15px] font-medium text-foreground-50">승인 상태</h2>
+        <p className={`mt-2 flex items-center gap-1.5 text-[13px] ${status.color}`}>
           <i className={status.icon} />
           {status.label}
         </p>
-        <p className="mt-1.5 text-caption leading-relaxed text-foreground-500">{status.desc}</p>
+        <p className="mt-1.5 text-[11.5px] leading-relaxed text-foreground-500">{status.desc}</p>
         {approvalStatus !== 'pending' && (
           <button
             type="button"
             onClick={onResetApproval}
-            className="mt-2 cursor-pointer text-caption text-foreground-400 underline-offset-2 hover:text-foreground-100 hover:underline"
+            className="mt-2 cursor-pointer text-[11.5px] text-foreground-400 underline-offset-2 hover:text-foreground-100 hover:underline"
           >
             되돌리기
           </button>

@@ -23,11 +23,11 @@ const FAQS = [
 
 function FaqSection() {
   return (
-    <section id="faq" className="border-t border-foreground-50/[0.06] py-20 md:py-28">
+    <section id="faq" className="border-t border-foreground-50/[0.06] py-24 md:py-32">
       <div className="mx-auto grid w-full max-w-[1280px] gap-10 px-5 md:px-10 lg:grid-cols-12 lg:gap-8">
         <div className="flex flex-col gap-5 lg:col-span-4">
           <span className="landing-kicker">FAQ</span>
-          <h2 className="max-w-xs text-[clamp(1.6rem,2.6vw,2.2rem)] font-light leading-[1.2] tracking-[-0.03em] text-foreground-50">
+          <h2 className="max-w-xs font-heading text-[clamp(1.6rem,2.6vw,2.2rem)] font-light leading-[1.2] tracking-[-0.03em] text-foreground-50">
             궁금한 것만 짧게
           </h2>
         </div>
