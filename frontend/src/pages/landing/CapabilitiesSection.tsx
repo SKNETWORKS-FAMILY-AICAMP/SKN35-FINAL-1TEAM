@@ -32,7 +32,7 @@ const CAPABILITIES = [
 
 function CapabilitiesSection() {
   return (
-    <section id="capabilities" className="relative py-24 md:py-36">
+    <section id="capabilities" className="relative py-20 md:py-28">
       <div className="mx-auto w-full max-w-[1280px] px-5 md:px-10">
         <div className="grid gap-6 lg:grid-cols-12 lg:gap-8">
           <span className="landing-kicker lg:col-span-4">Capabilities</span>
@@ -47,14 +47,14 @@ function CapabilitiesSection() {
           </Reveal>
         </div>
 
-        <div className="mt-16 flex flex-col md:mt-24">
+        <div className="mt-12 flex flex-col md:mt-16">
           {CAPABILITIES.map((item, i) => (
             <article
               key={item.num}
-              className="grid gap-8 border-t border-foreground-50/[0.08] py-14 md:py-20 lg:grid-cols-12 lg:items-center lg:gap-8"
+              className="grid gap-8 border-t border-foreground-50/[0.08] py-12 md:grid-cols-12 md:items-center md:py-16"
             >
-              <Reveal className="flex flex-col lg:col-span-5">
-                <span className="font-label text-[13px] tabular-nums tracking-[0.16em] text-foreground-500">
+              <Reveal className="flex flex-col md:col-span-6 lg:col-span-5">
+                <span className="text-[13px] tabular-nums tracking-[0.16em] text-foreground-500">
                   {item.num} / 03
                 </span>
                 <h3 className="mt-5 text-[clamp(1.6rem,2.6vw,2.2rem)] font-light leading-[1.2] tracking-[-0.03em] text-foreground-50">
@@ -78,11 +78,13 @@ function CapabilitiesSection() {
               </Reveal>
               <Reveal
                 delay={100}
-                className={`lg:col-span-7 ${i % 2 === 1 ? 'lg:order-first lg:pe-10' : 'lg:ps-10'}`}
+                className={`md:col-span-6 lg:col-span-7 ${i % 2 === 1 ? 'md:order-first lg:pe-10' : 'lg:ps-10'}`}
               >
                 <div className="relative aspect-[16/10] w-full overflow-hidden rounded-[2px] bg-background-900">
                   <img
                     src={item.image}
+                    loading="lazy"
+                    decoding="async"
                     alt={item.title}
                     className="absolute inset-0 h-full w-full object-cover object-center"
                   />

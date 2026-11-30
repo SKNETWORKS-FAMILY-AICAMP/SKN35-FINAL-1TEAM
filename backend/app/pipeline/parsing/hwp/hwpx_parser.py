@@ -8,13 +8,14 @@ from __future__ import annotations  # 최신 타입 표기를 옛 파이썬 버�
 
 import logging                      # 경고 남기기 (파일 하나 때문에 전체가 멈추지 않게)
 import re                           # 정규식
+from collections import Counter     # 본문 글자 크기(가장 많이 쓴 크기)
 import zipfile                      # HWPX(zip) 열기
 from pathlib import Path            # 파일 경로를 운영체제와 상관없이 다루기 (Mac·Windows 공통)
 from typing import Any, Callable    # 타입 힌트 (아무값, 함수)
 
 from lxml import etree              # XML 읽기
 
-from backend.app.pipeline.parsing.hwp.hwp_headings import apply_headings
+from app.pipeline.parsing.hwp.hwp_headings import apply_headings
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +92,29 @@ def load_heading_levels(z: zipfile.ZipFile) -> tuple[dict[str, int], dict[str, i
             if pp is not None and ln(pp) == "paraPr" and level is not None:
                 parapr_levels[pp.get("id")] = level + 1
     return style_levels, parapr_levels
+
+
+# header.xml에서 글자 모양 id → (크기, 굵게)
+def load_char_shapes(z: zipfile.ZipFile) -> dict[str, tuple[int, bool]]:
+    """charPr id → (height(1/100pt), bold). header.xml이 없으면 빈 사전."""
+    try:
+        head = _parse_xml(z.read("Contents/header.xml"))
+    except KeyError:
+        return {}
+    out: dict[str, tuple[int, bool]] = {}
+    for el in head.iter("{*}charPr"):
+        height = _int_attr(el, "height", 0) or 0
+        out[el.get("id")] = (height, any(ln(ch) == "bold" for ch in el))
+    return out
+
+
+def _own_char_ids(p: etree._Element) -> list[str]:
+    """이 문단이 직접 가진 run 중 글자가 있는 run의 글자 모양 id (표·글상자 안 run은 제외)"""
+    ids = []
+    for run in _children(p, "run"):
+        if any((t.text or "").strip() or len(t) for t in _children(run, "t")):
+            ids.append(run.get("charPrIDRef"))
+    return ids
 
 
 # hp:t 하나의 글자 (탭·줄바꿈 등 빈 태그도 글자로 바꿈)
@@ -262,6 +286,7 @@ def parse_hwpx(path: str | Path) -> list[Block]:
     # with 사용하면 작업 끝나면 zip 파일 자동으로 닫힘 (에러나도)
     with zipfile.ZipFile(Path(path)) as z:
         style_levels, parapr_levels = load_heading_levels(z)
+        char_shapes = load_char_shapes(z)
         sections = sorted(
             (n for n in z.namelist() if _SECTION_RE.match(n)),
             key=lambda n: int(_SECTION_RE.match(n).group(1)),
@@ -284,9 +309,28 @@ def parse_hwpx(path: str | Path) -> list[Block]:
                     add({"type": "heading", "level": level, "text": text,
                          "heading_source": "style", "locator": dict(locator)})
                 elif text:
-                    add({"type": "paragraph", "text": text, "locator": dict(locator)})
+                    block = {"type": "paragraph", "text": text, "locator": dict(locator)}
+                    shapes = [char_shapes.get(i) for i in _own_char_ids(p)]
+                    if shapes and all(sh is not None for sh in shapes):
+                        block["_size"] = min(sh[0] for sh in shapes)
+                        block["_bold"] = all(sh[1] for sh in shapes)
+                    add(block)
                 for tbl in tables:
                     add({"type": "table", "cells": parse_table(tbl), "locator": dict(locator)})
                 for kind, sub in subs:
                     add_embedded(kind, sub, locator)
+    _keep_prominent(blocks)
     return apply_headings(blocks)
+
+
+def _keep_prominent(blocks: list[Block]) -> None:
+    """굵고 본문보다 작지 않은 문단에 emphasis(글자 크기)를 붙인다 → apply_headings가 제목 후보로 본다.
+
+    본문 크기 = 굵지 않은 문단에서 가장 많이 쓴 크기. 굵지 않은 문단이 없으면 단서가 없어 붙이지 않는다.
+    """
+    plain = Counter(b["_size"] for b in blocks if "_size" in b and not b["_bold"])
+    body = plain.most_common(1)[0][0] if plain else None
+    for b in blocks:
+        size, bold = b.pop("_size", None), b.pop("_bold", False)
+        if body is not None and bold and size is not None and size >= body:
+            b["emphasis"] = size

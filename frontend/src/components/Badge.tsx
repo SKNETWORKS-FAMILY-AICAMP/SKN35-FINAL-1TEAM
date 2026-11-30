@@ -20,12 +20,12 @@ interface BadgeProps {
 function Badge({ children, tone = 'neutral', icon, dot = false, className = '' }: BadgeProps) {
   return (
     <span
-      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border font-label font-medium tracking-wide h-6 px-2 text-[12px] ${TONE_CLASS[tone]} ${className}`}
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border font-medium tracking-wide h-6 px-2 text-small ${TONE_CLASS[tone]} ${className}`}
     >
       {dot && <span className="h-1.5 w-1.5 rounded-full bg-current" />}
       {icon && (
         <span className="flex h-3.5 w-3.5 items-center justify-center">
-          <i className={`${icon} text-[13px] leading-none`} />
+          <i className={`${icon} text-body leading-none`} />
         </span>
       )}
       {children}
