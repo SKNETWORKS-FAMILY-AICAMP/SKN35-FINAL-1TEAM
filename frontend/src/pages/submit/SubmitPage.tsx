@@ -2,10 +2,10 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link } from 'react-router'
 
+import { errorMessage } from '../../api/client'
 import { documentQueries, uploadDocument } from '../../api/documents'
 import { projectQueries } from '../../api/project'
 import {
-  createSubmission,
   requestApproval,
   submissionQueries,
   type ApprovalRequestBody,
@@ -50,17 +50,18 @@ function Stepper({ current }: { current: number }) {
 }
 
 function SubmitPage() {
-  const { user, project, teamName } = useCurrentUser()
+  const { user, project } = useCurrentUser()
   const [file, setFile] = useState<File | null>(null)
   const [mode, setMode] = useState<SubmissionMode>('existing')
   const [documentId, setDocumentId] = useState<string | null>(null)
-  const [submissionId, setSubmissionId] = useState<string | null>(null)
+  // 업로드 응답의 version_id. 분석 결과·승인 요청을 이 값으로 조회한다
+  const [versionId, setVersionId] = useState<number | null>(null)
   const [approvalSent, setApprovalSent] = useState<{ teamCount: number } | null>(null)
   const [approverId, setApproverId] = useState<number | null>(null)
 
-  const { data: documents = [] } = useQuery(documentQueries.list())
+  const { data: documents = [] } = useQuery(documentQueries.list(project.project_id))
   // 새 버전은 내 팀 문서에만 올릴 수 있다
-  const teamDocuments = documents.filter((d) => d.team === teamName)
+  const teamDocuments = documents.filter((d) => d.projectTeamId === project.my_project_team_id)
   const selectedMode = teamDocuments.length === 0 ? 'new' : mode
   const selectedDoc =
     selectedMode === 'existing'
@@ -76,46 +77,52 @@ function SubmitPage() {
     mutationFn: async (target: File) => {
       if (!project.my_project_team_id) throw new Error('소속 팀이 없어 제출할 수 없습니다.')
       if (!selectedApprover) throw new Error('승인자를 선택해 주세요.')
-      if (selectedDoc && (selectedDoc.documentId == null || selectedDoc.headVersionId == null)) {
-        throw new Error('이 문서의 버전 정보가 없어 새 버전을 올릴 수 없습니다.')
+      if (selectedDoc && selectedDoc.headVersionId == null) {
+        throw new Error('아직 승인된 버전이 없는 문서라 새 버전을 올릴 수 없습니다.')
       }
-      const uploaded = await uploadDocument({
+      return uploadDocument({
         file: target,
         projectId: project.project_id,
         projectTeamId: project.my_project_team_id,
         approverMemberId: selectedApprover.project_member_id,
         documentId: selectedDoc?.documentId,
-        baseVersionId: selectedDoc?.headVersionId,
-      })
-      return createSubmission({
-        fileName: uploaded.original_filename,
-        storedFilename: uploaded.stored_filename,
-        mode: selectedMode,
-        documentId: selectedDoc?.id ?? null,
-        baseVersion: selectedDoc ? `v${selectedDoc.version}` : null,
+        baseVersionId: selectedDoc?.headVersionId ?? undefined,
       })
     },
-    onSuccess: ({ id }) => setSubmissionId(id),
+    onSuccess: (uploaded) => setVersionId(uploaded.version_id),
   })
 
-  const { data: analysis } = useQuery({
-    ...submissionQueries.analysis(submissionId ?? ''),
-    enabled: !!submissionId,
+  const { data: analysis, error: analysisError } = useQuery({
+    ...documentQueries.analysis(versionId ?? 0),
+    enabled: versionId != null,
+  })
+  const analysisDone = analysis?.status === 'COMPLETED'
+
+  // 영향 팀 판정·3줄 요약은 분석이 끝난 뒤에 조회한다
+  const impact = useQuery({
+    ...submissionQueries.impact(versionId ?? 0),
+    enabled: versionId != null && analysisDone,
   })
 
   const approval = useMutation({
-    mutationFn: (body: ApprovalRequestBody) => requestApproval(submissionId!, body),
+    mutationFn: (body: ApprovalRequestBody) => requestApproval(versionId!, body),
     onSuccess: (_, body) => setApprovalSent({ teamCount: body.teams.length }),
   })
 
   const restart = () => {
-    setSubmissionId(null)
+    setVersionId(null)
     setApprovalSent(null)
     create.reset()
+    approval.reset()
   }
 
-  const analysisDone = analysis?.status === 'completed' && !!analysis.result
-  const currentStep = approvalSent ? 3 : analysisDone ? 2 : submissionId ? 1 : 0
+  // 실패했거나 제출을 마쳤으면 파일도 비워서 업로드 영역부터 다시 시작한다
+  const startOver = () => {
+    restart()
+    setFile(null)
+  }
+
+  const currentStep = approvalSent ? 3 : analysisDone ? 2 : versionId != null ? 1 : 0
 
   return (
     <div className="space-y-6 pb-16">
@@ -137,6 +144,7 @@ function SubmitPage() {
         <UploadStep
           file={file}
           mode={selectedMode}
+          projectDocuments={documents}
           teamDocuments={teamDocuments}
           selectedDoc={selectedDoc}
           approvers={approvers}
@@ -157,15 +165,22 @@ function SubmitPage() {
           compareLabel={
             selectedDoc ? `HEAD v${selectedDoc.version}와 비교` : '새 문서 · HEAD 비교 없음'
           }
+          isNewDocument={!selectedDoc}
           analysis={analysis}
-          onRetry={restart}
+          requestError={analysisError ? errorMessage(analysisError, '분석 상태를 불러오지 못했습니다.') : ''}
+          onRetry={startOver}
         />
       )}
 
-      {currentStep === 2 && analysis?.result && (
+      {currentStep === 2 && analysis && (
         <ReviewStep
-          result={analysis.result}
+          analysis={analysis}
+          isNewDocument={!selectedDoc}
+          impact={impact.data}
+          impactError={impact.isError}
+          approverName={selectedApprover?.name ?? ''}
           submitting={approval.isPending}
+          submitError={approval.error ? errorMessage(approval.error, '승인 요청을 보내지 못했습니다.') : ''}
           onBack={restart}
           onRequestApproval={(body) => approval.mutate(body)}
         />
@@ -193,7 +208,7 @@ function SubmitPage() {
             </Link>
             <button
               type="button"
-              onClick={restart}
+              onClick={startOver}
               className="flex h-9 cursor-pointer items-center whitespace-nowrap rounded-md border border-background-600/80 px-4 text-body text-foreground-200 transition hover:bg-background-800/60"
             >
               다른 파일 제출

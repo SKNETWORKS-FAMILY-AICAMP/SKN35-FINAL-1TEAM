@@ -1,8 +1,7 @@
-import { useQuery } from '@tanstack/react-query'
 import { useState, type DragEvent } from 'react'
 import { Link } from 'react-router'
 
-import { documentQueries, type DocumentSummary } from '../../api/documents'
+import type { DocumentSummary } from '../../api/documents'
 import type { ProjectMember } from '../../api/project'
 import type { SubmissionMode } from '../../api/submissions'
 import SelectBox from '../../components/SelectBox'
@@ -36,6 +35,7 @@ function formatSize(bytes: number) {
 interface UploadStepProps {
   file: File | null
   mode: SubmissionMode
+  projectDocuments: DocumentSummary[]
   teamDocuments: DocumentSummary[]
   selectedDoc: DocumentSummary | undefined
   approvers: ProjectMember[]
@@ -83,6 +83,7 @@ function ModeOption({
 function UploadStep({
   file,
   mode,
+  projectDocuments,
   teamDocuments,
   selectedDoc,
   approvers,
@@ -97,7 +98,6 @@ function UploadStep({
 }: UploadStepProps) {
   const [dragging, setDragging] = useState(false)
   const [fileError, setFileError] = useState('')
-  const { data: documents = [] } = useQuery(documentQueries.list())
 
   const selectFile = (next: File | undefined) => {
     if (!next) return
@@ -306,7 +306,7 @@ function UploadStep({
         <div className="panel p-4">
           <h2 className="text-subtitle text-foreground-50">이 프로젝트의 문서</h2>
           <ul className="mt-2 divide-y divide-background-700/60">
-            {documents.slice(0, PROJECT_DOC_PREVIEW).map((doc) => (
+            {projectDocuments.slice(0, PROJECT_DOC_PREVIEW).map((doc) => (
               <li key={doc.id} className="flex items-center justify-between gap-2 py-2">
                 <span className="min-w-0 truncate text-small text-foreground-300">
                   {doc.name}

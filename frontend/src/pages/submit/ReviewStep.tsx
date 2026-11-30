@@ -1,7 +1,7 @@
 import { useState } from 'react'
 
-import type { ParagraphDiff } from '../../api/documents'
-import type { AnalysisResult, ApprovalRequestBody, ImpactCandidate } from '../../api/submissions'
+import type { ChangeRow, VersionAnalysis } from '../../api/documents'
+import type { ApprovalRequestBody, ImpactCandidate, ImpactSuggestion } from '../../api/submissions'
 import Badge from '../../components/Badge'
 
 type SummaryScenario = 'verified' | 'failed'
@@ -19,63 +19,93 @@ const CONFIDENCE_CLASS: Record<ImpactCandidate['confidence'], string> = {
 
 const SUMMARY_MAX = 500
 
-function diffRowClass(type: ParagraphDiff['type']) {
-  if (type === 'added') return 'diff-row diff-added'
-  if (type === 'removed') return 'diff-row diff-removed'
+// "수정 (표현 수정)" 처럼 뒤에 붙는 말을 떼고 앞 낱말만 본다
+const changeKind = (row: ChangeRow) => row.유형.split(' ')[0]
+
+function diffRowClass(row: ChangeRow) {
+  const kind = changeKind(row)
+  if (kind === '추가') return 'diff-row diff-added'
+  if (kind === '삭제') return 'diff-row diff-removed'
   return 'diff-row diff-modified'
 }
 
-function ChangedParagraphs({
-  paragraphs,
-  compact,
-}: {
-  paragraphs: ParagraphDiff[]
-  compact?: boolean
-}) {
+function ChangeRows({ rows, compact }: { rows: ChangeRow[]; compact?: boolean }) {
   const oldText = compact ? 'text-small' : 'text-body'
   const newText = compact ? 'text-small' : 'text-lead'
 
   return (
-    <div className="mt-3 space-y-2">
-      {paragraphs.map((p) => (
-        <div key={p.id} className={diffRowClass(p.type)}>
-          {p.type !== 'added' && (
-            <p className={`${oldText} leading-relaxed text-red-200/80 line-through`}>{p.before}</p>
-          )}
-          {p.type !== 'removed' && (
-            <p
-              className={`${p.type === 'modified' ? 'mt-1' : ''} ${newText} leading-relaxed text-foreground-50`}
-            >
-              {p.after}
+    <ul className="mt-3 space-y-2">
+      {rows.map((row, i) => {
+        const kind = changeKind(row)
+        return (
+          <li key={`${row.위치}-${row.항목}-${i}`} className={diffRowClass(row)}>
+            <p className="flex flex-wrap items-center gap-x-1.5 text-caption text-foreground-500">
+              <span className="font-medium text-foreground-300">{row.유형}</span>
+              <span aria-hidden>·</span>
+              <span>{row.위치}</span>
+              {row.항목 && (
+                <>
+                  <span aria-hidden>·</span>
+                  <span>{row.항목} 칸</span>
+                </>
+              )}
             </p>
-          )}
-        </div>
-      ))}
-    </div>
+            {kind !== '추가' && row['이전 값'] && (
+              <p className={`mt-1 ${oldText} leading-relaxed text-red-200/80 line-through`}>
+                {row['이전 값']}
+              </p>
+            )}
+            {kind !== '삭제' && row['이후 값'] && (
+              <p className={`mt-1 ${newText} leading-relaxed text-foreground-50`}>
+                {row['이후 값']}
+              </p>
+            )}
+          </li>
+        )
+      })}
+    </ul>
   )
 }
 
 interface ReviewStepProps {
-  result: AnalysisResult
+  analysis: VersionAnalysis
+  isNewDocument: boolean
+  impact: ImpactSuggestion | undefined
+  impactError: boolean
+  approverName: string
   submitting: boolean
+  submitError: string
   onBack: () => void
   onRequestApproval: (body: ApprovalRequestBody) => void
 }
 
-function ReviewStep({ result, submitting, onBack, onRequestApproval }: ReviewStepProps) {
-  const [teams, setTeams] = useState(result.impactTeams)
+function ReviewStep({
+  analysis,
+  isNewDocument,
+  impact,
+  impactError,
+  approverName,
+  submitting,
+  submitError,
+  onBack,
+  onRequestApproval,
+}: ReviewStepProps) {
+  // 사용자가 체크를 바꾸기 전까지는 AI 판정 결과를 그대로 쓴다
+  const [editedTeams, setEditedTeams] = useState<ImpactCandidate[] | null>(null)
   const [addOpen, setAddOpen] = useState(false)
   const [excludeReason, setExcludeReason] = useState('')
   const [scenario, setScenario] = useState<SummaryScenario>('verified')
   const [summaryOverride, setSummaryOverride] = useState('')
 
+  const teams = editedTeams ?? impact?.impactTeams ?? []
+  const rows = analysis.changes
+  const countOf = (kind: string) => rows.filter((r) => changeKind(r) === kind).length
+
   const included = teams.filter((t) => t.checked)
   const excluded = teams.filter((t) => !t.checked)
-  const addedCount = result.paragraphs.filter((p) => p.type === 'added').length
-  const modifiedCount = result.paragraphs.filter((p) => p.type === 'modified').length
 
   const setChecked = (name: string, checked: boolean) =>
-    setTeams((prev) => prev.map((t) => (t.name === name ? { ...t, checked } : t)))
+    setEditedTeams(teams.map((t) => (t.name === name ? { ...t, checked } : t)))
 
   return (
     <div className="space-y-4">
@@ -104,15 +134,49 @@ function ReviewStep({ result, submitting, onBack, onRequestApproval }: ReviewSte
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
         <section className="space-y-3">
+          {analysis.overwrite && (
+            <div
+              role="alert"
+              className="panel flex items-start gap-2.5 border-amber-400/30 bg-amber-400/[0.07] p-4"
+            >
+              <i className="ri-error-warning-line mt-0.5 text-subtitle text-amber-300" />
+              <div>
+                <p className="text-lead font-medium text-amber-100">HEAD 덮어쓰기 경고</p>
+                <p className="mt-0.5 text-small leading-relaxed text-amber-200">
+                  {analysis.overwrite.message}. 최신 HEAD를 받아 다시 고친 뒤 제출하는 것을
+                  권장합니다.
+                </p>
+              </div>
+            </div>
+          )}
+
           <div className="panel p-4 md:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-subtitle text-foreground-50">변경 내용 확인</h2>
-              <div className="flex items-center gap-1.5">
-                <Badge tone="accent">추가 {addedCount}</Badge>
-                <Badge tone="warning">수정 {modifiedCount}</Badge>
-              </div>
+              {!isNewDocument && (
+                <div className="flex items-center gap-1.5">
+                  <Badge tone="accent">추가 {countOf('추가')}</Badge>
+                  <Badge tone="warning">수정 {countOf('수정')}</Badge>
+                  <Badge>삭제 {countOf('삭제')}</Badge>
+                </div>
+              )}
             </div>
-            <ChangedParagraphs paragraphs={result.paragraphs} />
+            {isNewDocument ? (
+              <p className="mt-3 rounded-md border border-background-700/70 bg-background-800/30 px-3 py-2.5 text-small text-foreground-400">
+                새 문서라 HEAD와 비교하지 않습니다. 승인되면 이 파일이 HEAD v1이 됩니다.
+              </p>
+            ) : rows.length === 0 ? (
+              <p className="mt-3 rounded-md border border-background-700/70 bg-background-800/30 px-3 py-2.5 text-small text-foreground-400">
+                HEAD와 내용이 같습니다. 바뀐 곳이 없습니다.
+              </p>
+            ) : (
+              <ChangeRows rows={rows} />
+            )}
+            {analysis.parser && (
+              <p className="mt-3 text-caption text-foreground-600">
+                문서 읽기: {analysis.parser.name} {analysis.parser.version}
+              </p>
+            )}
           </div>
 
           <div className="panel p-4 md:p-5">
@@ -121,6 +185,18 @@ function ReviewStep({ result, submitting, onBack, onRequestApproval }: ReviewSte
               AI가 영향 있다고 판정한 팀은 이미 알림 대상에 포함되어 있습니다. 불필요한 팀만
               제외하세요.
             </p>
+            {!impact && (
+              <p className="mt-3 flex items-center gap-1.5 text-small text-foreground-500">
+                {impactError ? (
+                  '영향 팀 판정 결과를 불러오지 못했습니다.'
+                ) : (
+                  <>
+                    <i className="ri-loader-4-line animate-spin text-body" /> 영향 팀을 판정하고
+                    있어요
+                  </>
+                )}
+              </p>
+            )}
             <ul className="mt-3 space-y-2">
               {teams.map((team) => (
                 <li
@@ -214,7 +290,7 @@ function ReviewStep({ result, submitting, onBack, onRequestApproval }: ReviewSte
                 </Badge>
               </div>
               <ol className="mt-3 space-y-2">
-                {result.summary.map((line, i) => (
+                {(impact?.summary ?? []).map((line, i) => (
                   <li
                     key={line}
                     className="flex gap-2 text-small leading-relaxed text-foreground-300"
@@ -242,7 +318,7 @@ function ReviewStep({ result, submitting, onBack, onRequestApproval }: ReviewSte
               <p className="mt-3 rounded-md border border-amber-400/25 bg-amber-400/[0.07] px-3 py-2.5 text-small leading-relaxed text-amber-100">
                 AI 요약 생략: 원문 대조 검증을 통과하지 못해 바뀐 문단을 그대로 보여드립니다
               </p>
-              <ChangedParagraphs paragraphs={result.paragraphs} compact />
+              <ChangeRows rows={rows} compact />
               <label className="mt-3 block">
                 <span className="mb-1 block text-caption text-foreground-500">요약 직접 작성</span>
                 <textarea
@@ -269,7 +345,7 @@ function ReviewStep({ result, submitting, onBack, onRequestApproval }: ReviewSte
             )}
             <button
               type="button"
-              disabled={submitting}
+              disabled={submitting || !impact}
               onClick={() =>
                 onRequestApproval({
                   teams: included.map((t) => t.name),
@@ -277,12 +353,17 @@ function ReviewStep({ result, submitting, onBack, onRequestApproval }: ReviewSte
                   summaryOverride,
                 })
               }
-              className="h-9 w-full cursor-pointer whitespace-nowrap rounded-md bg-primary-500 text-body font-semibold text-background-950 shadow-glow transition hover:bg-primary-400"
+              className="h-9 w-full cursor-pointer whitespace-nowrap rounded-md bg-primary-500 text-body font-semibold text-background-950 shadow-glow transition hover:bg-primary-400 disabled:cursor-default disabled:opacity-60"
             >
               승인 요청 보내기
             </button>
+            {submitError && (
+              <p role="alert" className="mt-2 text-caption text-red-300">
+                {submitError}
+              </p>
+            )}
             <p className="mt-2 text-caption leading-relaxed text-foreground-600">
-              승인자: {result.approvers}. 본인 문서는 본인이 승인할 수 없습니다.
+              승인자: {approverName}. 본인 문서는 본인이 승인할 수 없습니다.
             </p>
             <button
               type="button"

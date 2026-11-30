@@ -1,5 +1,5 @@
 import type { AssistantAnswer } from '../api/assistant'
-import type { DocumentReview, DocumentSummary, ParagraphDiff } from '../api/documents'
+import type { ChangeRow, DocumentListItem, DocumentReview, ParagraphDiff } from '../api/documents'
 import type { ConfirmedChange, ReceivedNotification, SentChange } from '../api/notifications'
 import type { CompanyUser } from '../api/organizations'
 import type {
@@ -9,7 +9,7 @@ import type {
   ProjectMetric,
   ProjectTeam,
 } from '../api/project'
-import type { AnalysisStep, ImpactCandidate } from '../api/submissions'
+import type { ImpactCandidate } from '../api/submissions'
 
 // 백엔드 구현 API(회사·프로젝트·팀)와 같은 모양의 목업. 테스트 계정 비밀번호는 목업 전용
 export const accounts: (CompanyUser & { password: string })[] = [
@@ -53,7 +53,7 @@ const SHOP_TEAMS = [
   '공통기술·데이터',
   'QA',
   'PMO',
-]
+] as const
 
 export const projectTeams: ProjectTeam[] = SHOP_TEAMS.map((name, i) => ({
   project_team_id: i + 1,
@@ -63,6 +63,12 @@ export const projectTeams: ProjectTeam[] = SHOP_TEAMS.map((name, i) => ({
   team_leader_name: null,
   member_count: 0,
 }))
+
+// 팀 이름 → project_team_id (문서 목업이 쓴다)
+const TEAM_ID = Object.fromEntries(SHOP_TEAMS.map((name, i) => [name, i + 1])) as Record<
+  (typeof SHOP_TEAMS)[number],
+  number
+>
 
 export const projectMembers: (Omit<ProjectMember, 'name' | 'email'> & { project_id: number })[] = [
   {
@@ -112,86 +118,87 @@ export const metrics: ProjectMetric[] = [
   { key: 'confirmRate', label: '팀 확인률', value: '25', unit: '%', hint: '4팀 중 1팀 확인' },
 ]
 
-export const documents: DocumentSummary[] = [
+// GET /documents?project_id= 목업 (DocumentListItem). 팀 id 는 projectTeams 와 같다
+export const documents: DocumentListItem[] = [
   {
-    id: 'req-def',
+    document_id: 1,
     name: '요구사항정의서',
-    team: '기획팀',
-    owner: '홍길동',
-    version: 2,
-    scope: '프로젝트 내부',
-    updatedAt: '11.24 09:10',
-    changes: 3,
+    project_team_id: TEAM_ID.기획팀,
+    team_name: '기획팀',
+    owner_name: '홍길동',
+    document_grade: 'PROJECT_PRIVATE',
+    head_version_id: 10,
+    head_version_number: 2,
     pending: false,
+    updated_at: '2026-11-24T09:10:00+09:00',
+    file_ext: 'docx',
+    file_size: 1_258_291,
     summary: '무료배송 기준 금액과 안내 문구, 적용 시점을 정리했습니다.',
-    ext: 'DOCX',
-    size: '1.2 MB',
-    documentId: 1,
-    headVersionId: 10,
+    change_count: 3,
   },
   {
-    id: 'ui-guide',
+    document_id: 2,
     name: 'UI 가이드',
-    team: '디자인&퍼블리싱',
-    owner: '홍길동',
-    version: 4,
-    scope: '사내 공개',
-    updatedAt: '11.23 16:40',
-    changes: 2,
+    project_team_id: TEAM_ID['디자인&퍼블리싱'],
+    team_name: '디자인&퍼블리싱',
+    owner_name: '홍길동',
+    document_grade: 'COMPANY_PUBLIC',
+    head_version_id: 20,
+    head_version_number: 4,
     pending: false,
+    updated_at: '2026-11-23T16:40:00+09:00',
+    file_ext: 'pptx',
+    file_size: 10_066_330,
     summary: '장바구니 무료배송 배지 위치를 결제 버튼 위로 이동했습니다.',
-    ext: 'PPTX',
-    size: '9.6 MB',
-    documentId: 2,
-    headVersionId: 20,
+    change_count: 2,
   },
   {
-    id: 'shipping-api',
+    document_id: 3,
     name: '배송비 계산 API 명세서',
-    team: '주문·결제 개발',
-    owner: '홍길동',
-    version: 2,
-    scope: '프로젝트 내부',
-    updatedAt: '11.22 14:05',
-    changes: 1,
+    project_team_id: TEAM_ID['주문·결제 개발'],
+    team_name: '주문·결제 개발',
+    owner_name: '홍길동',
+    document_grade: 'PROJECT_PRIVATE',
+    head_version_id: 30,
+    head_version_number: 2,
     pending: false,
+    updated_at: '2026-11-22T14:05:00+09:00',
+    file_ext: 'md',
+    file_size: 94_208,
     summary: '도서산간 추가 배송비가 5,000원으로 조정되었습니다.',
-    ext: 'MD',
-    size: '92 KB',
-    documentId: 3,
-    headVersionId: 30,
+    change_count: 1,
   },
   {
-    id: 'order-table',
+    document_id: 4,
     name: '주문 테이블 정의서',
-    team: '공통기술·데이터',
-    owner: '홍길동',
-    version: 1,
-    scope: '팀 내부',
-    updatedAt: '11.20 11:12',
-    changes: 1,
+    project_team_id: TEAM_ID['공통기술·데이터'],
+    team_name: '공통기술·데이터',
+    owner_name: '홍길동',
+    document_grade: 'TEAM_PRIVATE',
+    head_version_id: 40,
+    head_version_number: 1,
     pending: true,
+    updated_at: '2026-11-20T11:12:00+09:00',
+    file_ext: 'xlsx',
+    file_size: 497_664,
     summary: '주문·배송 테이블 컬럼과 무료배송 여부 플래그를 정의합니다.',
-    ext: 'XLSX',
-    size: '486 KB',
-    documentId: 4,
-    headVersionId: 40,
+    change_count: 1,
   },
   {
-    id: 'qa-case',
+    document_id: 5,
     name: 'QA 테스트 케이스',
-    team: 'QA',
-    owner: '홍길동',
-    version: 5,
-    scope: '외부 공유',
-    updatedAt: '11.24 08:55',
-    changes: 4,
+    project_team_id: TEAM_ID.QA,
+    team_name: 'QA',
+    owner_name: '홍길동',
+    document_grade: 'EXTERNAL_SHARED',
+    head_version_id: 50,
+    head_version_number: 5,
     pending: false,
+    updated_at: '2026-11-24T08:55:00+09:00',
+    file_ext: 'xlsx',
+    file_size: 1_153_434,
     summary: '무료배송 경계값 케이스 4건이 추가되었습니다.',
-    ext: 'XLSX',
-    size: '1.1 MB',
-    documentId: 5,
-    headVersionId: 50,
+    change_count: 4,
   },
 ]
 
@@ -204,7 +211,7 @@ const reqDefSummary = [
 export const confirmedChanges: ConfirmedChange[] = [
   {
     id: 'chg-1',
-    docId: 'req-def',
+    docId: '1',
     doc: '요구사항정의서',
     from: 'v1',
     to: 'v2',
@@ -220,7 +227,7 @@ export const confirmedChanges: ConfirmedChange[] = [
   },
   {
     id: 'chg-2',
-    docId: 'ui-guide',
+    docId: '2',
     doc: 'UI 가이드',
     from: 'v3',
     to: 'v4',
@@ -238,7 +245,7 @@ export const confirmedChanges: ConfirmedChange[] = [
   },
   {
     id: 'chg-3',
-    docId: 'shipping-api',
+    docId: '3',
     doc: '배송비 계산 API 명세서',
     from: 'v1',
     to: 'v2',
@@ -256,7 +263,7 @@ export const confirmedChanges: ConfirmedChange[] = [
   },
   {
     id: 'chg-4',
-    docId: 'qa-case',
+    docId: '5',
     doc: 'QA 테스트 케이스',
     from: 'v4',
     to: 'v5',
@@ -277,7 +284,7 @@ export const confirmedChanges: ConfirmedChange[] = [
 export const pendingApprovals: PendingApproval[] = [
   {
     id: 'ap-1',
-    docId: 'ui-guide',
+    docId: '2',
     doc: 'UI 가이드',
     version: 'v5',
     submitter: '홍길동',
@@ -286,7 +293,7 @@ export const pendingApprovals: PendingApproval[] = [
   },
   {
     id: 'ap-2',
-    docId: 'order-table',
+    docId: '4',
     doc: '주문 테이블 정의서',
     version: 'v2',
     submitter: '홍길동',
@@ -356,7 +363,7 @@ export const reviewParagraphs: ParagraphDiff[] = [
 ]
 
 export const documentReview: DocumentReview = {
-  id: 'req-def',
+  id: '1',
   name: '요구사항정의서',
   team: '기획팀',
   owner: '홍길동',
@@ -423,7 +430,7 @@ export const documentReview: DocumentReview = {
 export const receivedNotifications: ReceivedNotification[] = [
   {
     id: 'ntf-1',
-    docId: 'req-def',
+    docId: '1',
     doc: '요구사항정의서',
     version: 'v2',
     time: '2시간 전',
@@ -435,7 +442,7 @@ export const receivedNotifications: ReceivedNotification[] = [
   },
   {
     id: 'ntf-2',
-    docId: 'ui-guide',
+    docId: '2',
     doc: 'UI 가이드',
     version: 'v4',
     time: '어제 16:40',
@@ -451,7 +458,7 @@ export const receivedNotifications: ReceivedNotification[] = [
   },
   {
     id: 'ntf-3',
-    docId: 'shipping-api',
+    docId: '3',
     doc: '배송비 계산 API 명세서',
     version: 'v2',
     time: '2일 전',
@@ -467,7 +474,7 @@ export const receivedNotifications: ReceivedNotification[] = [
   },
   {
     id: 'ntf-4',
-    docId: 'qa-case',
+    docId: '5',
     doc: 'QA 테스트 케이스',
     version: 'v5',
     time: '3일 전',
@@ -486,7 +493,7 @@ export const receivedNotifications: ReceivedNotification[] = [
 export const sentChanges: SentChange[] = [
   {
     id: 'sent-1',
-    docId: 'req-def',
+    docId: '1',
     doc: '요구사항정의서',
     version: 'v2',
     time: '오늘 09:10',
@@ -501,7 +508,7 @@ export const sentChanges: SentChange[] = [
   },
   {
     id: 'sent-2',
-    docId: 'ui-guide',
+    docId: '2',
     doc: 'UI 가이드',
     version: 'v4',
     time: '어제 16:40',
@@ -518,7 +525,7 @@ export const sentChanges: SentChange[] = [
   },
   {
     id: 'sent-3',
-    docId: 'shipping-api',
+    docId: '3',
     doc: '배송비 계산 API 명세서',
     version: 'v2',
     time: '11.22 14:05',
@@ -535,12 +542,37 @@ export const sentChanges: SentChange[] = [
   },
 ]
 
-export const analysisSteps: AnalysisStep[] = [
-  { label: '파일 검증 · 악성 파일 검사', detail: 'DOCX · 1.2MB · 허용 확장자' },
-  { label: '문단 추출 (Docling)', detail: '문단 12개 · 표 2개' },
-  { label: 'HEAD 차이 검사', detail: 'HEAD v1 대비 바뀐 문단 3곳' },
-  { label: 'LLM 영향 팀 판정', detail: '프로젝트 7개 팀 일괄 판정' },
-  { label: '3줄 요약 · 검증 에이전트', detail: '재작성 1회 후 검증 통과' },
+// GET /documents/versions/{id}/analysis 목업의 changes (to_rows 결과와 같은 모양)
+export const analysisChanges: ChangeRow[] = [
+  {
+    유형: '수정',
+    위치: '4. 주문·배송 정책 · 3번째 문단',
+    항목: '',
+    '이전 값': 'FR-012 무료배송 기준 금액: 50,000원 이상',
+    '이후 값': 'FR-012 무료배송 기준 금액: 70,000원 이상',
+  },
+  {
+    유형: '수정 (표현 수정)',
+    위치: '4. 주문·배송 정책 · 4번째 문단',
+    항목: '',
+    '이전 값': '상품 상세·장바구니 안내 문구 — “5만 원 이상 무료배송”',
+    '이후 값': '상품 상세·장바구니 안내 문구 — “7만 원 이상 무료배송”',
+  },
+  {
+    유형: '추가',
+    위치: '4. 주문·배송 정책 · 5번째 문단',
+    항목: '',
+    '이전 값': '',
+    '이후 값':
+      '변경된 기준은 12월 1일 주문부터 적용한다. 11월 30일 이전에 생성된 주문에는 기존 5만 원 기준이 유지된다.',
+  },
+  {
+    유형: '수정',
+    위치: '표 2 배송비 기준 · 2행',
+    항목: '기준 금액',
+    '이전 값': '50,000',
+    '이후 값': '70,000',
+  },
 ]
 
 export const impactCandidates: ImpactCandidate[] = [

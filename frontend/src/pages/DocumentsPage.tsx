@@ -34,7 +34,7 @@ function DocumentsPage() {
   const [keyword, setKeyword] = useState('')
   const [pendingOnly, setPendingOnly] = useState(false)
 
-  const { data: documents = [] } = useQuery(documentQueries.list())
+  const { data: documents = [] } = useQuery(documentQueries.list(project.project_id))
 
   const teamFilters = [ALL_TEAMS, ...teams.flatMap((t) => (t.name ? [t.name] : []))]
 
