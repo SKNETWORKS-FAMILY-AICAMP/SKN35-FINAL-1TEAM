@@ -7,23 +7,33 @@
 
 | 영역 | 기술 |
 |---|---|
-| 런타임 | Node.js 24 LTS (`package.json`의 `engines`) |
+| 런타임 | Node.js 24 LTS (`.nvmrc`, `package.json`의 `engines`로 고정) |
 | 빌드 | Vite |
 | UI | React, TypeScript 6.0 |
 | 라우팅 | React Router |
 | 서버 상태 | TanStack Query |
-| 스타일 | Tailwind CSS v4 (`@tailwindcss/vite` 플러그인), 글꼴 Pretendard |
+| 스타일 | Tailwind CSS v4 (`@tailwindcss/vite` 플러그인) |
 | API 목업 | MSW |
-| 코드 검사 | ESLint (훅 사용 규칙 등 버그 검사) |
+| 코드 품질 | ESLint, Prettier |
 
 > TypeScript는 7이 아니라 **6.0**을 씁니다. typescript-eslint가 아직 TS 6.0까지만 지원하기 때문입니다.
 
 ## 실행 방법
 
-### 1. Node 24 확인 (처음 한 번)
+### 1. Node 24 맞추기 (처음 한 번)
 
 ```bash
-node -v            # v24.x
+# macOS (zsh) — nvm 또는 fnm
+cd frontend
+nvm use            # .nvmrc를 읽어 Node 24로 전환 (fnm이면: fnm use)
+node -v            # v24.x 확인
+```
+
+```powershell
+# Windows (PowerShell) — nvm-windows는 .nvmrc를 읽지 않음
+cd frontend
+nvm use 24
+node -v
 ```
 
 ### 2. 설치·실행
@@ -37,8 +47,7 @@ npm run dev        # http://localhost:5173
 
 ### 3. API 목업 모드
 
-환경 변수는 **저장소 루트 `.env` 하나**에서 관리합니다 (루트 `.env.example`의 "프론트엔드" 부분 참고).
-`VITE_API_MOCKING`을 고릅니다. (값이 없으면 `partial`)
+`.env.example`을 `.env`로 복사한 뒤 `VITE_API_MOCKING`을 고릅니다. (`.env`가 없으면 `all`)
 
 | 값 | 동작 |
 |---|---|
@@ -63,6 +72,8 @@ npm run dev        # http://localhost:5173
 | `npm run build` | 타입 검사(`tsc -b`) + 배포용 빌드 → `dist/` |
 | `npm run preview` | 빌드 결과 미리보기 |
 | `npm run lint` | ESLint 검사 |
+| `npm run format` | Prettier로 코드 정리 (`*.md`는 제외) |
+| `npm run format:check` | 정리 필요 여부만 검사 |
 
 PR 올리기 전에 `npm run lint`와 `npm run build`가 통과하는지 확인해 주세요.
 
@@ -71,7 +82,6 @@ PR 올리기 전에 `npm run lint`와 `npm run build`가 통과하는지 확인�
 ```
 frontend/
 ├─ public/
-│  ├─ favicon.svg            # 파비콘 (이것 하나)
 │  └─ mockServiceWorker.js   # MSW가 생성한 파일 (직접 수정 금지)
 ├─ src/
 │  ├─ api/          # 백엔드 호출 함수 + 타입 (백엔드 schemas.py 기준)
@@ -82,8 +92,8 @@ frontend/
 │  ├─ assets/       # 이미지
 │  ├─ App.tsx       # 라우팅
 │  └─ main.tsx
-├─ index.html
-└─ vite.config.ts   # 루트 .env 를 읽음 (envDir)
+├─ .env.example
+└─ vite.config.ts
 ```
 
 - 권한은 로그인 사용자의 프로젝트 멤버 정보로 판단합니다. 승인은 `is_approval = Y`, 확인 응답은 내 팀이 영향 팀일 때. 제출은 누구나(새 버전은 내 팀 문서만).

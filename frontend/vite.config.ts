@@ -1,17 +1,12 @@
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, loadEnv } from 'vite'
-import { fileURLToPath } from 'node:url'
 
 // https://vite.dev/config/
-// .env 는 저장소 루트 하나로 관리한다 (브라우저에는 VITE_ 로 시작하는 값만 들어간다)
-const ENV_DIR = fileURLToPath(new URL('..', import.meta.url))
-
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, ENV_DIR)
+  const env = loadEnv(mode, process.cwd())
 
   return {
-    envDir: ENV_DIR,
     plugins: [react(), tailwindcss()],
     server: {
       // 같은 출처로 요청해야 refresh 쿠키(HttpOnly)가 함께 전달된다

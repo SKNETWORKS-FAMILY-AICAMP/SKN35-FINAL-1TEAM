@@ -4,18 +4,14 @@
 
 from __future__ import annotations
 
-import json
-import os
 import re
-import subprocess
 import zipfile
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 from lxml import etree
 
-from app.pipeline.parsing.hwp.hwp_headings import apply_headings
+from backend.app.pipeline.parsing.hwp.hwp_headings import apply_headings
 
 Block = dict[str, Any]
 
@@ -27,17 +23,11 @@ _SECTION_RE = re.compile(r"Contents/section(\d+)\.xml$")
 _IMAGE_PARA_RE = re.compile(r"^\s*(\[이미지:[^\]]*\]\s*)+$")   # 이미지 자리만 있는 문단
 _INLINE_TAG_RE = re.compile(r"</?(sup|sub|u|b|i|s|br)\s*/?>")  # kordoc이 글 안에 넣는 HTML 태그
 _MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")       # kordoc이 글 안에 넣는 마크다운 그림 ![image](id)
-# 표 칸 글에 남는 그림 자리 이름 (kordoc이 붙이는 image_001.png …). 그림은 추출하지 않고(CHG-01), 번호는 HWP·HWPX에서
-# 매기는 차례가 달라("image_027.bmp" ↔ "image_028.bmp", rhwp 행정업무 편람 쌍) 같은 문서가 다르게 보였다 → 지운다
-_IMAGE_NAME_RE = re.compile(r"(?m)^[ \t]*image_\d{3,}\.(?:png|jpe?g|bmp|gif|tiff?|wmf|emf|webp|svg)[ \t]*(?:\n|$)|\bimage_\d{3,}\.(?:png|jpe?g|bmp|gif|tiff?|wmf|emf|webp|svg)\b")
-_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\((?:[^()\s]|\([^()]*\))*\)")  # 하이퍼링크 [글자](주소) → 글자
 
 
 def clean_text(text: str) -> str:
     """kordoc이 글에 붙인 표지를 원문 글자로 되돌린다 (정규화는 하지 않음)."""
     text = _MD_IMAGE_RE.sub("", text)
-    text = _IMAGE_NAME_RE.sub("", text)
-    text = _MD_LINK_RE.sub(lambda m: m[1].strip(), text)
     text = _INLINE_TAG_RE.sub("", text)
     return text.replace("\\$", "$")  # kordoc은 원문 '$'를 '\$'로 담는다
 
@@ -70,37 +60,11 @@ def hwpx_header_footer_texts(path: str | Path) -> set[str]:
     return out
 
 
-_NOTE_MARK_RE = re.compile(r"^(\S{1,8}?)\s+")
-
-
-def strip_note_marks(note: str, host: str) -> str:
-    """각주·미주 글 머리의 번호("63) …")를 뗀다. 그 번호가 본문(host)의 참조 부호로도 있을 때만.
-
-    kordoc은 HWP에서는 번호를 주석 글 앞에 붙이고 HWPX에서는 붙이지 않아 같은 문서의 두 형식이 달랐다
-    (rhwp task1725 쌍). 떼어 두면 두 형식이 같고, 앞에 각주가 늘어 번호가 밀려도 주석 글은 변경으로 잡히지 않는다.
-    여러 주석은 "; "로 이어져 오므로 조각마다 본다.
-    """
-    parts = []
-    for piece in note.split("; "):
-        m = _NOTE_MARK_RE.match(piece)
-        if m and m[1] in host:
-            piece = piece[m.end():]
-        parts.append(piece)
-    return "; ".join(parts).strip()
-
-
 def _cells(table: dict[str, Any]) -> list[dict[str, Any]]:
     """kordoc 표(cells[행][열]) → 칸 목록 (hwpx_parser.parse_table과 같은 형식)"""
     out = []
-    covered: set[tuple[int, int]] = set()  # 병합 칸이 덮은 자리
     for r, row in enumerate(table.get("cells", [])):
         for c, cell in enumerate(row):
-            # kordoc은 행·열을 꽉 채운 격자로 주고, 병합으로 덮인 자리에는 빈 칸을 채워 둔다 → 건너뛴다
-            # (넣으면 병합 칸과 겹치는 가짜 칸이 생겨 표 해석(table_grid)이 열을 잘못 센다)
-            if (r, c) in covered:
-                continue
-            rs, cs = max(cell.get("rowSpan", 1) or 1, 1), max(cell.get("colSpan", 1) or 1, 1)
-            covered.update((r + i, c + j) for i in range(rs) for j in range(cs) if i or j)
             item: dict[str, Any] = {
                 "row": r,
                 "col": c,
@@ -134,8 +98,6 @@ def kordoc_to_blocks(raw_blocks: list[dict[str, Any]], drop_texts: set[str] = fr
             if b.get("pageNumber"):
                 locator["page"] = b["pageNumber"]
             t = b.get("type")
-            if b.get("role") in ("header", "footer"):
-                continue  # 쪽마다 반복되는 머리말·꼬리말 (kordoc이 role로 표시, 수정판 kordoc)
             if t in ("paragraph", "heading"):
                 # kordoc 제목도 일단 문단으로 → apply_headings가 다시 판단
                 text = clean_text(b.get("text") or "").strip()
@@ -146,68 +108,25 @@ def kordoc_to_blocks(raw_blocks: list[dict[str, Any]], drop_texts: set[str] = fr
                 filled = [_ws(c["text"]) for c in cells if _ws(c["text"])]
                 if filled and drop_texts and all(x in drop_texts for x in filled):
                     continue  # 머리말·꼬리말 안의 표 (예: "법제처 | 국가법령정보센터")
-                table = {"type": "table", "cells": cells, "locator": locator}
-                caption = clean_text(b["table"].get("caption") or "").strip()
-                if caption:
-                    table["caption"] = caption  # '표 1 …' 캡션 → 표 제목으로 (document.to_blocks)
-                add(table)
+                add({"type": "table", "cells": cells, "locator": locator})
             elif t == "list":
                 text = clean_text(b.get("text") or "").strip()
                 if text:
                     add({"type": "paragraph", "text": text, "locator": locator})
                 walk(b.get("children") or [], para_no=no)
             # image·separator: 글자가 없어 버림
-            # 그림 블록의 footnoteText는 각주가 아니라 대체 글(hp:shapeComment, 기본값 "그림") — 그림은 추출하지 않는다
-            if b.get("footnoteText") and t != "image":
-                note = strip_note_marks(clean_text(b["footnoteText"]).strip(), clean_text(b.get("text") or ""))
-                if note:
-                    add({"type": "paragraph", "text": note, "locator": {**locator, "kind": "footnote"}})
+            if b.get("footnoteText"):
+                add({"type": "paragraph", "text": clean_text(b["footnoteText"]).strip(),
+                     "locator": {**locator, "kind": "footnote"}})
 
     walk(raw_blocks)
     return apply_headings(blocks)
 
 
-# kordoc 실행 옵션 — HWP·HWPX가 같은 옵션을 써야 같은 문서가 같은 결과가 된다
-# --no-images: 그림은 추출하지 않는다(CHG-01). 켜 두면 큰 문서는 JSON에 그림 base64가 실려 출력이 실패한다
-# --keep-layout-tables·--keep-empty-cols: 표를 원본 격자 그대로. 기본값은 읽기용이라 틀 표·1행 표를 문단으로 풀고
-#   빈 열을 잘라, 시험셋 HWPX 표 394개 기준 칸 일치 83.7% → 이 옵션으로 97.7% (Python SDK면 layout_tables="keep",
-#   keep_trailing_empty_cols=True)
-KORDOC_ARGS = ("--format", "json", "--no-images", "--keep-layout-tables", "--keep-empty-cols")
-
-
-class KordocCliClient:
-    """kordoc CLI를 문서마다 실행하는 최소 클라이언트 (KordocClient와 같은 parse() 모양).
-
-    운영에서는 상주 워커를 쓰는 Python SDK(kordoc.KordocClient)로 바꾼다 — 의존성 추가는 백엔드와 협의.
-    cli: kordoc dist/cli.js 경로 (없으면 환경 변수 KORDOC_CLI). node: Node 20 이상 실행 파일.
-    """
-
-    def __init__(self, cli: str | None = None, node: str = "node", timeout: float = 180.0):
-        self.cli = cli or os.environ.get("KORDOC_CLI")
-        if not self.cli:
-            raise ValueError("kordoc cli.js 경로가 없음 (KORDOC_CLI 환경 변수 또는 cli 인자)")
-        self.node, self.timeout = node, timeout
-
-    def parse(self, path: str) -> SimpleNamespace:
-        proc = subprocess.run([self.node, self.cli, path, *KORDOC_ARGS],
-                              capture_output=True, timeout=self.timeout)
-        if proc.returncode != 0 or not proc.stdout.strip():
-            err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
-            return SimpleNamespace(success=False, code=f"exit {proc.returncode}", error=err[-1] if err else "출력 없음", blocks=[])
-        data = json.loads(proc.stdout)
-        return SimpleNamespace(success=data.get("success", True), code=data.get("code"), error=data.get("error"),
-                               blocks=data.get("blocks") or [], warnings=data.get("warnings") or [])
-
-
-def parse_hwp(path: str | Path, client: Any, warnings: list[str] | None = None) -> list[Block]:
-    """HWP·HWPX 파일을 kordoc으로 읽어 블록 목록으로. client: kordoc.KordocClient (호출하는 쪽이 관리).
-    warnings: 주면 kordoc 경고(예: 'PARTIAL_PARSE' 일부만 읽음)를 '코드: 내용' 글로 덧붙인다."""
+def parse_hwp(path: str | Path, client: Any) -> list[Block]:
+    """HWP·HWPX 파일을 kordoc으로 읽어 블록 목록으로. client: kordoc.KordocClient (호출하는 쪽이 관리)."""
     path = Path(path).resolve()  # kordoc 워커는 작업 폴더가 달라서 절대 경로로 보낸다
     result = client.parse(str(path))
     if not result.success:
         raise ValueError(f"kordoc 파싱 실패 ({result.code}): {result.error}")
-    if warnings is not None:
-        for w in getattr(result, "warnings", None) or []:
-            w = w if isinstance(w, dict) else getattr(w, "__dict__", {"message": str(w)})
-            warnings.append(f"kordoc {w.get('code') or ''}: {w.get('message', '')}".strip())
     return kordoc_to_blocks(result.blocks, drop_texts=hwpx_header_footer_texts(path))

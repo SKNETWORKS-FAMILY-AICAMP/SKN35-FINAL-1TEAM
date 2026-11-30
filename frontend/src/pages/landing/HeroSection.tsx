@@ -19,7 +19,7 @@ function HeroSection() {
       <div className="mx-auto w-full max-w-[1280px] px-5 pb-16 pt-28 md:px-10 md:pb-20">
         <div className="flex w-full flex-col items-center text-center">
           <span className="landing-kicker animate-fade-up">THE COMPANY-WIDE BRAIN</span>
-          <h1 className="mt-7 max-w-[900px] text-[clamp(2.5rem,6.2vw,5.1rem)] font-light leading-[1.06] tracking-[-0.045em] text-foreground-50">
+          <h1 className="mt-7 max-w-[900px] font-heading text-[clamp(2.5rem,6.2vw,5.1rem)] font-light leading-[1.06] tracking-[-0.045em] text-foreground-50">
             <span className="block animate-fade-up">확정은 여기서,</span>
             <span
               className="block animate-fade-up text-foreground-400"
