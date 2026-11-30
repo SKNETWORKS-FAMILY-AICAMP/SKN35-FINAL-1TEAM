@@ -103,7 +103,8 @@ class KordocParser(FormatParser):
         except ValueError as exc:
             if "암호" in str(exc) or "password" in str(exc).lower():
                 raise ParseError("암호가 걸린 문서입니다. 암호를 풀고 다시 올려 주세요.") from exc
-            raise ParseError(str(exc)) from exc
+            # 화면에는 사용자용 문구만, kordoc 원문(exit 코드 등)은 __cause__로 남겨 로그에서 본다
+            raise ParseError("한글 문서를 읽지 못했습니다. 파일이 손상되지 않았는지 확인해 주세요.") from exc
 
 
 class HwpxParser(FormatParser):
