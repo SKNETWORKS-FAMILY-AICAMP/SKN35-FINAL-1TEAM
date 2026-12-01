@@ -1,7 +1,9 @@
 from datetime import datetime
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator
 from fastapi import File, Form, UploadFile
+from pydantic import BaseModel, Field, field_validator
+
 from app.core.enums import ApprovalStatus, DocumentGrade
 
 
@@ -18,13 +20,15 @@ class NewDocumentUploadRequest(BaseModel):
     @classmethod
     def as_form(
         cls,
-        file: UploadFile = File(...),
-        project_id: int = Form(..., gt=0),
-        project_team_id: int = Form(..., gt=0),
-        to_user_id: int = Form(..., gt=0),
-        name: str | None = Form(None, min_length=1, max_length=255),
-        change_note: str | None = Form(None),
-        document_grade: DocumentGrade = Form(DocumentGrade.PROJECT_PRIVATE),
+        file: Annotated[UploadFile, File()],
+        project_id: Annotated[int, Form(gt=0)],
+        project_team_id: Annotated[int, Form(gt=0)],
+        to_user_id: Annotated[int, Form(gt=0)],
+        name: Annotated[str | None, Form(min_length=1, max_length=255)] = None,
+        change_note: Annotated[str | None, Form()] = None,
+        document_grade: Annotated[
+            DocumentGrade, Form()
+        ] = DocumentGrade.PROJECT_PRIVATE,
     ) -> "NewDocumentUploadRequest":
         return cls(
             file=file,
@@ -44,22 +48,30 @@ class UpdateDocumentUploadRequest(NewDocumentUploadRequest):
     @classmethod
     def as_form(
         cls,
-        file: UploadFile = File(...),
-        project_id: int = Form(..., gt=0),
-        project_team_id: int = Form(..., gt=0),
-        to_user_id: int = Form(..., gt=0),
-        document_id: int = Form(..., gt=0),
-        base_version_id: int = Form(..., gt=0),
-        name: str | None = Form(None, min_length=1, max_length=255),
-        change_note: str | None = Form(None),
-        document_grade: DocumentGrade = Form(DocumentGrade.PROJECT_PRIVATE),
+        file: Annotated[UploadFile, File()],
+        project_id: Annotated[int, Form(gt=0)],
+        project_team_id: Annotated[int, Form(gt=0)],
+        to_user_id: Annotated[int, Form(gt=0)],
+        document_id: Annotated[int, Form(gt=0)],
+        base_version_id: Annotated[int, Form(gt=0)],
+        name: Annotated[str | None, Form(min_length=1, max_length=255)] = None,
+        change_note: Annotated[str | None, Form()] = None,
+        document_grade: Annotated[
+            DocumentGrade, Form()
+        ] = DocumentGrade.PROJECT_PRIVATE,
     ) -> "UpdateDocumentUploadRequest":
         return cls(
-            file=file, project_id=project_id, project_team_id=project_team_id,
-            to_user_id=to_user_id, document_id=document_id,
-            base_version_id=base_version_id, name=name,
-            change_note=change_note, document_grade=document_grade,
+            file=file,
+            project_id=project_id,
+            project_team_id=project_team_id,
+            to_user_id=to_user_id,
+            document_id=document_id,
+            base_version_id=base_version_id,
+            name=name,
+            change_note=change_note,
+            document_grade=document_grade,
         )
+
 
 class DocumentResubmitRequest(BaseModel):
     file: UploadFile
@@ -71,15 +83,18 @@ class DocumentResubmitRequest(BaseModel):
     @classmethod
     def as_form(
         cls,
-        file: UploadFile = File(...),
-        version_id: int = Form(..., gt=0),
-        to_user_id: int = Form(..., gt=0),
-        name: str | None = Form(None, min_length=1, max_length=255),
-        change_note: str | None = Form(None),
+        file: Annotated[UploadFile, File()],
+        version_id: Annotated[int, Form(gt=0)],
+        to_user_id: Annotated[int, Form(gt=0)],
+        name: Annotated[str | None, Form(min_length=1, max_length=255)] = None,
+        change_note: Annotated[str | None, Form()] = None,
     ) -> "DocumentResubmitRequest":
         return cls(
-            file=file, version_id=version_id, to_user_id=to_user_id,
-            name=name, change_note=change_note,
+            file=file,
+            version_id=version_id,
+            to_user_id=to_user_id,
+            name=name,
+            change_note=change_note,
         )
 
 
@@ -104,7 +119,7 @@ class DocumentRejectRequest(BaseModel):
 class DocumentUploadResponse(BaseModel):
     document_id: int
     version_id: int
-    approval_id: int
+    approval_id: int | None = None
     version_number: int | None
     status: ApprovalStatus
     original_filename: str
@@ -113,6 +128,91 @@ class DocumentUploadResponse(BaseModel):
     file_size: int
     user_id: int
     project_id: int
+
+
+# frontend/src/api/submissions.ts: JSON 필드 이름을 그대로 사용한다.
+class CreateSubmissionRequest(BaseModel):
+    fileName: str = Field(min_length=1)
+    storedFilename: str = Field(min_length=1)
+    mode: Literal["existing", "new"]
+    documentId: str | None = None
+    baseVersion: str | None = None
+
+
+class CreateSubmissionResponse(BaseModel):
+    id: str
+
+
+class AnalysisStep(BaseModel):
+    label: str
+    detail: str
+
+
+class ParagraphLocation(BaseModel):
+    page: int | None = None
+    slide: int | None = None
+    sheet: str | None = None
+    row: int | None = None
+    index: int | None = None
+
+
+class ParagraphDiff(BaseModel):
+    id: str
+    type: Literal["unchanged", "added", "removed", "modified"]
+    before: str | None = None
+    after: str | None = None
+    author: str | None = None
+    version: str | None = None
+    location: ParagraphLocation = Field(default_factory=ParagraphLocation)
+
+
+class ImpactCandidate(BaseModel):
+    name: str
+    checked: bool
+    confidence: Literal["높음", "보통", "낮음"]
+    reason: str
+
+
+class AnalysisResult(BaseModel):
+    paragraphs: list[ParagraphDiff] = Field(default_factory=list)
+    summary: list[str] = Field(default_factory=list)
+    impactTeams: list[ImpactCandidate] = Field(default_factory=list)
+    approvers: str
+
+
+class SubmissionAnalysisResponse(BaseModel):
+    id: str
+    fileName: str
+    status: Literal["analyzing", "completed", "failed"]
+    steps: list[AnalysisStep]
+    completedSteps: int
+    result: AnalysisResult | None = None
+    # 실제 분석 완료와 구분하기 위한 추가 필드. 현재 프론트는 무시한다.
+    placeholder: bool = True
+
+
+class ApprovalRequest(BaseModel):
+    teams: list[str]
+    excludeReason: str
+    summaryOverride: str = Field(max_length=500)
+
+
+class DocumentSummary(BaseModel):
+    id: str
+    name: str
+    team: str
+    owner: str
+    version: int
+    scope: Literal["사내 공개", "프로젝트 내부", "팀 내부", "외부 공유"]
+    updatedAt: str
+    changes: int = 0
+    pending: bool
+    summary: str = ""
+    ext: str
+    size: str
+    documentId: int
+    headVersionId: int
+
 
 class DocumentApproveResponse(BaseModel):
     document_id: int
