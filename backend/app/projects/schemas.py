@@ -192,3 +192,19 @@ class ProjectMemberDetail(BaseModel):
 # 프로젝트 멤버 목록 api response
 class ProjectMemberListResponse(BaseModel):
     members: list[ProjectMemberDetail]
+
+
+# 승인권자 후보 1명 (승인 요청 시 project_member_id를 to_user_id로 사용, PM은 팀 없음)
+class ApproverItem(BaseModel):
+    project_member_id: int
+    project_team_id: int | None
+    user_id: int
+    name: str
+    email: str
+    is_pm: bool
+
+
+# 승인권자 후보 목록 api response (PM 본인 제출은 self_approval=True, 후보 없음)
+class ApproverListResponse(BaseModel):
+    self_approval: bool
+    approvers: list[ApproverItem]

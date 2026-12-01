@@ -2,6 +2,7 @@ from app.auth.dependencies import CurrentUser
 from app.db.session import SessionDep
 from app.projects import service
 from app.projects.schemas import (
+    ApproverListResponse,
     ProjectCreateRequest,
     ProjectCreateResponse,
     ProjectDetailResponse,
@@ -71,6 +72,14 @@ async def get_project_members(
 ):
     members = await service.get_project_members(db, current_user, project_id)
     return {"members": members}
+
+
+# 승인권자 후보 조회: 내 팀 승인권자 LEADER + PM, PM 본인은 자기 승인
+@router.get("/{project_id}/approvers", response_model=ApproverListResponse)
+async def get_approver_candidates(
+    project_id: int, db: SessionDep, current_user: CurrentUser
+):
+    return await service.get_approver_candidates(db, current_user, project_id)
 
 
 # 프로젝트 멤버 수정: OWNER만 가능, 역할·승인권자 변경

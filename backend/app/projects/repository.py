@@ -169,6 +169,29 @@ async def get_project_teams_with_leaders(
     return [(team, leader_name, count) for team, leader_name, count in result.all()]
 
 
+# 승인권자 후보 조회: 팀의 승인권자 LEADER + PM, 재직자만 (PM 먼저)
+async def get_approver_candidates(
+    db: AsyncSession, project_id: int, project_team_id: int, owner_id: int
+) -> list[tuple[ProjectMember, User]]:
+    is_owner = ProjectMember.user_id == owner_id
+    result = await db.execute(
+        select(ProjectMember, User)
+        .join(User, User.user_id == ProjectMember.user_id)
+        .where(
+            ProjectMember.project_id == project_id,
+            User.is_deleted == YN.N,
+            or_(
+                is_owner,
+                (ProjectMember.project_team_id == project_team_id)
+                & (ProjectMember.role == ProjectMemberRole.LEADER)
+                & (ProjectMember.is_approval == YN.Y),
+            ),
+        )
+        .order_by(is_owner.desc(), ProjectMember.project_member_id)
+    )
+    return [(member, user) for member, user in result.all()]
+
+
 # 프로젝트의 재직 멤버와 사용자 정보 조회
 async def get_project_members_with_users(
     db: AsyncSession, project_id: int
