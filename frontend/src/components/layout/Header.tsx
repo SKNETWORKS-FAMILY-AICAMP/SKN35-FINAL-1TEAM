@@ -26,7 +26,7 @@ function Header({ onOpenMenu }: HeaderProps) {
   const [keyword, setKeyword] = useState('')
   const [alertsOpen, setAlertsOpen] = useState(false)
 
-  const { data: documents = [] } = useQuery(documentQueries.list())
+  const { data: documents = [] } = useQuery(documentQueries.list(project.project_id))
   const { data: notifications = [] } = useQuery(notificationQueries.received())
 
   const unread = notifications.filter((n) => n.unread)

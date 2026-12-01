@@ -1,18 +1,11 @@
 import { queryOptions } from '@tanstack/react-query'
 
 import { request } from './client'
-import type { ParagraphDiff } from './documents'
+
+// 변경 분석(파싱·HEAD 비교)은 documents.ts 의 documentQueries.analysis.
+// 여기는 그다음 단계인 영향 팀 판정·승인 요청. 백엔드 미구현이라 경로는 프론트 임시 (목업과 같음)
 
 export type SubmissionMode = 'existing' | 'new'
-
-export interface CreateSubmissionBody {
-  fileName: string
-  storedFilename: string
-  mode: SubmissionMode
-  // 기존 문서의 새 버전일 때만 (새 문서는 HEAD 비교 없음)
-  documentId: string | null
-  baseVersion: string | null
-}
 
 export interface ImpactCandidate {
   name: string
@@ -21,25 +14,10 @@ export interface ImpactCandidate {
   reason: string
 }
 
-export interface AnalysisStep {
-  label: string
-  detail: string
-}
-
-export interface AnalysisResult {
-  paragraphs: ParagraphDiff[]
+// LLM 영향 팀 판정 + 3줄 요약 (분석 COMPLETED 뒤에 조회)
+export interface ImpactSuggestion {
   summary: string[]
   impactTeams: ImpactCandidate[]
-  approvers: string
-}
-
-export interface SubmissionAnalysis {
-  id: string
-  fileName: string
-  status: 'analyzing' | 'completed' | 'failed'
-  steps: AnalysisStep[]
-  completedSteps: number
-  result: AnalysisResult | null
 }
 
 export interface ApprovalRequestBody {
@@ -48,26 +26,17 @@ export interface ApprovalRequestBody {
   summaryOverride: string
 }
 
-export function createSubmission(body: CreateSubmissionBody) {
-  return request<{ id: string }>('/submissions', {
+export function requestApproval(versionId: number, body: ApprovalRequestBody) {
+  return request<void>(`/documents/versions/${versionId}/approval-request`, {
     method: 'POST',
     body: JSON.stringify(body),
   })
 }
 
-export function requestApproval(submissionId: string, body: ApprovalRequestBody) {
-  return request<void>(`/submissions/${submissionId}/approval-request`, {
-    method: 'POST',
-    body: JSON.stringify(body),
-  })
-}
-
-// 분석은 Celery 워커에서 비동기로 돌기 때문에 완료·실패 전까지 폴링한다
 export const submissionQueries = {
-  analysis: (submissionId: string) =>
+  impact: (versionId: number) =>
     queryOptions({
-      queryKey: ['submissions', submissionId, 'analysis'],
-      queryFn: () => request<SubmissionAnalysis>(`/submissions/${submissionId}/analysis`),
-      refetchInterval: (query) => (query.state.data?.status === 'analyzing' ? 900 : false),
+      queryKey: ['documents', 'versions', versionId, 'impact'],
+      queryFn: () => request<ImpactSuggestion>(`/documents/versions/${versionId}/impact`),
     }),
 }

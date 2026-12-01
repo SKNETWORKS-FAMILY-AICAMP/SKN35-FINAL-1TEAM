@@ -32,11 +32,10 @@ class ProjectCreateResponse(BaseModel):
     created_at: datetime
 
 
-# 프로젝트 팀 생성 api request: 팀을 만들면서 대표 팀장을 LEADER로 등록
+# 프로젝트 팀 생성 api request: 팀을 만들면서 대표 팀장을 LEADER·승인권자로 등록
 class ProjectTeamCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=50)
     team_leader: int = Field(gt=0)
-    is_approval: YN = YN.N
     description: str | None = Field(default=None, max_length=100)
 
     @field_validator("name")
@@ -117,6 +116,25 @@ class ProjectMembersCreateRequest(BaseModel):
         return v
 
 
+# 프로젝트 멤버 수정 api request: 보낸 항목만 변경
+class ProjectMemberUpdateRequest(BaseModel):
+    role: ProjectMemberRole | None = None
+    is_approval: YN | None = None
+
+    @field_validator("role")
+    @classmethod
+    def not_owner(cls, v: ProjectMemberRole | None) -> ProjectMemberRole | None:
+        if v == ProjectMemberRole.OWNER:
+            raise ValueError("OWNER 권한은 부여할 수 없습니다.")
+        return v
+
+    @model_validator(mode="after")
+    def at_least_one(self) -> "ProjectMemberUpdateRequest":
+        if self.role is None and self.is_approval is None:
+            raise ValueError("변경할 항목을 입력해주세요.")
+        return self
+
+
 # 프로젝트 멤버 1명 응답
 class ProjectMemberCreateResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -174,3 +192,19 @@ class ProjectMemberDetail(BaseModel):
 # 프로젝트 멤버 목록 api response
 class ProjectMemberListResponse(BaseModel):
     members: list[ProjectMemberDetail]
+
+
+# 승인권자 후보 1명 (승인 요청 시 project_member_id를 to_user_id로 사용, PM은 팀 없음)
+class ApproverItem(BaseModel):
+    project_member_id: int
+    project_team_id: int | None
+    user_id: int
+    name: str
+    email: str
+    is_pm: bool
+
+
+# 승인권자 후보 목록 api response (PM 본인 제출은 self_approval=True, 후보 없음)
+class ApproverListResponse(BaseModel):
+    self_approval: bool
+    approvers: list[ApproverItem]

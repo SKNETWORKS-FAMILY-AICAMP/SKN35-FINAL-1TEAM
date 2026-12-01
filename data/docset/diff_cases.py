@@ -130,7 +130,7 @@ FR = "2. 기능 요구사항"
 
 def fmt_xlsx(wb):
     ws = wb[FR]
-    r = xrow(ws, "FR-003")
+    r = xrow(ws, "SFR-003")
     for c in ws[r]:
         c.fill, c.font = PatternFill("solid", fgColor="FFF2CC"), Font(name="맑은 고딕", size=10, bold=True)
     ws.column_dimensions["D"].width = 90
@@ -138,7 +138,7 @@ def fmt_xlsx(wb):
 
 
 def fullwidth(wb):
-    c = wb[FR].cell(xrow(wb[FR], "FR-012"), 4)
+    c = wb[FR].cell(xrow(wb[FR], "SFR-012"), 4)
     c.value = c.value.translate(str.maketrans("0123456789,", "０１２３４５６７８９，"))
 
 
@@ -150,7 +150,7 @@ def memo(changed):
         for r in range(4, ws.max_row + 1):
             ws.cell(r, col, "검토 완료")
         if changed:
-            ws.cell(xrow(ws, "FR-003"), col, "보안팀 재검토 필요")
+            ws.cell(xrow(ws, "SFR-003"), col, "보안팀 재검토 필요")
         ws.column_dimensions[ws.cell(3, col).column_letter].hidden = True
     return f
 
@@ -163,11 +163,11 @@ def hidden_row(wb):
 
 def hide_fr(wb):
     ws = wb[FR]
-    ws.row_dimensions[xrow(ws, "FR-008")].hidden = True
+    ws.row_dimensions[xrow(ws, "SFR-008")].hidden = True
 
 
 def strike_xlsx(wb):
-    c = wb[FR].cell(xrow(wb[FR], "FR-008"), 4)
+    c = wb[FR].cell(xrow(wb[FR], "SFR-008"), 4)
     c.font = Font(name="맑은 고딕", size=10, strike=True)
 
 
@@ -256,7 +256,7 @@ CASES = [
     ("N-03", "노이즈", "레이아웃만 변경", "A", "arch", "docx", layout_doc,
      "'6. 권한 설계' 문단 가운데 정렬·들여쓰기, 페이지 왼쪽 여백 1.5인치", NO, "-", "6. 권한 설계 > 문단1", "레이아웃은 서식"),
     ("N-04", "노이즈", "서식만 변경(엑셀 칸)", "A", "req", "xlsx", fmt_xlsx,
-     "FR-003 행 노란 배경·굵게, D열 너비 90, 행 높이 60", NO, "-", "2. 기능 요구사항 > FR-003", "칸 서식·열 너비·행 높이는 서식"),
+     "SFR-003 행 노란 배경·굵게, D열 너비 90, 행 높이 60", NO, "-", "2. 기능 요구사항 > SFR-003", "칸 서식·열 너비·행 높이는 서식"),
     ("N-05", "노이즈", "레이아웃만 변경(PPT 도형)", "A", "scr", "pptx", nudge_slide,
      "SCR-001 슬라이드 구성요소 상자를 오른쪽으로 0.15인치, 채우기 색 변경", NO, "-", "SCR-001 슬라이드", "도형 위치·색은 서식"),
     ("N-06", "노이즈", "공백만 다름(두 칸·NBSP·끝 공백)", "A", "arch", "docx", spaces,
@@ -266,7 +266,7 @@ CASES = [
      "'3. 시스템 경계' 문단 중간의 띄어쓰기를 문단 안 줄바꿈(Shift+Enter)으로", NO, "-", "3. 시스템 경계와 외부·레거시 연계 > 문단1",
      "줄바꿈도 공백으로 정규화"),
     ("N-08", "노이즈", "전각/반각 차이", "A", "req", "xlsx", fullwidth,
-     "FR-012 상세 설명의 숫자·콤마를 전각으로(70,000 → ７０，０００)", NO, "-", "2. 기능 요구사항 > FR-012 > 상세 설명",
+     "SFR-012 상세 설명의 숫자·콤마를 전각으로(70,000 → ７０，０００)", NO, "-", "2. 기능 요구사항 > SFR-012 > 상세 설명",
      "NFKC 정규화로 같은 문자"),
     ("N-09", "노이즈", "줄바꿈 코드·끝 공백·빈 줄(txt)", "B", "mig", "txt", txt_noise,
      "LF → CRLF, 세 줄마다 줄 끝 공백 2개, 제목 밑줄 뒤 빈 줄 추가", NO, "-", "문서 전체", "공백·빈 줄은 정규화"),
@@ -279,13 +279,13 @@ CASES = [
     ("N-12", "노이즈", "서식만 변경(한글 문서)", "B", "pol", "zip", None,
      "'2. 발주 승인 한도' 첫 문단의 글자 모양을 11pt 굵게로", NO, "-", "2. 발주 승인 한도 > 문단1", "hwpx 글자 모양(charPr)은 서식"),
     ("X-01", "경계", "숨김 열 값 변경", "A", "req", "xlsx2", (memo(False), memo(True)),
-     "원본·수정본 모두 숨김 열 '검토 메모'가 있고, 수정본에서 FR-003 메모만 '검토 완료' → '보안팀 재검토 필요'", NO, "-",
-     "2. 기능 요구사항 > FR-003 > 검토 메모(숨김 열)", f"{AGREE}: 숨김 열·행은 diff 아님"),
+     "원본·수정본 모두 숨김 열 '검토 메모'가 있고, 수정본에서 SFR-003 메모만 '검토 완료' → '보안팀 재검토 필요'", NO, "-",
+     "2. 기능 요구사항 > SFR-003 > 검토 메모(숨김 열)", f"{AGREE}: 숨김 열·행은 diff 아님"),
     ("X-02", "경계", "숨김 행 추가", "A", "tb", "xlsx", hidden_row,
      "'2. 컬럼 정의' 끝에 초안 컬럼 행(TB_REVIEW.DRAFT_MEMO)을 숨김 상태로 추가", NO, "-", "2. 컬럼 정의 > 마지막 행(숨김)",
      f"{AGREE}: 숨김 열·행은 diff 아님"),
     ("X-03", "경계", "기존 행을 숨김 처리", "A", "req", "xlsx", hide_fr,
-     "FR-008 행을 숨김(값은 그대로)", NO, "-", "2. 기능 요구사항 > FR-008",
+     "SFR-008 행을 숨김(값은 그대로)", NO, "-", "2. 기능 요구사항 > SFR-008",
      f"{AGREE}상 '변경 없음'. 다만 화면에서는 요구사항이 사라진 것과 같아 합의 재확인 필요"),
     ("X-04", "경계", "참조 값이 바뀌어 수식 계산값이 바뀜", "B", "tc", "data", tc_result,
      "'1. 테스트케이스'에서 수행 결과 1건 미수행 → Pass(수행일 입력). '3. 수행 요약'의 COUNTIFS·SUM·Pass율 수식은 그대로, 계산값만 바뀜", YES, "수정",
@@ -299,7 +299,7 @@ CASES = [
      "P-04 업무 규칙 BR-12 내용을 빨간 글씨로", YES, "변경 표시(빨간 글씨)", "3. 프로세스 상세 > P-04 주문·결제 > 업무 규칙 > BR-12",
      f"{AGREE}: 빨간 글씨는 변경. 파란색 등 다른 색(N-02)은 서식 — 색으로 구분해야 함"),
     ("X-08", "경계", "취소선(엑셀 칸)", "A", "req", "xlsx", strike_xlsx,
-     "FR-008 상세 설명 칸에 취소선", YES, "삭제 표시(취소선)", "2. 기능 요구사항 > FR-008 > 상세 설명", f"{AGREE}: 취소선은 변경"),
+     "SFR-008 상세 설명 칸에 취소선", YES, "삭제 표시(취소선)", "2. 기능 요구사항 > SFR-008 > 상세 설명", f"{AGREE}: 취소선은 변경"),
     ("X-09", "경계", "이미지 안 글자(워드)", "A", "arch", "docx2", (img_doc("FREE SHIPPING 50,000 KRW+"), img_doc("FREE SHIPPING 70,000 KRW+")),
      "부록에 넣은 배지 이미지 안 글자만 50,000 → 70,000", NA, "-", "부록. 배송비 안내 배지 시안 > 그림",
      f"{AGREE}: OCR 도입 후 검토. 지금은 텍스트 diff 없음이 정상 — 사례만 보관"),

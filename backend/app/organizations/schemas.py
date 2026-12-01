@@ -28,6 +28,23 @@ class CompanyUsersResponse(BaseModel):
     users: list[CompanyUserResponse]
 
 
+# 내 정보 조회 응답
+class MeResponse(CompanyUserResponse):
+    company_id: int
+
+
+# 직원 권한 변경 api request: ADMIN 권한은 부여할 수 없음
+class UserTypeUpdateRequest(BaseModel):
+    user_type: UserLevel
+
+    @field_validator("user_type")
+    @classmethod
+    def not_admin(cls, v: UserLevel) -> UserLevel:
+        if v == UserLevel.ADMIN:
+            raise ValueError("ADMIN 권한은 부여할 수 없습니다.")
+        return v
+
+
 # 부서 생성 api request
 class DepartmentCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=50)

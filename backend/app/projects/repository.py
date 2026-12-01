@@ -46,6 +46,18 @@ async def get_project_member(
     )
 
 
+# 해당 프로젝트에 속한 멤버를 project_member_id로 조회
+async def get_project_member_by_id(
+    db: AsyncSession, project_id: int, project_member_id: int
+) -> ProjectMember | None:
+    return await db.scalar(
+        select(ProjectMember).where(
+            ProjectMember.project_id == project_id,
+            ProjectMember.project_member_id == project_member_id,
+        )
+    )
+
+
 # 전달한 사용자 중 이미 프로젝트 멤버인 user_id 조회
 async def get_existing_member_user_ids(
     db: AsyncSession, project_id: int, user_ids: list[int]
@@ -115,7 +127,9 @@ async def create_project_team(
 async def team_name_exists(db: AsyncSession, project_id: int, name: str) -> bool:
     return await db.scalar(
         select(
-            exists().where(ProjectTeam.project_id == project_id, ProjectTeam.name == name)
+            exists().where(
+                ProjectTeam.project_id == project_id, ProjectTeam.name == name
+            )
         )
     )
 
@@ -153,6 +167,29 @@ async def get_project_teams_with_leaders(
 
     result = await db.execute(query.order_by(ProjectTeam.project_team_id))
     return [(team, leader_name, count) for team, leader_name, count in result.all()]
+
+
+# 승인권자 후보 조회: 팀의 승인권자 LEADER + PM, 재직자만 (PM 먼저)
+async def get_approver_candidates(
+    db: AsyncSession, project_id: int, project_team_id: int, owner_id: int
+) -> list[tuple[ProjectMember, User]]:
+    is_owner = ProjectMember.user_id == owner_id
+    result = await db.execute(
+        select(ProjectMember, User)
+        .join(User, User.user_id == ProjectMember.user_id)
+        .where(
+            ProjectMember.project_id == project_id,
+            User.is_deleted == YN.N,
+            or_(
+                is_owner,
+                (ProjectMember.project_team_id == project_team_id)
+                & (ProjectMember.role == ProjectMemberRole.LEADER)
+                & (ProjectMember.is_approval == YN.Y),
+            ),
+        )
+        .order_by(is_owner.desc(), ProjectMember.project_member_id)
+    )
+    return [(member, user) for member, user in result.all()]
 
 
 # 프로젝트의 재직 멤버와 사용자 정보 조회

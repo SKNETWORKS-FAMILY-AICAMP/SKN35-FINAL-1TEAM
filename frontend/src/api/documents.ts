@@ -43,8 +43,12 @@ export interface ChangeItem {
   label: string
 }
 
+// 화면에서 쓰는 문서 목록 한 줄 (DocumentListItem 을 바꾼 것)
 export interface DocumentSummary {
-  id: string
+  id: string // 화면 주소용 = String(documentId)
+  documentId: number
+  headVersionId: number | null // 승인된 버전이 아직 없으면 null → 새 버전 업로드 불가
+  projectTeamId: number
   name: string
   team: string
   owner: string
@@ -56,9 +60,87 @@ export interface DocumentSummary {
   summary: string
   ext: FileExt
   size: string
-  // 새 버전 업로드에 필요한 DB id. 백엔드 GET /documents 미구현이라 목업 값 (없으면 새 버전 업로드 불가)
-  documentId?: number
-  headVersionId?: number
+}
+
+// GET /documents?project_id= 응답 한 줄. 백엔드 미구현이라 프론트가 정한 모양 (목업과 같음)
+export interface DocumentListItem {
+  document_id: number
+  name: string
+  project_team_id: number
+  team_name: string
+  owner_name: string // HEAD 버전을 올린 사람
+  document_grade: DocumentGrade
+  head_version_id: number | null
+  head_version_number: number | null
+  pending: boolean // 검토 중인 제출본이 있는지
+  updated_at: string // ISO 시각
+  file_ext: string
+  file_size: number | null // 바이트
+  summary: string | null
+  change_count: number | null
+}
+
+export type DocumentGrade = 'COMPANY_PUBLIC' | 'PROJECT_PRIVATE' | 'TEAM_PRIVATE' | 'EXTERNAL_SHARED'
+
+const GRADE_LABEL: Record<DocumentGrade, Scope> = {
+  COMPANY_PUBLIC: '사내 공개',
+  PROJECT_PRIVATE: '프로젝트 내부',
+  TEAM_PRIVATE: '팀 내부',
+  EXTERNAL_SHARED: '외부 공유',
+}
+
+const pad = (n: number) => String(n).padStart(2, '0')
+
+function formatDateTime(iso: string) {
+  const d = new Date(iso)
+  return `${pad(d.getMonth() + 1)}.${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+export function formatFileSize(bytes: number | null) {
+  if (bytes == null) return ''
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`
+}
+
+function toDocumentSummary(item: DocumentListItem): DocumentSummary {
+  return {
+    id: String(item.document_id),
+    documentId: item.document_id,
+    headVersionId: item.head_version_id,
+    projectTeamId: item.project_team_id,
+    name: item.name,
+    team: item.team_name,
+    owner: item.owner_name,
+    version: item.head_version_number ?? 0,
+    scope: GRADE_LABEL[item.document_grade],
+    updatedAt: formatDateTime(item.updated_at),
+    changes: item.change_count ?? 0,
+    pending: item.pending,
+    summary: item.summary ?? '',
+    ext: item.file_ext.toUpperCase() as FileExt,
+    size: formatFileSize(item.file_size),
+  }
+}
+
+// GET /documents/versions/{version_id}/analysis — 업로드 뒤 파싱·HEAD 비교 결과. 백엔드 미구현
+export type AnalysisStatus = 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED'
+
+// backend/app/pipeline/diff/diff.py to_rows(diff, include_meta=False) 한 줄 그대로
+export interface ChangeRow {
+  유형: string // 추가 · 삭제 · 수정 · 이동, 뒤에 " (표현 수정)"이 붙을 수 있다
+  위치: string
+  항목: string // 표 칸이 바뀌었을 때 열 이름, 문단이면 빈 값
+  '이전 값': string
+  '이후 값': string
+}
+
+export interface VersionAnalysis {
+  version_id: number
+  status: AnalysisStatus
+  error: string | null // FAILED 일 때 ParseError 안내 문구
+  parser: { name: string; version: string } | null
+  changes: ChangeRow[] // 새 문서는 []
+  overwrite: { count: number; message: string } | null // 새 문서·덮어쓰기 없음이면 null
 }
 
 export interface DocumentReview {
@@ -85,11 +167,29 @@ export interface DocumentReview {
   teams: ImpactTeamStatus[]
 }
 
+const ANALYSIS_POLL_MS = 1000
+
 export const documentQueries = {
-  list: () =>
+  list: (projectId: number) =>
     queryOptions({
-      queryKey: ['documents'],
-      queryFn: () => request<DocumentSummary[]>('/documents'),
+      queryKey: ['documents', { projectId }],
+      queryFn: async () => {
+        const { documents } = await request<{ documents: DocumentListItem[] }>(
+          `/documents?project_id=${projectId}`,
+        )
+        return documents.map(toDocumentSummary)
+      },
+      enabled: projectId > 0,
+    }),
+  // 분석은 백그라운드에서 돌기 때문에 끝날 때까지 1초마다 다시 조회한다
+  analysis: (versionId: number) =>
+    queryOptions({
+      queryKey: ['documents', 'versions', versionId, 'analysis'],
+      queryFn: () => request<VersionAnalysis>(`/documents/versions/${versionId}/analysis`),
+      refetchInterval: (query) => {
+        const status = query.state.data?.status
+        return status === 'COMPLETED' || status === 'FAILED' ? false : ANALYSIS_POLL_MS
+      },
     }),
   review: (docId: string) =>
     queryOptions({

@@ -1,11 +1,10 @@
 import { delay, http, HttpResponse } from 'msw'
 
 import type { LoginRequest } from '../api/auth'
-import type { TeamResponse } from '../api/documents'
-import type { CreateSubmissionBody, SubmissionAnalysis } from '../api/submissions'
+import type { AnalysisStatus, TeamResponse, VersionAnalysis } from '../api/documents'
 import {
   accounts,
-  analysisSteps,
+  analysisChanges,
   assistantFallback,
   assistantKnowledge,
   confirmedChanges,
@@ -18,13 +17,13 @@ import {
   projects,
   projectTeams,
   receivedNotifications,
-  reviewParagraphs,
   sentChanges,
 } from './data'
 
 const API = '/api/v1'
-const STEP_MS = 900
-const HEAD_DIFF_STEP = 'HEAD 차이 검사'
+// 분석 목업: 업로드 뒤 이 시간이 지나면 다음 상태로 넘어간다
+const PENDING_MS = 1000
+const RUNNING_MS = 2500
 
 const unauthorized = () => HttpResponse.json({ detail: '로그인이 필요합니다.' }, { status: 401 })
 const forbidden = () => HttpResponse.json({ detail: '권한이 없습니다.' }, { status: 403 })
@@ -84,6 +83,9 @@ function findProjectForUser(projectId: number, userId: number | null) {
 
 // backend/app/documents/service.py _upload_document 의 검사 중 화면에서 겪을 만한 것만 흉내 낸다
 let nextVersionId = 100
+
+// 업로드한 버전별 분석 진행 상황 (version_id → 정보)
+const uploads = new Map<number, { fileName: string; isUpdate: boolean; startedAt: number }>()
 async function uploadDocument(request: Request) {
   const userId = getUserId(request)
   if (!userId) return unauthorized()
@@ -105,12 +107,15 @@ async function uploadDocument(request: Request) {
   if (approver.user_id === userId) {
     return HttpResponse.json({ detail: '본인을 승인자로 지정할 수 없습니다.' }, { status: 400 })
   }
+  const isUpdate = form.get('document_id') != null && form.get('base_version_id') != null
   const storedFilename = `${crypto.randomUUID().replaceAll('-', '')}${file.name.slice(file.name.lastIndexOf('.')).toLowerCase()}`
   await delay(400)
+  const versionId = nextVersionId++
+  uploads.set(versionId, { fileName: file.name, isUpdate, startedAt: Date.now() })
   return HttpResponse.json(
     {
-      document_id: Number(form.get('document_id')) || 900 + nextVersionId,
-      version_id: nextVersionId++,
+      document_id: Number(form.get('document_id')) || 900 + versionId,
+      version_id: versionId,
       approval_id: nextVersionId,
       version_number: null,
       status: 'PENDING',
@@ -125,41 +130,38 @@ async function uploadDocument(request: Request) {
   )
 }
 
-const submissions = new Map<
-  string,
-  { fileName: string; mode: CreateSubmissionBody['mode']; startedAt: number }
->()
-
-function toAnalysis(id: string): SubmissionAnalysis {
-  const { fileName, mode, startedAt } = submissions.get(id)!
-  // 새 문서는 HEAD 와 비교하지 않는다
-  const steps =
-    mode === 'new' ? analysisSteps.filter((s) => s.label !== HEAD_DIFF_STEP) : analysisSteps
+// 파일명으로 결과를 고른다: "암호"가 들어가면 실패, "덮어쓰기"가 들어가면 덮어쓰기 경고
+function toAnalysis(versionId: number): VersionAnalysis {
+  // 부분 목업 모드에서는 업로드를 실제 백엔드가 받으므로, 처음 조회한 때부터 새 버전으로 친다
+  if (!uploads.has(versionId)) {
+    uploads.set(versionId, { fileName: '', isUpdate: true, startedAt: Date.now() })
+  }
+  const { fileName, isUpdate, startedAt } = uploads.get(versionId)!
   const elapsed = Date.now() - startedAt
-  const completedSteps = Math.min(steps.length, Math.floor(elapsed / STEP_MS))
-  const finished = elapsed >= (steps.length + 1) * STEP_MS
-  const approvers = membersOf(1)
-    .filter((m) => m.is_approval === 'Y')
-    .map((m) => m.name)
-  const changed = reviewParagraphs.filter((p) => p.type !== 'unchanged')
+  const failed = fileName.includes('암호')
+  const status: AnalysisStatus =
+    elapsed < PENDING_MS
+      ? 'PENDING'
+      : elapsed < PENDING_MS + RUNNING_MS
+        ? 'RUNNING'
+        : failed
+          ? 'FAILED'
+          : 'COMPLETED'
+  const completed = status === 'COMPLETED'
 
   return {
-    id,
-    fileName,
-    status: finished ? 'completed' : 'analyzing',
-    steps,
-    completedSteps,
-    result: finished
-      ? {
-          paragraphs:
-            mode === 'new'
-              ? changed.map((p) => ({ ...p, type: 'added' as const, before: null }))
-              : changed,
-          summary: documentReview.summary,
-          impactTeams: impactCandidates,
-          approvers: approvers.join(', '),
-        }
-      : null,
+    version_id: versionId,
+    status,
+    error:
+      status === 'FAILED'
+        ? '암호가 걸린 문서입니다. 한글에서 암호를 해제한 뒤 다시 올려 주세요.'
+        : null,
+    parser: completed ? { name: 'kordoc', version: '4.25.31+skn35' } : null,
+    changes: completed && isUpdate ? analysisChanges : [],
+    overwrite:
+      completed && isUpdate && fileName.includes('덮어쓰기')
+        ? { count: 2, message: '이 파일을 반영하면 v2의 변경 2곳이 사라집니다' }
+        : null,
   }
 }
 
@@ -254,7 +256,8 @@ export const pendingHandlers = [
   http.get(`${API}/projects/:projectId/metrics`, () => HttpResponse.json(metrics)),
   http.get(`${API}/projects/:projectId/approvals`, () => HttpResponse.json(pendingApprovals)),
 
-  http.get(`${API}/documents`, () => HttpResponse.json(documents)),
+  // 목업 문서는 쇼핑몰 구축 프로젝트 하나뿐이라 project_id 와 상관없이 같은 목록을 준다
+  http.get(`${API}/documents`, () => HttpResponse.json({ documents })),
   // 상세 목업은 요구사항정의서 한 건만 있어 모든 문서에 같은 검토 데이터를 돌려준다
   http.get(`${API}/documents/:docId/review`, () => HttpResponse.json(documentReview)),
   http.post(`${API}/documents/:docId/approve`, async ({ request }) => {
@@ -313,20 +316,15 @@ export const pendingHandlers = [
     return noContent()
   }),
 
-  http.post<never, CreateSubmissionBody>(`${API}/submissions`, async ({ request }) => {
-    const member = getMockMember(request)
-    const { fileName, mode, documentId } = await request.json()
-    const doc = documents.find((d) => d.id === documentId)
-    if (mode === 'existing' && (!doc || (member && doc.team !== member.team))) return forbidden()
-    const id = `sub-${Date.now()}`
-    submissions.set(id, { fileName, mode, startedAt: Date.now() })
-    return HttpResponse.json({ id }, { status: 201 })
+  http.get<{ versionId: string }>(
+    `${API}/documents/versions/:versionId/analysis`,
+    ({ params }) => HttpResponse.json(toAnalysis(Number(params.versionId))),
+  ),
+  http.get(`${API}/documents/versions/:versionId/impact`, async () => {
+    await delay(600)
+    return HttpResponse.json({ summary: documentReview.summary, impactTeams: impactCandidates })
   }),
-  http.get<{ id: string }>(`${API}/submissions/:id/analysis`, ({ params }) => {
-    if (!submissions.has(params.id)) return notFound()
-    return HttpResponse.json(toAnalysis(params.id))
-  }),
-  http.post(`${API}/submissions/:id/approval-request`, async () => {
+  http.post(`${API}/documents/versions/:versionId/approval-request`, async () => {
     await delay(300)
     return noContent()
   }),
