@@ -347,7 +347,13 @@ async def request_document_approval(
     return response
 
 
-async def list_documents(db: AsyncSession, current_user: User):
+async def list_documents(db: AsyncSession, current_user: User, project_id: int):
+    project = await doc_repo.get_project(db, project_id)
+    if project is None or project.company_id != current_user.company_id:
+        raise NotFoundError("프로젝트를 찾을 수 없습니다.")
+    if await doc_repo.get_member(db, project_id, current_user.user_id) is None:
+        raise NotFoundError("프로젝트를 찾을 수 없습니다.")
+
     scopes = {
         DocumentGrade.COMPANY_PUBLIC: "사내 공개",
         DocumentGrade.PROJECT_PRIVATE: "프로젝트 내부",
@@ -361,7 +367,7 @@ async def list_documents(db: AsyncSession, current_user: User):
         team_name,
         owner_name,
         pending,
-    ) in await doc_repo.list_head_documents(db, current_user):
+    ) in await doc_repo.list_head_documents(db, current_user, project_id):
         path = (BASE_DIR / version.s3_path).resolve() if version.s3_path else None
         size = 0
         if (

@@ -39,7 +39,7 @@ async def get_project_teams(db: AsyncSession, project_id: int):
     ).all()
 
 
-async def list_head_documents(db: AsyncSession, user: User):
+async def list_head_documents(db: AsyncSession, user: User, project_id: int):
     uploader = aliased(ProjectMember)
     pending = (
         select(DocumentApproval.approval_id)
@@ -83,6 +83,7 @@ async def list_head_documents(db: AsyncSession, user: User):
             )
             .join(User, uploader.user_id == User.user_id)
             .where(
+                Document.project_id == project_id,
                 Project.company_id == user.company_id,
                 ProjectMember.user_id == user.user_id,
                 Document.is_deleted == YN.N,

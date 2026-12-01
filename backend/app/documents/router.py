@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, status
+from fastapi import APIRouter, Depends, Path, Query, status
 from fastapi.responses import FileResponse
 
 from app.auth.dependencies import CurrentUser
@@ -63,10 +63,14 @@ async def request_document_approval(
     return await service.request_document_approval(db, version_id, body, current_user)
 
 
-# 기존 문서 선택 및 승인 처리에 필요한 API는 유지한다.
+# 프로젝트 멤버가 열람할 수 있는 승인된 HEAD 문서 목록
 @router.get("", response_model=list[DocumentSummary])
-async def list_documents(db: SessionDep, current_user: CurrentUser):
-    return await service.list_documents(db, current_user)
+async def list_documents(
+    project_id: Annotated[int, Query(gt=0)],
+    db: SessionDep,
+    current_user: CurrentUser,
+):
+    return await service.list_documents(db, current_user, project_id)
 
 
 @router.get("/download-document", response_class=FileResponse)
