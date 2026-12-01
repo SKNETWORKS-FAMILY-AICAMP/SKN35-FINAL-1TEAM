@@ -18,6 +18,11 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.1.9",
     "opencv-python-headless",
     "pypdfium2",
+    "docling-core>=2.108.0",
+    "numpy>=2.5.5",
+    "openpyxl>=3.1.5",
+    "python-docx>=1.2.0",
+    "python-pptx>=1.0.2",
     "redis>=8.2.0",
 ]
 

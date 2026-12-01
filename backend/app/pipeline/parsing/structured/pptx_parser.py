@@ -6,6 +6,7 @@
 
 from collections import defaultdict
 from statistics import median
+from types import SimpleNamespace
 
 from lxml import etree
 from pptx import Presentation
@@ -14,10 +15,9 @@ from pptx.oxml.ns import qn
 from pptx.util import Pt
 
 from app.pipeline.models import Block, BlockKind, Location
-from .docling_parser import _paged_table_blocks, _reading_order
 from .base import FormatParser
-from .pptx_tables import nest_overlapping, read_slide_table
-from .table_grid import Grid, GridCell, grid_blocks, is_caption, structured_blocks
+from .pptx_tables import nest_overlapping, read_slide_table, slide_text
+from .table_grid import Grid, GridCell, _paged_table_blocks, is_caption
 
 _TITLES = {PP_PLACEHOLDER.TITLE, PP_PLACEHOLDER.CENTER_TITLE, PP_PLACEHOLDER.VERTICAL_TITLE}
 _CHROME = {PP_PLACEHOLDER.FOOTER, PP_PLACEHOLDER.DATE, PP_PLACEHOLDER.SLIDE_NUMBER}
@@ -55,6 +55,22 @@ def _to_slide(group, box):
     return tuple(result)
 
 
+def _reading_order(boxed: list) -> list:
+    """[(상자, 항목)]을 화면 읽기 순서로 정렬한다.
+
+    좌우로 갈라지면 왼쪽 단을 다 읽고 오른쪽으로, 아니면 맨 위 묶음부터 떼어 낸다.
+    shortcut: 줄이 맞춰진 카드 격자도 단 단위로 읽는다. 그런 문서가 나오면 행 정렬을 먼저 확인할 것.
+    """
+    for start, end in ((0, 2), (1, 3)):     # 좌우 → 위아래
+        ordered = sorted(boxed, key=lambda pair: pair[0][start])
+        reach = float("-inf")
+        for i, (box, _item) in enumerate(ordered):
+            if i and box[start] >= reach - 0.5:
+                return _reading_order(ordered[:i]) + _reading_order(ordered[i:])
+            reach = max(reach, box[end])
+    return boxed    # 서로 겹쳐 가를 수 없으면 원본 순서
+
+
 def _shapes(shapes, groups=()):
     """(도형, 슬라이드 좌표 상자). 그룹은 풀고 숨김·바닥글은 뺀다."""
     for shape in shapes:
@@ -75,7 +91,7 @@ def _smartart_texts(shape, slide) -> list[str]:
     if reference is None:
         return []
     data = etree.fromstring(slide.part.related_part(reference.get(qn("r:dm"))).blob)
-    texts = ("".join(t.text or "" for t in p.iter(qn("a:t"))).strip() for p in data.iter(qn("a:p")))
+    texts = (slide_text(SimpleNamespace(_p=p, part=slide.part)).strip() for p in data.iter(qn("a:p")))
     return [text for text in texts if text]
 
 
@@ -83,7 +99,7 @@ def _smartart_texts(shape, slide) -> list[str]:
 def _paragraphs(shape) -> list[tuple[BlockKind, str]]:
     found = []
     for paragraph in shape.text_frame.paragraphs:
-        text = paragraph.text.replace("\v", "\n").strip()
+        text = slide_text(paragraph).strip()
         if not text:
             continue
         properties = paragraph._p.pPr
@@ -120,84 +136,14 @@ def _title(items):
     return shape if bold or (others and size >= 1.2 * median(others)) else None
 
 
-class SlideXmlParser(FormatParser):
-    _grid_blocks = staticmethod(grid_blocks)
-    name = "pptx-xml"
-    extensions = ("pptx",)
-    _package = "python-pptx"
-
-    # 슬라이드의 실제 표 도형에서 표 격자와 위치 정보를 읽는다.
-    def _tables(self, number, items, title):
-        tables = {
-            shape.shape_id: (number, *read_slide_table(shape))
-            for shape, _box in items if shape.has_table
-        }
-        return tables, nest_overlapping(tables)
-
-    def _read(self, path: str, warnings: list[str]) -> list[Block]:
-        blocks: list[Block] = []
-        table_number = 0
-        previous_table = None
-
-        # 다음 표에 사용할 위치 번호를 반환한다.
-        def next_index() -> int:
-            nonlocal table_number
-            table_number += 1
-            return table_number - 1
-
-        for number, slide in enumerate(Presentation(path).slides, start=1):
-            if slide._element.get("show") in ("0", "false"):
-                warnings.append(f"숨긴 슬라이드는 읽지 않음 (slide={number})")
-                continue
-            items = list(_shapes(slide.shapes))
-            title = _title(items)
-            tables, skipped = self._tables(number, items, title)
-            heading: tuple[str, ...] = ()
-            if title is not None:
-                text = title.text_frame.text.replace("\v", "\n").strip()
-                heading = (text,)
-                blocks.append(Block(BlockKind.HEADING, Location(slide=number), text, heading_path=heading))
-
-            rest = [(s, b) for s, b in items if title is None or s.shape_id != title.shape_id]
-            # 내용이 없는 도형(배경 상자·선)은 단 나누기를 방해하므로 먼저 뺀다.
-            content = []
-            for shape, box in rest:
-                if shape.shape_id in skipped:
-                    continue
-                if shape.shape_id in tables:
-                    content.append((box, shape))
-                elif shape.has_text_frame:
-                    if shape.text_frame.text.strip():
-                        content.append((box, shape))
-                elif next(shape._element.iter(f"{{{_SMARTART}}}relIds"), None) is not None:
-                    content.append((box, shape))
-                elif shape.shape_type == MSO_SHAPE_TYPE.CHART or getattr(shape, "has_chart", False):
-                    warnings.append(f"차트 안의 글자는 읽지 않음 (slide={number})")
-
-            ordered = _reading_order([pair for pair in content if pair[0] is not None])
-            for _box_, shape in [*ordered, *(pair for pair in content if pair[0] is None)]:
-                location = Location(slide=number)
-                if shape.shape_id in tables:
-                    grid = tables[shape.shape_id][1]
-                    box = tuple(value / Pt(1) for value in _box_) if _box_ else None
-                    table, previous_table = _paged_table_blocks(
-                        grid, location, box, heading, next_index, self._grid_blocks, previous_table, blocks,
-                    )
-                    blocks.extend(table)
-                    continue
-                found = _paragraphs(shape) if shape.has_text_frame else [
-                    (BlockKind.PARAGRAPH, text) for text in _smartart_texts(shape, slide)
-                ]
-                blocks.extend(Block(kind, location, text, heading_path=heading) for kind, text in found)
-        return blocks
-
-
 _ALIGNMENT_TOLERANCE = Pt(3)
 
 
 # 도형에서 텍스트를 읽고 줄바꿈과 앞뒤 공백을 정리한다.
 def _text(shape):
-    return shape.text_frame.text.replace("\v", "\n").strip() if shape.has_text_frame else ""
+    if not shape.has_text_frame:
+        return ""
+    return "\n".join(map(slide_text, shape.text_frame.paragraphs)).strip()
 
 
 def _group_table(items):
@@ -236,11 +182,70 @@ def _group_table(items):
     }
 
 
-class PptxParser(SlideXmlParser):
+class PptxParser(FormatParser):
     """Read native tables and recover slide groups that represent borderless tables."""
 
     name = "new2-pptx"
-    _grid_blocks = staticmethod(structured_blocks)
+    extensions = ("pptx",)
+    _package = "python-pptx"
+
+    # 보이는 슬라이드의 제목·본문·표를 화면 순서대로 블록으로 만든다.
+    def _read(self, path: str, warnings: list[str]) -> list[Block]:
+        blocks: list[Block] = []
+        table_number = 0
+        previous_table = None
+
+        # 다음 표에 사용할 위치 번호를 반환한다.
+        def next_index() -> int:
+            nonlocal table_number
+            table_number += 1
+            return table_number - 1
+
+        for number, slide in enumerate(Presentation(path).slides, start=1):
+            if slide._element.get("show") in ("0", "false"):
+                warnings.append(f"숨긴 슬라이드는 읽지 않음 (slide={number})")
+                continue
+            items = list(_shapes(slide.shapes))
+            title = _title(items)
+            tables, skipped = self._tables(number, items, title)
+            heading: tuple[str, ...] = ()
+            if title is not None:
+                text = _text(title)
+                heading = (text,)
+                blocks.append(Block(BlockKind.HEADING, Location(slide=number), text, heading_path=heading))
+
+            rest = [(s, b) for s, b in items if title is None or s.shape_id != title.shape_id]
+            # 내용이 없는 도형(배경 상자·선)은 단 나누기를 방해하므로 먼저 뺀다.
+            content = []
+            for shape, box in rest:
+                if shape.shape_id in skipped:
+                    continue
+                if shape.shape_id in tables:
+                    content.append((box, shape))
+                elif shape.has_text_frame:
+                    if shape.text_frame.text.strip():
+                        content.append((box, shape))
+                elif next(shape._element.iter(f"{{{_SMARTART}}}relIds"), None) is not None:
+                    content.append((box, shape))
+                elif shape.shape_type == MSO_SHAPE_TYPE.CHART or getattr(shape, "has_chart", False):
+                    warnings.append(f"차트 안의 글자는 읽지 않음 (slide={number})")
+
+            ordered = _reading_order([pair for pair in content if pair[0] is not None])
+            for _box_, shape in [*ordered, *(pair for pair in content if pair[0] is None)]:
+                location = Location(slide=number)
+                if shape.shape_id in tables:
+                    grid = tables[shape.shape_id][1]
+                    box = tuple(value / Pt(1) for value in _box_) if _box_ else None
+                    table, previous_table = _paged_table_blocks(
+                        grid, location, box, heading, next_index, previous_table, blocks,
+                    )
+                    blocks.extend(table)
+                    continue
+                found = _paragraphs(shape) if shape.has_text_frame else [
+                    (BlockKind.PARAGRAPH, text) for text in _smartart_texts(shape, slide)
+                ]
+                blocks.extend(Block(kind, location, text, heading_path=heading) for kind, text in found)
+        return blocks
 
     # 실제 표와 표처럼 배열된 그룹 도형을 찾고 캡션과 중첩 관계를 연결한다.
     def _tables(self, number, items, title):
