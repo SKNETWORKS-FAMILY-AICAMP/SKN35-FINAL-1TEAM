@@ -5,6 +5,8 @@ from app.organizations.models import User, UserLevel
 from app.projects import repository as project_repo
 from app.projects.models import Project, ProjectMember, ProjectMemberRole, ProjectTeam
 from app.projects.schemas import (
+    ApproverItem,
+    ApproverListResponse,
     ProjectDetailResponse,
     ProjectListItem,
     ProjectMemberDetail,
@@ -371,19 +373,79 @@ async def update_team_leader(
     return _to_team_response(*rows[0])
 
 
-# 문서 승인 요청을 받을 수 있는지 판정: OWNER, 또는 문서 팀의 승인권자 LEADER
-# 본인 승인 금지(요청자 ≠ 승인자)는 호출하는 쪽에서 따로 확인
-def can_approve(project: Project, member: ProjectMember, project_team_id: int) -> bool:
+# PM 판정: 팀 소속이 아니라 프로젝트의 project_owner로 판단
+def is_pm(project: Project, user_id: int) -> bool:
+    return project.project_owner == user_id
+
+
+# 문서를 올릴 수 있는지 판정 (project_team_id는 문서의 팀, PM이 올린 새 문서는 None)
+# PM: 팀 없이 올리거나 모든 팀 문서의 새 버전 제출 가능 / 그 외: 자기 팀 문서만
+# 팀이 이 프로젝트 소속인지는 호출하는 쪽에서 따로 확인
+def can_upload(
+    project: Project, member: ProjectMember, project_team_id: int | None
+) -> bool:
     if member.project_id != project.project_id:
         return False
 
-    if member.user_id == project.project_owner:
+    if is_pm(project, member.user_id):
+        return True
+
+    return project_team_id is not None and member.project_team_id == project_team_id
+
+
+# 제출자의 승인 요청을 받을 수 있는지 판정
+# PM: 누구의 문서든 승인 가능, PM 본인 제출은 자기 승인
+# 그 외: 제출자와 같은 팀의 승인권자 LEADER, 본인 승인 불가
+def can_approve(
+    project: Project, approver: ProjectMember, submitter: ProjectMember
+) -> bool:
+    if (
+        approver.project_id != project.project_id
+        or submitter.project_id != project.project_id
+    ):
+        return False
+
+    if is_pm(project, approver.user_id):
         return True
 
     return (
-        member.project_team_id == project_team_id
-        and member.role == ProjectMemberRole.LEADER
-        and member.is_approval == YN.Y
+        approver.project_member_id != submitter.project_member_id
+        and submitter.project_team_id is not None
+        and approver.project_team_id == submitter.project_team_id
+        and approver.role == ProjectMemberRole.LEADER
+        and approver.is_approval == YN.Y
+    )
+
+
+# 승인권자 후보 조회: 로그인 사용자가 문서를 제출할 때 고를 수 있는 승인권자
+# PM 본인 제출은 자기 승인이라 후보 없이 self_approval=True
+# 그 외: 내 팀의 승인권자 LEADER + PM (본인 제외)
+async def get_approver_candidates(
+    db: AsyncSession, current_user: User, project_id: int
+) -> ApproverListResponse:
+    project, member = await _get_my_project(db, current_user, project_id)
+
+    if is_pm(project, current_user.user_id):
+        return ApproverListResponse(self_approval=True, approvers=[])
+
+    rows = await project_repo.get_approver_candidates(
+        db, project_id, member.project_team_id, project.project_owner
+    )
+
+    return ApproverListResponse(
+        self_approval=False,
+        approvers=[
+            ApproverItem(
+                project_member_id=candidate.project_member_id,
+                project_team_id=candidate.project_team_id,
+                user_id=user.user_id,
+                name=user.name,
+                email=user.email,
+                is_pm=is_pm(project, user.user_id),
+            )
+            for candidate, user in rows
+            if candidate.user_id != current_user.user_id
+        ],
     )
 
 

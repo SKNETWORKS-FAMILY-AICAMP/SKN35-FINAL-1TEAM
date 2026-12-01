@@ -43,14 +43,31 @@ export interface ProjectTeam {
   member_count: number
 }
 
+// 팀 없는 OWNER(PM)는 project_team_id 가 null
 export interface ProjectMember {
   project_member_id: number
-  project_team_id: number
+  project_team_id: number | null
   user_id: number
   name: string
   email: string
   role: ProjectMemberRole
   is_approval: YN
+}
+
+// 승인권자 후보: 내 팀 승인권자 LEADER + PM. 승인 요청의 to_user_id 에는 project_member_id 를 보낸다
+export interface Approver {
+  project_member_id: number
+  project_team_id: number | null
+  user_id: number
+  name: string
+  email: string
+  is_pm: boolean
+}
+
+// PM 본인 제출은 자기 승인이라 self_approval=true, approvers 는 빈 배열
+export interface ApproverList {
+  self_approval: boolean
+  approvers: Approver[]
 }
 
 export interface ProjectTeamCreateRequest {
@@ -115,6 +132,11 @@ export const projectQueries = {
       queryKey: ['projects', projectId, 'members'],
       queryFn: () => request<{ members: ProjectMember[] }>(`/projects/${projectId}/members`),
       select: (data) => data.members,
+    }),
+  approvers: (projectId: number) =>
+    queryOptions({
+      queryKey: ['projects', projectId, 'approvers'],
+      queryFn: () => request<ApproverList>(`/projects/${projectId}/approvers`),
     }),
   metrics: (projectId: number) =>
     queryOptions({
