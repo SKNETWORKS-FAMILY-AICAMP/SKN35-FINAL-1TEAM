@@ -39,7 +39,7 @@ async def get_project_teams(db: AsyncSession, project_id: int):
     ).all()
 
 
-async def list_head_documents(db: AsyncSession, user: User):
+async def list_head_documents(db: AsyncSession, user: User, project_id: int):
     uploader = aliased(ProjectMember)
     pending = (
         select(DocumentApproval.approval_id)
@@ -83,6 +83,7 @@ async def list_head_documents(db: AsyncSession, user: User):
             )
             .join(User, uploader.user_id == User.user_id)
             .where(
+                Document.project_id == project_id,
                 Project.company_id == user.company_id,
                 ProjectMember.user_id == user.user_id,
                 Document.is_deleted == YN.N,
@@ -109,6 +110,35 @@ async def get_document_for_update(db: AsyncSession, document_id: int):
 
 async def get_version(db: AsyncSession, version_id: int):
     return await db.get(DocumentVersion, version_id)
+
+
+async def lock_analysis_submission(db: AsyncSession, analysis_id: int):
+    # 운영 PostgreSQL에서 프로세스/워커 사이의 동일 제출 INSERT를 직렬화한다.
+    # 음수 키를 사용해 일반 DB ID 기반 잠금과 구분한다. commit/rollback 시 자동 해제.
+    if db.get_bind().dialect.name == "postgresql":
+        await db.execute(select(func.pg_advisory_xact_lock(-analysis_id)))
+
+
+async def get_submission_by_path(
+    db: AsyncSession, file_path: str, version_id: int | None = None
+):
+    return (
+        await db.execute(
+            select(Document, DocumentVersion, DocumentApproval)
+            .select_from(DocumentVersion)
+            .join(Document, Document.document_id == DocumentVersion.document_id)
+            .join(
+                DocumentApproval,
+                DocumentApproval.version_id == DocumentVersion.version_id,
+            )
+            .where(
+                or_(
+                    DocumentVersion.s3_path == file_path,
+                    DocumentVersion.version_id == version_id,
+                )
+            )
+        )
+    ).one_or_none()
 
 
 async def get_approval_for_version(db: AsyncSession, version_id: int):
