@@ -11,9 +11,9 @@
     [table_header] Location(slide=1, index=0, table_row=1)
         항목  |  내용
     [table_row] Location(slide=1, index=0, table_row=2)
-        항목: 프로젝트명  |  내용: 가나유통 온라인몰 차세대 구축
+        항목: 프로젝트명  |  내용: <red>가나유통 온라인몰 차세대 구축</red>
     [table_row] Location(slide=1, index=0, table_row=3)
-        항목: 발주처  |  내용: (가상) 가나유통
+        항목: 발주처  |  내용: ~~(가상) 가나유통~~
     [table_row] Location(slide=1, index=0, table_row=4)
         항목: 수행사  |  내용: (가상) 누리정보기술
     [table_row] Location(slide=1, index=0, table_row=5)

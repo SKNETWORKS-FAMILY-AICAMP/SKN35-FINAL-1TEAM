@@ -34,6 +34,7 @@ class DocumentParser(Protocol):
         규칙:
         - 읽을 수 없으면 ParseError를 던진다.
         - 텍스트와 표만 읽는다. 서식과 문서 안 이미지는 읽지 않는다.
+          단, 빨간 글자(<red>…</red>)와 취소선(~~…~~)은 변경 표시라서 남긴다.
         - 표는 행 단위로 "열 이름: 값" 문장으로 풀고, 병합 셀은 풀어서 채운다.
         - 위치(Location)는 형식에 맞게 채운다: PDF 페이지, PPTX 슬라이드,
           XLSX 시트 이름·행 번호, 그 외 문단 순번.
@@ -50,10 +51,12 @@ class FormatParser:
     extensions: tuple[str, ...]
     _package: str
 
+    # 파싱에 사용하는 라이브러리의 설치 버전을 반환한다.
     @property
     def version(self) -> str:
         return version(self._package)
 
+    # 확장자와 파일 존재를 확인하고 형식별 읽기 결과를 ParsedDocument로 묶는다.
     def parse(self, path: str) -> ParsedDocument:
         suffix = Path(path).suffix.lower().lstrip(".")
         if suffix not in self.extensions:
@@ -71,5 +74,6 @@ class FormatParser:
             warnings.append("추출된 텍스트가 없음 (스캔본 또는 빈 문서 의심)")
         return ParsedDocument(blocks=tuple(blocks), source_format=suffix, warnings=tuple(warnings))
 
+    # 형식별 하위 클래스가 파일을 읽어 블록 목록을 만드는 자리다.
     def _read(self, path: str, warnings: list[str]) -> list[Block]:
         raise NotImplementedError

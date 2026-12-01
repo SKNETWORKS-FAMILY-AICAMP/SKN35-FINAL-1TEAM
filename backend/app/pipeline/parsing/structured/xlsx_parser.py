@@ -5,25 +5,24 @@
 """
 
 from dataclasses import replace
-from functools import partial
 from itertools import count
 
 from app.pipeline.models import Block, BlockKind, Location
 from .base import FormatParser
-from .table_grid import grid_blocks, structured_blocks
+from .table_grid import structured_blocks
 from .xlsx_tables import read_workbook
 
 
-class WorkbookParser(FormatParser):
-    _grid_blocks = staticmethod(grid_blocks)
-    name = "xlsx-openpyxl"
+class XlsxParser(FormatParser):
+    """Prefer declared worksheet tables and otherwise infer regions from cells."""
+
+    name = "new2-xlsx"
     extensions = ("xlsx",)
     _package = "openpyxl"
-    _read_workbook = staticmethod(read_workbook)
 
     # 시트에서 읽은 제목, 문단, 표를 위치 정보가 있는 블록으로 바꾼다.
     def _read(self, path: str, warnings: list[str]) -> list[Block]:
-        parts, found = self._read_workbook(path)
+        parts, found = read_workbook(path)
         warnings.extend(found)
         blocks: list[Block] = []
         sequence = count()
@@ -36,7 +35,7 @@ class WorkbookParser(FormatParser):
                     headings[part.sheet] = (part.text,)
                 blocks.append(Block(kind, location, part.text, heading_path=headings.get(part.sheet, ())))
                 continue
-            table = self._grid_blocks(
+            table = structured_blocks(
                 part.grid, location, headings.get(part.sheet, ()), sequence.__next__,
                 prefix="열 ", loose_title=True,
                 row_numbers=part.row_numbers, column_numbers=part.column_numbers,
@@ -45,11 +44,3 @@ class WorkbookParser(FormatParser):
                 table[0] = replace(table[0], location=replace(table[0].location, row=part.title_row))
             blocks.extend(table)
         return blocks
-
-
-class XlsxParser(WorkbookParser):
-    """Prefer declared worksheet tables and otherwise infer regions from cells."""
-
-    name = "new2-xlsx"
-    _grid_blocks = staticmethod(structured_blocks)
-    _read_workbook = staticmethod(partial(read_workbook, preserve_structure=True))

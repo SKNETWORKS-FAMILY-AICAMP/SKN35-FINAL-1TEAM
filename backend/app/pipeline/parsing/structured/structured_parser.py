@@ -5,6 +5,7 @@
 """
 
 import argparse
+import glob
 import re
 import sys
 from dataclasses import fields
@@ -16,9 +17,7 @@ if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
 from app.pipeline.models import Block, BlockKind, Location, ParsedDocument  # noqa: E402
-from app.pipeline.parsing.structured import parser_for  # noqa: E402
-
-SUPPORTED = {".docx", ".pptx", ".pdf", ".xlsx"}
+from app.pipeline.parsing.structured import _PARSERS, ParseError, parser_for  # noqa: E402
 
 
 # 안쪽 표를 담은 셀의 주소를 단일 주소 또는 범위로 표시한다.
@@ -116,6 +115,16 @@ def _format_result(target: str, result: ParsedDocument) -> str:
     return "\n".join(lines) + "\n"
 
 
+# 파싱 결과를 parsing_test 폴더의 UTF-8 텍스트 파일로 저장한다.
+def _write_parsed_result(target: str, result: ParsedDocument) -> Path:
+    output_dir = Path(__file__).resolve().parent.parent / "parsing_test"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / f"{Path(target).name}.parsed.txt"
+    output_path.write_text(_format_result(target, result), encoding="utf-8")
+    return output_path
+
+
+# 경로를 받아 형식에 맞는 파서로 읽고 결과를 파일로 저장한다.
 def main():
     cli = argparse.ArgumentParser(description="DOCX / PPTX / PDF / XLSX 구조 추출")
     cli.add_argument("path", nargs="?", help="원본 파일 (생략하면 입력받음)")
@@ -126,18 +135,20 @@ def main():
     path = Path(raw.strip().strip('"').strip("'"))
     if not path.is_file():
         # 확장자를 빼고 입력한 경우: 같은 이름의 지원 파일을 찾는다
-        found = [p for p in path.parent.glob(path.name + ".*") if p.suffix.lower() in SUPPORTED]
+        found = [p for p in path.parent.glob(glob.escape(path.name) + ".*") if p.suffix.lower().lstrip(".") in _PARSERS]
         if not found:
             sys.exit(f"파일을 찾을 수 없습니다: {path}")
         if len(found) > 1:
             names = ", ".join(p.name for p in found)
             sys.exit(f"같은 이름의 파일이 여러 개입니다. 확장자까지 입력하세요: {names}")
         path = found[0]
-
-
-    result = parser_for(str(path)).parse(str(path))
-    
+    try:
+        result = parser_for(str(path)).parse(str(path))
+    except ParseError as exc:
+        sys.exit(str(exc))
     print(f"블록 {len(result.blocks)}개 추출")
+    print(f"저장 완료: {_write_parsed_result(str(path), result)}")
+
 
 if __name__ == "__main__":
     main()
