@@ -10,7 +10,8 @@
 
 파일 형식: 모델 종류(xlsx·docx·pptx·md)가 diff 단위를 정하고, 문서 정의의 fmt가 저장 형식을 정한다.
   docx 블록 모델은 fmt="pdf"(텍스트 PDF, 비임베드 CID 폰트 + ToUnicode) · "hwpx"(OWPML zip) · "txt"로도 저장한다. 표준 라이브러리만 쓴다.
-승인자: 소유 팀 팀장. 팀장이 작성하면 같은 팀 대리 승인자(P.DEPUTY)가 승인하고, 팀장 부재 시 변경에 approver를 지정한다(본인 승인 금지).
+승인자(26.12.01 개편): 제출자가 PM과 자기 팀 PL 중에서 고른다(기본 PL, 변경의 approver로 지정). PM·PL이 올린 문서는 자기 승인,
+  문서 설정이 '승인 생략'(DOCS approval)이면 승인 없이 HEAD 반영. 대리 승인자는 없다.
 
 버전 엔진: 모든 문서를 v1으로 만든 뒤 CHANGES를 날짜순으로 적용한다.
   승인 → <프로젝트>/v{n}/ 에 그 문서의 새 HEAD 버전 생성
@@ -61,7 +62,12 @@ EXT = {x[0]: x for p in PROJECTS for x in p.EXTERNAL}
 
 
 def pname(pid):
-    return (EMP.get(pid) or EXT[pid])[1]
+    """사번 → 이름. 승인 생략 문서의 승인자(None)는 '-'."""
+    return "-" if pid is None else (EMP.get(pid) or EXT[pid])[1]
+
+
+def tag(pid):
+    return "-" if pid is None else f"{pname(pid)}({pid})"
 
 
 def teams(P):
@@ -73,24 +79,32 @@ def team_name(P):
 
 
 def lead(P):
+    """팀 코드 → PL(PMO는 PM)."""
     return {t[0]: t[2] for t in teams(P)}
 
 
-def deputy(P):
-    return getattr(P, "DEPUTY", {})
+def keywords(P, code):
+    """팀 키워드 = 팀이 하는 일(P.KEYWORDS) + 올리는 문서 종류. '팀 내부' 문서 이름은 다른 팀에 보이면 안 되므로 뺀다."""
+    return list(P.KEYWORDS[code]) + [s["name"] for s in P.DOCS.values() if s["team"] == code and s["grade"] != "팀 내부"]
 
 
-def approver_of(P, team, author, override=None):
-    """승인 담당: 지정(팀장 부재 등) > 작성자가 팀장이면 대리 승인자 > 팀장."""
+def approver_of(P, s, author, override=None):
+    """승인권자(26.12.01 승인 체계 개편). s는 문서 정의.
+    승인 생략 문서 → None. PM·PL이 올리면 자기 승인. 그 밖에는 제출자가 고른 사람(override: PL 부재 시 PM 등) > 자기 팀 PL."""
+    if s.get("approval") == "생략":
+        return None
     if override:
         return override
-    return deputy(P)[team] if author == lead(P)[team] else lead(P)[team]
+    team_pl = lead(P)[s["team"]]
+    return author if author in (team_pl, P.OWNER) else team_pl
 
 
-def apv_kind(P, team, author, apv):
-    if apv == lead(P)[team]:
-        return "팀장"
-    return "대리 승인(작성자=팀장)" if author == lead(P)[team] else "대리 승인(팀장 부재)"
+def apv_kind(P, s, author, apv):
+    if apv is None:
+        return "승인 생략(문서 설정)"
+    if apv == author:
+        return "자기 승인(PM)" if author == P.OWNER else "자기 승인(PL)"
+    return "PM" if apv == P.OWNER else "PL"
 
 
 def in_team(P, pid, team):
@@ -99,14 +113,14 @@ def in_team(P, pid, team):
 
 
 def roster(P):
-    """사번 → (팀 코드, 역할). 오너 > 팀장 > 멤버 > 게스트. 명단에 없는 사내 직원은 '프로젝트 밖'."""
+    """사번 → (팀 코드, 역할). PM > PL > 멤버 > 게스트. 명단에 없는 사내 직원은 '프로젝트 밖'.
+    PM은 PMO 팀 소속이고 PMO 팀의 PL 역할도 맡는다(PM의 팀 소속은 선택 — 이 데이터셋은 PMO 소속)."""
     r = {}
-    dp = set(deputy(P).values())
     for code, _, ld, members, _ in teams(P):
-        r[ld] = (code, "팀장")
+        r[ld] = (code, "PL")
         for m in members:
-            r[m] = (code, "멤버(대리 승인)" if m in dp else "멤버")
-    r[P.OWNER] = ("PMO", "오너")
+            r[m] = (code, "멤버")
+    r[P.OWNER] = ("PMO", "PM")
     for x in P.GUESTS:
         r[x] = ("-", "게스트")
     return r
@@ -941,6 +955,84 @@ def row_texts(kind, body):
     return [(" > ".join(p for p in k if p), " ".join(k) + " " + " ".join(v)) for k, v in rows.items()]
 
 
+# ─────────────────────────── 수정 후보 위치 (영향 있음 근거 → 팀 문서 위치) ───────────────────────────
+ID_IN_TEXT = re.compile(r"TB_[A-Z0-9_]+(?:\.[A-Z0-9_]+)?|[A-Z]{1,4}-[A-Z]?\d+(?:·\d+)*")
+
+
+def ids_in(text):
+    """근거 글의 ID. 'SCR-005·006' → SCR-005, SCR-006 처럼 가운뎃점 줄임을 푼다."""
+    out = []
+    for m in ID_IN_TEXT.findall(text):
+        first, *more = m.split("·")
+        out.append(first)
+        if more:  # 가운뎃점 줄임은 숫자로 끝나는 ID에만 붙는다(ID_IN_TEXT)
+            prefix, num = re.match(r"(.*?)(\d+)$", first).groups()
+            out += [prefix + n.zfill(len(num)) for n in more]
+    return list(dict.fromkeys(out))
+
+
+def head_paths(P, heads):
+    """문서 키 → HEAD 문서의 위치 경로 목록(항목 열 이름 뺀 키)."""
+    return {k: list(dict.fromkeys(key[:-1] for key in cells(kind, body))) for k, (_v, kind, body, *_r) in heads.items()}
+
+
+def fix_locations(P, paths, team, reason):
+    """영향 있음 근거에 나온 ID를 그 팀이 소유한 HEAD 문서에서 찾아 '수정 후보 위치'로 돌려준다 → (위치들, 출처).
+    ID가 팀 문서에 없으면 근거에 나온 문서 이름으로 문서 단위 위치를, 그것도 없으면 '구현·코드'로 본다. 사람 검수 전 초안이다."""
+    owned = [(k, s) for k, s in P.DOCS.items() if s["team"] == team]
+    found = []
+    for token in ids_in(reason):
+        first, *cols = token.split(".")  # TB_ORDER.DLV_FEE → 테이블 행 + 컬럼
+        for k, s in owned:
+            hits = []
+            for path in paths[k]:
+                hit = next((i for i, part in enumerate(path) if part == first or part.startswith(first + " ")), None)
+                if hit is not None and all(c in path for c in cols):
+                    hits.append((hit, path[:max([hit] + [path.index(c) for c in cols]) + 1]))
+            if hits:  # 한 문서에 여러 번 나오면 상세 절(제목·슬라이드가 그 ID)을, 없으면 처음 나온 행을 쓴다
+                _hit, path = min(hits, key=lambda h: h[0] != 0)
+                loc = " > ".join([s["name"]] + [p for p in path if p])
+                if loc not in found:
+                    found.append(loc)
+    src = "ID 매칭" if found else ""
+    if not found and re.search(r"TC (?:추가|작성)|신규 TC", reason):  # 아직 없는 TC를 새로 쓰는 경우 → 테스트케이스 시트
+        found = [f"{s['name']} > 1. 테스트케이스 > (신규 TC)" for _k, s in owned if s["model"] == "tc"]
+        src = "신규 행" if found else ""
+    # 근거에 문서 이름만 나온 경우(예: '아키텍처 설계서 비밀번호 정책') → 문서 단위 위치를 덧붙인다
+    flat = reason.replace(" ", "")
+    for _k, s in owned:
+        named = any(len(t) >= 2 and t in flat for t in s["name"].replace("정의서", "").split("_"))
+        if named and not any(loc.startswith(s["name"] + " >") or loc == s["name"] for loc in found):
+            found.append(s["name"])
+            src = src or "문서명 매칭"
+    return found, src or "문서 위치 없음(구현·코드)"
+
+
+# ─────────────────────────── 팀 추가·제외 이력 (가상) ───────────────────────────
+HISTORY_NOTE = ("가상 이력 — AI 판정이 경계 사례(경계=Y)에서만 틀렸다고 가정하고, 사람이 바로잡은 기록을 만든 것이다. "
+                "실제 AI 출력이 아니다. AI 판정을 실제로 돌리면 그 결과로 다시 만든다. 순서는 실제 변경은 요청일, 시나리오는 번호 순이다.")
+
+
+def history_rows(pairs):
+    """pairs: 시간 순 [(변경 ID, 일자, 문서, 팀, 정답, 경계 여부, 제출자, 승인권자)] → 이력 행.
+    경계 사례의 AI 제안은 정답의 반대로 두고, 고친 사람은 3건마다 1건을 승인권자로 둔다(자기 승인·승인 생략이면 제출자)."""
+    rows = []
+    for cid, day, doc, team, truth, edge, author, apv in pairs:
+        if not edge:
+            continue
+        n = len(rows) + 1
+        by_approver = n % 3 == 0 and apv not in (None, author)
+        who = apv if by_approver else author
+        rows.append((n, cid, day, doc, team, "영향 없음" if truth == "영향 있음" else "영향 있음",
+                     "추가" if truth == "영향 있음" else "제외", "승인권자" if by_approver else "제출자", tag(who),
+                     "알림 대상" if truth == "영향 있음" else "제외", truth))
+    return rows
+
+
+HISTORY_HEAD = ["순서", "변경 ID", "요청일", "문서", "팀", "AI 제안(가정)", "조치", "조치자 역할", "조치자", "최종 선택", "정답 라벨"]
+HISTORY_WIDTHS = (6, 11, 11, 22, 20, 12, 6, 10, 14, 10, 10)
+
+
 def scan(P, models):
     """{항목: {값: [(문서키, 버전, 위치)]}}"""
     found = {}
@@ -1023,7 +1115,7 @@ def build_project(P):
     heads, hist = {}, {}
     for k, s in P.DOCS.items():
         kind, body = MODELS[s["model"]](P, d, s)
-        apv = approver_of(P, s["team"], s["author"])
+        apv = approver_of(P, s, s["author"])
         hist[k] = [("v1", s["date"], "최초 작성", pname(s["author"]), pname(apv))]
         path = out / "v1" / fname(s, kind)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1038,7 +1130,7 @@ def build_project(P):
         ver = heads[k][0] + 1
         dl = diff(kind, heads[k][2], body)
         assert dl, f"{c['id']} 변경 내용 없음"
-        apv = approver_of(P, s["team"], c["author"], c.get("approver"))
+        apv = approver_of(P, s, c["author"], c.get("approver"))
         h = (f"v{ver}", c["done"] or c["req"], c["summary"], pname(c["author"]), pname(apv))
         if c["status"] == "승인":
             d = nd
@@ -1069,14 +1161,14 @@ def write_truth(P, out, heads, log, diffs, found_head):
     wb.remove(wb.active)
     rel = lambda p: p.relative_to(out).as_posix()
     xl_sheet(wb, "HEAD 현황", f"{P.PROJECT} — 문서별 HEAD ({P.ASOF} 기준)",
-             ["문서 키", "문서", "소유 팀", "공개 범위", "형식", "HEAD 버전", "HEAD 반영일", "HEAD 승인자", "파일"],
-             [(k, s["name"], tn[s["team"]], s["grade"], heads[k][3].suffix[1:], f"v{heads[k][0]}", heads[k][4],
-               f"{pname(heads[k][5])}({heads[k][5]})", rel(heads[k][3])) for k, s in P.DOCS.items()],
-             (8, 26, 20, 12, 6, 9, 12, 14, 50))
-    xl_sheet(wb, "변경 요청", "변경 요청 이력 (승인 건만 HEAD 반영, 본인 승인 금지)",
-             ["변경 ID", "문서", "기준 버전", "요청 버전", "상태", "작성자", "승인 담당", "승인 구분", "요청일", "처리일", "변경 사유", "변경 요약", "반려 사유", "파일"],
+             ["문서 키", "문서", "소유 팀", "공개 범위", "승인 설정", "형식", "HEAD 버전", "HEAD 반영일", "HEAD 승인자", "파일"],
+             [(k, s["name"], tn[s["team"]], s["grade"], "승인 " + s.get("approval", "필수"), heads[k][3].suffix[1:], f"v{heads[k][0]}",
+               heads[k][4], tag(heads[k][5]), rel(heads[k][3])) for k, s in P.DOCS.items()],
+             (8, 26, 20, 12, 10, 6, 9, 12, 14, 50))
+    xl_sheet(wb, "변경 요청", "변경 요청 이력 (승인·승인 생략 건만 HEAD 반영. PM·PL이 올린 문서는 자기 승인)",
+             ["변경 ID", "문서", "기준 버전", "요청 버전", "상태", "작성자", "승인권자", "승인 구분", "요청일", "처리일", "변경 사유", "변경 요약", "반려 사유", "파일"],
              [(c["id"], P.DOCS[c["doc"]]["name"], f"v{bv}", f"v{nv}", c["status"], f"{pname(c['author'])}({c['author']})",
-               f"{pname(apv)}({apv})", apv_kind(P, P.DOCS[c["doc"]]["team"], c["author"], apv) + (f" — {c['apv_note']}" if c.get("apv_note") else ""),
+               tag(apv), apv_kind(P, P.DOCS[c["doc"]], c["author"], apv) + (f" — {c['apv_note']}" if c.get("apv_note") else ""),
                c["req"], c["done"], c["reason"], c["summary"], c.get("reject", ""), rel(p)) for c, bv, nv, p, apv in log],
              (9, 22, 8, 8, 9, 14, 14, 26, 11, 11, 36, 44, 36, 50))
     wb.save(out / "문서이력.xlsx")
@@ -1090,7 +1182,8 @@ def write_truth(P, out, heads, log, diffs, found_head):
               [f"변경 {len(log)}건은 같은 폴더의 v2 이상·승인대기·반려 파일과 문서이력.xlsx에 대응한다. 파싱·diff 조정 때 정답으로 쓴다."],
               ["학습용 가상 변경은 3_변경시나리오/ 의 변경시나리오_라벨.xlsx에 따로 있다."], [],
               ["시트", "내용"], ["변경 상세(diff)", "변경마다 기준 버전 대비 바뀐 칸(이전 값 → 이후 값)"],
-              ["영향 팀 라벨", "변경마다 팀별 영향 있음 / 영향 없음(소유 팀은 판정 없이 항상 알림)"],
+              ["영향 팀 라벨", "변경마다 팀별 영향 있음 / 영향 없음(소유 팀은 판정 없이 항상 알림). 영향 있음에는 수정 후보 위치(그 팀 문서·ID·위치) 초안 — 근거의 ID를 자동 매칭한 것이라 사람 검수 필요"],
+              ["팀 추가·제외 이력(가상)", "제출자·승인권자가 AI 제안을 고친 기록의 가상 데이터. 피드백 효과 실험(시간 순 분할)용, 메인 판정 평가에는 쓰지 않는다"],
               ["반복값 위치(HEAD)", "같은 값이 나오는 문서·위치 — 새 변경 시나리오를 만들 때 영향 범위 근거"]]:
         ws.append(r)
     ws["A1"].font = Font(name=FONT, bold=True, size=14)
@@ -1098,24 +1191,31 @@ def write_truth(P, out, heads, log, diffs, found_head):
     ws.column_dimensions["B"].width = 70
     xl_sheet(wb, "변경 상세(diff)", "변경 상세 — 기준 버전 대비 셀 단위 차이",
              ["변경 ID", "문서", "구분", "위치", "항목", "이전 값", "이후 값"], diffs, (9, 22, 6, 50, 14, 50, 50))
-    rows = []
-    for c, *_ in log:
-        owner = P.DOCS[c["doc"]]["team"]
+    rows, pairs, paths = [], [], head_paths(P, heads)
+    for c, _bv, _nv, _p, apv in log:
+        s = P.DOCS[c["doc"]]
+        owner = s["team"]
         given = {t: (j, why) for t, j, why in P.IMPACT[c["id"]]}
         for code, name, *_r in teams(P):
+            judged = code != owner and s["grade"] != "팀 내부"
             if code == owner:  # 소유 팀도 자기 다른 문서 후속 작업이 있을 수 있음
                 j, why = given.get(code, ("", "변경 작성·승인"))
                 j = f"소유 팀({j})" if j else "소유 팀"
-            elif P.DOCS[c["doc"]]["grade"] == "팀 내부":
+            elif not judged:
                 j, why = "영향 없음", "팀 내부 문서 — 알림은 소유 팀 안에서만, 다른 팀 판정 대상 아님"
             else:
                 j, why = given.get(code, ("영향 없음", ""))
             # 판정은 제출 시점(HEAD vs 제출본)이라 상태와 무관, 알림만 승인 후 발송
             notify = (f"알림 없음({c['status']} — 승인돼야 발송)" if c["status"] != "승인" else
                       "항상 알림(규칙, LLM 판정 대상 아님)" if code == owner else
-                      "알림 없음(팀 내부 문서)" if P.DOCS[c["doc"]]["grade"] == "팀 내부" else "LLM 판정 결과에 따름")
-            rows.append((c["id"], c["status"], name, j, notify, why))
-    xl_sheet(wb, "영향 팀 라벨", "변경별 팀 영향 라벨 — LLM 작성 예시, 테스트셋 아님 (영향 있음 / 영향 없음 — 소유 팀은 항상 알림)", ["변경 ID", "상태", "팀", "판정", "알림", "근거"], rows, (9, 9, 20, 16, 28, 70))
+                      "알림 없음(팀 내부 문서)" if not judged else "LLM 판정 결과에 따름")
+            locs, src = fix_locations(P, paths, code, why) if "영향 있음" in j else ([], "")
+            rows.append((c["id"], c["status"], name, j, notify, why, "\n".join(locs), src))
+            if judged:
+                pairs.append((c["id"], c["req"], s["name"], name, j, why.startswith("경계"), c["author"], apv))
+    xl_sheet(wb, "영향 팀 라벨", "변경별 팀 영향 라벨 — LLM 작성 예시, 테스트셋 아님 (영향 있음 / 영향 없음 — 소유 팀은 항상 알림)",
+             ["변경 ID", "상태", "팀", "판정", "알림", "근거", "수정 후보 위치(초안)", "위치 출처"], rows, (9, 9, 20, 16, 28, 70, 50, 14))
+    xl_sheet(wb, "팀 추가·제외 이력(가상)", HISTORY_NOTE, HISTORY_HEAD, history_rows(pairs), HISTORY_WIDTHS)
     xl_sheet(wb, "반복값 위치(HEAD)", "현재 HEAD에서 반복값이 나오는 위치 — 변경 시나리오 후보",
              ["항목", "값", "문서", "버전", "위치"],
              [(w, v, P.DOCS[k]["name"], f"v{ver}", loc) for w, vals in found_head.items() for v, hits in vals.items() for k, ver, loc in hits],
@@ -1149,7 +1249,7 @@ def train_docs(P, heads, hist):
         kind, body = MODELS[s["model"]](P, nd, s)
         dl = diff(kind, heads[doc][2], body)
         assert dl, f"{sid} 문서에 변경이 안 생김"
-        ver, apv = heads[doc][0], approver_of(P, s["team"], s["author"])
+        ver, apv = heads[doc][0], approver_of(P, s, s["author"])
         path = out / f"{sid}_{fname(s, kind)}"
         h = (f"v{ver + 1}", P.ASOF, why, pname(s["author"]), pname(apv))
         RENDER[s.get("fmt", kind)](path, meta_of(P, s, f"v{ver + 1}", "제출본(학습용 시나리오)", hist[doc] + [h], apv), body)
@@ -1157,12 +1257,13 @@ def train_docs(P, heads, hist):
     return res
 
 
-def train_rows(P, docs):
-    """학습용 시나리오 → (시나리오 행, 라벨 행, diff 행). 소유 팀은 판정 대상이 아니라 쌍에서 뺀다."""
-    tn = team_name(P)
-    scn, lab, dif = [], [], []
+def train_rows(P, docs, heads):
+    """학습용 시나리오 → (시나리오 행, 라벨 행, diff 행, 이력 쌍). 소유 팀은 판정 대상이 아니라 쌍에서 뺀다."""
+    tn, paths = team_name(P), head_paths(P, heads)
+    scn, lab, dif, pairs = [], [], [], []
     for n, (doc, kind, _key, loc, before, after, why, labels, *_ops) in enumerate(TRAIN[P.CODE], 1):
-        sid, owner = f"TR-{P.CODE}-{n:03d}", P.DOCS[doc]["team"]
+        sid, s = f"TR-{P.CODE}-{n:03d}", P.DOCS[doc]
+        owner, apv = s["team"], approver_of(P, s, s["author"])
         path, ver, dl = docs[sid]
         given = {t: (f"영향 {j}", r) for t, j, r in labels}
         hit = 0
@@ -1172,16 +1273,18 @@ def train_rows(P, docs):
             j, r = given.get(code, ("영향 없음", ""))
             hit += j == "영향 있음"
             edge = r.startswith("경계")  # 경계 사례는 영향팀_경계사례집에서 사람 검수 완료
-            lab.append((sid, P.DOCS[doc]["name"], tn[owner], name, j, "Y" if edge else "", r, "",
-                        "경계사례집 최종 판정 반영(26.11.24)" if edge else ""))
+            locs, src = fix_locations(P, paths, code, r) if j == "영향 있음" else ([], "")
+            lab.append((sid, s["name"], tn[owner], name, j, "Y" if edge else "", r, "",
+                        "경계사례집 최종 판정 반영(26.11.24)" if edge else "", "\n".join(locs), src))
+            pairs.append((sid, "-", s["name"], name, j, edge, s["author"], apv))
         scn.append((sid, P.DOCS[doc]["name"], tn[owner], kind, loc, before or "(없음)", after or "(삭제)", why, hit,
                     f"v{ver}", path.relative_to(SCN_DIR).as_posix()))
         dif += [(sid, P.DOCS[doc]["name"], *x) for x in dl]
-    return scn, lab, dif
+    return scn, lab, dif, pairs
 
 
 def write_train(P, heads, hist):
-    scn, lab, dif = train_rows(P, train_docs(P, heads, hist))
+    scn, lab, dif, pairs = train_rows(P, train_docs(P, heads, hist), heads)
     wb = Workbook()
     ws = wb.active
     ws.title = "안내"
@@ -1191,7 +1294,8 @@ def write_train(P, heads, hist):
               [f"시나리오마다 현재 HEAD를 기준으로 서로 독립인 가상 제출 1건이다. 제출본 파일은 {P.FOLDER}_시나리오문서/ 에 있다."],
               ["유형 '여러 곳 변경'은 서로 관계없는 변경 여러 개를 한 번에 제출한 경우다(위치·이전·이후는 ①②로 나눠 적음). 영향 라벨은 모든 변경을 합친 기준이다."],
               ["시험 방법: 1_문서세트의 HEAD를 올린 뒤, 시나리오 파일을 '기준 버전' 열의 버전을 고친 제출본으로 넣는다. 승인하지 말고 다음 시나리오로 넘어간다."],
-              ["채점: 파이프라인 diff ↔ '변경 상세(diff)' 시트, 영향 판정 ↔ '영향 라벨' 시트."],
+              ["채점: 파이프라인 diff ↔ '변경 상세(diff)' 시트, 영향 판정 ↔ '영향 라벨' 시트, 근거 위치 ↔ '영향 라벨'의 수정 후보 위치(초안, 사람 검수 전)."],
+              ["'팀 추가·제외 이력(가상)' 시트는 피드백 효과 실험용 가상 데이터다. 메인 판정 평가 입력에 넣으면 정답이 새므로 넣지 않는다."],
               ["소유 팀은 항상 알림이라 판정 쌍에서 뺐다. '경계'가 Y인 쌍은 영향팀_경계사례집의 최종 판정을 반영한 경계 사례다."], [],
               ["라벨 기준"]] + [[x] for x in rules]:
         ws.append(r)
@@ -1203,8 +1307,9 @@ def write_train(P, heads, hist):
     xl_sheet(wb, "변경 상세(diff)", "변경 상세 — 기준 버전(HEAD) 대비 셀 단위 차이 (파이프라인 diff 정답)",
              ["시나리오 ID", "문서", "구분", "위치", "항목", "이전 값", "이후 값"], dif, (11, 22, 6, 50, 14, 50, 50))
     xl_sheet(wb, "영향 라벨", "변경 × 팀 영향 라벨 (소유 팀 제외) — 검수 완료(26.11.24)",
-             ["시나리오 ID", "문서", "소유 팀", "팀", "판정", "경계", "근거", "검수자", "검수 결과"], lab,
-             (11, 22, 18, 20, 10, 5, 70, 8, 20))
+             ["시나리오 ID", "문서", "소유 팀", "팀", "판정", "경계", "근거", "검수자", "검수 결과", "수정 후보 위치(초안)", "위치 출처"], lab,
+             (11, 22, 18, 20, 10, 5, 70, 8, 20, 50, 14))
+    xl_sheet(wb, "팀 추가·제외 이력(가상)", HISTORY_NOTE, HISTORY_HEAD, history_rows(pairs), HISTORY_WIDTHS)
     pos = sum(r[4] == "영향 있음" for r in lab)
     kinds = sorted({r[3] for r in scn})
     owners = sorted({r[2] for r in scn})
@@ -1228,30 +1333,34 @@ def write_overview(P, out, heads, log, found_head):
          "## 1. 프로젝트", "", "| 항목 | 내용 |", "|---|---|"] + [f"| {k} | {v} |" for k, v in P.OVERVIEW] + [
          f"| 수행사 | {company.COMPANY} |", "",
          "## 2. 조직과 역할", "",
-         f"- 오너(PM): {pname(P.OWNER)}({P.OWNER}) — 프로젝트 생성·종료, PMO 문서 승인",
+         f"- PM: {pname(P.OWNER)}({P.OWNER}) — 프로젝트 설정, PL 지정, 게스트 초대, 문서별 승인 설정, 승인. PMO 팀 소속(PMO 팀의 PL 역할 겸임)",
          f"- PMO 멤버: " + ", ".join(f"{pname(m)}({m})" for m in P.PMO[3]),
-         ("- 승인자 = 소유 팀 팀장. 팀장이 작성한 문서는 같은 팀 대리 승인자가 승인하고(본인 승인 금지), 팀장 부재 시에도 대리 승인자가 승인한다"
-          if deputy(P) else "- 작성자 = 멤버, 승인자 = 소유 팀 팀장 (본인 승인 없음)")]
+         "- PL: 팀마다 1명 이상. 팀원 초대, 승인",
+         "- 승인권자: 제출자가 제출할 때 PM과 자기 팀 PL 중에서 고른다(기본은 자기 팀 PL, PL이 자리에 없으면 PM). "
+         "PM·PL이 올린 문서는 본인이 바로 승인한다(자기 승인). 대리 승인자는 없다",
+         "- 문서별 승인 설정: '승인 생략' 문서는 승인 없이 HEAD에 반영되고, 영향 팀 알림·확인은 똑같이 간다",
+         "- 영향 팀 알림은 팀 단위로 팀원 모두에게 간다. 각자 '작업 필요 / 작업 불필요'로 응답하고, 응답 수가 제출자에게 'n/m'으로 보인다"]
     others = [Q for Q in PROJECTS if Q is not P]
     dual = [(pid, role, [f"{Q.CODE}:{roster(Q)[pid][1]}" for Q in others if pid in roster(Q)]) for pid, role in roster(P).items()]
     dual = [(pid, role, o) for pid, role, o in dual if o]
     if dual:
         L.append("- 다른 프로젝트 동시 수행: " + ", ".join(f"{pname(pid)}({pid}, {P.CODE}:{role[1]} · {', '.join(o)})" for pid, role, o in dual))
-    dp = deputy(P)
-    L += ["", "| 팀 | 팀장 | " + ("대리 승인자 | " if dp else "") + "멤버 | 하는 일 | 소유 문서 | 주로 참조하는 문서 |",
-          "|---|---|" + ("---|" if dp else "") + "---|---|---|---|"]
-    for code, name, ldr, members, job in P.TEAMS:
+    L += ["", "| 팀 | PL | 멤버 | 하는 일 | 키워드(팀 생성 때 입력) | 소유 문서 | 주로 참조하는 문서 |",
+          "|---|---|---|---|---|---|---|"]
+    for code, name, ldr, members, job in teams(P):
         own = ", ".join(s["name"] for s in P.DOCS.values() if s["team"] == code)
         refs = ", ".join(P.DOCS[r]["name"] for r in P.REFS[code])
-        L.append(f"| {name} | {pname(ldr)}({ldr}) | " + (f"{pname(dp[code])}({dp[code]}) | " if dp else "") +
-                 ", ".join(f"{pname(m)}({m})" for m in members) + f" | {job} | {own} | {refs} |")
-    L += ["", "게스트(발주처, 오너가 프로젝트 단위로 초대 — '외부 공유' 문서만 열람, MCP 불가):", ""] + [f"- {x[1]}({x[0]}) — {x[4]} {x[3]}, {x[2]}" for x in P.EXTERNAL]
-    L += ["", "## 3. 문서 공개 범위 4단계", "", "> 261118 기획서 최종본 4-1 기준. 오너(PM)는 모든 문서를 볼 수 있습니다.", "",
+        pl = f"{pname(ldr)}({ldr})" + (" — PM" if ldr == P.OWNER else "")
+        L.append(f"| {name} | {pl} | " + ", ".join(f"{pname(m)}({m})" for m in members) +
+                 f" | {job} | {', '.join(keywords(P, code))} | {own} | {refs} |")
+    L += ["", "게스트(발주처, PM이 프로젝트 단위로 초대 — '외부 공유' 문서만 열람, MCP 불가):", ""] + [f"- {x[1]}({x[0]}) — {x[4]} {x[3]}, {x[2]}" for x in P.EXTERNAL]
+    L += ["", "## 3. 문서 공개 범위 4단계", "", "> 261118 기획서 최종본 4-1 기준. PM은 모든 문서를 볼 수 있습니다.", "",
           "| 공개 범위 | 열람 가능 |", "|---|---|"] + [f"| {g} | {w} |" for g, w in P.GRADES]
     L += ["", f"## 4. 문서 목록과 HEAD ({P.ASOF} 기준)", "",
-          "| No | 문서 | 형식 | 소유 팀 | 작성자 | HEAD 승인자 | 공개 범위 | HEAD | HEAD 파일 |", "|---|---|---|---|---|---|---|---|---|"]
+          "| No | 문서 | 형식 | 소유 팀 | 작성자 | HEAD 승인자 | 공개 범위 | 승인 설정 | HEAD | HEAD 파일 |", "|---|---|---|---|---|---|---|---|---|---|"]
     for k, s in P.DOCS.items():
         L.append(f"| {s['no']:02d} | {s['name']} | {heads[k][3].suffix[1:]} | {tn[s['team']]} | {pname(s['author'])} | {pname(heads[k][5])} | {s['grade']} | "
+                 f"승인 {s.get('approval', '필수')} | "
                  f"v{heads[k][0]} | `{heads[k][3].relative_to(out).as_posix()}` |")
     top = max(h[0] for h in heads.values())
     L += ["", "## 5. ID 체계와 참조 방향", ""] + P.ID_NOTES + [
@@ -1263,11 +1372,11 @@ def write_overview(P, out, heads, log, found_head):
           "  반려/      반려된 제출본 (HEAD 아님, 반려 사유는 문서이력.xlsx의 '변경 요청' 시트)",
           "  문서이력.xlsx  문서별 HEAD 현황 + 변경 요청 이력(승인·반려·대기)",
           "  변경이력_정답.xlsx  위 변경들의 diff 정답·영향 팀 라벨·반복값 위치", "```", "",
-          "## 7. 변경 요청 요약", "", "| 변경 ID | 문서 | 버전 | 상태 | 작성자 → 승인 담당 | 승인 구분 | 처리일 | 요약 |", "|---|---|---|---|---|---|---|---|"]
+          "## 7. 변경 요청 요약", "", "| 변경 ID | 문서 | 버전 | 상태 | 작성자 → 승인권자 | 승인 구분 | 처리일 | 요약 |", "|---|---|---|---|---|---|---|---|"]
     for c, bv, nv, _, apv in log:
         s = P.DOCS[c["doc"]]
         L.append(f"| {c['id']} | {s['name']} | v{bv} → v{nv} | {c['status']} | {pname(c['author'])} → {pname(apv)} | "
-                 f"{apv_kind(P, s['team'], c['author'], apv)} | {c['done'] or '-'} | {c['summary']} |")
+                 f"{apv_kind(P, s, c['author'], apv)} | {c['done'] or '-'} | {c['summary']} |")
     L += ["", "## 8. 반복되는 값 (현재 HEAD, 정규식 자동 검출)", "",
           "⚠️는 문서마다 값이 다르다는 뜻입니다(변경이 일부 문서에만 반영된 상태 등). 위치 전체는 `변경이력_정답.xlsx`의 '반복값 위치(HEAD)' 시트에 있습니다.", "",
           "| 항목 | 값 | 나오는 문서 |", "|---|---|---|"]
@@ -1309,7 +1418,7 @@ def write_company():
     for r in ws.iter_rows(min_row=3, max_row=ws.max_row):
         for c in r:
             c.border, c.alignment = BOX, WRAP
-            c.font = Font(name=FONT, size=10, bold=c.row <= 4 or c.value in ("팀장", "오너"))
+            c.font = Font(name=FONT, size=10, bold=c.row <= 4 or c.value in ("PL", "PM"))
             k = (c.column - len(base) - 1) // 2
             if c.row <= 4:
                 c.fill = HEAD_FILL
@@ -1320,17 +1429,17 @@ def write_company():
     ws.freeze_panes = "C5"
     ws.auto_filter.ref = f"A4:{get_column_letter(len(h1))}{ws.max_row}"
 
-    # 2) 프로젝트별 팀 구성: 팀 한 줄에 팀장·팀원·대리 승인자
+    # 2) 프로젝트별 팀 구성: 팀 한 줄에 PL·팀원·하는 일·키워드 (서비스 project_team 초기 데이터)
     def who(pid):
         e = EMP[pid]
         return f"{e[1]}({e[0]}, {e[4]})"
     rows = []
     for P in PROJECTS:
         for code, name, ld, members, job in teams(P):
-            rows.append((P.CODE, name, who(ld) + (" — 오너" if ld == P.OWNER else ""), "\n".join(who(m) for m in members),
-                         EMP[deputy(P)[code]][1] if code in deputy(P) else "-", len(members) + 1, job))
-    xl_sheet(wb, "프로젝트별 팀 구성", "프로젝트별 팀 구성 (같은 사람이 프로젝트마다 다른 팀·역할 가능)",
-             ["프로젝트", "팀", "팀장", "팀원(사번, 부서)", "대리 승인자", "인원", "하는 일"], rows, (8, 22, 30, 34, 10, 6, 44))
+            rows.append((P.CODE, name, who(ld) + (" — PM" if ld == P.OWNER else ""), "\n".join(who(m) for m in members),
+                         len(members) + 1, job, ", ".join(keywords(P, code))))
+    xl_sheet(wb, "프로젝트별 팀 구성", "프로젝트별 팀 구성 (같은 사람이 프로젝트마다 다른 팀·역할 가능). 하는 일 = 팀 설명, 키워드 = 팀 생성 때 입력",
+             ["프로젝트", "팀", "PL", "팀원(사번, 부서)", "인원", "하는 일", "키워드"], rows, (8, 22, 30, 34, 6, 44, 60))
     xl_sheet(wb, "외부 인원", "발주처 등 외부 인원 (계정 유형 '게스트')", ["ID", "이름", "직급", "업무", "소속 회사", "프로젝트"],
              [x + (P.CODE,) for P in PROJECTS for x in P.EXTERNAL], (6, 8, 6, 24, 12, 8))
     wb.save(DOC_DIR / "회사_인원풀.xlsx")
@@ -1395,22 +1504,25 @@ def check(P):
             if "FK" in c[4]:
                 rt, rc = re.match(r"(\w+)\.(\w+)", c[6]).groups()
                 assert any(c2[0] == rc for x in TB if x[0] == rt for c2 in x[3]), (t[0], c[0])
-    # 조직: 팀장 ≠ 멤버, 멤버 3명 이상, 대리 승인자는 같은 팀 멤버, 작성자는 소유 팀 소속, 승인자 ≠ 작성자(본인 승인 금지)
-    ro, ld, dp = roster(P), lead(P), deputy(P)
+    # 조직: PL ≠ 멤버, 멤버 3명 이상, 작성자는 소유 팀 소속, 승인권자는 PM 또는 자기 팀 PL, 자기 승인은 PM·PL만,
+    #       승인 대기 건은 자기 승인일 수 없다(PM·PL이 올리면 바로 승인되므로)
+    ro, ld = roster(P), lead(P)
+    assert set(P.KEYWORDS) == {t[0] for t in teams(P)}, "팀마다 키워드"
     for code, _, ldr, members, _ in P.TEAMS:
         assert len(members) >= 3 and ldr not in members, code
-    for code, x in dp.items():
-        assert x in next(t[3] for t in teams(P) if t[0] == code), f"{code} 대리 승인자는 같은 팀 멤버"
     for k, s in P.DOCS.items():
         assert s["grade"] in {g[0] for g in P.GRADES}, f"{k} 공개 범위"
-        assert in_team(P, s["author"], s["team"]) and approver_of(P, s["team"], s["author"]) != s["author"], f"{k} 작성자"
+        assert s.get("approval", "필수") in ("필수", "생략"), f"{k} 승인 설정"
+        assert in_team(P, s["author"], s["team"]), f"{k} 작성자"
     dates = [c["req"] for c in P.CHANGES]
     assert dates == sorted(dates), "CHANGES는 요청일 순"
     for c in P.CHANGES:
-        team = P.DOCS[c["doc"]]["team"]
-        apv = approver_of(P, team, c["author"], c.get("approver"))
-        assert in_team(P, c["author"], team), f"{c['id']} 작성자는 소유 팀 소속"
-        assert apv != c["author"] and apv in (ld[team], dp.get(team)), f"{c['id']} 승인자는 작성자가 아닌 팀장·대리 승인자"
+        s = P.DOCS[c["doc"]]
+        apv = approver_of(P, s, c["author"], c.get("approver"))
+        assert in_team(P, c["author"], s["team"]), f"{c['id']} 작성자는 소유 팀 소속"
+        assert apv is None or apv in (ld[s["team"]], P.OWNER), f"{c['id']} 승인권자는 PM 또는 자기 팀 PL"
+        assert apv != c["author"] or c["author"] in (ld[s["team"]], P.OWNER), f"{c['id']} 자기 승인은 PM·PL만"
+        assert not (c["status"] == "승인 대기" and apv in (None, c["author"])), f"{c['id']} 자기 승인·승인 생략은 대기 상태가 없다"
         assert c["id"] in P.IMPACT
     for q in (q for q in questions.QUESTIONS if q[0] in (P.CODE, "미지정")):
         assert set(q[2].split(";")) <= questions.INTENTS, f"의도 라벨 오타: {q[1]}"

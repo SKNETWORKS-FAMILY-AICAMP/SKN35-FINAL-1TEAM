@@ -3,12 +3,14 @@
 from collections import Counter
 from collections.abc import Callable, Sequence
 from contextlib import closing
+from ctypes import addressof, byref, c_uint
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from statistics import median
 
-from pypdfium2 import raw
+from pypdfium2 import PdfDocument, raw
 
-from .table_grid import Grid, GridCell, grid_texts
+from .table_grid import Grid, GridCell, grid_texts, is_red, rich_text
 
 # 글자 사이 간격이 이보다 넓을 때만 띄어 쓴다. 보통의 띄어쓰기는 PDF의 공백 문자로 읽는다.
 _X_TOLERANCE = 3.0
@@ -27,6 +29,14 @@ class PdfTable:
 # 사각형 좌표에서 가로와 세로의 가운데 지점을 계산한다.
 def center(item) -> tuple[float, float]:
     return (item["x0"] + item["x1"]) / 2, (item["top"] + item["bottom"]) / 2
+
+
+# 주어진 글자를 모두 포함하는 가장 작은 사각형 좌표를 구한다.
+def bounds(chars) -> tuple[float, float, float, float]:
+    return (
+        min(c["x0"] for c in chars), min(c["top"] for c in chars),
+        max(c["x1"] for c in chars), max(c["bottom"] for c in chars),
+    )
 
 
 # 점이 사각형 안이나 경계에 있는지 확인한다.
@@ -73,9 +83,172 @@ def page_chars(page) -> list[dict]:
     """pypdfium2 페이지의 글자를 글자 좌표 형식(왼쪽 위 기준)으로 돌려준다."""
     height = page.get_height()
     with closing(page.get_textpage()) as text:
-        return _page_chars(text, height)
+        chars = _page_chars(text, height)
+        hidden = _hidden_indexes(page, text)
+    chars = [char for char in chars if char.pop("index") not in hidden]
+    # 취소선은 글자 속성이 아니라 얇은 가로선(도형)이다. 글자 가운데 높이를 지나는 선만 인정한다.
+    rules = []
+    for path in page.get_objects(filter=[raw.FPDF_PAGEOBJ_PATH]):
+        left, bottom, right, top = path.get_bounds()
+        if top - bottom <= 2.5 and right - left >= 3:
+            rules.append((left, right, height - (top + bottom) / 2))
+    marked = _strikeout_boxes(page, height)
+    for char in chars:
+        x, size = (char["x0"] + char["x1"]) / 2, char["bottom"] - char["top"]
+        char["strike"] = any(
+            left <= x <= right and char["top"] + 0.35 * size <= y <= char["top"] + 0.75 * size
+            for left, right, y in rules
+        ) or any(contains(box, center(char)) for box in marked)
+    return chars
 
 
+def _strikeout_boxes(page, height: float) -> list[Box]:
+    """PDF 편집기의 취소선 주석이 덮는 영역 (왼쪽 위 기준)."""
+    boxes = []
+    for number in range(raw.FPDFPage_GetAnnotCount(page)):
+        annotation = raw.FPDFPage_GetAnnot(page, number)
+        if not annotation:
+            continue
+        try:
+            if raw.FPDFAnnot_GetSubtype(annotation) != raw.FPDF_ANNOT_STRIKEOUT:
+                continue
+            quad = raw.FS_QUADPOINTSF()
+            for index in range(raw.FPDFAnnot_CountAttachmentPoints(annotation)):
+                if raw.FPDFAnnot_GetAttachmentPoints(annotation, index, byref(quad)):
+                    xs = (quad.x1, quad.x2, quad.x3, quad.x4)
+                    ys = (quad.y1, quad.y2, quad.y3, quad.y4)
+                    boxes.append((min(xs), height - max(ys), max(xs), height - min(ys)))
+        finally:
+            raw.FPDFPage_CloseAnnot(annotation)
+    return boxes
+
+
+# 페이지에서 화면에 보이지 않는 글자의 번호를 찾는다.
+# 투명 글자 방식, 불투명도 0, 그리고 밝은 글자인데 그 자리에 색 차이가 없는 경우(흰 바탕의 흰 글자)다.
+# shortcut: 도형으로 덮거나 어두운 바탕에 어두운 색으로 숨긴 글자는 찾지 않는다. 필요하면 모든 글자를 화면 대조할 것.
+def _hidden_indexes(page, text) -> set[int]:
+    hidden, light = set(), []
+    for index in range(text.count_chars()):
+        code = raw.FPDFText_GetUnicode(text, index)
+        if code in (0, 10, 13) or chr(code).isspace():
+            continue
+        item = raw.FPDFText_GetTextObject(text, index)
+        mode = raw.FPDFTextObj_GetTextRenderMode(item) if item else None
+        channels = [c_uint() for _ in range(4)]
+        filled = raw.FPDFText_GetFillColor(text, index, *channels)
+        if mode == raw.FPDF_TEXTRENDERMODE_INVISIBLE or (
+            filled and mode == raw.FPDF_TEXTRENDERMODE_FILL and channels[3].value == 0
+        ):
+            hidden.add(index)
+        elif filled and min(channel.value for channel in channels[:3]) >= 235:
+            light.append(index)
+    # 화면 좌표와 글자 좌표가 어긋나는 회전·잘라내기 페이지는 화면 대조를 하지 않는다.
+    if not light or page.get_rotation() or any(abs(value) > 0.01 for value in page.get_cropbox()[:2]):
+        return hidden
+    scale, height = 2, page.get_height()
+    with closing(page.render(scale=scale)) as bitmap:
+        image = bitmap.to_numpy()
+        for index in light:
+            left, bottom, right, top = text.get_charbox(index, loose=True)
+            region = image[
+                max(int((height - top) * scale) - 1, 0):max(int((height - bottom) * scale) + 2, 0),
+                max(int(left * scale) - 1, 0):max(int(right * scale) + 2, 0), :3,
+            ]
+            if not region.size or int((region.max(axis=(0, 1)) - region.min(axis=(0, 1))).max()) <= 8:
+                hidden.add(index)
+    return hidden
+
+
+# 보이지 않는 글자를 지운 PDF 사본을 만든다. (숨긴 글자 수, 모두 지웠는지)를 반환한다.
+def remove_hidden_text(path: str, target: str) -> tuple[int, bool]:
+    total, complete = 0, True
+    with PdfDocument(path) as pdf:
+        for number in range(len(pdf)):
+            with closing(pdf[number]) as page:
+                objects: dict[int, list] = {}    # 글자 객체 → [객체, 전부 숨김인지]
+                with closing(page.get_textpage()) as text:
+                    hidden = _hidden_indexes(page, text)
+                    if not hidden:
+                        continue
+                    total += len(hidden)
+                    for index in range(text.count_chars()):
+                        code = raw.FPDFText_GetUnicode(text, index)
+                        if code in (0, 10, 13) or chr(code).isspace():
+                            continue
+                        item = raw.FPDFText_GetTextObject(text, index)
+                        if not item:
+                            complete = complete and index not in hidden
+                            continue
+                        entry = objects.setdefault(addressof(item.contents), [item, True])
+                        entry[1] = entry[1] and index in hidden
+                    # 한 객체에 보이는 글자와 숨긴 글자가 섞이면 객체 단위로는 지울 수 없다.
+                    complete = complete and all(
+                        entry[1] or not any(
+                            addressof(found.contents) == key for index in hidden
+                            if (found := raw.FPDFText_GetTextObject(text, index))
+                        )
+                        for key, entry in objects.items()
+                    )
+                for item, removable in objects.values():
+                    if not removable:
+                        continue
+                    if raw.FPDFPage_RemoveObject(page, item):
+                        raw.FPDFPageObj_Destroy(item)
+                    else:       # 묶음(Form) 안의 글자
+                        complete = False
+                complete = bool(raw.FPDFPage_GenerateContent(page)) and complete
+        if total:
+            pdf.save(target)
+    return total, complete
+
+
+# PDF 글자의 채우기 색이 빨강 계열인지 확인한다.
+def _is_red_char(text, index: int) -> bool:
+    channels = [c_uint() for _ in range(4)]
+    if not raw.FPDFText_GetFillColor(text, index, *channels):
+        return False
+    return is_red("".join(f"{channel.value:02X}" for channel in channels[:3]))
+
+
+def mark_text(text: str, chars: list[dict]) -> str:
+    """추출한 문장에서 원본 글자가 빨갛거나 취소선인 부분을 표시한다. chars는 그 문장 영역의 글자."""
+    if not any(c.get("red") or c.get("strike") for c in chars if not c["text"].isspace()):
+        return text
+    source = [c for line in _lines(chars) for c in line if not c["text"].isspace()]
+    places = [i for i, value in enumerate(text) if not value.isspace()]
+    matcher = SequenceMatcher(
+        None, "".join(c["text"] for c in source), "".join(text[i] for i in places), autojunk=False,
+    )
+    flags = {}
+    for start, target, size in matcher.get_matching_blocks():
+        for offset in range(size):
+            char = source[start + offset]
+            flags[places[target + offset]] = (char.get("strike", False), char.get("red", False))
+    # 낱말 사이 공백은 앞뒤 서식이 같을 때만 같은 표시에 넣는다.
+    for before, after in zip(places, places[1:]):
+        if flags.get(before) == flags.get(after):
+            flags.update(dict.fromkeys(range(before + 1, after), flags.get(before, (False, False))))
+    return rich_text((*flags.get(i, (False, False)), value) for i, value in enumerate(text))
+
+
+# 가운데 점이 사각형 안에 있는 글자만 고른다.
+def chars_in(box: Box, chars: list[dict]) -> list[dict]:
+    return [c for c in chars if contains(box, center(c))]
+
+
+def mark_grid(grid: Grid, box: Box, chars: list[dict]) -> None:
+    """표 구조를 확정한 뒤 칸과 제목에 표시를 단다. (구조 판정은 표시 없는 글자로 한다)"""
+    if grid.title:
+        above = (box[0] - 2, box[1] - 40, box[2] + 2, box[1])
+        grid.title = mark_text(grid.title, chars_in(above, chars))
+    for cell in grid.cells:
+        if cell.box:
+            cell.text = mark_text(cell.text, chars_in(cell.box, chars))
+        for child in cell.children:
+            mark_grid(child, cell.box or box, chars)
+
+
+# 텍스트 페이지의 글자를 좌표·크기·굵기·색 정보가 있는 목록으로 바꾼다.
 def _page_chars(text, height: float) -> list[dict]:
     narrow = _narrow_gaps(text)
     chars: list[dict] = []
@@ -96,9 +269,10 @@ def _page_chars(text, height: float) -> list[dict]:
             left, right = previous["x1"], previous["x1"] + 0.1
             top, bottom = height - previous["top"], height - previous["bottom"]
         chars.append({
-            "text": value, "x0": left, "x1": right, "top": height - top, "bottom": height - bottom,
+            "index": index, "text": value, "x0": left, "x1": right, "top": height - top, "bottom": height - bottom,
             "doctop": height - top, "upright": True, "size": top - bottom,
             "bold": raw.FPDFText_GetFontWeight(text, index) >= 700,
+            "red": _is_red_char(text, index),
         })
     return chars
 
@@ -216,6 +390,7 @@ def _line_tables(page, crop: Box | None):
     return found
 
 
+# 선으로 그려진 칸을 찾아 중첩 관계가 있는 표 목록으로 만든다.
 def read_pdf_tables(page, chars: list[dict], crop: Box | None = None) -> list[PdfTable]:
     found = sorted(_line_tables(page, crop), key=lambda entry: _area(entry[0]))
     tables: list[PdfTable] = []
@@ -236,7 +411,7 @@ def read_pdf_tables(page, chars: list[dict], crop: Box | None = None) -> list[Pd
                    and not any(contains(child.box, center(c)) for child in children)]
             cells.append(GridCell(
                 row, column, end_row, end_column, join_lines(own, cell), _is_bold(own),
-                children=[child.grid for child in children],
+                children=[child.grid for child in children], box=cell,
             ))
         if len(cells) >= 2 or attached:
             tables = [table for table in tables if table not in attached]
@@ -247,6 +422,12 @@ def read_pdf_tables(page, chars: list[dict], crop: Box | None = None) -> list[Pd
 # 사각형의 가로 길이와 세로 길이로 넓이를 계산한다.
 def _area(box: Box) -> float:
     return (box[2] - box[0]) * (box[3] - box[1])
+
+
+# 두 사각형의 겹친 넓이가 둘 중 큰 쪽의 75% 이상이면 같은 영역으로 본다.
+def mostly_same(a: Box, b: Box) -> bool:
+    shared = (max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3]))
+    return boxes_overlap(a, b) and _area(shared) >= 0.75 * max(_area(a), _area(b))
 
 
 # 1포인트 오차를 허용해 안쪽 사각형이 바깥 사각형에 들어가는지 확인한다.
@@ -311,8 +492,7 @@ def find_missing_pdf_tables(
             previous = max(c["bottom"] for c in line)
         if not region:
             continue
-        box = (min(c["x0"] for c in region), min(c["top"] for c in region),
-               max(c["x1"] for c in region), max(c["bottom"] for c in region))
+        box = bounds(region)
         if any(boxes_overlap(box, other) for other in [*known, *(table.box for table in found)]):
             continue
         grid = _aligned_grid(region)
@@ -330,7 +510,7 @@ def grid_from_docling(table, page, chars: list[dict]) -> Grid:
             and 0 <= source.start_col_offset_idx < source.end_col_offset_idx <= table.data.num_cols
         ):
             continue
-        bold = None
+        bold = box = None
         if source.bbox is not None:
             area = source.bbox.to_top_left_origin(page.get_height())
             box = (area.l, area.t, area.r, area.b)
@@ -340,7 +520,7 @@ def grid_from_docling(table, page, chars: list[dict]) -> Grid:
         cells.append(GridCell(
             source.start_row_offset_idx, source.start_col_offset_idx,
             source.end_row_offset_idx, source.end_col_offset_idx,
-            source.text.strip(), bold,
+            source.text.strip(), bold, box=box,
         ))
     hint = 0
     while hint in header_rows:
@@ -364,6 +544,7 @@ def has_unclaimed_table_text(chars: list[dict], known: Sequence[Box]) -> bool:
     return sum(len(_line_runs(line)) >= 2 for line in _lines(outside)) >= 2
 
 
+# Camelot 모델의 이미지 크기 설정을 현재 Transformers 형식에 맞춘다.
 def _prepare_camelot_models() -> None:
     from camelot.parsers.ml import MachineLearning
 
@@ -423,7 +604,7 @@ def read_camelot_tables(path: str, number: int, height: float, chars: list[dict]
             ]
             cells.append(GridCell(
                 row, column, end_row, end_column, join_lines(own, box), _is_bold(own),
-                children=[child.grid for child in children],
+                children=[child.grid for child in children], box=box,
             ))
         filled = [cell for cell in cells if cell.text or cell.children]
         if len({cell.row for cell in filled}) < 2 or len({cell.column for cell in filled}) < 2:
@@ -448,7 +629,7 @@ def _aligned_grid(chars: list[dict]) -> Grid | None:
     # 완전한 반복 정렬이 있어도 한 셀 안의 줄바꿈은 나뉠 수 있다.
     # 원문 누락 또는 일관되게 합쳐진 열을 복구하는 경우에 채택한다.
     return Grid(len(rows), len(anchors), [
-        GridCell(r, c, r + 1, c + 1, " ".join(w["text"] for w in run), _is_bold(run))
+        GridCell(r, c, r + 1, c + 1, " ".join(w["text"] for w in run), _is_bold(run), box=bounds(run))
         for r, (row, columns) in enumerate(zip(rows, used))
         for c, run in zip(columns, row)
     ])
@@ -508,11 +689,7 @@ def repair_pdf_grid(
             return aligned
     if model_tables:
         for table in model_tables():
-            if not boxes_overlap(table.box, box):
-                continue
-            intersection = (max(table.box[0], box[0]), max(table.box[1], box[1]),
-                            min(table.box[2], box[2]), min(table.box[3], box[3]))
-            if _area(intersection) < 0.75 * max(_area(box), _area(table.box)):
+            if not mostly_same(box, table.box):
                 continue
             candidate = table.grid
             score = _coverage(candidate, original)

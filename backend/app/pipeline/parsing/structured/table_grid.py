@@ -6,13 +6,14 @@
 
 from __future__ import annotations
 
-import json
 import re
+from colorsys import hls_to_rgb, rgb_to_hls
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Mapping
-from dataclasses import asdict, dataclass, field, replace
-from functools import partial
+from dataclasses import dataclass, field, replace
+from itertools import groupby
 
+from lxml import etree
 from openpyxl.utils.cell import get_column_letter
 
 from app.pipeline.models import Block, BlockKind, Location, TableCell
@@ -28,6 +29,7 @@ class GridCell:
     bold: bool | None = None    # 글자가 없으면 None
     shaded: bool = False
     children: list["Grid"] = field(default_factory=list)    # 칸 안의 표
+    box: tuple[float, float, float, float] | None = None    # PDF 원본 좌표
 
 
 @dataclass
@@ -62,15 +64,68 @@ _XLSX_HEADERS = _GENERIC_HEADERS | {
 _MATRIX_MARKS = {"O", "○", "△", "X", "×", "✓", "✔", "✗", "●", "–", "-"}
 
 
+# 변경 표시로 쓰는 빨간 글자와 취소선. 모든 형식이 같은 표시를 쓴다.
+_MARKS = re.compile(r"</?red>|~~")
+
+
+def is_red(color: str | None) -> bool:
+    """'FF0000', 'C00000' 같은 빨강 계열 RGB(앞의 투명도 두 자리는 무시)인지."""
+    try:
+        r, g, b = bytes.fromhex(str(color)[-6:])
+    except ValueError:      # 'auto', 값 없음 등
+        return False
+    return r >= 0x80 and max(g, b) <= r * 0.45
+
+
+def theme_colors(xml: bytes | None) -> dict[str, str]:
+    """Office 테마 XML의 색상표 {이름(dk1, accent2 …): RGB}."""
+    if not xml:
+        return {}
+    root = etree.fromstring(xml, etree.XMLParser(resolve_entities=False))
+    scheme = root.find(".//{*}clrScheme")
+    colors = {}
+    for entry in () if scheme is None else scheme.iterchildren("{*}*"):
+        for color in entry.iterchildren("{*}srgbClr", "{*}sysClr"):
+            if value := color.get("val" if color.tag.endswith("srgbClr") else "lastClr"):
+                colors[etree.QName(entry).localname] = value
+    return colors
+
+
+def adjust_lightness(color: str, scale: float = 1.0, offset: float = 0.0) -> str:
+    """테마 색의 '더 밝게/어둡게'를 반영한 RGB. 밝기(L) = L * scale + offset."""
+    hue, light, saturation = rgb_to_hls(*(value / 255 for value in bytes.fromhex(color[-6:])))
+    light = min(max(light * scale + offset, 0.0), 1.0)
+    return "".join(f"{round(value * 255):02X}" for value in hls_to_rgb(hue, light, saturation))
+
+
+def rich_text(parts) -> str:
+    """[(취소선, 빨강, 글자)]를 이어 붙이며 표시를 단다. 같은 서식이 이어지면 한 번만 감싼다."""
+    rendered = []
+    for (struck, red), group in groupby(parts, key=lambda part: part[:2]):
+        text = "".join(part[2] for part in group)
+        if text.strip():
+            if struck:
+                text = f"~~{text}~~"
+            if red:
+                text = f"<red>{text}</red>"
+        rendered.append(text)
+    return "".join(rendered)
+
+
+def plain(text: str) -> str:
+    """표 제목·헤더·데이터 판정용으로 표시를 뺀 글자."""
+    return _MARKS.sub("", text)
+
+
 def is_caption(text: str) -> bool:
     """'표 1. …' 같은 표 제목 줄인지. 본문 문장('표 1과 같이 …다.')은 제외한다."""
-    text = text.strip()
+    text = plain(text).strip()
     return len(text) <= 100 and not text.endswith("다.") and bool(_CAPTION.match(text))
 
 
 # 텍스트에 해당하는 데이터 패턴의 번호를 찾는다.
 def data_pattern(text: str) -> int | None:
-    text = text.strip()
+    text = plain(text).strip()
     return next((i for i, pattern in enumerate(_DATA_PATTERNS) if pattern.match(text)), None)
 
 
@@ -96,6 +151,7 @@ def _styled_rows(grid: Grid, attribute: str, first: int) -> int:
     return count if first + count < grid.rows else 0
 
 
+# 서식과 첫 행의 데이터 모양으로 머리글 없는 표인지 추정한다.
 def _looks_headerless(grid: Grid, first: int) -> bool:
     if grid.rows - first < 2:
         return False
@@ -111,7 +167,7 @@ def _looks_headerless(grid: Grid, first: int) -> bool:
         ):
             return True
     if grid.columns == 2 and len(row) == 2:
-        left, right = ("".join(c.text.split()) for c in row)
+        left, right = ("".join(plain(c.text).split()) for c in row)
         if left in _KEY_LABELS and right not in _GENERIC_HEADERS:
             return True
     kind = data_pattern(row[0].text)
@@ -133,7 +189,7 @@ def is_pair_table(grid: Grid, first: int = 0) -> bool:
     values = [top.get(i, "") for i in range(1, grid.columns, 2)]
     # 첫 행의 이름 자리는 모두 글자이고, 값 자리에 데이터(ID·숫자·날짜·경로)가 있어야 한다.
     return all(names) and all(data_pattern(name) is None for name in names) and any(
-        data_pattern(value) is not None or value.startswith("/") for value in values
+        data_pattern(value) is not None or plain(value).startswith("/") for value in values
     )
 
 
@@ -208,8 +264,8 @@ def _aligned_numbered_items(rows: Collection[dict[int, GridCell]]) -> bool:
     for row in rows:
         if 0 not in row or 1 not in row:
             return False
-        key = _NUMBERED_ITEM.match(row[0].text.strip())
-        value = _NUMBERED_ITEM.match(row[1].text.strip())
+        key = _NUMBERED_ITEM.match(plain(row[0].text).strip())
+        value = _NUMBERED_ITEM.match(plain(row[1].text).strip())
         if not key or not value or key[1] != value[1] or len(key[2]) > 40:
             return False
         # Compare digit strings without converting arbitrary spreadsheet text to integers.
@@ -246,11 +302,11 @@ def _xlsx_headers(grid: Grid, first: int) -> tuple[int, bool, tuple[int, ...]] |
 
     # 헤더를 비교할 때 공백과 대소문자 차이를 없앤다.
     def name(cell):
-        return "".join(cell.text.casefold().split())
+        return "".join(plain(cell.text).casefold().split())
 
     # 짧고 숫자나 ID 같은 데이터 패턴이 아닌 셀을 헤더 후보로 본다.
     def label(cell):
-        return len(cell.text) <= 40 and data_pattern(cell.text) is None
+        return len(plain(cell.text)) <= 40 and data_pattern(cell.text) is None
 
     # 가장자리 셀에만 공통 서식이 있는지 확인한다.
     def styled(edge, rest):
@@ -271,20 +327,20 @@ def _xlsx_headers(grid: Grid, first: int) -> tuple[int, bool, tuple[int, ...]] |
                 kind = data_pattern(values[0].text)
                 if kind is not None and all(data_pattern(c.text) == kind for c in values):
                     top_score += 1
-                elif name(heading) in {"이메일", "email"} and all("@" in c.text for c in values):
+                elif name(heading) in {"이메일", "email"} and all("@" in plain(c.text) for c in values):
                     top_score += 1
 
     row_labels = [row[0] for row in body if 0 in row]
     matrix_columns = []
     for col, heading in top.items():
-        if col == 0 or not label(heading) or heading.text.strip().upper() in _MATRIX_MARKS:
+        if col == 0 or not label(heading) or plain(heading.text).strip().upper() in _MATRIX_MARKS:
             continue
-        marks = [row[col].text.strip().upper() for row in body if col in row]
+        marks = [plain(row[col].text).strip().upper() for row in body if col in row]
         if len(marks) >= 2 and len(marks) * 2 >= len(body) and set(marks) <= _MATRIX_MARKS:
             matrix_columns.append(col)
     if (
         len(matrix_columns) >= 2 and len(row_labels) == len(body)
-        and all(c.text.strip().upper() not in _MATRIX_MARKS for c in row_labels)
+        and all(plain(c.text).strip().upper() not in _MATRIX_MARKS for c in row_labels)
         and len({name(c) for c in row_labels}) == len(row_labels)
         and len({name(top[col]) for col in matrix_columns}) == len(matrix_columns)
     ):
@@ -298,8 +354,8 @@ def _xlsx_headers(grid: Grid, first: int) -> tuple[int, bool, tuple[int, ...]] |
                 left_score += 3 * styled(left, right)
                 if sum(name(c) in _KEY_LABELS for c in left) >= max(2, (len(left) + 1) // 2):
                     left_score += 4
-                if len(left) >= 3 and sum(len(c.text) for c in right) * len(left) >= (
-                    2 * sum(len(c.text) for c in left) * len(right)
+                if len(left) >= 3 and sum(len(plain(c.text)) for c in right) * len(left) >= (
+                    2 * sum(len(plain(c.text)) for c in left) * len(right)
                 ):
                     left_score += 1
 
@@ -499,7 +555,7 @@ def table_row_blocks(
     return blocks
 
 
-def grid_blocks(
+def structured_blocks(
     grid: Grid,
     location: Location,
     heading_path: tuple[str, ...],
@@ -511,7 +567,6 @@ def grid_blocks(
     column_numbers: list[int] | None = None,
     inherited_columns: tuple[str, ...] = (),
     inherited_spans: tuple[tuple[int, int], ...] = (),
-    preserve_structure: bool = False,
 ) -> list[Block]:
     """Grid 하나(와 그 안의 표)를 읽기 순서의 Block 목록으로 만든다.
 
@@ -532,7 +587,7 @@ def grid_blocks(
     else:
         titles = title_rows(grid, loose=loose_title)
         inferred = _xlsx_headers(grid, titles) if sheet else None
-        if preserve_structure and grid.hint_is_explicit:
+        if grid.hint_is_explicit:
             titles = 0
             count = min(grid.rows, grid.header_hint or 0)
         elif inferred is not None:
@@ -555,7 +610,8 @@ def grid_blocks(
             columns.append(f"{name}({seen[name]})" if duplicates[name] > 1 else name)
         columns = tuple(columns)
     data_start = titles + count
-    matrix_label = columns.index("기능") if matrix_columns and "기능" in columns else 0
+    names_only = [plain(name) for name in columns]
+    matrix_label = names_only.index("기능") if matrix_columns and "기능" in names_only else 0
     matrix_has_corner = bool(matrix_columns) and any(
         c.row == titles and c.column == 0 and c.text for c in grid.cells
     )
@@ -588,10 +644,7 @@ def grid_blocks(
                     parent_table_cell_end=cell_address(cell.end_row - 1, cell.end_column - 1),
                     table_row=None, table_end_row=None, row=None, end_row=None,
                 )
-                child_blocks = grid_blocks(
-                    child, child_location, heading_path, next_index, prefix=prefix,
-                    preserve_structure=preserve_structure,
-                )
+                child_blocks = structured_blocks(child, child_location, heading_path, next_index, prefix=prefix)
                 if child_blocks and (index := child_blocks[0].location.index) is not None:
                     key = projected_cell(cell).range
                     reference = f"[중첩 표 {index + 1} 참조]"
@@ -623,13 +676,13 @@ def grid_blocks(
     for row in range(titles):
         cell = _starting(grid, row)[0]
         title_location = at(row)
-        if preserve_structure and not sheet:
+        if not sheet:
             title_location = replace(title_location, table_row=row + 1)
         title_cell = projected_cell(cell)
         details = dict(
             table_rows=logical_rows([title_cell], [row_numbers[row]], len(columns)),
             table_cells=(title_cell,),
-        ) if preserve_structure else {}
+        )
         blocks.append(Block(BlockKind.TABLE_TITLE, title_location, cell.text, **shared, **details))
 
     if count:
@@ -687,7 +740,7 @@ def grid_blocks(
         return table_row_blocks(
             projected, columns, location, heading_path,
             row_numbers=numbers, column_spans=column_spans,
-            keep_rows=numbers if preserve_structure else {row_numbers[cell.row] for cell in nested},
+            keep_rows=numbers,
             references=refs,
         )
 
@@ -767,30 +820,109 @@ def grid_texts(grid: Grid) -> list[str]:
     return [text for text in texts if text]
 
 
-# Docling 변환 결과에 Grid를 실어 보내기 위한 직렬화 (전역 상태를 두지 않기 위함)
-_MARK = "GRID\x1f"
+@dataclass
+class _Previous:
+    """페이지나 슬라이드를 넘어 이어지는 표의 직전 조각 정보."""
+    page: int
+    end: int                        # 이 표를 낸 직후의 블록 수
+    box: tuple[float, float, float, float]
+    columns: tuple[str, ...]
+    column_spans: tuple[tuple[int, int], ...]
+    grid_width: int
+    header_styled: bool
+    first_value_pattern: int | None
+    index: int
+    last_row: int
+    heading: tuple[str, ...]
+    header_labels: tuple[str, ...]
 
 
-# 표 격자와 부가 정보를 전용 표시가 붙은 JSON 문자열로 저장한다.
-def encode_grid(grid: Grid, extra: dict | None = None) -> str:
-    return _MARK + json.dumps({"grid": asdict(grid), "extra": extra or {}}, ensure_ascii=False)
+# 첫 행의 내용이 있는 셀이 모두 굵거나 모두 배경색을 가지는지 확인한다.
+def _styled_first_row(grid: Grid) -> bool:
+    cells = [c for c in grid.cells if c.row == 0 and c.text]
+    return bool(cells) and (all(c.bold for c in cells) or all(c.shaded for c in cells))
 
 
-# 전용 표시가 붙은 문자열에서 표 격자와 부가 정보를 읽는다.
-def decode_grid(text: str) -> tuple[Grid, dict] | None:
-    if not text.startswith(_MARK):
+def _continuation_header_rows(previous: _Previous | None, page: int, box, grid: Grid, end: int, *, slide: bool) -> int | None:
+    """이어지는 표라면 생략할 반복 헤더 행 수를 반환한다."""
+    if (
+        previous is None or page != previous.page + 1 or end != previous.end
+        or grid.columns != previous.grid_width or grid.title
+        or abs(box[0] - previous.box[0]) > 8 or abs(box[2] - previous.box[2]) > 8
+    ):
         return None
-    data = json.loads(text[len(_MARK):])
+    first = sorted((c for c in grid.cells if c.row == 0 and c.text), key=lambda c: c.column)
+    labels = tuple(" ".join(plain(c.text).split()).casefold() for c in first)
+    if labels and labels == previous.header_labels:
+        if all(c.end_row == 1 and not c.children for c in grid.cells if c.row == 0):
+            return 1
+        return None
+    if not first or _styled_first_row(grid) or title_rows(grid):
+        return None
+    same_kind = (
+        previous.first_value_pattern is not None
+        and data_pattern(first[0].text) == previous.first_value_pattern
+    )
+    if slide:
+        return 0 if not grid.header_hint and same_kind else None
+    if previous.header_styled or same_kind or grid.header_hint == 0:
+        return 0
+    return None
 
-    # 저장된 셀 데이터로 격자를 복원하고 중첩 표도 같은 방식으로 복원한다.
-    def build(raw: dict) -> Grid:
-        cells = [
-            GridCell(**{**cell, "children": [build(child) for child in cell["children"]]})
-            for cell in raw["cells"]
-        ]
-        return Grid(**{**raw, "cells": cells})
 
-    return build(data["grid"]), data["extra"]
-
-
-structured_blocks = partial(grid_blocks, preserve_structure=True)
+def _paged_table_blocks(grid, location, box, heading, next_index, previous, blocks):
+    """표 조각을 변환하고 다음 페이지나 슬라이드에 이어갈 위치를 저장한다."""
+    end = len(blocks)
+    slide = location.slide is not None
+    page = location.slide if slide else location.page
+    if slide and (
+        previous is None or heading != previous.heading or box is None or previous.box is None
+    ):
+        previous = None
+    adjacent_end = end
+    if slide and heading and blocks and blocks[-1].kind == BlockKind.HEADING and blocks[-1].location.slide == page:
+        adjacent_end -= 1
+    repeat = _continuation_header_rows(previous, page, box, grid, adjacent_end, slide=slide)
+    continued = repeat is not None
+    if repeat:
+        grid = replace(grid, rows=grid.rows - repeat, cells=[
+            replace(cell, row=cell.row - repeat, end_row=cell.end_row - repeat)
+            for cell in grid.cells if cell.row >= repeat
+        ])
+    index = previous.index if continued else None
+    offset = previous.last_row if continued else 0
+    if not grid.rows:
+        return [], replace(previous, page=page, box=box, end=end) if continued else previous
+    blocks = structured_blocks(
+        grid, replace(location, index=index), heading, next_index,
+        inherited_columns=previous.columns if continued else (),
+        inherited_spans=previous.column_spans if continued else (),
+        row_numbers=list(range(offset + 1, offset + grid.rows + 1)) if continued else None,
+    )
+    if not blocks:
+        return blocks, previous
+    root = blocks[0].location.index
+    last_row = max(
+        (block.location.table_end_row or block.location.table_row or offset
+         for block in blocks if block.location.index == root),
+        default=offset,
+    )
+    data_start = 0
+    if not continued:
+        titles = title_rows(grid)
+        data_start = titles + header_row_count(grid, titles)
+    first_data = next(
+        (c.text for c in grid.cells if c.column == 0 and c.row >= data_start and c.text), "",
+    )
+    header_labels = previous.header_labels if continued else ()
+    if not continued and data_start > titles:
+        header_labels = tuple(
+            " ".join(plain(cell.text).split()).casefold()
+            for cell in sorted(grid.cells, key=lambda cell: cell.column)
+            if cell.row == titles and cell.text
+        )
+    return blocks, _Previous(
+        page, end + len(blocks), box, blocks[0].table_columns, blocks[0].table_column_spans,
+        grid.columns, previous.header_styled if continued else _styled_first_row(grid),
+        data_pattern(first_data), root, last_row, heading, header_labels,
+    )

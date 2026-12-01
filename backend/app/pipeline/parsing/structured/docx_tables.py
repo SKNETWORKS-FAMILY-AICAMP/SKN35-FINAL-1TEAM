@@ -1,17 +1,11 @@
 """Word 표를 원본 XML에서 직접 읽는다 (병합·중첩·서식 보존).
-
-Docling은 본문 흐름만 맡고, 표 자리에는 Grid를 실은 자리표시 항목을 넣는다.
 """
 
-from functools import cached_property
-from itertools import groupby
 
-from docling.backend.msword_backend import MsWordDocumentBackend
-from docling_core.types.doc import TableCell, TableData
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 
-from .table_grid import Grid, GridCell, encode_grid, is_caption
+from .table_grid import Grid, GridCell, is_caption, is_red, plain, rich_text
 
 _OFF = {"0", "false", "off", "none"}
 _MATH_TEXT = "{http://schemas.openxmlformats.org/officeDocument/2006/math}t"
@@ -43,6 +37,11 @@ def _blocks(element):
             yield from _blocks(child)
 
 
+# 앞의 값이 지정되지 않았을 때만 대신할 값을 반환한다.
+def _first(value, fallback):
+    return fallback if value is None else value
+
+
 class _Styles:
     # 스타일을 ID로 빠르게 찾을 수 있도록 문서의 스타일 목록을 정리한다.
     def __init__(self, document) -> None:
@@ -52,13 +51,18 @@ class _Styles:
     def get(self, style_id):
         return self._by_id.get(style_id)
 
-    def bold(self, style_id) -> bool | None:
+    # 스타일과 그 바탕 스타일에서 처음 지정된 글꼴 속성을 찾는다.
+    def font(self, style_id, read):
         style = self.get(style_id)
         while style is not None:
-            if style.type != 3 and style.font.bold is not None:     # 3 = 표 스타일
-                return style.font.bold
+            if style.type != 3 and (value := read(style.font)) is not None:     # 3 = 표 스타일
+                return value
             style = style.base_style
         return None
+
+    # 스타일 상속을 따라 굵은 글자 지정 여부를 찾는다.
+    def bold(self, style_id) -> bool | None:
+        return self.font(style_id, lambda font: font.bold)
 
 
 # 지정한 XML 경로에서 워드 스타일 ID를 읽는다.
@@ -67,34 +71,102 @@ def _style_id(element, path: str) -> str | None:
     return None if found is None else found.get(qn("w:val"))
 
 
-def _paragraph(paragraph, styles: _Styles) -> tuple[str, int, int]:
+def _table_format(table, styles: _Styles, row: int, column: int, rows: int, columns: int) -> dict:
+    """표 스타일이 이 칸에 주는 {w:color, w:strike, w:dstrike}. 조건부 부분이 바탕보다 우선한다."""
+    properties = table.find(qn("w:tblPr"))
+    if properties is None:
+        return {}
+    look = properties.find(qn("w:tblLook"))
+    bits = 0x04A0 if look is None else int(look.get(qn("w:val"), "04A0"), 16)
+
+    # tblLook 속성이나 비트값으로 표 스타일 옵션이 켜졌는지 확인한다.
+    def on(name, bit):
+        value = None if look is None else look.get(qn(f"w:{name}"))
+        return bool(bits & bit) if value is None else value not in _OFF
+
+    first_row, first_column = on("firstRow", 0x20), on("firstColumn", 0x80)
+    last_row = on("lastRow", 0x40) and row == rows - 1
+    last_column = on("lastColumn", 0x100) and column == columns - 1
+    top, left = first_row and row == 0, first_column and column == 0
+    parts = [
+        ("nwCell", top and left), ("neCell", top and last_column),
+        ("swCell", last_row and left), ("seCell", last_row and last_column),
+        ("firstRow", top), ("lastRow", last_row), ("firstCol", left), ("lastCol", last_column),
+        ("band1Vert", not on("noVBand", 0x400) and (column - first_column) % 2 == 0),
+        ("band2Vert", not on("noVBand", 0x400) and (column - first_column) % 2 == 1),
+        ("band1Horz", not on("noHBand", 0x200) and (row - first_row) % 2 == 0),
+        ("band2Horz", not on("noHBand", 0x200) and (row - first_row) % 2 == 1),
+    ]
+    chain, style = [], styles.get(_style_id(table, f"{qn('w:tblPr')}/{qn('w:tblStyle')}"))
+    while style is not None:
+        chain.append(style.element)
+        style = style.base_style
+    sources = [
+        found for name, applies in parts if applies for element in chain
+        for found in element.findall(qn("w:tblStylePr")) if found.get(qn("w:type")) == name
+    ] + chain
+    result = {}
+    for source in sources:
+        run = source.find(qn("w:rPr"))
+        if run is None:
+            continue
+        for tag in ("w:color", "w:strike", "w:dstrike"):
+            node = run.find(qn(tag))
+            if node is not None:
+                result.setdefault(tag, node.get(qn("w:val")) if tag == "w:color" else _on(node))
+    return result
+
+
+def _paragraph(paragraph, styles: _Styles, table: dict | None = None) -> tuple[str, int, int]:
     """(글자, 전체 글자 수, 굵은 글자 수). 숨김 글자와 삭제 추적 글자는 읽지 않는다."""
-    paragraph_bold = styles.bold(_style_id(paragraph, f"{qn('w:pPr')}/{qn('w:pStyle')}"))
+    table = table or {}
+    paragraph_style = _style_id(paragraph, f"{qn('w:pPr')}/{qn('w:pStyle')}")
+    paragraph_bold = styles.bold(paragraph_style)
     parts, total, bold = [], 0, 0
     strike = red = False
+
+    # 글자에 직접 지정한 값 → 글자 스타일 → 문단 스타일 순서로 서식을 정한다.
+    def inherited(properties, direct, read):
+        if direct is not None:
+            return direct
+        if properties is not None:
+            value = styles.font(_style_id(properties, qn("w:rStyle")), read)
+            if value is not None:
+                return value
+        return styles.font(paragraph_style, read)
 
     # 글자 조각에 취소선과 빨간색 적용 여부를 함께 기록한다.
     def add(text):
         parts.append((strike, red, text))
 
+    # 문단 안의 XML을 돌며 보이는 글자와 굵기·취소선·색 정보를 모은다.
     def walk(node) -> None:
         nonlocal total, bold, strike, red
-        if node.tag in (_FALLBACK, qn("w:del"), qn("w:pPr"), qn("w:rPr")):
+        if node.tag in (_FALLBACK, qn("w:del"), qn("w:moveFrom"), qn("w:pPr"), qn("w:rPr")):
             return
         if node.tag == qn("w:r"):
             properties = node.find(qn("w:rPr"))
-            if properties is not None and _on(properties.find(qn("w:vanish"))):
+
+            # 글자 속성에서 켜짐/꺼짐 값을 읽는다. 속성이 없으면 None이다.
+            def switch(tag):
+                return None if properties is None else _on(properties.find(qn(tag)))
+
+            if inherited(properties, switch("w:vanish"), lambda font: font.hidden):
                 return
             value = None if properties is None else _on(properties.find(qn("w:b")))
             if value is None and properties is not None:
                 value = styles.bold(_style_id(properties, qn("w:rStyle")))
             value = paragraph_bold if value is None else value
             previous = strike, red
-            strike = properties is not None and any(
-                _on(properties.find(qn(tag))) for tag in ("w:strike", "w:dstrike")
+            strike = bool(
+                _first(inherited(properties, switch("w:strike"), lambda font: font.strike), table.get("w:strike"))
+                or _first(inherited(properties, switch("w:dstrike"), lambda font: font.double_strike),
+                          table.get("w:dstrike"))
             )
             color = None if properties is None else properties.find(qn("w:color"))
-            red = color is not None and (color.get(qn("w:val")) or "").upper() == "FF0000"
+            red = is_red(_first(inherited(
+                properties, None if color is None else color.get(qn("w:val")), lambda font: font.color.rgb,
+            ), table.get("w:color")))
             for child in node:
                 if child.tag == qn("w:t") and child.text:
                     add(child.text)
@@ -120,19 +192,11 @@ def _paragraph(paragraph, styles: _Styles) -> tuple[str, int, int]:
 
     for child in paragraph:
         walk(child)
-    rendered = []
-    for (struck, colored), group in groupby(parts, key=lambda part: part[:2]):
-        text = "".join(part[2] for part in group)
-        if text.strip():
-            if struck:
-                text = f"~~{text}~~"
-            if colored:
-                text = f"<red>{text}</red>"
-        rendered.append(text)
-    return "".join(rendered).strip(), total, bold
+    return rich_text(parts).strip(), total, bold
 
 
-def read_word_table(element, styles: _Styles, *, preserve_structure: bool = False) -> Grid:
+# 워드 표 XML을 병합·중첩·서식 정보가 담긴 Grid로 바꾼다.
+def read_word_table(element, styles: _Styles) -> Grid:
     rows = list(_children(element, "w:tr"))
     cells: list[GridCell] = []
     open_cells: dict[int, GridCell] = {}     # 열 → 세로 병합이 열려 있는 칸
@@ -170,7 +234,7 @@ def read_word_table(element, styles: _Styles, *, preserve_structure: bool = Fals
             texts, total, bold, tables = [], 0, 0, []
             for block in _blocks(tc):
                 if block.tag == qn("w:tbl"):
-                    child = read_word_table(block, styles, preserve_structure=preserve_structure)
+                    child = read_word_table(block, styles)
                     caption = _caption_before(block, styles)
                     if not caption and texts and is_caption(texts[-1]):
                         caption = texts[-1]
@@ -179,7 +243,8 @@ def read_word_table(element, styles: _Styles, *, preserve_structure: bool = Fals
                         texts.pop()
                     tables.append(child)
                     continue
-                text, length, bold_length = _paragraph(block, styles)
+                formats = _table_format(element, styles, row_number, column, len(rows), columns or column + span)
+                text, length, bold_length = _paragraph(block, styles, formats)
                 if text:
                     texts.append(text)
                 total += length
@@ -212,10 +277,9 @@ def read_word_table(element, styles: _Styles, *, preserve_structure: bool = Fals
         columns = max(columns, column + after)
 
     title = ""
-    if preserve_structure:
-        caption = element.find(f"{qn('w:tblPr')}/{qn('w:tblCaption')}")
-        if caption is not None:
-            title = caption.get(qn("w:val"), "").strip()
+    caption = element.find(f"{qn('w:tblPr')}/{qn('w:tblCaption')}")
+    if caption is not None:
+        title = caption.get(qn("w:val"), "").strip()
     return Grid(len(rows), columns, cells, title=title, header_hint=header or None, hint_is_explicit=header > 0)
 
 
@@ -230,55 +294,7 @@ def _caption_before(element, styles: _Styles) -> str:
     if ("caption" not in name and "캡션" not in name) or not text:
         return ""
     # 그림 캡션을 표 제목으로 가져오지 않는다.
-    return "" if text.startswith(("그림", "Figure")) and not is_caption(text) else text
-
-
-class WordTableBackend(MsWordDocumentBackend):
-    # 워드 문서의 스타일 조회 객체를 한 번 만들어 재사용한다.
-    @cached_property
-    def _word_styles(self):
-        return _Styles(self.docx_obj)
-
-    # 수식이나 텍스트 상자를 포함한 문단도 추출해 Docling이 받는 형태로 반환한다.
-    def _get_paragraph_elements(self, paragraph):
-        if any(node.tag in {_MATH_TEXT, qn("w:txbxContent")} for node in paragraph._p.iter()):
-            text = "".join(text for text, _, _ in super()._get_paragraph_elements(paragraph))
-            return [(text, None, None)]
-        return [(self._get_paragraph_text(paragraph), None, None)]
-
-    # 일반 문단은 워드 XML에서 읽고 수식이나 텍스트 상자가 있으면 기본 추출기를 사용한다.
-    def _get_paragraph_text(self, paragraph):
-        if any(node.tag in {_MATH_TEXT, qn("w:txbxContent")} for node in paragraph._p.iter()):
-            return super()._get_paragraph_text(paragraph)
-        return _paragraph(paragraph._p, self._word_styles)[0]
-
-    def _get_label_and_level(self, paragraph):
-        # A built-in Word Title style can have a localized or opaque internal ID.
-        for style in self._iter_style_chain(paragraph.style):
-            if (style.name or "").strip().casefold() in {"title", "제목"}:
-                return "Title", None
-        label, level = super()._get_label_and_level(paragraph)
-        if paragraph.style and paragraph.style.name == "Normal" and visually_prominent_title(paragraph, self.docx_obj):
-            return "Heading", 1
-        return label, level
-
-    # 워드 표의 셀 구조와 캡션을 읽어 Docling 문서에 등록한다.
-    def _handle_tables(self, element, doc):
-        styles = self._word_styles
-        grid = read_word_table(element, styles)
-        grid.title = _caption_before(element, styles)
-        if not grid.cells:
-            return []
-        self._close_list_before_table()
-        data = TableData(num_rows=1, num_cols=1, table_cells=[TableCell(
-            text=encode_grid(grid),
-            start_row_offset_idx=0, end_row_offset_idx=1,
-            start_col_offset_idx=0, end_col_offset_idx=1,
-        )])
-        table = doc.add_table(
-            data=data, parent=self.parents[self._get_level() - 1], content_layer=self.content_layer,
-        )
-        return [table.get_ref()]
+    return "" if plain(text).startswith(("그림", "Figure")) and not is_caption(text) else text
 
 
 def visually_prominent_title(paragraph, document) -> bool:

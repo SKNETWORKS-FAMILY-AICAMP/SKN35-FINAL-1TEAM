@@ -7,7 +7,6 @@ shortcut: 자동 번호(1., 가.)의 번호 글자는 만들지 않는다. 번�
 
 import re
 from copy import deepcopy
-from functools import partial
 from itertools import count
 
 from docx import Document
@@ -27,7 +26,7 @@ from .docx_tables import (
     visually_prominent_title,
 )
 from .base import FormatParser
-from .table_grid import grid_blocks, is_caption, structured_blocks
+from .table_grid import is_caption, structured_blocks
 from docx.text.paragraph import Paragraph
 
 _HEADING = re.compile(r"^(?:heading|제목)\s*(\d)$", re.IGNORECASE)
@@ -73,13 +72,14 @@ def _split_textboxes(paragraph) -> tuple[object, list]:
     return clone, boxes
 
 
-class WordXmlParser(FormatParser):
-    _grid_blocks = staticmethod(grid_blocks)
-    _read_table = staticmethod(read_word_table)
-    name = "docx-xml"
+class DocxParser(FormatParser):
+    """Read Word's recursive table XML, including borderless tables."""
+
+    name = "new2-docx"
     extensions = ("docx",)
     _package = "python-docx"
 
+    # 본문과 각주·미주를 문서 순서대로 읽어 블록 목록을 만든다.
     def _read(self, path: str, warnings: list[str]) -> list[Block]:
         document = Document(path)
         styles = _Styles(document)
@@ -95,16 +95,17 @@ class WordXmlParser(FormatParser):
         def add(kind: BlockKind, text: str) -> None:
             blocks.append(Block(kind, Location(index=next(sequence)), text, heading_path=path_now()))
 
+        # 컨테이너 안의 문단·표·글상자를 순서대로 읽고 제목 경로를 갱신한다.
         def walk(container) -> None:
             elements = list(_blocks(container))
             caption = ""
             for position, element in enumerate(elements):
                 if element.tag == qn("w:tbl"):
-                    grid = self._read_table(element, styles)
+                    grid = read_word_table(element, styles)
                     grid.title = _caption_before(element, styles) or caption or grid.title
                     caption = ""
                     if grid.cells:
-                        blocks.extend(self._grid_blocks(grid, Location(), path_now(), lambda: next(sequence)))
+                        blocks.extend(structured_blocks(grid, Location(), path_now(), lambda: next(sequence)))
                     continue
                 paragraph, boxes = _split_textboxes(element)
                 text = _paragraph(paragraph, styles)[0]
@@ -137,11 +138,3 @@ class WordXmlParser(FormatParser):
                     if note.get(qn("w:type")) is None:      # 구분선 항목 제외
                         walk(note)
         return blocks
-
-
-class DocxParser(WordXmlParser):
-    """Read Word's recursive table XML, including borderless tables."""
-
-    name = "new2-docx"
-    _grid_blocks = staticmethod(structured_blocks)
-    _read_table = staticmethod(partial(read_word_table, preserve_structure=True))

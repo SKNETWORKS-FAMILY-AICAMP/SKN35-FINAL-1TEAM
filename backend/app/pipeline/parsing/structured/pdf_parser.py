@@ -1,39 +1,171 @@
+"""PDF 파서: Docling으로 본문과 표를 읽고, 원본 글자 좌표로 표를 보완한다.
+
+Docling 분석이 실패하면 원본 좌표만으로 다시 읽는다. 표 해석은 table_grid.py 한 곳에서 한다.
+텍스트와 표만 읽고 그림과 보이지 않는 글자는 버린다. 스캔 PDF는 제출 대상이 아니므로 OCR을 쓰지 않는다.
+"""
+
+from __future__ import annotations
+
 import re
-from collections import Counter
+from collections import Counter, defaultdict, deque
 from contextlib import closing
 from itertools import count
+from pathlib import Path
 from statistics import median
+from tempfile import TemporaryDirectory
 
+from docling.datamodel.base_models import ConversionStatus, InputFormat
+from docling.datamodel.pipeline_options import PdfPipelineOptions
+from docling.document_converter import DocumentConverter, PdfFormatOption
+from docling_core.types.doc import (
+    DocItemLabel,       # 문서 항목의 종류를 나타내는 라벨
+    ListItem,           # 목록 항목
+    SectionHeaderItem,  # 섹션 제목 항목
+    TableItem,          # 표 항목
+    TextItem,           # 일반 텍스트 항목
+    TitleItem,          # 제목 항목
+)
+from docling_core.types.doc.common.content_layer import ContentLayer
 from pypdfium2 import PdfDocument, raw
 
-from app.pipeline.models import Block, BlockKind, Location, ParsedDocument
-from .base import ParseError
-from .docling_parser import DoclingParser, _looks_like_pdf_heading, _paged_table_blocks, _update_heading_stack
+from app.pipeline.models import Block, BlockKind, Location
+from .base import FormatParser, ParseError
 from .pdf_tables import (
     PdfTable,
     _aligned_grid,
-    _area,
     _coverage,
     _line_runs,
     _lines,
+    bounds,
+    box_contains,
     boxes_overlap,
     center,
+    chars_in,
     contains,
     find_missing_pdf_tables,
+    grid_from_docling,
+    has_unclaimed_table_text,
     join_lines,
+    mark_grid,
+    mark_text,
+    mostly_same,
     page_chars,
+    read_camelot_tables,
     read_pdf_tables,
+    remove_hidden_text,
     repair_pdf_grid,
+    words,
 )
-from .table_grid import data_pattern, is_caption, structured_blocks
+from .table_grid import (
+    Grid,
+    _Previous,
+    _paged_table_blocks,
+    data_pattern,
+    grid_texts,
+    is_caption,
+    plain,
+)
+
+# 본문(BODY) 레이어만 읽는다.
+#   FURNITURE  : 머리글/바닥글, 페이지 번호  → 노이즈
+#   BACKGROUND : 워터마크                    → 노이즈
+#   INVISIBLE  : 숨김 텍스트                 → 읽으면 안 됨 (프롬프트 인젝션 위험)
+#   NOTES      : 발표자 노트, 교정 메모 등   → 본문이 아님
+_BODY_ONLY = {ContentLayer.BODY}
+
+# 텍스트 항목이어도 본문 문단으로 쓰지 않을 라벨.
+# (레이어로 거르지 못한 경우를 대비한 이중 안전장치)
+_SKIP_LABELS = {
+    DocItemLabel.PAGE_HEADER,
+    DocItemLabel.PAGE_FOOTER,
+}
 
 
-# 주어진 글자를 모두 포함하는 가장 작은 사각형 좌표를 구한다.
-def _bounds(chars):
+# ───────────────────────── 보조 함수 ─────────────────────────
+
+def _update_heading_stack(stack: list[str], title_depth: int, level: int, text: str) -> list[str]:
+    """섹션 제목을 만났을 때 제목 경로(스택)를 갱신해서 돌려준다.
+
+    예) 스택 ["1장", "1.1절"] 에서 level=2 제목 "1.2절"을 만나면 → ["1장", "1.2절"]
+        같은 단계 이상(깊은) 제목은 밀려나고, 상위 제목은 유지된다.
+
+    title_depth : 문서 제목(Title)이 스택 맨 앞에 차지하는 칸 수 (0 또는 1).
+                  문서 제목은 섹션 제목보다 항상 위 단계이므로 보존한다.
+    level       : Docling의 섹션 제목 단계. 1이 최상위.
+    """
+    keep = title_depth + max(level, 1) - 1      # 유지할 상위 제목 개수
+    return stack[:keep] + [text]
+
+
+# 문장 비교에 쓸 수 있도록 공백을 모두 제거한다.
+def _squash(text: str) -> str:
+    return re.sub(r"\s+", "", text)
+
+
+def _looks_like_pdf_heading(text, box, size, baseline, below):
+    """PDF 본문보다 크고 다음 내용과 분리된 짧은 줄을 제목 후보로 본다."""
     return (
-        min(c["x0"] for c in chars), min(c["top"] for c in chars),
-        max(c["x1"] for c in chars), max(c["bottom"] for c in chars),
+        bool(text) and len(text) <= 100 and not text.endswith((".", "다."))
+        and not is_caption(text) and size >= 1.3 * baseline
+        and below[1] - box[3] >= 0.35 * size
+        and min(box[2], below[2]) > max(box[0], below[0])
     )
+
+
+def _pdf_visual_headings(items, placed, chars, claimed):
+    """Promote isolated, larger text outside tables when its layout supports a heading."""
+    pages = defaultdict(list)
+    repeated = defaultdict(set)
+    for item in items:
+        position = placed.get(item.self_ref)
+        if position is None:
+            continue
+        page, box = position
+        if isinstance(item, TableItem):
+            pages[page].append((item, box, 0))
+        elif isinstance(item, TextItem) and not any(boxes_overlap(box, area) for area in claimed[page]):
+            sizes = [c["size"] for c in chars[page - 1] if not c["text"].isspace() and contains(box, center(c))]
+            if sizes:
+                pages[page].append((item, box, median(sizes)))
+                repeated[_squash(item.text), round(box[0] / 12), round(box[1] / 12)].add(page)
+
+    headings = set()
+    for page, entries in pages.items():
+        entries.sort(key=lambda entry: entry[1][1])
+        sizes = [char["size"] for char in chars[page - 1] if not char["text"].isspace()]
+        if not sizes:
+            continue
+        baseline = median(sizes)
+        for (item, box, size), (_, below, _) in zip(entries, entries[1:]):
+            if not isinstance(item, TextItem) or isinstance(item, (ListItem, TitleItem, SectionHeaderItem)):
+                continue
+            text = item.text.strip()
+            if (
+                item.label in _SKIP_LABELS or not _looks_like_pdf_heading(text, box, size, baseline, below)
+                or len(repeated[_squash(text), round(box[0] / 12), round(box[1] / 12)]) > 1
+            ):
+                continue
+            headings.add(item.self_ref)
+    return headings
+
+
+# 표 캡션이 여러 조각이면 빈 조각을 빼고 줄바꿈으로 이어 붙인다.
+def _caption_text(table: TableItem, doc) -> str:
+    return "\n".join(
+        caption.text.strip()
+        for ref in table.captions
+        if isinstance(caption := ref.resolve(doc), TextItem)
+        and caption.content_layer in _BODY_ONLY and caption.text.strip()
+    )
+
+
+def _item_box(item, doc) -> tuple[int, tuple[float, float, float, float]] | None:
+    """PDF 항목의 (페이지, 왼쪽 위 기준 상자)."""
+    if not getattr(item, "prov", None) or item.prov[0].page_no not in doc.pages:
+        return None
+    page = item.prov[0].page_no
+    box = item.prov[0].bbox.to_top_left_origin(doc.pages[page].size.height)
+    return page, (box.l, box.t, box.r, box.b)
 
 
 def _unclaimed_alignment(chars, claimed):
@@ -53,6 +185,7 @@ def _unclaimed_alignment(chars, claimed):
         yield pending
 
 
+# 기본 탐색으로 놓친 정렬 표까지 찾아 PDF의 표 후보 목록을 만든다.
 def find_tables(page, chars, known, captions, *, include_header_only=False):
     found = find_missing_pdf_tables(page, chars, known, captions, include_header_only=include_header_only)
     claimed = [*known, *(table.box for table in found)]
@@ -65,13 +198,14 @@ def find_tables(page, chars, known, captions, *, include_header_only=False):
         # shortcut: two prose columns can share alignment; require compact or data-like cells.
         if not any(data_pattern(value) is not None for value in values) and median(map(len, values)) > 24:
             continue
-        box = _bounds(region)
+        box = bounds(region)
         if not any(boxes_overlap(box, previous) for previous in claimed):
             found.append(PdfTable(box, grid))
             claimed.append(box)
     return found
 
 
+# 선으로 그린 중첩 표 구조가 더 정확하면 채택하고, 아니면 기본 보완을 적용한다.
 def repair_grid(grid, page, box, chars, model_tables):
     # A flat Docling grid can cover all text while still losing the table hierarchy.
     original = Counter(c["text"] for c in chars if contains(box, center(c)) and not c["text"].isspace())
@@ -89,11 +223,7 @@ def repair_grid(grid, page, box, chars, model_tables):
     for candidate in ruled:
         if not any(cell.children for cell in candidate.grid.cells):
             continue
-        intersection = (
-            max(box[0], candidate.box[0]), max(box[1], candidate.box[1]),
-            min(box[2], candidate.box[2]), min(box[3], candidate.box[3]),
-        )
-        if not boxes_overlap(box, candidate.box) or _area(intersection) < 0.75 * max(_area(box), _area(candidate.box)):
+        if not mostly_same(box, candidate.box):
             continue
         missing, extra = _coverage(candidate.grid, original)
         if missing <= current[0] and extra <= current[1]:
@@ -116,7 +246,7 @@ def _native_blocks(path, warnings):
                     continue
                 lines = []
                 for line in _lines(chars):
-                    box = _bounds(line)
+                    box = bounds(line)
                     lines.append((box, join_lines(line, box), line))
                 captions = [box for box, text, _ in lines if is_caption(text)]
                 tables = find_tables(page, chars, [], captions, include_header_only=True)
@@ -158,8 +288,9 @@ def _native_blocks(path, warnings):
                     entries[:2] = [(combined_box, combined_title, size, None)]
             for index, (box, text, size, grid) in enumerate(entries):
                 if grid is not None:
+                    mark_grid(grid, box, chars)
                     found, previous_table = _paged_table_blocks(
-                        grid, location, box, tuple(heading_stack), sequence.__next__, structured_blocks,
+                        grid, location, box, tuple(heading_stack), sequence.__next__,
                         previous_table, blocks,
                     )
                     blocks.extend(found)
@@ -176,33 +307,227 @@ def _native_blocks(path, warnings):
                     else:
                         level = section[1].count(".") + 1 if section else 1
                         heading_stack = _update_heading_stack(heading_stack, title_depth, level, text)
-                blocks.append(Block(kind, location, text, heading_path=tuple(heading_stack)))
+                marked = mark_text(text, chars_in(box, chars))
+                if kind == BlockKind.HEADING:
+                    heading_stack = [marked if title == text else title for title in heading_stack]
+                blocks.append(Block(kind, location, marked, heading_path=tuple(heading_stack)))
     return blocks
 
 
-class DoclingPdfParser(DoclingParser):
-    name = "pdf-docling"
-    extensions = ("pdf",)
-
-    # 경로가 PDF 확장자인지 확인한 다음 공통 파서로 분석한다.
-    def parse(self, path: str) -> ParsedDocument:
-        if not path.lower().endswith(".pdf"):
-            raise ParseError(f"지원하지 않는 형식: {path}")
-        return super().parse(path)
-
-
-class PdfParser(DoclingPdfParser):
+class PdfParser(FormatParser):
     """Use native PDF characters with Docling layout and geometric table recovery."""
 
     name = "new2-pdf"
-    _grid_blocks = staticmethod(structured_blocks)
-    _find_missing_pdf_tables = staticmethod(find_tables)
-    _repair_pdf_grid = staticmethod(repair_grid)
+    extensions = ("pdf",)
+    _package = "docling"
+
+    # 무거운 변환기는 비워 두고 처음 사용할 때 만든다.
+    def __init__(self) -> None:
+        # DocumentConverter는 생성/첫 사용 때 모델을 불러와 무겁다.
+        # 그래서 처음 parse()를 부를 때 한 번만 만들고 계속 재사용한다.
+        self._converter: DocumentConverter | None = None
+
+    # 문서 변환기를 처음 필요할 때 만들고 이후 호출에서도 재사용한다.
+    def _get_converter(self) -> DocumentConverter:
+        if self._converter is None:
+            self._converter = DocumentConverter(format_options={
+                InputFormat.PDF: PdfFormatOption(pipeline_options=PdfPipelineOptions(do_ocr=False)),
+            })
+        return self._converter
 
     # Docling 분석이 실패하면 PDF의 원본 글자 좌표를 사용해 다시 추출한다.
-    def _parse_flow(self, path, fmt, warnings):
+    def _read(self, path: str, warnings: list[str]) -> list[Block]:
         try:
-            return super()._parse_flow(path, fmt, warnings)
+            return self._read_docling(path, warnings)
         except Exception as exc:
             warnings.append(f"Docling PDF 분석 실패 ({type(exc).__name__}). PDF 원본 좌표로 복구했습니다.")
             return _native_blocks(path, warnings)
+
+    def _read_docling(self, path: str, warnings: list[str]) -> list[Block]:
+        """보이지 않는 글자를 뺀 PDF를 Docling의 읽기 순서로 Block으로 만든다."""
+        with TemporaryDirectory() as folder:
+            cleaned = str(Path(folder) / "visible.pdf")
+            hidden, complete = remove_hidden_text(path, cleaned)
+            if hidden:
+                warnings.append(f"보이지 않는 글자 {hidden}개는 읽지 않음")
+                if not complete:    # 남은 숨긴 글자가 섞일 수 있으면 Docling에 넘기지 않는다.
+                    raise ParseError("PDF의 숨긴 글자를 제거할 수 없음")
+                path = cleaned
+            result = self._get_converter().convert(path, raises_on_error=True)
+            # 일부 페이지만 성공한 경우: 예외는 아니지만 결과가 불완전하므로 알린다.
+            if result.status == ConversionStatus.PARTIAL_SUCCESS:
+                warnings.append("일부 페이지/요소 변환 실패 (partial_success)")
+            elif result.status != ConversionStatus.SUCCESS:
+                raise ParseError(f"Docling 변환 상태 이상: {result.status}")
+            with PdfDocument(path) as pdf:
+                chars = [page_chars(page) for page in pdf]
+                empty = [str(number) for number, found in enumerate(chars, start=1) if not found]
+                if empty:
+                    warnings.append(f"글자가 없는 페이지 (스캔 이미지 의심): {', '.join(empty)}")
+                return self._walk(path, result.document, pdf, chars, warnings)
+
+    # Docling 항목을 읽는 순서대로 돌며 누락 표를 보완하고 블록으로 바꾼다.
+    def _walk(self, path: str, doc, pdf, pdf_chars, warnings: list[str]) -> list[Block]:
+        items = [item for item, _depth in doc.iterate_items(included_content_layers=_BODY_ONLY)]
+        blocks: list[Block] = []
+        heading_stack: list[str] = []    # 현재 위치의 제목 경로
+        title_depth = 0                  # 문서 제목(Title)이 스택에서 차지하는 칸 수
+        sequence = count()               # 표 번호
+
+        # 다음 표에 쓸 위치 번호를 반환한다.
+        def next_index() -> int:
+            return next(sequence)
+
+        # 표 제목: Docling이 연결한 캡션, 또는 표 바로 앞의 '표 N …' 줄
+        captions: dict[str, str] = {}
+        skipped: set[str] = {
+            ref.cref for table in doc.tables if table.content_layer in _BODY_ONLY for ref in table.captions
+        }
+        for previous, item in zip(items, items[1:]):
+            if not isinstance(item, TableItem) or not isinstance(previous, TextItem):
+                continue
+            if not isinstance(previous, ListItem) and is_caption(previous.text) and not item.captions:
+                captions[item.self_ref] = previous.text.strip()
+                skipped.add(previous.self_ref)
+
+        previous_table: _Previous | None = None
+        recovered = {}
+        model_results: dict[int, list[PdfTable]] = {}
+        model_failed = False
+
+        # 페이지별 Camelot 표 분석 결과를 재사용하고 분석 실패를 경고에 기록한다.
+        def model_tables(page: int) -> list[PdfTable]:
+            nonlocal model_failed
+            if page not in model_results and not model_failed:
+                try:
+                    model_results[page] = read_camelot_tables(
+                        path, page, doc.pages[page].size.height, pdf_chars[page - 1],
+                    )
+                except Exception as exc:
+                    model_failed = True
+                    warnings.append(f"PDF Camelot 표 구조 분석 실패 (page={page}): {exc}")
+            return model_results.get(page, [])
+
+        known = defaultdict(list)
+        caption_boxes = defaultdict(list)
+        placed_items = {item.self_ref: _item_box(item, doc) for item in items}
+        for item in items:
+            placed = placed_items[item.self_ref]
+            if placed is None:
+                continue
+            page, box = placed
+            if isinstance(item, TableItem):
+                known[page].append(box)
+            elif isinstance(item, TextItem) and item.self_ref not in skipped and is_caption(item.text):
+                caption_boxes[page].append(box)
+        for page, chars in enumerate(pdf_chars, start=1):
+            try:
+                with closing(pdf[page - 1]) as pdf_page:
+                    tables = find_tables(pdf_page, chars, known[page], caption_boxes[page])
+            except Exception as exc:
+                warnings.append(f"PDF 누락 표 탐색 실패 (page={page}): {exc}")
+                tables = []
+            claimed = [*known[page], *(table.box for table in tables)]
+            if page in doc.pages and has_unclaimed_table_text(chars, claimed):
+                for table in model_tables(page):
+                    if not any(boxes_overlap(table.box, box) for box in claimed):
+                        tables.append(table)
+                        claimed.append(table.box)
+            if tables:
+                recovered[page] = sorted(tables, key=lambda table: (table.box[1], table.box[0]))
+        for page, tables in recovered.items():
+            known[page].extend(table.box for table in tables)
+        pdf_headings = _pdf_visual_headings(items, placed_items, pdf_chars, known)
+        pending = deque((page, table) for page, tables in recovered.items() for table in tables)
+
+        # PDF 표를 블록으로 추가하고 다음 표가 이어지는지 판단할 정보를 저장한다.
+        def emit_pdf_grid(grid: Grid, page: int, box, heading: tuple[str, ...]) -> None:
+            nonlocal previous_table
+            mark_grid(grid, box, pdf_chars[page - 1])
+            table, previous_table = _paged_table_blocks(
+                grid, Location(page=page), box, heading, next_index, previous_table, blocks,
+            )
+            blocks.extend(table)
+
+        for item in items:
+            if item.self_ref in skipped:
+                continue
+            page = item.prov[0].page_no if getattr(item, "prov", None) else None
+            path_now = tuple(heading_stack)           # 이 블록이 속한 제목 경로 (불변 tuple)
+
+            placed = placed_items.get(item.self_ref)
+            if placed:
+                number, box = placed
+                if isinstance(item, TextItem) and is_caption(item.text) and pending:
+                    target_page, target = pending[0]
+                    if target_page == number and 0 <= target.box[1] - box[3] <= 24:
+                        if min(box[2], target.box[2]) > max(box[0], target.box[0]):
+                            target.grid.title = item.text.strip()     # 표시는 표를 낼 때 단다
+                            continue
+                while pending and (pending[0][0], pending[0][1].box[1]) <= (number, box[1]):
+                    recovered_page, table = pending.popleft()
+                    emit_pdf_grid(table.grid, recovered_page, table.box, path_now)
+                if isinstance(item, TextItem) and (content := _squash(item.text)) and any(
+                    box_contains(table.box, box)
+                    and content in _squash(plain(" ".join(grid_texts(table.grid))))
+                    for table in recovered.get(number, ())
+                ):
+                    continue
+
+            location = Location(page=page)
+
+            # ── 표 ──
+            if isinstance(item, TableItem):
+                if placed:
+                    number, box = placed
+                    chars = pdf_chars[number - 1]
+                    with closing(pdf[number - 1]) as pdf_page:
+                        grid = grid_from_docling(item, pdf_page, chars)
+                        try:
+                            grid = repair_grid(grid, pdf_page, box, chars, lambda: model_tables(number))
+                        except Exception as exc:
+                            warnings.append(f"PDF 표 구조 보완 실패 (page={number}): {exc}")
+                    grid.title = _caption_text(item, doc) or captions.get(item.self_ref, "")
+                    emit_pdf_grid(grid, number, box, path_now)
+                    # 표 인식이 빠뜨린 글자는 버리지 않고 따로 남긴다.
+                    kept = _squash(plain("".join(grid_texts(grid))))
+                    lost = [
+                        word["text"] for word in words(chars)
+                        if contains(box, center(word)) and _squash(word["text"]) not in kept
+                    ]
+                    if lost:
+                        warnings.append(f"표 인식에서 빠진 글자를 별도 문단으로 남김 (page={number}): {len(lost)}개")
+                        blocks.append(Block(
+                            BlockKind.PARAGRAPH, Location(page=number), mark_text(" ".join(lost), chars_in(box, chars)),
+                            heading_path=path_now,
+                        ))
+                continue
+
+            if not isinstance(item, TextItem) or not item.text.strip():
+                continue        # 그림(PictureItem) 등은 의도적으로 무시한다.
+
+            text = item.text
+            if placed:
+                text = mark_text(text, chars_in(placed[1], pdf_chars[placed[0] - 1]))
+
+            # ── 문서 제목 ── (TitleItem은 TextItem의 하위 클래스이므로 먼저 검사)
+            inferred_heading = item.self_ref in pdf_headings
+            if isinstance(item, TitleItem) or item.label == DocItemLabel.TITLE or (inferred_heading and not blocks):
+                heading_stack, title_depth = [text], 1
+                blocks.append(Block(BlockKind.HEADING, location, text, heading_path=tuple(heading_stack)))
+            # ── 섹션 제목 ──
+            elif isinstance(item, SectionHeaderItem) or inferred_heading:
+                level = item.level if isinstance(item, SectionHeaderItem) else 1
+                heading_stack = _update_heading_stack(heading_stack, title_depth, level, text)
+                # 제목 블록의 경로에는 "자기 자신"까지 포함한다.
+                blocks.append(Block(BlockKind.HEADING, location, text, heading_path=tuple(heading_stack)))
+            # ── 목록 항목 ──
+            elif isinstance(item, ListItem):
+                blocks.append(Block(BlockKind.LIST_ITEM, location, text, heading_path=path_now))
+            # ── 일반 텍스트 ──
+            elif item.label not in _SKIP_LABELS:
+                blocks.append(Block(BlockKind.PARAGRAPH, location, text, heading_path=path_now))
+
+        for page, table in pending:
+            emit_pdf_grid(table.grid, page, table.box, tuple(heading_stack))
+        return blocks
