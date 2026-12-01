@@ -49,7 +49,8 @@ export function useCurrentUser() {
   if (!user || !project) throw new Error('useCurrentUser must be used inside AppLayout')
 
   const team = teams.find((t) => t.project_team_id === project.my_project_team_id)
-  const canApprove = project.my_is_approval === 'Y'
+  // PM(OWNER)은 승인권자 지정 없이 역할로 승인한다
+  const canApprove = project.my_role === 'OWNER' || project.my_is_approval === 'Y'
 
   return {
     user,
