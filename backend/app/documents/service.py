@@ -1,6 +1,7 @@
 import hashlib
 import json
 import logging
+import secrets
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,133 +24,130 @@ from app.core.exceptions import (
 from app.db.redis import redis_client
 from app.documents import repository as doc_repo
 from app.documents.schemas import (
-    AnalysisResult,
-    AnalysisStep,
     ApprovalRequest,
-    CreateSubmissionRequest,
-    CreateSubmissionResponse,
+    ApprovalRequestResponse,
+    DocumentAnalysisRequest,
+    DocumentAnalysisResult,
+    DocumentAnalysisStartResponse,
     DocumentApproveResponse,
+    DocumentImpactResult,
     DocumentRejectResponse,
-    DocumentResubmitRequest,
     DocumentSummary,
-    DocumentUploadResponse,
-    NewDocumentUploadRequest,
-    SubmissionAnalysisResponse,
-    UpdateDocumentUploadRequest,
 )
 from app.organizations.models import User
 
 logger = logging.getLogger(__name__)
-
-# backend 디렉터리
 BASE_DIR = Path(__file__).resolve().parents[2]
-
-# 파일 저장 루트
 STORAGE_DIR = BASE_DIR / "storage" / "temp"
 HEAD_DIR = BASE_DIR / "storage" / "head"
-
-# 파일 크기 제한: 50MB
 MAX_FILE_SIZE = 50 * 1024 * 1024
-
-# 한 번에 읽을 크기: 1MB
 CHUNK_SIZE = 1024 * 1024
 
 
-def _draft_key(stored_filename: str) -> str:
-    return f"documents:draft:{stored_filename}"
+def _analysis_key(version_id: int) -> str:
+    return f"documents:analysis:{version_id}"
 
 
-async def _save_draft(stored_filename: str, draft: dict):
-    # 승인자와 분석 전 상태는 기존 DB 스키마를 바꾸지 않고 Redis에 보관한다.
-    # 만료시키지 않는다. 운영 시 Redis 영속화가 필요하다.
+async def _save_analysis(
+    version_id: int, record: dict, *, create: bool = False
+) -> bool:
     try:
-        await redis_client.set(
-            _draft_key(stored_filename), json.dumps(draft, ensure_ascii=False)
+        saved = await redis_client.set(
+            _analysis_key(version_id),
+            json.dumps(record, ensure_ascii=False),
+            nx=create,
         )
     except RedisError as exc:
-        raise ServiceUnavailableError(
-            "문서 분석 상태 저장소에 연결할 수 없습니다."
-        ) from exc
+        raise ServiceUnavailableError("문서 분석 저장소에 연결할 수 없습니다.") from exc
+    return bool(saved)
 
 
-async def _load_draft(stored_filename: str) -> dict:
+async def _load_owned_analysis(version_id: int, current_user: User) -> dict:
     try:
-        value = await redis_client.get(_draft_key(stored_filename))
+        raw = await redis_client.get(_analysis_key(version_id))
     except RedisError as exc:
-        raise ServiceUnavailableError(
-            "문서 분석 상태 저장소에 연결할 수 없습니다."
-        ) from exc
-    if value is None:
-        raise NotFoundError("업로드한 문서의 분석 정보를 찾을 수 없습니다.")
-    return json.loads(value)
+        raise ServiceUnavailableError("문서 분석 저장소에 연결할 수 없습니다.") from exc
+    if raw is None:
+        raise NotFoundError("문서 분석 정보를 찾을 수 없습니다.")
+    record = json.loads(raw)
+    if record["company_id"] != current_user.company_id:
+        raise NotFoundError("문서 분석 정보를 찾을 수 없습니다.")
+    if record["user_id"] != current_user.user_id:
+        raise ForbiddenError("제출자만 분석 결과와 승인 요청을 처리할 수 있습니다.")
+    return record
 
 
-async def upload_new_document(
+async def _validate_submission(
     db: AsyncSession,
-    body: NewDocumentUploadRequest,
+    project_id: int,
+    team_id: int,
+    approver_id: int,
+    document_id: int | None,
+    base_version_id: int | None,
     current_user: User,
 ):
-    return await _upload_document(db, body, current_user)
+    """분석 시작과 최종 저장 시 권한·기준 HEAD를 각각 확인한다. DB 쓰기는 하지 않는다."""
+    project = await doc_repo.get_project(db, project_id)
+    if project is None or project.company_id != current_user.company_id:
+        raise NotFoundError("프로젝트를 찾을 수 없습니다.")
+    member = await doc_repo.get_member(db, project_id, current_user.user_id)
+    if member is None or member.project_team_id != team_id:
+        raise ForbiddenError("소속 프로젝트 팀의 문서만 제출할 수 있습니다.")
+    team = await doc_repo.get_team(db, team_id)
+    if team is None or team.project_id != project_id:
+        raise NotFoundError("프로젝트 팀을 찾을 수 없습니다.")
+    approver = await doc_repo.get_approver(db, approver_id)
+    if approver is None or approver.project_id != project_id:
+        raise NotFoundError("프로젝트 승인자를 찾을 수 없습니다.")
+    if approver.is_approval != YN.Y:
+        raise ForbiddenError("선택한 멤버에게 승인 권한이 없습니다.")
+    if approver.user_id == current_user.user_id:
+        raise AppError("본인을 승인자로 지정할 수 없습니다.")
+    document = None
+    if document_id is not None:
+        document = await doc_repo.get_document_for_update(db, document_id)
+        if (
+            document is None
+            or document.is_deleted == YN.Y
+            or document.project_id != project_id
+        ):
+            raise NotFoundError("문서를 찾을 수 없습니다.")
+        base = await doc_repo.get_version(db, base_version_id)
+        if base is None or base.document_id != document_id:
+            raise AppError("기준 버전이 해당 문서의 버전이 아닙니다.")
+        if base.project_team_id != team_id:
+            raise ForbiddenError("문서 소유 팀이 일치하지 않습니다.")
+        if document.head_version_id != base.version_id or base.version_number is None:
+            raise ConflictError("현재 승인된 HEAD와 기준 버전이 다릅니다.")
+        if await doc_repo.has_pending_approval(db, document_id):
+            raise ConflictError("이미 승인 대기 중인 버전이 있습니다.")
+    return document, member, approver
 
 
-async def upload_updated_document(
+async def _run_document_analysis(
+    version_id: int, record: dict
+) -> DocumentAnalysisResult:
+    # TODO: 저장 파일 parsing → parser 연결.
+    # TODO: base_version_id가 있으면 기존 버전과 diff → changes/overwrite 연결.
+    # 현재는 실제 분석을 수행하지 않는 화면 연동용 빈 결과다.
+    return DocumentAnalysisResult(
+        version_id=version_id, status="COMPLETED", placeholder=True
+    )
+
+
+async def _judge_document_impact(record: dict) -> DocumentImpactResult:
+    # TODO: 영향 팀 판정 및 요약 모듈 → impactTeams/summary 연결.
+    return DocumentImpactResult(placeholder=True)
+
+
+async def start_document_analysis(
     db: AsyncSession,
-    body: UpdateDocumentUploadRequest,
-    current_user: User,
-):
-    return await _upload_document(db, body, current_user)
-
-
-async def resubmit_document(
-    db: AsyncSession,
-    body: DocumentResubmitRequest,
-    current_user: User,
-):
-    return await _upload_document(db, body, current_user)
-
-
-async def _upload_document(
-    db: AsyncSession,
-    body: NewDocumentUploadRequest
-    | UpdateDocumentUploadRequest
-    | DocumentResubmitRequest,
+    body: DocumentAnalysisRequest,
     current_user: User,
 ):
     stored_path = None
     file_created = False
-    draft_saved = False
-
     try:
-        document = None
-        rejected_version = None
-        rejected_approval = None
-
-        if isinstance(body, DocumentResubmitRequest):
-            rejected_version = await doc_repo.get_version(db, body.version_id)
-            if rejected_version is None:
-                raise NotFoundError("재제출할 버전을 찾을 수 없습니다.")
-
-            document = await doc_repo.get_document_for_update(
-                db, rejected_version.document_id
-            )
-            if document is None or document.is_deleted == YN.Y:
-                raise NotFoundError("문서를 찾을 수 없습니다.")
-
-            rejected_approval = await doc_repo.get_approval_for_version(
-                db, rejected_version.version_id
-            )
-
-            # 프로젝트·팀·공개 범위는 반려된 제출에서 가져온다.
-            body = NewDocumentUploadRequest(
-                file=body.file,
-                project_id=document.project_id,
-                project_team_id=rejected_version.project_team_id,
-                to_user_id=body.to_user_id,
-                name=body.name if body.name is not None else rejected_version.name,
-                change_note=body.change_note,
-                document_grade=rejected_version.document_grade,
-            )
-
         original_filename = body.file.filename
         if (
             not original_filename
@@ -158,92 +156,25 @@ async def _upload_document(
             or any(char in original_filename for char in ("\\", "/", ":", "\x00"))
         ):
             raise AppError("올바르지 않은 파일명입니다.")
-
         name = body.name.strip() if body.name is not None else original_filename
         if not name or len(name) > 255:
             raise AppError("문서명은 1자 이상 255자 이하여야 합니다.")
-
-        project = await doc_repo.get_project(db, body.project_id)
-        if project is None or project.company_id != current_user.company_id:
-            raise NotFoundError("프로젝트를 찾을 수 없습니다.")
-
-        uploader = await doc_repo.get_member(db, body.project_id, current_user.user_id)
-        if uploader is None:
-            raise ForbiddenError("프로젝트 멤버만 문서를 업로드할 수 있습니다.")
-
-        team = await doc_repo.get_team(db, body.project_team_id)
-        if team is None or team.project_id != body.project_id:
-            raise NotFoundError("프로젝트 팀을 찾을 수 없습니다.")
-
-        if uploader.project_team_id != body.project_team_id:
-            raise ForbiddenError("소속 팀의 문서만 업로드할 수 있습니다.")
-
-        approver = await doc_repo.get_approver(db, body.to_user_id)
-        if approver is None or approver.project_id != body.project_id:
-            raise NotFoundError("프로젝트 승인자를 찾을 수 없습니다.")
-
-        if approver.is_approval != YN.Y:
-            raise ForbiddenError("선택한 멤버에게 승인 권한이 없습니다.")
-
-        if approver.project_member_id == uploader.project_member_id:
-            raise AppError("본인을 승인자로 지정할 수 없습니다.")
-
-        base_version_id = None
-        version_number = None  # 신규·수정·재제출 모두 승인할 때 번호를 부여한다.
-
-        if rejected_version is not None:
-            if rejected_version.upload_user != uploader.project_member_id:
-                raise ForbiddenError("원래 제출자만 재제출할 수 있습니다.")
-
-            if (
-                rejected_approval is None
-                or rejected_approval.status != ApprovalStatus.REJECTED
-            ):
-                raise ConflictError("반려된 제출만 재제출할 수 있습니다.")
-
-            if document.head_version_id != rejected_version.base_version_id:
-                raise ConflictError(
-                    "반려 이후 HEAD가 변경되었습니다. 현재 HEAD를 기준으로 수정본을 제출해주세요."
-                )
-
-            if await doc_repo.has_pending_approval(db, document.document_id):
-                raise ConflictError("이미 승인 대기 중인 버전이 있습니다.")
-
-            base_version_id = rejected_version.base_version_id
-        elif isinstance(body, UpdateDocumentUploadRequest):
-            document = await doc_repo.get_document_for_update(db, body.document_id)
-            if (
-                document is None
-                or document.project_id != body.project_id
-                or document.is_deleted == YN.Y
-            ):
-                raise NotFoundError("문서를 찾을 수 없습니다.")
-
-            base = await doc_repo.get_version(db, body.base_version_id)
-            if base is None or base.document_id != document.document_id:
-                raise AppError("기준 버전이 해당 문서의 버전이 아닙니다.")
-
-            # if document.head_version_id != base.version_id:
-            #     raise ConflictError("현재 HEAD와 기준 버전이 다릅니다.")
-
-            if base.project_team_id != body.project_team_id:
-                raise ForbiddenError("문서 소유 팀이 일치하지 않습니다.")
-
-            if await doc_repo.has_pending_approval(db, document.document_id):
-                raise ConflictError("이미 승인 대기 중인 버전이 있습니다.")
-
-            base_version_id = base.version_id
-            version_number = None  # 수정본은 승인할 때 버전 번호를 확정한다.
-
+        await _validate_submission(
+            db,
+            body.project_id,
+            body.project_team_id,
+            body.to_user_id,
+            body.document_id,
+            body.base_version_id,
+            current_user,
+        )
         await anyio.to_thread.run_sync(
             lambda: STORAGE_DIR.mkdir(parents=True, exist_ok=True)
         )
-
         stored_filename = f"{uuid4().hex}{Path(original_filename).suffix.lower()}"
         stored_path = STORAGE_DIR / stored_filename
         file_size = 0
         digest = hashlib.sha256()
-
         async with await anyio.open_file(stored_path, "xb") as output:
             file_created = True
             while chunk := await body.file.read(CHUNK_SIZE):
@@ -252,249 +183,168 @@ async def _upload_document(
                     raise ContentTooLargeError("파일 크기는 50MB를 초과할 수 없습니다.")
                 digest.update(chunk)
                 await output.write(chunk)
-
-        file_path = stored_path.relative_to(BASE_DIR).as_posix()
-
-        if document is None:
-            document = await doc_repo.create_document(db, body.project_id)
-
-        version = await doc_repo.create_document_version(
-            db,
-            document_id=document.document_id,
-            project_team_id=body.project_team_id,
-            name=name,
-            upload_user=uploader.project_member_id,
-            version_number=version_number,
-            base_version_id=base_version_id,
-            s3_path=file_path,
-            file_hash=digest.hexdigest(),
-            change_note=body.change_note,
-            document_grade=body.document_grade,
-        )
-
-        await _save_draft(
-            stored_filename,
-            {
-                "version_id": version.version_id,
-                "file_name": original_filename,
-                "to_user_id": approver.project_member_id,
-                "started": False,
-            },
-        )
-        draft_saved = True
-
-        response = DocumentUploadResponse(
-            document_id=document.document_id,
-            version_id=version.version_id,
-            approval_id=None,
-            version_number=version.version_number,
-            # 기존 프론트 타입 호환용. 실제 승인 대기 행은 아직 생성하지 않는다.
-            status=ApprovalStatus.PENDING,
+        record = {
+            "user_id": current_user.user_id,
+            "company_id": current_user.company_id,
+            "project_id": body.project_id,
+            "project_team_id": body.project_team_id,
+            "to_user_id": body.to_user_id,
+            "document_id": body.document_id,
+            "base_version_id": body.base_version_id,
+            "name": name,
+            "change_note": body.change_note,
+            "document_grade": body.document_grade.value,
+            "original_filename": original_filename,
+            "stored_filename": stored_filename,
+            "file_path": stored_path.relative_to(BASE_DIR).as_posix(),
+            "file_size": file_size,
+            "file_hash": digest.hexdigest(),
+            "created_at": datetime.now(UTC).isoformat(),
+        }
+        # JS Number의 정수 정밀도 범위 안에서 발급하는 Redis 전용 ID.
+        # DB sequence는 승인 요청 전까지 사용하지 않는다.
+        for _ in range(5):
+            version_id = secrets.randbits(52) or 1
+            result = await _run_document_analysis(version_id, record)
+            impact = await _judge_document_impact(record)
+            record["result"] = result.model_dump(by_alias=True)
+            record["impact"] = impact.model_dump()
+            if await _save_analysis(version_id, record, create=True):
+                break
+        else:
+            raise ServiceUnavailableError(
+                "분석 ID를 발급하지 못했습니다. 다시 시도해주세요."
+            )
+        return DocumentAnalysisStartResponse(
+            version_id=version_id,
+            document_id=body.document_id,
+            status=result.status,
             original_filename=original_filename,
             stored_filename=stored_filename,
-            file_path=file_path,
+            file_path=record["file_path"],
             file_size=file_size,
             user_id=current_user.user_id,
             project_id=body.project_id,
+            placeholder=result.placeholder,
         )
-
-        # commit 실패까지 이 범위에서 처리해야 임시 파일도 함께 정리할 수 있다.
-        await db.commit()
     except Exception:
-        try:
-            await db.rollback()
-        finally:
-            if file_created:
-                await anyio.to_thread.run_sync(
-                    lambda: stored_path.unlink(missing_ok=True)
-                )
-            if draft_saved:
-                try:
-                    await redis_client.delete(_draft_key(stored_path.name))
-                except RedisError:
-                    logger.exception("실패한 업로드의 분석 상태 정리 실패")
+        if file_created:
+            await anyio.to_thread.run_sync(lambda: stored_path.unlink(missing_ok=True))
         raise
     finally:
         await body.file.close()
 
-    return response
+
+async def get_document_analysis_result(version_id: int, current_user: User):
+    record = await _load_owned_analysis(version_id, current_user)
+    return DocumentAnalysisResult.model_validate(record["result"])
 
 
-async def _get_owned_submission(db: AsyncSession, version_id: int, current_user: User):
-    version = await doc_repo.get_version(db, version_id)
-    if version is None:
-        raise NotFoundError("제출 버전을 찾을 수 없습니다.")
-    
-    document = await doc_repo.get_document_for_update(db, version.document_id)
-    if document is None or document.is_deleted == YN.Y:
-        raise NotFoundError("문서를 찾을 수 없습니다.")
-    
-    project = await doc_repo.get_project(db, document.project_id)
-    if project is None or project.company_id != current_user.company_id:
-        raise NotFoundError("프로젝트를 찾을 수 없습니다.")
-    
-    member = await doc_repo.get_member(db, document.project_id, current_user.user_id)
-    if member is None or member.project_member_id != version.upload_user:
-        raise ForbiddenError("제출자만 분석 및 승인 요청을 처리할 수 있습니다.")
-    
-    if not version.s3_path:
-        raise ConflictError("제출 파일이 없습니다. 다시 업로드해주세요.")
-    
-    draft = await _load_draft(Path(version.s3_path).name)
-    if draft["version_id"] != version.version_id:
-        raise ConflictError("업로드 정보가 제출 버전과 일치하지 않습니다.")
-    
-    return document, version, member, draft
+async def get_document_impact_result(version_id: int, current_user: User):
+    record = await _load_owned_analysis(version_id, current_user)
+    if record["result"]["status"] != "COMPLETED":
+        raise ConflictError("문서 분석이 완료된 후 영향 팀 결과를 조회해주세요.")
+    return DocumentImpactResult.model_validate(record["impact"])
 
 
-async def create_submission(
-    db: AsyncSession, body: CreateSubmissionRequest, current_user: User
-):
-    if Path(body.storedFilename).name != body.storedFilename or any(
-        char in body.storedFilename for char in ("/", "\\", ":", "\x00")
-    ):
-        raise AppError("올바르지 않은 저장 파일명입니다.")
-    
-    draft = await _load_draft(body.storedFilename)
-    document, version, _, draft = await _get_owned_submission(
-        db, draft["version_id"], current_user
-    )
-
-    if (
-        Path(version.s3_path).name != body.storedFilename
-        or body.fileName != draft["file_name"]
-    ):
-        raise AppError("업로드한 파일 정보와 일치하지 않습니다.")
-    
-    if await doc_repo.get_approval_for_version(db, version.version_id) is not None:
-        raise ConflictError("이미 승인 요청한 제출입니다.")
-    
-    if body.mode == "new":
-        if (
-            version.base_version_id is not None
-            or body.documentId is not None
-            or body.baseVersion is not None
-        ):
-            raise AppError("새 문서는 기준 문서와 기준 버전을 지정할 수 없습니다.")
-    else:
-        base = (
-            await doc_repo.get_version(db, version.base_version_id)
-            if version.base_version_id
-            else None
-        )
-        if (
-            base is None
-            or body.documentId != str(document.document_id)
-            or body.baseVersion != f"v{base.version_number}"
-        ):
-            raise AppError("기준 문서 또는 버전이 업로드 정보와 일치하지 않습니다.")
-        if document.head_version_id != base.version_id:
-            raise ConflictError("현재 HEAD와 기준 버전이 다릅니다.")
-    
-    draft.update(started=True, mode=body.mode)
-
-    await _save_draft(body.storedFilename, draft)
-    return CreateSubmissionResponse(id=str(version.version_id))
-
-
-async def _analyze_submission(
-    version, draft: dict, approver_name: str
-) -> SubmissionAnalysisResponse:
-    """분석 연결 지점. 현재는 화면 연동을 위한 빈 결과만 반환한다."""
-    # TODO: 문서 parsing → paragraphs 연결 (담당 모듈 완성 후 연결).
-    # TODO: 기존 문서만 base_version_id와 diff 수행.
-    # TODO: 영향 팀 판정 → impactTeams, 요약 → summary 연결.
-    steps = [AnalysisStep(label="문서 파싱", detail="미구현 · 빈 결과 반환")]
-    if version.base_version_id is not None:
-        steps.append(
-            AnalysisStep(label="HEAD 차이 검사", detail="미구현 · 빈 결과 반환")
-        )
-    
-    steps.append(AnalysisStep(label="영향 팀 판정", detail="미구현 · 빈 결과 반환"))
-
-    return SubmissionAnalysisResponse(
-        id=str(version.version_id),
-        fileName=draft["file_name"],
-        status="completed",
-        steps=steps,
-        completedSteps=0,
-        result=AnalysisResult(approvers=approver_name),
-        placeholder=True,
-    )
-
-
-async def get_submission_analysis(
-    db: AsyncSession, submission_id: int, current_user: User
-):
-    _, version, _, draft = await _get_owned_submission(db, submission_id, current_user)
-
-    if not draft["started"]:
-        raise ConflictError("먼저 문서 분석을 실행해주세요.")
-    
-    approver = await doc_repo.get_approver(db, draft["to_user_id"])
-    user = await db.get(User, approver.user_id) if approver else None
-
-    return await _analyze_submission(version, draft, user.name if user else "")
-
-
-async def request_submission_approval(
+async def request_document_approval(
     db: AsyncSession,
-    submission_id: int,
+    version_id: int,
     body: ApprovalRequest,
     current_user: User,
 ):
+    record = await _load_owned_analysis(version_id, current_user)
+    if record["result"]["status"] != "COMPLETED":
+        raise ConflictError("문서 분석이 완료된 후 승인 요청을 보내주세요.")
     try:
-        document, version, member, draft = await _get_owned_submission(
-            db, submission_id, current_user
+        # 같은 Redis ID의 동시 요청을 DB 트랜잭션 잠금으로 직렬화한다.
+        # Redis 저장 실패/응답 유실 후 재시도도 DB에서 확인해 중복 INSERT를 막는다.
+        await doc_repo.lock_analysis_submission(db, version_id)
+        record = await _load_owned_analysis(version_id, current_user)
+        saved_version_id = record.get("approval_response", {}).get("version_id")
+        existing = await doc_repo.get_submission_by_path(
+            db, record["file_path"], saved_version_id
         )
-
-        if not draft["started"]:
-            raise ConflictError("먼저 문서 분석을 실행해주세요.")
-        
-        existing = await doc_repo.get_approval_for_version(db, version.version_id)
-
         if existing is not None:
-            if existing.status == ApprovalStatus.PENDING:
-                return  # 네트워크 재시도 시 승인 요청을 중복 생성하지 않는다.
-            raise ConflictError("이미 처리된 제출입니다.")
-        
-        if document.head_version_id != version.base_version_id:
-            raise ConflictError("현재 HEAD와 기준 버전이 다릅니다.")
-        
-        if await doc_repo.has_pending_approval(db, document.document_id):
-            raise ConflictError("이미 승인 대기 중인 버전이 있습니다.")
-        
-        approver = await doc_repo.get_approver(db, draft["to_user_id"])
-
-        if (
-            approver is None
-            or approver.project_id != document.project_id
-            or approver.is_approval != YN.Y
-            or approver.user_id == current_user.user_id
-        ):
-            raise ForbiddenError("지정한 승인자의 권한을 확인해주세요.")
-        
-        teams = await doc_repo.get_project_teams(db, document.project_id)
-
-        if len(set(body.teams)) != len(body.teams) or any(
-            name not in {team.name for team in teams} for name in body.teams
-        ):
-            raise AppError("프로젝트의 영향 팀을 중복 없이 선택해주세요.")
-        
-        # 팀 확정·제외 사유·수정 요약은 추후 분석 모듈에서 사용할 수 있게 보관.
-        draft["approval_request"] = body.model_dump()
-
-        await _save_draft(Path(version.s3_path).name, draft)
-        await doc_repo.create_document_approval(
-            db,
-            version_id=version.version_id,
-            to_user_id=approver.project_member_id,
-            from_user_id=member.project_member_id,
-        )
+            document, version, approval = existing
+            member = await doc_repo.get_member(
+                db, document.project_id, current_user.user_id
+            )
+            if member is None or version.upload_user != member.project_member_id:
+                raise ForbiddenError("제출자만 승인 요청을 처리할 수 있습니다.")
+            if record.get("approval_request") != body.model_dump():
+                raise ConflictError("이미 다른 내용으로 승인 요청한 제출입니다.")
+            response = ApprovalRequestResponse(
+                analysis_version_id=version_id,
+                document_id=document.document_id,
+                version_id=version.version_id,
+                approval_id=approval.approval_id,
+                version_number=version.version_number,
+                status=approval.status,
+            )
+        else:
+            document, member, approver = await _validate_submission(
+                db,
+                record["project_id"],
+                record["project_team_id"],
+                record["to_user_id"],
+                record["document_id"],
+                record["base_version_id"],
+                current_user,
+            )
+            teams = await doc_repo.get_project_teams(db, record["project_id"])
+            allowed_names = {team.name for team in teams}
+            if len(set(body.teams)) != len(body.teams) or any(
+                name not in allowed_names for name in body.teams
+            ):
+                raise AppError("프로젝트의 영향 팀을 중복 없이 선택해주세요.")
+            excluded = {team["name"] for team in record["impact"]["impactTeams"]} - set(
+                body.teams
+            )
+            if excluded and not body.excludeReason.strip():
+                raise AppError("영향 팀을 제외한 사유를 입력해주세요.")
+            source = (BASE_DIR / record["file_path"]).resolve()
+            if not source.is_relative_to(STORAGE_DIR.resolve()) or not source.is_file():
+                raise NotFoundError("분석한 제출 파일을 찾을 수 없습니다.")
+            record["approval_request"] = body.model_dump()
+            await _save_analysis(version_id, record)
+            if document is None:
+                document = await doc_repo.create_document(db, record["project_id"])
+            version = await doc_repo.create_document_version(
+                db,
+                document_id=document.document_id,
+                project_team_id=record["project_team_id"],
+                name=record["name"],
+                upload_user=member.project_member_id,
+                version_number=None,
+                base_version_id=record["base_version_id"],
+                s3_path=record["file_path"],
+                file_hash=record["file_hash"],
+                change_note=record["change_note"],
+                document_grade=DocumentGrade(record["document_grade"]),
+            )
+            approval = await doc_repo.create_document_approval(
+                db,
+                version_id=version.version_id,
+                to_user_id=approver.project_member_id,
+                from_user_id=member.project_member_id,
+            )
+            response = ApprovalRequestResponse(
+                analysis_version_id=version_id,
+                document_id=document.document_id,
+                version_id=version.version_id,
+                approval_id=approval.approval_id,
+                version_number=None,
+                status=approval.status,
+            )
         await db.commit()
     except Exception:
         await db.rollback()
         raise
+    # DB commit 이후 Redis 실패 시 DB를 취소하지 않는다. 재요청은 위 DB 조회로 복구한다.
+    record["approval_response"] = response.model_dump(mode="json")
+    await _save_analysis(version_id, record)
+    return response
 
 
 async def list_documents(db: AsyncSession, current_user: User):
@@ -520,7 +370,7 @@ async def list_documents(db: AsyncSession, current_user: User):
             and path.is_file()
         ):
             size = (await anyio.to_thread.run_sync(path.stat)).st_size
-            
+
         documents.append(
             DocumentSummary(
                 id=str(document.document_id),
@@ -558,7 +408,7 @@ async def download_document(file_name: str):
     file_path = download_dir / file_name
 
     # 심볼릭 링크를 통한 경로 이탈도 방지
-    if not file_path.resolve().is_relative_to(file_path.resolve()):
+    if not file_path.resolve().is_relative_to(download_dir.resolve()):
         raise AppError("허용되지 않은 파일 경로입니다.")
 
     # 4. 파일 존재 여부 확인
