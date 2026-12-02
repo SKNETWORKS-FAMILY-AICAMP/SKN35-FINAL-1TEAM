@@ -22,8 +22,25 @@ export interface ConfirmedChange {
   teams: TeamCheck[]
 }
 
+// 기획서 5-2 알림 종류. UPDATE 는 PM·PMO 용으로 확인 응답이 필요 없다
+export type NotificationKind =
+  | 'CHANGE'
+  | 'NEW_DOCUMENT'
+  | 'APPROVAL_REQUEST'
+  | 'UPDATE'
+  | 'CHANGE_REQUEST'
+
+export const NOTIFICATION_KIND_LABEL: Record<NotificationKind, string> = {
+  CHANGE: '변경 알림',
+  NEW_DOCUMENT: '새 문서',
+  APPROVAL_REQUEST: '승인 요청',
+  UPDATE: '업데이트',
+  CHANGE_REQUEST: '변경 요청',
+}
+
 export interface ReceivedNotification {
   id: string
+  kind: NotificationKind
   docId: string
   doc: string
   version: string

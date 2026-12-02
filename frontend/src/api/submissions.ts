@@ -3,9 +3,12 @@ import { queryOptions } from '@tanstack/react-query'
 import { request } from './client'
 
 // 변경 분석(파싱·HEAD 비교)은 documents.ts 의 documentQueries.analysis.
-// 여기는 그다음 단계인 영향 팀 판정·승인 요청. 백엔드 미구현이라 경로는 프론트 임시 (목업과 같음)
+// 여기는 그다음 단계인 영향 팀 판정·승인 요청. versionId 는 분석 시작 응답의 Redis 임시 ID
 
 export type SubmissionMode = 'existing' | 'new'
+
+// approver: 승인권자 1명 선택 / self: PM·PL 자기 승인 / skip: 승인 생략 문서 (기획서 4-2)
+export type ApprovalMode = 'approver' | 'self' | 'skip'
 
 export interface ImpactCandidate {
   name: string
@@ -14,10 +17,11 @@ export interface ImpactCandidate {
   reason: string
 }
 
-// LLM 영향 팀 판정 + 3줄 요약 (분석 COMPLETED 뒤에 조회)
+// LLM 영향 팀 판정 + 3줄 요약 (분석 COMPLETED 뒤에 조회) = backend DocumentImpactResult
 export interface ImpactSuggestion {
   summary: string[]
   impactTeams: ImpactCandidate[]
+  placeholder: boolean // 판정 모듈 연결 전에는 true (빈 목록)
 }
 
 export interface ApprovalRequestBody {
@@ -26,8 +30,18 @@ export interface ApprovalRequestBody {
   summaryOverride: string
 }
 
+// backend ApprovalRequestResponse: 이때 DB 에 문서 버전·승인 요청이 처음 생긴다
+export interface ApprovalRequestResponse {
+  analysis_version_id: number
+  document_id: number
+  version_id: number // 실제 DB version_id
+  approval_id: number
+  version_number: number | null
+  status: 'PENDING' | 'APPROVED' | 'REJECTED'
+}
+
 export function requestApproval(versionId: number, body: ApprovalRequestBody) {
-  return request<void>(`/documents/versions/${versionId}/approval-request`, {
+  return request<ApprovalRequestResponse>(`/documents/approval-request/${versionId}`, {
     method: 'POST',
     body: JSON.stringify(body),
   })
@@ -37,6 +51,6 @@ export const submissionQueries = {
   impact: (versionId: number) =>
     queryOptions({
       queryKey: ['documents', 'versions', versionId, 'impact'],
-      queryFn: () => request<ImpactSuggestion>(`/documents/versions/${versionId}/impact`),
+      queryFn: () => request<ImpactSuggestion>(`/documents/document-analysis/impact/${versionId}`),
     }),
 }

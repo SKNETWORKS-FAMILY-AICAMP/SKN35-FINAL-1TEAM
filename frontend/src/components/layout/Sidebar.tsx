@@ -1,6 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { useState } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router'
 
 import { notificationQueries } from '../../api/notifications'
@@ -8,10 +7,11 @@ import { PROJECT_CREATOR_LEVELS } from '../../api/organizations'
 import { formatDate, PROJECT_STATUS_LABEL } from '../../api/project'
 import { useCurrentUser, useLogout, useSelectProject } from '../../hooks/useAuth'
 import { useTheme } from '../../hooks/useTheme'
-import CreateProjectForm from '../CreateProjectForm'
+import InvitationList from '../InvitationList'
 
 const WORKSPACE_MENU = [
   { to: '/dashboard', label: '대시보드', icon: 'ri-dashboard-line', end: true },
+  { to: '/overview', label: '전체 현황', icon: 'ri-bar-chart-box-line', pmOnly: true },
   { to: '/documents', label: '기준 문서', icon: 'ri-file-shield-2-line' },
   { to: '/notifications', label: '변경 알림', icon: 'ri-notification-3-line' },
   { to: '/submit', label: '변경 제출', icon: 'ri-upload-cloud-2-line' },
@@ -20,7 +20,6 @@ const WORKSPACE_MENU = [
 
 const GOVERN_MENU = [
   { label: '기준선', icon: 'ri-anchor-line' },
-  { label: '감사 · 추론 로그', icon: 'ri-file-search-line' },
   { label: 'MCP 연동', icon: 'ri-plug-2-line' },
 ]
 
@@ -30,11 +29,10 @@ interface SidebarProps {
 
 function Sidebar({ onNavigate }: SidebarProps) {
   const navigate = useNavigate()
-  const { user, project, projects, teamName, roleLabel } = useCurrentUser()
+  const { user, project, projects, teamName, roleLabel, can } = useCurrentUser()
   const logout = useLogout()
   const selectProject = useSelectProject()
   const [projectMenuOpen, setProjectMenuOpen] = useState(false)
-  const [createOpen, setCreateOpen] = useState(false)
   const canCreateProject = PROJECT_CREATOR_LEVELS.includes(user.user_type)
   const { theme, toggle: toggleTheme } = useTheme()
   const isLight = theme === 'light'
@@ -43,12 +41,6 @@ function Sidebar({ onNavigate }: SidebarProps) {
 
   const unreadCount = notifications.filter((n) => n.unread).length
 
-  useEffect(() => {
-    if (!createOpen) return
-    const closeOnEscape = (e: KeyboardEvent) => e.key === 'Escape' && setCreateOpen(false)
-    window.addEventListener('keydown', closeOnEscape)
-    return () => window.removeEventListener('keydown', closeOnEscape)
-  }, [createOpen])
 
   return (
     <div className="flex h-full flex-col">
@@ -111,7 +103,8 @@ function Sidebar({ onNavigate }: SidebarProps) {
                   type="button"
                   onClick={() => {
                     setProjectMenuOpen(false)
-                    setCreateOpen(true)
+                    onNavigate()
+                    navigate('/projects/new')
                   }}
                   className="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2.5 py-2 text-body text-foreground-400 transition hover:bg-background-700/70 hover:text-foreground-100"
                 >
@@ -123,12 +116,16 @@ function Sidebar({ onNavigate }: SidebarProps) {
         )}
       </div>
 
+      <div className="mt-2 px-3">
+        <InvitationList onNavigate={onNavigate} />
+      </div>
+
       <nav className="mt-6 flex-1 overflow-y-auto px-3">
         <p className="px-2 pb-2 text-caption uppercase tracking-[0.2em] text-foreground-600">
           Workspace
         </p>
         <ul className="space-y-0.5">
-          {WORKSPACE_MENU.map((item) => (
+          {WORKSPACE_MENU.filter((item) => !item.pmOnly || can.viewOverview).map((item) => (
             <li key={item.to}>
               <NavLink
                 to={item.to}
@@ -176,6 +173,22 @@ function Sidebar({ onNavigate }: SidebarProps) {
               <span className="flex-1 whitespace-nowrap">조직 관리</span>
             </NavLink>
           </li>
+          {can.viewAudit && (
+            <li>
+              <NavLink
+                to="/audit"
+                onClick={onNavigate}
+                className={({ isActive }) =>
+                  `flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2.5 text-lead transition ${isActive ? 'bg-primary-500/10 text-primary-200' : 'text-foreground-300 hover:bg-background-800/70 hover:text-foreground-100'}`
+                }
+              >
+                <span className="flex h-5 w-5 items-center justify-center">
+                  <i className="ri-file-search-line text-subtitle" />
+                </span>
+                <span className="flex-1 whitespace-nowrap">감사 · 추론 로그</span>
+              </NavLink>
+            </li>
+          )}
           {GOVERN_MENU.map((item) => (
             <li key={item.label}>
               <button
@@ -237,36 +250,6 @@ function Sidebar({ onNavigate }: SidebarProps) {
         </div>
       </div>
 
-      {/* 사이드바의 backdrop-blur 가 fixed 기준을 바꾸므로 body 에 띄운다 */}
-      {createOpen &&
-        createPortal(
-          <div className="fixed inset-0 z-[60] flex items-center justify-center px-4">
-            <div
-              className="absolute inset-0 bg-background-950/75 backdrop-blur-xs"
-              onClick={() => setCreateOpen(false)}
-            />
-            <div className="panel relative w-full max-w-[420px] p-6 shadow-panel">
-              <div className="mb-4 flex items-center justify-between">
-                <p className="text-title text-foreground-50">새 프로젝트</p>
-                <button
-                  type="button"
-                  onClick={() => setCreateOpen(false)}
-                  aria-label="닫기"
-                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm text-foreground-500 transition hover:bg-background-700/70 hover:text-foreground-100"
-                >
-                  <i className="ri-close-line text-subtitle" />
-                </button>
-              </div>
-              <CreateProjectForm
-                onCreated={() => {
-                  setCreateOpen(false)
-                  onNavigate()
-                }}
-              />
-            </div>
-          </div>,
-          document.body,
-        )}
     </div>
   )
 }

@@ -1,7 +1,12 @@
 import { useState } from 'react'
 
 import type { ChangeRow, VersionAnalysis } from '../../api/documents'
-import type { ApprovalRequestBody, ImpactCandidate, ImpactSuggestion } from '../../api/submissions'
+import type {
+  ApprovalMode,
+  ApprovalRequestBody,
+  ImpactCandidate,
+  ImpactSuggestion,
+} from '../../api/submissions'
 import Badge from '../../components/Badge'
 
 type SummaryScenario = 'verified' | 'failed'
@@ -72,6 +77,7 @@ interface ReviewStepProps {
   isNewDocument: boolean
   impact: ImpactSuggestion | undefined
   impactError: boolean
+  approvalMode: ApprovalMode
   approverName: string
   submitting: boolean
   submitError: string
@@ -84,6 +90,7 @@ function ReviewStep({
   isNewDocument,
   impact,
   impactError,
+  approvalMode,
   approverName,
   submitting,
   submitError,
@@ -97,6 +104,8 @@ function ReviewStep({
   const [scenario, setScenario] = useState<SummaryScenario>('verified')
   const [summaryOverride, setSummaryOverride] = useState('')
 
+  // 백엔드가 영향 팀 판정·요약을 아직 연결하지 않아 빈 결과를 줄 때 (데모 시나리오 대신 안내를 보여 준다)
+  const notReady = impact?.placeholder === true
   const teams = editedTeams ?? impact?.impactTeams ?? []
   const rows = analysis.changes
   const countOf = (kind: string) => rows.filter((r) => changeKind(r) === kind).length
@@ -109,28 +118,30 @@ function ReviewStep({
 
   return (
     <div className="space-y-4">
-      <section className="panel flex flex-wrap items-center gap-3 p-3">
-        <span className="flex items-center gap-1.5 text-caption uppercase tracking-[0.16em] text-foreground-600">
-          <i className="ri-flask-line text-body" /> 결과 시나리오 (데모)
-        </span>
-        <div className="flex h-8 items-center rounded-full border border-background-600/70 bg-background-900/60 p-1">
-          {SCENARIOS.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              onClick={() => setScenario(item.key)}
-              className={`h-6 cursor-pointer whitespace-nowrap rounded-full px-3 text-small transition ${scenario === item.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-        <span className="ml-auto text-caption text-foreground-600">
-          {scenario === 'verified'
-            ? 'AI 3줄 요약이 표시됩니다.'
-            : '검증 실패 시 원문이 그대로 표시됩니다.'}
-        </span>
-      </section>
+      {!notReady && (
+        <section className="panel flex flex-wrap items-center gap-3 p-3">
+          <span className="flex items-center gap-1.5 text-caption uppercase tracking-[0.16em] text-foreground-600">
+            <i className="ri-flask-line text-body" /> 결과 시나리오 (데모)
+          </span>
+          <div className="flex h-8 items-center rounded-full border border-background-600/70 bg-background-900/60 p-1">
+            {SCENARIOS.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => setScenario(item.key)}
+                className={`h-6 cursor-pointer whitespace-nowrap rounded-full px-3 text-small transition ${scenario === item.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <span className="ml-auto text-caption text-foreground-600">
+            {scenario === 'verified'
+              ? 'AI 3줄 요약이 표시됩니다.'
+              : '검증 실패 시 원문이 그대로 표시됩니다.'}
+          </span>
+        </section>
+      )}
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
         <section className="space-y-3">
@@ -185,6 +196,11 @@ function ReviewStep({
               AI가 영향 있다고 판정한 팀은 이미 알림 대상에 포함되어 있습니다. 불필요한 팀만
               제외하세요.
             </p>
+            {notReady && teams.length === 0 && (
+              <p className="mt-3 rounded-md border border-background-700/70 bg-background-800/30 px-3 py-2.5 text-small text-foreground-400">
+                AI 영향 팀 판정이 아직 연결되지 않아 제안된 팀이 없습니다.
+              </p>
+            )}
             {!impact && (
               <p className="mt-3 flex items-center gap-1.5 text-small text-foreground-500">
                 {impactError ? (
@@ -281,7 +297,31 @@ function ReviewStep({
         </section>
 
         <aside className="space-y-3">
-          {scenario === 'verified' ? (
+          {notReady ? (
+            <div className="panel p-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-subtitle text-foreground-50">3줄 요약</h2>
+                <Badge icon="ri-time-line">준비 중</Badge>
+              </div>
+              <p className="mt-3 rounded-md border border-background-700/70 bg-background-800/30 px-3 py-2.5 text-small leading-relaxed text-foreground-400">
+                AI 요약이 아직 연결되지 않았습니다. 바뀐 내용은 왼쪽 변경 목록을 확인하세요.
+              </p>
+              <label className="mt-3 block">
+                <span className="mb-1 block text-caption text-foreground-500">요약 직접 작성</span>
+                <textarea
+                  value={summaryOverride}
+                  onChange={(e) => setSummaryOverride(e.target.value)}
+                  maxLength={SUMMARY_MAX}
+                  rows={3}
+                  placeholder="요약을 직접 작성할 수 있어요 (선택)"
+                  className="w-full resize-none rounded-md border border-background-600/70 bg-background-800/50 px-3 py-2 text-small leading-relaxed text-foreground-100 outline-none transition placeholder:text-foreground-600 focus:border-primary-500/60"
+                />
+              </label>
+              <p className="mt-1 text-right text-caption text-foreground-600">
+                {summaryOverride.length} / {SUMMARY_MAX}
+              </p>
+            </div>
+          ) : scenario === 'verified' ? (
             <div className="panel p-4">
               <div className="flex items-center justify-between">
                 <h2 className="text-subtitle text-foreground-50">AI 3줄 요약</h2>
@@ -337,7 +377,7 @@ function ReviewStep({
           )}
 
           <div className="panel p-4">
-            {scenario === 'failed' && (
+            {(notReady || scenario === 'failed') && (
               <p className="mb-2 flex items-start gap-1.5 rounded-md border border-background-700/70 bg-background-800/40 px-2.5 py-2 text-caption leading-relaxed text-foreground-500">
                 <i className="ri-information-line mt-px text-body text-primary-400" />
                 요약을 직접 작성하지 않으면 바뀐 문단 원문이 그대로 알림에 전달됩니다.
@@ -355,7 +395,11 @@ function ReviewStep({
               }
               className="h-9 w-full cursor-pointer whitespace-nowrap rounded-md bg-primary-500 text-body font-semibold text-background-950 shadow-glow transition hover:bg-primary-400 disabled:cursor-default disabled:opacity-60"
             >
-              승인 요청 보내기
+              {approvalMode === 'self'
+                ? '본인 승인으로 반영'
+                : approvalMode === 'skip'
+                  ? 'HEAD에 바로 반영'
+                  : '승인 요청 보내기'}
             </button>
             {submitError && (
               <p role="alert" className="mt-2 text-caption text-red-300">
@@ -363,7 +407,11 @@ function ReviewStep({
               </p>
             )}
             <p className="mt-2 text-caption leading-relaxed text-foreground-600">
-              승인자: {approverName}. 본인 문서는 본인이 승인할 수 없습니다.
+              {approvalMode === 'self'
+                ? '본인 승인: PM·PL은 자기 문서를 바로 승인합니다. 감사 로그에 "자기 승인"으로 남습니다.'
+                : approvalMode === 'skip'
+                  ? '승인 생략 문서라 승인 없이 반영됩니다. 영향 팀 알림은 똑같이 갑니다.'
+                  : `승인자: ${approverName}. 제출 뒤에도 승인권자를 바꾸거나 제출을 취소할 수 있습니다.`}
             </p>
             <button
               type="button"

@@ -1,9 +1,20 @@
 import { delay, http, HttpResponse } from 'msw'
 
 import type { LoginRequest } from '../api/auth'
-import type { AnalysisStatus, TeamResponse, VersionAnalysis } from '../api/documents'
+import type {
+  AnalysisStatus,
+  ApprovalPolicy,
+  ChangeRequest,
+  TeamResponse,
+  VersionAnalysis,
+} from '../api/documents'
+import type { TeamCreateFromInvitation } from '../api/project'
 import {
   accounts,
+  auditLogs,
+  changeRequests,
+  invitations,
+  projectOverview,
   analysisChanges,
   assistantFallback,
   assistantKnowledge,
@@ -58,6 +69,13 @@ function getMockMember(request: Request) {
   return { ...member, name: account.name, team: team?.name ?? '' }
 }
 
+// PM·PL·승인권자 지정 멤버는 승인할 수 있다. 본인 제출 건은 자기 승인(PM·PL)만 가능
+function canApproveAsMock(member: NonNullable<ReturnType<typeof getMockMember>>) {
+  return member.role !== 'MEMBER' || member.is_approval === 'Y'
+}
+
+const nameOf = (userId: number) => accounts.find((a) => a.user_id === userId)?.name ?? ''
+
 function membersOf(projectId: number) {
   return projectMembers
     .filter((m) => m.project_id === projectId)
@@ -81,12 +99,12 @@ function findProjectForUser(projectId: number, userId: number | null) {
   return project && member ? { project, member } : null
 }
 
-// backend/app/documents/service.py _upload_document 의 검사 중 화면에서 겪을 만한 것만 흉내 낸다
+// backend/app/documents/service.py start_document_analysis 의 검사 중 화면에서 겪을 만한 것만 흉내 낸다
 let nextVersionId = 100
 
 // 업로드한 버전별 분석 진행 상황 (version_id → 정보)
 const uploads = new Map<number, { fileName: string; isUpdate: boolean; startedAt: number }>()
-async function uploadDocument(request: Request) {
+async function startDocumentAnalysis(request: Request) {
   const userId = getUserId(request)
   if (!userId) return unauthorized()
   const form = await request.formData()
@@ -114,10 +132,8 @@ async function uploadDocument(request: Request) {
   uploads.set(versionId, { fileName: file.name, isUpdate, startedAt: Date.now() })
   return HttpResponse.json(
     {
-      document_id: Number(form.get('document_id')) || 900 + versionId,
       version_id: versionId,
-      approval_id: nextVersionId,
-      version_number: null,
+      document_id: form.get('document_id') ? Number(form.get('document_id')) : null,
       status: 'PENDING',
       original_filename: file.name,
       stored_filename: storedFilename,
@@ -125,8 +141,9 @@ async function uploadDocument(request: Request) {
       file_size: file.size,
       user_id: userId,
       project_id: projectId,
+      placeholder: false,
     },
-    { status: 201 },
+    { status: 202 },
   )
 }
 
@@ -162,6 +179,7 @@ function toAnalysis(versionId: number): VersionAnalysis {
       completed && isUpdate && fileName.includes('덮어쓰기')
         ? { count: 2, message: '이 파일을 반영하면 v2의 변경 2곳이 사라집니다' }
         : null,
+    placeholder: false,
   }
 }
 
@@ -247,8 +265,71 @@ export const implementedHandlers = [
     return HttpResponse.json({ members: membersOf(found.project.project_id) })
   }),
 
-  http.post(`${API}/documents/upload-document/new`, ({ request }) => uploadDocument(request)),
-  http.post(`${API}/documents/upload-document/update`, ({ request }) => uploadDocument(request)),
+  http.post<never, { name: string }>(`${API}/projects`, async ({ request }) => {
+    const userId = getUserId(request)
+    if (!userId) return unauthorized()
+    const { name } = await request.json()
+    const project = {
+      project_id: Math.max(...projects.map((p) => p.project_id)) + 1,
+      name: name.trim(),
+      status: 'START' as const,
+      created_at: new Date().toISOString(),
+    }
+    projects.push(project)
+    projectMembers.push({
+      project_member_id: Math.max(...projectMembers.map((m) => m.project_member_id)) + 1,
+      project_id: project.project_id,
+      project_team_id: null,
+      user_id: userId,
+      role: 'OWNER',
+      is_approval: 'Y',
+    })
+    return HttpResponse.json(project, { status: 201 })
+  }),
+  // 승인권자 후보: PM + 내 팀 PL (본인 제외). PM 본인 제출은 자기 승인
+  http.get<{ projectId: string }>(`${API}/projects/:projectId/approvers`, ({ params, request }) => {
+    const found = findProjectForUser(Number(params.projectId), getUserId(request))
+    if (!found) return forbidden()
+    const { member } = found
+    const approvers = membersOf(found.project.project_id)
+      .filter(
+        (m) =>
+          m.user_id !== member.user_id &&
+          (m.role === 'OWNER' ||
+            (m.role === 'LEADER' && m.project_team_id === member.project_team_id)),
+      )
+      .map((m) => ({ ...m, is_pm: m.role === 'OWNER' }))
+    return HttpResponse.json({ self_approval: member.role === 'OWNER', approvers })
+  }),
+
+  http.post(`${API}/documents/document-analysis`, ({ request }) => startDocumentAnalysis(request)),
+  http.get(`${API}/documents`, () => HttpResponse.json(documents)),
+  http.get<{ versionId: string }>(
+    `${API}/documents/document-analysis/result/:versionId`,
+    ({ params }) => HttpResponse.json(toAnalysis(Number(params.versionId))),
+  ),
+  http.get(`${API}/documents/document-analysis/impact/:versionId`, async () => {
+    await delay(600)
+    return HttpResponse.json({
+      summary: documentReview.summary,
+      impactTeams: impactCandidates,
+      placeholder: false,
+    })
+  }),
+  http.post<{ versionId: string }>(
+    `${API}/documents/approval-request/:versionId`,
+    async ({ params }) => {
+      await delay(300)
+      return HttpResponse.json({
+        analysis_version_id: Number(params.versionId),
+        document_id: 1,
+        version_id: Number(params.versionId),
+        approval_id: Number(params.versionId),
+        version_number: null,
+        status: 'PENDING',
+      })
+    },
+  ),
 ]
 
 // 백엔드에 아직 없는 API 의 목업
@@ -256,28 +337,24 @@ export const pendingHandlers = [
   http.get(`${API}/projects/:projectId/metrics`, () => HttpResponse.json(metrics)),
   http.get(`${API}/projects/:projectId/approvals`, () => HttpResponse.json(pendingApprovals)),
 
-  // 목업 문서는 쇼핑몰 구축 프로젝트 하나뿐이라 project_id 와 상관없이 같은 목록을 준다
-  http.get(`${API}/documents`, () => HttpResponse.json({ documents })),
   // 상세 목업은 요구사항정의서 한 건만 있어 모든 문서에 같은 검토 데이터를 돌려준다
   http.get(`${API}/documents/:docId/review`, () => HttpResponse.json(documentReview)),
   http.post(`${API}/documents/:docId/approve`, async ({ request }) => {
     const member = getMockMember(request)
-    // 승인권자만, 본인 제출 건은 승인 불가
-    if (member && (member.is_approval !== 'Y' || member.name === documentReview.submitter)) {
-      return forbidden()
-    }
+    // 승인권자만. 본인 제출 건은 PM·PL 자기 승인만 가능
+    if (member && !canApproveAsMock(member)) return forbidden()
     await delay(300)
+    documentReview.status = 'APPROVED'
     return noContent()
   }),
   http.post<never, { reason: string }>(`${API}/documents/:docId/reject`, async ({ request }) => {
     const member = getMockMember(request)
-    if (member && (member.is_approval !== 'Y' || member.name === documentReview.submitter)) {
-      return forbidden()
-    }
+    if (member && !canApproveAsMock(member)) return forbidden()
     const { reason } = await request.json()
     if (!reason?.trim()) {
       return HttpResponse.json({ detail: '반려 사유를 입력해 주세요.' }, { status: 400 })
     }
+    documentReview.status = 'REJECTED'
     return noContent()
   }),
   http.post<never, { team: string; response: TeamResponse }>(
@@ -287,7 +364,15 @@ export const pendingHandlers = [
       const { team, response } = await request.json()
       if (member && member.team !== team) return forbidden()
       documentReview.teams = documentReview.teams.map((t) =>
-        t.name === team ? { ...t, state: 'done', by: member?.name ?? '', response } : t,
+        t.name === team
+          ? {
+              ...t,
+              state: 'done',
+              by: member?.name ?? '',
+              response,
+              read: Math.min(t.total, t.read + 1),
+            }
+          : t,
       )
       return noContent()
     },
@@ -296,11 +381,12 @@ export const pendingHandlers = [
   http.get(`${API}/changes`, () => HttpResponse.json(confirmedChanges)),
   http.get(`${API}/notifications`, ({ request }) => {
     const member = getMockMember(request)
-    return HttpResponse.json(
-      member
-        ? receivedNotifications.filter((n) => n.targetTeams.includes(member.team))
-        : receivedNotifications,
-    )
+    const mine = member
+      ? receivedNotifications.filter((n) =>
+          n.toUserId ? n.toUserId === member.user_id : n.targetTeams.includes(member.team),
+        )
+      : receivedNotifications
+    return HttpResponse.json(mine.map((n) => ({ ...n, toUserId: undefined })))
   }),
   http.get(`${API}/notifications/sent`, ({ request }) => {
     const member = getMockMember(request)
@@ -311,23 +397,229 @@ export const pendingHandlers = [
     const member = getMockMember(request)
     const target = receivedNotifications.find((n) => n.id === params.id)
     if (!target) return notFound()
-    if (member && !target.targetTeams.includes(member.team)) return forbidden()
+    if (member && !target.toUserId && !target.targetTeams.includes(member.team)) return forbidden()
     target.unread = false
     return noContent()
   }),
 
-  http.get<{ versionId: string }>(
-    `${API}/documents/versions/:versionId/analysis`,
-    ({ params }) => HttpResponse.json(toAnalysis(Number(params.versionId))),
-  ),
-  http.get(`${API}/documents/versions/:versionId/impact`, async () => {
-    await delay(600)
-    return HttpResponse.json({ summary: documentReview.summary, impactTeams: impactCandidates })
+  // 초대: PM 은 PL 만 초대하고, PL 이 수락하면서 팀을 만든다
+  http.get(`${API}/invitations`, ({ request }) => {
+    const userId = getUserId(request)
+    if (!userId) return unauthorized()
+    return HttpResponse.json(
+      invitations.filter((i) => i.invitee_user_id === userId && i.status === 'PENDING'),
+    )
   }),
-  http.post(`${API}/documents/versions/:versionId/approval-request`, async () => {
-    await delay(300)
+  http.get<{ projectId: string }>(`${API}/projects/:projectId/invitations`, ({ params }) =>
+    HttpResponse.json(invitations.filter((i) => i.project_id === Number(params.projectId))),
+  ),
+  http.post<{ projectId: string }, { user_ids: number[] }>(
+    `${API}/projects/:projectId/invitations`,
+    async ({ params, request }) => {
+      const userId = getUserId(request)
+      const projectId = Number(params.projectId)
+      const pm = projectMembers.find((m) => m.project_id === projectId && m.user_id === userId)
+      if (pm && pm.role !== 'OWNER') return forbidden()
+      const { user_ids } = await request.json()
+      const project = projects.find((p) => p.project_id === projectId)!
+      const created = user_ids.map((inviteeId) => {
+        const invitation = {
+          invitation_id: Math.max(0, ...invitations.map((i) => i.invitation_id)) + 1,
+          kind: 'PL' as const,
+          status: 'PENDING' as const,
+          project_id: projectId,
+          project_name: project.name,
+          project_team_id: null,
+          team_name: null,
+          invited_by: userId ? nameOf(userId) : '',
+          invitee_user_id: inviteeId,
+          invitee_name: nameOf(inviteeId),
+          created_at: new Date().toISOString(),
+        }
+        invitations.push(invitation)
+        return invitation
+      })
+      return HttpResponse.json(created, { status: 201 })
+    },
+  ),
+  http.post<{ invitationId: string }>(
+    `${API}/invitations/:invitationId/accept`,
+    async ({ params, request }) => {
+      const userId = getUserId(request)
+      const invitation = invitations.find((i) => i.invitation_id === Number(params.invitationId))
+      if (!invitation || invitation.invitee_user_id !== userId) return notFound()
+      if (invitation.status !== 'PENDING') {
+        return HttpResponse.json({ detail: '이미 처리된 초대입니다.' }, { status: 409 })
+      }
+      const nextMemberId = () => Math.max(...projectMembers.map((m) => m.project_member_id)) + 1
+
+      if (invitation.kind === 'MEMBER') {
+        projectMembers.push({
+          project_member_id: nextMemberId(),
+          project_id: invitation.project_id,
+          project_team_id: invitation.project_team_id,
+          user_id: userId,
+          role: 'MEMBER',
+          is_approval: 'N',
+        })
+        invitation.status = 'ACCEPTED'
+        return HttpResponse.json(
+          projectTeams.find((t) => t.project_team_id === invitation.project_team_id),
+        )
+      }
+
+      const body = (await request.json()) as TeamCreateFromInvitation
+      if (!body.name?.trim()) {
+        return HttpResponse.json({ detail: '팀 이름을 입력해 주세요.' }, { status: 400 })
+      }
+      const team = {
+        project_team_id: Math.max(...projectTeams.map((t) => t.project_team_id)) + 1,
+        project_id: invitation.project_id,
+        name: body.name.trim(),
+        team_leader: userId,
+        team_leader_name: nameOf(userId),
+        member_count: 1,
+      }
+      projectTeams.push(team)
+      projectMembers.push({
+        project_member_id: nextMemberId(),
+        project_id: invitation.project_id,
+        project_team_id: team.project_team_id,
+        user_id: userId,
+        role: 'LEADER',
+        is_approval: 'Y',
+      })
+      invitation.status = 'ACCEPTED'
+      // 팀원에게는 멤버 초대가 간다
+      for (const memberId of body.member_user_ids) {
+        invitations.push({
+          ...invitation,
+          invitation_id: Math.max(...invitations.map((i) => i.invitation_id)) + 1,
+          kind: 'MEMBER',
+          status: 'PENDING',
+          project_team_id: team.project_team_id,
+          team_name: team.name,
+          invited_by: nameOf(userId),
+          invitee_user_id: memberId,
+          invitee_name: nameOf(memberId),
+          created_at: new Date().toISOString(),
+        })
+      }
+      return HttpResponse.json(team, { status: 201 })
+    },
+  ),
+
+  http.get(`${API}/projects/:projectId/overview`, () => HttpResponse.json(projectOverview)),
+  http.get(`${API}/projects/:projectId/audit-logs`, () => HttpResponse.json(auditLogs)),
+
+  http.patch<{ docId: string }, { policy: ApprovalPolicy }>(
+    `${API}/documents/:docId/approval-policy`,
+    async ({ params, request }) => {
+      const { policy } = await request.json()
+      const doc = documents.find((d) => d.id === params.docId)
+      if (!doc) return notFound()
+      doc.approvalPolicy = policy
+      if (documentReview.id === params.docId) documentReview.approvalPolicy = policy
+      const row = projectOverview.documents.find((d) => d.id === params.docId)
+      if (row) row.approval_policy = policy
+      return noContent()
+    },
+  ),
+  http.patch<{ docId: string }, { approver_member_id: number }>(
+    `${API}/documents/:docId/submission`,
+    async ({ request }) => {
+      const member = getMockMember(request)
+      if (member && member.name !== documentReview.submitter) return forbidden()
+      const { approver_member_id } = await request.json()
+      const approver = projectMembers.find((m) => m.project_member_id === approver_member_id)
+      if (!approver) return notFound()
+      documentReview.approver = nameOf(approver.user_id)
+      return noContent()
+    },
+  ),
+  http.delete(`${API}/documents/:docId/submission`, ({ request }) => {
+    const member = getMockMember(request)
+    if (member && member.name !== documentReview.submitter) return forbidden()
+    documentReview.status = 'CANCELLED'
     return noContent()
   }),
+  http.put<{ docId: string }, { teams: string[]; reason: string }>(
+    `${API}/documents/:docId/impact-teams`,
+    async ({ request }) => {
+      const member = getMockMember(request)
+      if (member && !canApproveAsMock(member)) return forbidden()
+      const { teams, reason } = await request.json()
+      const before = documentReview.teams.map((t) => t.name)
+      documentReview.teams = teams.map(
+        (name) =>
+          documentReview.teams.find((t) => t.name === name) ?? {
+            name,
+            reason: '승인권자가 추가',
+            confidence: '보통',
+            state: 'pending',
+            by: '',
+            response: null,
+            read: 0,
+            total: membersOf(1).filter(
+              (m) => projectTeams.find((t) => t.project_team_id === m.project_team_id)?.name === name,
+            ).length,
+          },
+      )
+      // 사람이 고친 기록은 추론 로그에 남는다
+      auditLogs.unshift({
+        id: `a-${Date.now()}`,
+        at: new Date().toISOString(),
+        actor: member?.name ?? '승인권자',
+        category: 'AI',
+        action: '영향 팀 수정 (승인권자)',
+        target: `${documentReview.name} ${documentReview.candidateVersion}`,
+        detail: reason || '사유 없음',
+        flag: null,
+        ai: {
+          suggested: before,
+          added: teams.filter((t) => !before.includes(t)),
+          removed: before.filter((t) => !teams.includes(t)),
+          reason,
+        },
+      })
+      return noContent()
+    },
+  ),
+
+  http.get<{ docId: string }>(`${API}/documents/:docId/change-requests`, ({ params }) =>
+    HttpResponse.json(changeRequests.filter((r) => r.doc_id === params.docId)),
+  ),
+  http.post<{ docId: string }, { paragraph: string | null; message: string }>(
+    `${API}/documents/:docId/change-requests`,
+    async ({ params, request }) => {
+      const member = getMockMember(request)
+      const { paragraph, message } = await request.json()
+      if (!message?.trim()) {
+        return HttpResponse.json({ detail: '요청 내용을 입력해 주세요.' }, { status: 400 })
+      }
+      const created: ChangeRequest = {
+        id: `cr-${Date.now()}`,
+        doc_id: params.docId,
+        paragraph,
+        message: message.trim(),
+        requester: member?.name ?? '',
+        requester_team: member?.team ?? '',
+        status: '요청됨',
+        created_at: new Date().toISOString(),
+      }
+      changeRequests.unshift(created)
+      return HttpResponse.json(created, { status: 201 })
+    },
+  ),
+  http.patch<{ docId: string; requestId: string }>(
+    `${API}/documents/:docId/change-requests/:requestId`,
+    ({ params }) => {
+      const target = changeRequests.find((r) => r.id === params.requestId)
+      if (!target) return notFound()
+      target.status = '닫힘'
+      return noContent()
+    },
+  ),
 
   http.post<never, { question: string }>(`${API}/assistant/ask`, async ({ request }) => {
     const { question } = await request.json()

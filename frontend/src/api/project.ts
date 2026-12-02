@@ -11,10 +11,11 @@ export const PROJECT_STATUS_LABEL: Record<ProjectStatus, string> = {
   END: '종료',
 }
 
+// 기획서 기준 이름: OWNER = PM(프로젝트를 만든 사람), LEADER = PL
 export const PROJECT_ROLE_LABEL: Record<ProjectMemberRole, string> = {
-  OWNER: '오너',
-  LEADER: '팀장',
-  MEMBER: '팀원',
+  OWNER: 'PM',
+  LEADER: 'PL',
+  MEMBER: '멤버',
 }
 
 export const formatDate = (iso: string) => iso.slice(0, 10).replaceAll('-', '.')
@@ -180,4 +181,64 @@ export function updateTeamLeader(projectId: number, projectTeamId: number, teamL
     method: 'PATCH',
     body: JSON.stringify({ team_leader: teamLeader }),
   })
+}
+
+// ---- 아래는 백엔드 미구현 (MSW 목업). 기획서 4장 "팀 구성": PM은 PL만 초대하고, PL이 팀을 만든다
+
+export type InvitationKind = 'PL' | 'MEMBER'
+export type InvitationStatus = 'PENDING' | 'ACCEPTED'
+
+export interface Invitation {
+  invitation_id: number
+  kind: InvitationKind // PL 초대는 수락할 때 팀을 만들고, 멤버 초대는 그 팀에 바로 들어간다
+  status: InvitationStatus
+  project_id: number
+  project_name: string
+  project_team_id: number | null // 멤버 초대일 때만
+  team_name: string | null
+  invited_by: string
+  invitee_user_id: number
+  invitee_name: string
+  created_at: string
+}
+
+export interface TeamCreateFromInvitation {
+  name: string
+  description: string
+  keywords: string[]
+  member_user_ids: number[]
+}
+
+export const invitationQueries = {
+  mine: () =>
+    queryOptions({
+      queryKey: ['invitations', 'mine'],
+      queryFn: () => request<Invitation[]>('/invitations'),
+    }),
+  ofProject: (projectId: number) =>
+    queryOptions({
+      queryKey: ['projects', projectId, 'invitations'],
+      queryFn: () => request<Invitation[]>(`/projects/${projectId}/invitations`),
+    }),
+}
+
+// PL 초대: PM만 가능
+export function invitePLs(projectId: number, userIds: number[]) {
+  return request<Invitation[]>(`/projects/${projectId}/invitations`, {
+    method: 'POST',
+    body: JSON.stringify({ user_ids: userIds }),
+  })
+}
+
+// PL 초대 수락 = 팀 생성 (멤버에게는 초대가 간다)
+export function acceptPLInvitation(invitationId: number, body: TeamCreateFromInvitation) {
+  return request<ProjectTeam>(`/invitations/${invitationId}/accept`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+// 멤버 초대 수락 = 그 팀에 참여
+export function acceptMemberInvitation(invitationId: number) {
+  return request<ProjectTeam>(`/invitations/${invitationId}/accept`, { method: 'POST' })
 }

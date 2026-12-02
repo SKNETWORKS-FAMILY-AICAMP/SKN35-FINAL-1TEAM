@@ -1,14 +1,21 @@
+import { useQuery } from '@tanstack/react-query'
+
 import DepartmentsPanel from '../../components/DepartmentsPanel'
-import { formatDate, PROJECT_STATUS_LABEL } from '../../api/project'
+import InvitePLForm from '../../components/InvitePLForm'
+import { formatDate, invitationQueries, PROJECT_STATUS_LABEL } from '../../api/project'
 import { useCurrentUser } from '../../hooks/useAuth'
 import AddMemberForm from './AddMemberForm'
-import CreateTeamForm from './CreateTeamForm'
 import TeamList from './TeamList'
 
 function SettingsPage() {
   const { user, project } = useCurrentUser()
   const isOwner = project.my_role === 'OWNER'
-  // LEADER 는 자기 팀에 MEMBER 만 추가할 수 있다
+  const { data: invitations = [] } = useQuery({
+    ...invitationQueries.ofProject(project.project_id),
+    enabled: isOwner,
+  })
+  const plInvitations = invitations.filter((i) => i.kind === 'PL')
+  // PL 은 자기 팀에 멤버만 추가할 수 있다
   const canAddMembers = isOwner || project.my_role === 'LEADER'
 
   return (
@@ -21,8 +28,8 @@ function SettingsPage() {
           {project.name}
         </h1>
         <p className="mt-3 max-w-xl text-lead leading-[1.8] text-foreground-400">
-          팀과 멤버를 구성합니다. 팀은 영향 팀 알림의 단위가 되고, 승인권자로 지정한 팀장이 제출본을
-          승인합니다.
+          PM은 PL을 초대하고, PL은 초대를 수락하면서 자기 팀을 만들어 팀원을 초대합니다. 팀은 영향 팀
+          알림의 단위이고, 제출자는 PM과 자기 팀 PL 중 1명을 승인권자로 고릅니다.
         </p>
       </section>
 
@@ -35,14 +42,27 @@ function SettingsPage() {
         <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {isOwner && (
             <div className="panel p-6">
-              <h3 className="text-subtitle text-foreground-100">팀 만들기</h3>
+              <h3 className="text-subtitle text-foreground-100">PL 초대</h3>
               <p className="mt-1 text-small text-foreground-500">
-                대표 팀장을 함께 지정합니다. 팀장은 이 프로젝트의 다른 팀에 속하지 않은 직원이어야
-                합니다.
+                PL은 초대를 수락하면서 팀 이름·설명·키워드를 입력해 팀을 만듭니다.
               </p>
               <div className="mt-4">
-                <CreateTeamForm />
+                <InvitePLForm projectId={project.project_id} myUserId={user.user_id} />
               </div>
+              {plInvitations.length > 0 && (
+                <ul className="mt-4 divide-y divide-background-700/60 border-t border-background-700/60">
+                  {plInvitations.map((i) => (
+                    <li key={i.invitation_id} className="flex items-center justify-between py-2.5">
+                      <span className="text-body text-foreground-200">{i.invitee_name}</span>
+                      <span
+                        className={`text-caption ${i.status === 'ACCEPTED' ? 'text-accent-400' : 'text-amber-300'}`}
+                      >
+                        {i.status === 'ACCEPTED' ? '팀 생성 완료' : '수락 대기'}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           )}
           {canAddMembers && (
@@ -50,7 +70,7 @@ function SettingsPage() {
               <h3 className="text-subtitle text-foreground-100">멤버 추가</h3>
               <p className="mt-1 text-small text-foreground-500">
                 {isOwner
-                  ? '모든 팀에 팀장·팀원을 추가할 수 있습니다. 승인권자는 팀장만 지정할 수 있습니다.'
+                  ? '모든 팀에 PL·멤버를 추가할 수 있습니다. 승인권자는 PL만 지정할 수 있습니다.'
                   : '내 팀에 팀원을 추가할 수 있습니다.'}
               </p>
               <div className="mt-4">

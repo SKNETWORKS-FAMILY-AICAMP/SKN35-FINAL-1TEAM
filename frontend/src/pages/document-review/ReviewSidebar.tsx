@@ -1,4 +1,4 @@
-import type { ChangeItem, DocumentReview } from '../../api/documents'
+import { APPROVAL_POLICY_LABEL, type ChangeItem, type DocumentReview } from '../../api/documents'
 import Badge from '../../components/Badge'
 import type { ApprovalStatus } from './ApprovalPanel'
 
@@ -121,9 +121,9 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
 
       <div className="panel p-4">
         <div className="flex items-center justify-between">
-          <h2 className="text-subtitle font-medium text-foreground-50">영향 팀 확인</h2>
+          <h2 className="text-subtitle font-medium text-foreground-50">팀별 읽음</h2>
           <span className="text-caption text-foreground-500">
-            {doneCount}/{review.teams.length} 확인
+            {doneCount}/{review.teams.length}팀 응답
           </span>
         </div>
         <ul className="mt-3 space-y-2">
@@ -138,21 +138,16 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
                 />
                 {team.name}
               </span>
-              {team.state === 'done' ? (
-                <span className="flex items-center gap-1 text-caption text-accent-400">
-                  <i className="ri-check-line" /> 확인 완료
-                  {team.response && team.response !== '확인 완료' && (
-                    <span className="text-foreground-500">· {team.response}</span>
-                  )}
-                </span>
-              ) : (
-                <span className="text-caption text-amber-300">미확인</span>
-              )}
+              <span
+                className={`text-caption ${team.read === team.total && team.total > 0 ? 'text-accent-400' : 'text-foreground-400'}`}
+              >
+                읽음 {team.read}/{team.total}
+              </span>
             </li>
           ))}
         </ul>
         <p className="mt-2.5 text-caption leading-relaxed text-foreground-600">
-          확인 응답은 담당자만 남길 수 있습니다. 이 영역은 현황만 표시합니다.
+          팀원이 작업 필요·작업 없음 중 하나를 누르면 읽음 수가 올라갑니다. 2일 동안 응답이 없으면 리마인드가 갑니다.
         </p>
       </div>
 
@@ -163,6 +158,19 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
           {status.label}
         </p>
         <p className="mt-1.5 text-caption leading-relaxed text-foreground-500">{status.desc}</p>
+        <dl className="mt-3 space-y-1 border-t border-background-700/60 pt-2.5 text-caption">
+          <div className="flex justify-between gap-2">
+            <dt className="text-foreground-500">승인권자</dt>
+            <dd className="text-foreground-200">
+              {review.approver}
+              {review.approver === review.submitter && ' (자기 승인)'}
+            </dd>
+          </div>
+          <div className="flex justify-between gap-2">
+            <dt className="text-foreground-500">문서 승인 설정</dt>
+            <dd className="text-foreground-200">{APPROVAL_POLICY_LABEL[review.approvalPolicy]}</dd>
+          </div>
+        </dl>
         {approvalStatus !== 'pending' && (
           <button
             type="button"

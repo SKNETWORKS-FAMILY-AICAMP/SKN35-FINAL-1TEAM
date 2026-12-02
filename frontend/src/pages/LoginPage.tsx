@@ -50,9 +50,11 @@ const FEATURES = [
 const SHOW_DEMO_ACCOUNTS = import.meta.env.DEV && import.meta.env.VITE_API_MOCKING === 'all'
 const DEMO_PASSWORD = 'brain2026!'
 const DEMO_ACCOUNTS = [
-  { email: 'gildong.hong@hedy.co.kr', name: '홍길동', team: '기획팀', role: '팀원' },
-  { email: 'minjun.kim@hedy.co.kr', name: '김민준', team: 'PMO', role: '승인권자' },
-  { email: 'seoyeon.park@hedy.co.kr', name: '박서연', team: '주문·결제 개발', role: '팀원' },
+  { email: 'minjun.kim@hedy.co.kr', name: '김민준', team: 'PMO', role: 'PM' },
+  { email: 'yujin.choi@hedy.co.kr', name: '최유진', team: '기획팀', role: 'PL' },
+  { email: 'gildong.hong@hedy.co.kr', name: '홍길동', team: '기획팀', role: '멤버' },
+  { email: 'seoyeon.park@hedy.co.kr', name: '박서연', team: '주문·결제 개발', role: '멤버' },
+  { email: 'doyun.lee@hedy.co.kr', name: '이도윤', team: '프로젝트 없음', role: 'PL 초대' },
 ]
 
 const MIN_PASSWORD_LENGTH = 6
