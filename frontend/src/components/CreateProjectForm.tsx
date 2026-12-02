@@ -1,21 +1,19 @@
 import { useMutation } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router'
 
 import { errorMessage } from '../api/client'
-import { createProject } from '../api/project'
+import { createProject, type Project } from '../api/project'
 import { useSelectProject } from '../hooks/useAuth'
 
 // backend/app/projects/schemas.py 의 ProjectCreateRequest
 const MAX_PROJECT_NAME_LENGTH = 100
 
 interface CreateProjectFormProps {
-  onCreated?: () => void
+  onCreated: (project: Omit<Project, 'my_role'>) => void
 }
 
-// 만든 프로젝트로 전환한 뒤, 팀을 바로 꾸릴 수 있게 조직 관리 화면으로 보낸다
+// 만든 사람이 PM 이 된다. 만든 프로젝트로 전환한 뒤 다음 단계(PL 초대)는 부르는 쪽이 정한다
 function CreateProjectForm({ onCreated }: CreateProjectFormProps) {
-  const navigate = useNavigate()
   const selectProject = useSelectProject()
   const [name, setName] = useState('')
   const [error, setError] = useState('')
@@ -24,8 +22,7 @@ function CreateProjectForm({ onCreated }: CreateProjectFormProps) {
     mutationFn: () => createProject(name.trim()),
     onSuccess: (project) => {
       selectProject(project.project_id)
-      onCreated?.()
-      navigate('/settings')
+      onCreated(project)
     },
     onError: (err) =>
       setError(errorMessage(err, '프로젝트를 만들지 못했습니다. 잠시 후 다시 시도해 주세요.')),

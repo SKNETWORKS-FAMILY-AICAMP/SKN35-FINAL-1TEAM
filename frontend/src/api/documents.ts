@@ -26,7 +26,16 @@ export interface ParagraphDiff {
   location: Location
 }
 
-export type TeamResponse = '확인 완료' | '영향 없음'
+// 기획서 5-1: 읽음 표시 용도. 어느 쪽을 눌러도 팀별 읽음 카운트가 올라간다
+export type TeamResponse = '작업 필요' | '작업 없음'
+
+// 문서별 승인 설정. 생략 문서는 제출하면 바로 HEAD 에 반영된다 (PM·PL 이 지정)
+export type ApprovalPolicy = 'REQUIRED' | 'SKIP'
+
+export const APPROVAL_POLICY_LABEL: Record<ApprovalPolicy, string> = {
+  REQUIRED: '승인 필수',
+  SKIP: '승인 생략',
+}
 
 export interface ImpactTeamStatus {
   name: string
@@ -35,6 +44,8 @@ export interface ImpactTeamStatus {
   state: 'pending' | 'done'
   by: string
   response: TeamResponse | null
+  read: number // 팀별 읽음 카운트 (예: 1/4)
+  total: number
 }
 
 export interface ChangeItem {
@@ -43,14 +54,14 @@ export interface ChangeItem {
   label: string
 }
 
-// 화면에서 쓰는 문서 목록 한 줄 (DocumentListItem 을 바꾼 것)
+// GET /documents?project_id= 한 줄 = backend/app/documents/schemas.py 의 DocumentSummary
+// (백엔드가 화면용 이름으로 돌려준다. updatedAt 은 ISO, size 는 "1,234 B" → 화면에서 바꿔 쓴다)
 export interface DocumentSummary {
   id: string // 화면 주소용 = String(documentId)
   documentId: number
-  headVersionId: number | null // 승인된 버전이 아직 없으면 null → 새 버전 업로드 불가
-  projectTeamId: number
+  headVersionId: number // 목록에는 승인된 HEAD 가 있는 문서만 온다
   name: string
-  team: string
+  team: string // 소유 팀 이름 (새 버전은 내 팀 문서에만 올릴 수 있다)
   owner: string
   version: number
   scope: Scope
@@ -60,39 +71,14 @@ export interface DocumentSummary {
   summary: string
   ext: FileExt
   size: string
-}
-
-// GET /documents?project_id= 응답 한 줄. 백엔드 미구현이라 프론트가 정한 모양 (목업과 같음)
-export interface DocumentListItem {
-  document_id: number
-  name: string
-  project_team_id: number
-  team_name: string
-  owner_name: string // HEAD 버전을 올린 사람
-  document_grade: DocumentGrade
-  head_version_id: number | null
-  head_version_number: number | null
-  pending: boolean // 검토 중인 제출본이 있는지
-  updated_at: string // ISO 시각
-  file_ext: string
-  file_size: number | null // 바이트
-  summary: string | null
-  change_count: number | null
-}
-
-export type DocumentGrade = 'COMPANY_PUBLIC' | 'PROJECT_PRIVATE' | 'TEAM_PRIVATE' | 'EXTERNAL_SHARED'
-
-const GRADE_LABEL: Record<DocumentGrade, Scope> = {
-  COMPANY_PUBLIC: '사내 공개',
-  PROJECT_PRIVATE: '프로젝트 내부',
-  TEAM_PRIVATE: '팀 내부',
-  EXTERNAL_SHARED: '외부 공유',
+  approvalPolicy?: ApprovalPolicy // 백엔드 응답에 아직 없음. 없으면 승인 필수로 본다
 }
 
 const pad = (n: number) => String(n).padStart(2, '0')
 
 function formatDateTime(iso: string) {
   const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
   return `${pad(d.getMonth() + 1)}.${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
@@ -102,27 +88,23 @@ export function formatFileSize(bytes: number | null) {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`
 }
 
-function toDocumentSummary(item: DocumentListItem): DocumentSummary {
+// 백엔드 size "12,345 B" → "12 KB" (숫자가 아니면 그대로)
+function readableSize(size: string) {
+  const bytes = Number(size.replace(/[^\d]/g, ''))
+  return size && Number.isFinite(bytes) ? formatFileSize(bytes) : size
+}
+
+function toDisplay(doc: DocumentSummary): DocumentSummary {
   return {
-    id: String(item.document_id),
-    documentId: item.document_id,
-    headVersionId: item.head_version_id,
-    projectTeamId: item.project_team_id,
-    name: item.name,
-    team: item.team_name,
-    owner: item.owner_name,
-    version: item.head_version_number ?? 0,
-    scope: GRADE_LABEL[item.document_grade],
-    updatedAt: formatDateTime(item.updated_at),
-    changes: item.change_count ?? 0,
-    pending: item.pending,
-    summary: item.summary ?? '',
-    ext: item.file_ext.toUpperCase() as FileExt,
-    size: formatFileSize(item.file_size),
+    ...doc,
+    ext: doc.ext.toUpperCase() as FileExt,
+    updatedAt: formatDateTime(doc.updatedAt),
+    size: readableSize(doc.size),
   }
 }
 
-// GET /documents/versions/{version_id}/analysis — 업로드 뒤 파싱·HEAD 비교 결과. 백엔드 미구현
+// GET /documents/document-analysis/result/{version_id} — 업로드 뒤 파싱·HEAD 비교 결과
+// (version_id 는 분석 시작 응답의 Redis 임시 ID. DB version_id 와 다르다)
 export type AnalysisStatus = 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED'
 
 // backend/app/pipeline/diff/diff.py to_rows(diff, include_meta=False) 한 줄 그대로
@@ -141,7 +123,10 @@ export interface VersionAnalysis {
   parser: { name: string; version: string } | null
   changes: ChangeRow[] // 새 문서는 []
   overwrite: { count: number; message: string } | null // 새 문서·덮어쓰기 없음이면 null
+  placeholder: boolean // 백엔드가 아직 실제 분석 없이 빈 결과를 줄 때 true
 }
+
+export type SubmissionStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED'
 
 export interface DocumentReview {
   id: string
@@ -149,6 +134,9 @@ export interface DocumentReview {
   team: string
   owner: string
   submitter: string
+  status: SubmissionStatus
+  approver: string // 현재 승인권자 (자기 승인이면 제출자와 같다)
+  approvalPolicy: ApprovalPolicy
   fileName: string
   headVersion: string
   candidateVersion: string
@@ -174,18 +162,16 @@ export const documentQueries = {
     queryOptions({
       queryKey: ['documents', { projectId }],
       queryFn: async () => {
-        const { documents } = await request<{ documents: DocumentListItem[] }>(
-          `/documents?project_id=${projectId}`,
-        )
-        return documents.map(toDocumentSummary)
+        const documents = await request<DocumentSummary[]>(`/documents?project_id=${projectId}`)
+        return documents.map(toDisplay)
       },
       enabled: projectId > 0,
     }),
-  // 분석은 백그라운드에서 돌기 때문에 끝날 때까지 1초마다 다시 조회한다
+  // 지금 백엔드는 업로드 요청 안에서 분석을 끝내지만, 워커로 옮겨도 그대로 쓰도록 끝날 때까지 1초마다 조회한다
   analysis: (versionId: number) =>
     queryOptions({
       queryKey: ['documents', 'versions', versionId, 'analysis'],
-      queryFn: () => request<VersionAnalysis>(`/documents/versions/${versionId}/analysis`),
+      queryFn: () => request<VersionAnalysis>(`/documents/document-analysis/result/${versionId}`),
       refetchInterval: (query) => {
         const status = query.state.data?.status
         return status === 'COMPLETED' || status === 'FAILED' ? false : ANALYSIS_POLL_MS
@@ -216,44 +202,109 @@ export function respondToChange(docId: string, team: string, response: TeamRespo
   })
 }
 
-// backend/app/documents/schemas.py 의 DocumentUploadResponse
-export interface DocumentUploadResponse {
-  document_id: number
-  version_id: number
-  approval_id: number
-  version_number: number | null // 승인할 때 확정된다
-  status: 'PENDING' | 'APPROVED' | 'REJECTED'
+// POST /documents/document-analysis 응답 = backend DocumentAnalysisStartResponse
+export interface DocumentAnalysisStartResponse {
+  version_id: number // Redis 분석 조회용 임시 ID (DB version_id 와 다름)
+  document_id: number | null
+  status: AnalysisStatus
   original_filename: string
   stored_filename: string
   file_path: string
   file_size: number
   user_id: number
   project_id: number
+  placeholder: boolean
 }
 
-export interface UploadDocumentBody {
+export interface StartAnalysisBody {
   file: File
   projectId: number
   projectTeamId: number
   approverMemberId: number // 승인자의 project_member_id
-  // 기존 문서의 새 버전일 때만. 둘 다 있으면 /update, 없으면 /new
+  // 기존 문서의 새 버전일 때만 둘 다 보낸다 (없으면 새 문서)
   documentId?: number
   baseVersionId?: number
 }
 
-export function uploadDocument(body: UploadDocumentBody) {
+// 파일을 올리고 분석을 시작한다. DB 에는 승인 요청(approval-request) 때 처음 저장된다
+export function startDocumentAnalysis(body: StartAnalysisBody) {
   const form = new FormData()
   form.append('file', body.file)
   form.append('project_id', String(body.projectId))
   form.append('project_team_id', String(body.projectTeamId))
   form.append('to_user_id', String(body.approverMemberId))
-  const isUpdate = body.documentId != null && body.baseVersionId != null
-  if (isUpdate) {
+  if (body.documentId != null && body.baseVersionId != null) {
     form.append('document_id', String(body.documentId))
     form.append('base_version_id', String(body.baseVersionId))
   }
-  return request<DocumentUploadResponse>(
-    isUpdate ? '/documents/upload-document/update' : '/documents/upload-document/new',
-    { method: 'POST', body: form },
-  )
+  return request<DocumentAnalysisStartResponse>('/documents/document-analysis', {
+    method: 'POST',
+    body: form,
+  })
+}
+
+// ---- 아래는 백엔드 미구현 (MSW 목업)
+
+// 문서별 "승인 필수 / 승인 생략" 지정: PM, 그 문서 소유 팀 PL
+export function setApprovalPolicy(docId: string, policy: ApprovalPolicy) {
+  return request<void>(`/documents/${docId}/approval-policy`, {
+    method: 'PATCH',
+    body: JSON.stringify({ policy }),
+  })
+}
+
+// 제출 뒤에도 승인권자 변경·취소 가능 (승인 대기 중 부재 대응, 기획서 4-1)
+export function changeApprover(docId: string, approverMemberId: number) {
+  return request<void>(`/documents/${docId}/submission`, {
+    method: 'PATCH',
+    body: JSON.stringify({ approver_member_id: approverMemberId }),
+  })
+}
+
+export function cancelSubmission(docId: string) {
+  return request<void>(`/documents/${docId}/submission`, { method: 'DELETE' })
+}
+
+// 승인권자도 영향 팀을 추가·제외할 수 있다. 바꾼 기록은 추론 로그에 남아 다음 판정에 쓰인다
+export function updateImpactTeams(docId: string, teams: string[], reason: string) {
+  return request<void>(`/documents/${docId}/impact-teams`, {
+    method: 'PUT',
+    body: JSON.stringify({ teams, reason }),
+  })
+}
+
+// 변경 요청: 알림을 받은 팀이 문서 작성자에게 수정을 요청 (기획서 5-4). 댓글·승인 절차는 없다
+export type ChangeRequestStatus = '요청됨' | '반영됨' | '닫힘'
+
+export interface ChangeRequest {
+  id: string
+  doc_id: string
+  paragraph: string | null // 관련 문단 (없으면 문서 전체)
+  message: string
+  requester: string
+  requester_team: string
+  status: ChangeRequestStatus
+  created_at: string
+}
+
+export const changeRequestQueries = {
+  ofDocument: (docId: string) =>
+    queryOptions({
+      queryKey: ['documents', docId, 'change-requests'],
+      queryFn: () => request<ChangeRequest[]>(`/documents/${docId}/change-requests`),
+    }),
+}
+
+export function createChangeRequest(docId: string, paragraph: string | null, message: string) {
+  return request<ChangeRequest>(`/documents/${docId}/change-requests`, {
+    method: 'POST',
+    body: JSON.stringify({ paragraph, message }),
+  })
+}
+
+export function closeChangeRequest(docId: string, requestId: string) {
+  return request<void>(`/documents/${docId}/change-requests/${requestId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status: '닫힘' }),
+  })
 }

@@ -1,8 +1,17 @@
 import type { AssistantAnswer } from '../api/assistant'
-import type { ChangeRow, DocumentListItem, DocumentReview, ParagraphDiff } from '../api/documents'
+import type {
+  ChangeRequest,
+  ChangeRow,
+  DocumentReview,
+  DocumentSummary,
+  ParagraphDiff,
+  Scope,
+} from '../api/documents'
+import type { AuditLog, ProjectOverview } from '../api/governance'
 import type { ConfirmedChange, ReceivedNotification, SentChange } from '../api/notifications'
 import type { CompanyUser } from '../api/organizations'
 import type {
+  Invitation,
   PendingApproval,
   Project,
   ProjectMember,
@@ -34,6 +43,31 @@ export const accounts: (CompanyUser & { password: string })[] = [
     dept_id: 2,
     name: '박서연',
     email: 'seoyeon.park@hedy.co.kr',
+    user_type: 'LIMITED',
+    password: 'brain2026!',
+  },
+  {
+    user_id: 4,
+    dept_id: 1,
+    name: '최유진',
+    email: 'yujin.choi@hedy.co.kr',
+    user_type: 'LIMITED',
+    password: 'brain2026!',
+  },
+  // 프로젝트에 아직 없고 PL 초대만 받은 직원 (초대 수락 → 팀 생성 흐름 확인용)
+  {
+    user_id: 5,
+    dept_id: 2,
+    name: '이도윤',
+    email: 'doyun.lee@hedy.co.kr',
+    user_type: 'LIMITED',
+    password: 'brain2026!',
+  },
+  {
+    user_id: 6,
+    dept_id: 2,
+    name: '정하늘',
+    email: 'haneul.jung@hedy.co.kr',
     user_type: 'LIMITED',
     password: 'brain2026!',
   },
@@ -84,7 +118,7 @@ export const projectMembers: (Omit<ProjectMember, 'name' | 'email'> & { project_
     project_id: 1,
     project_team_id: 7,
     user_id: 2,
-    role: 'LEADER',
+    role: 'OWNER',
     is_approval: 'Y',
   },
   {
@@ -94,6 +128,14 @@ export const projectMembers: (Omit<ProjectMember, 'name' | 'email'> & { project_
     user_id: 3,
     role: 'MEMBER',
     is_approval: 'N',
+  },
+  {
+    project_member_id: 5,
+    project_id: 1,
+    project_team_id: 1,
+    user_id: 4,
+    role: 'LEADER',
+    is_approval: 'Y',
   },
   {
     project_member_id: 4,
@@ -118,8 +160,32 @@ export const metrics: ProjectMetric[] = [
   { key: 'confirmRate', label: '팀 확인률', value: '25', unit: '%', hint: '4팀 중 1팀 확인' },
 ]
 
-// GET /documents?project_id= 목업 (DocumentListItem). 팀 id 는 projectTeams 와 같다
-export const documents: DocumentListItem[] = [
+// 목업 원본 (팀 id 는 projectTeams 와 같다). 아래 documents 에서 백엔드 응답 모양으로 바꾼다
+interface MockDocument {
+  document_id: number
+  name: string
+  project_team_id: number
+  team_name: string
+  owner_name: string
+  document_grade: 'COMPANY_PUBLIC' | 'PROJECT_PRIVATE' | 'TEAM_PRIVATE' | 'EXTERNAL_SHARED'
+  head_version_id: number | null
+  head_version_number: number | null
+  pending: boolean
+  updated_at: string
+  file_ext: string
+  file_size: number | null
+  summary: string | null
+  change_count: number | null
+}
+
+const GRADE_LABEL: Record<MockDocument['document_grade'], Scope> = {
+  COMPANY_PUBLIC: '사내 공개',
+  PROJECT_PRIVATE: '프로젝트 내부',
+  TEAM_PRIVATE: '팀 내부',
+  EXTERNAL_SHARED: '외부 공유',
+}
+
+const mockDocuments: MockDocument[] = [
   {
     document_id: 1,
     name: '요구사항정의서',
@@ -201,6 +267,27 @@ export const documents: DocumentListItem[] = [
     change_count: 4,
   },
 ]
+
+// GET /documents?project_id= 목업 = backend DocumentSummary 목록 (승인된 HEAD 가 있는 문서만)
+export const documents: DocumentSummary[] = mockDocuments
+  .filter((d) => d.head_version_id != null)
+  .map((d) => ({
+    id: String(d.document_id),
+    documentId: d.document_id,
+    headVersionId: d.head_version_id!,
+    name: d.name,
+    team: d.team_name,
+    owner: d.owner_name,
+    version: d.head_version_number ?? 0,
+    scope: GRADE_LABEL[d.document_grade],
+    updatedAt: d.updated_at,
+    changes: d.change_count ?? 0,
+    pending: d.pending,
+    summary: d.summary ?? '',
+    ext: d.file_ext.toUpperCase() as DocumentSummary['ext'],
+    size: `${(d.file_size ?? 0).toLocaleString('en-US')} B`,
+    approvalPolicy: d.document_id === 5 ? ('SKIP' as const) : ('REQUIRED' as const),
+  }))
 
 const reqDefSummary = [
   '무료배송 기준이 5만 원에서 7만 원으로 올랐습니다.',
@@ -368,6 +455,9 @@ export const documentReview: DocumentReview = {
   team: '기획팀',
   owner: '홍길동',
   submitter: '홍길동',
+  status: 'PENDING',
+  approver: '최유진',
+  approvalPolicy: 'REQUIRED',
   fileName: '요구사항정의서_v2.docx',
   headVersion: 'v1',
   candidateVersion: 'v2',
@@ -399,6 +489,8 @@ export const documentReview: DocumentReview = {
       state: 'pending',
       by: '',
       response: null,
+      read: 0,
+      total: 3,
     },
     {
       name: '주문·결제 개발',
@@ -407,6 +499,8 @@ export const documentReview: DocumentReview = {
       state: 'pending',
       by: '',
       response: null,
+      read: 0,
+      total: 4,
     },
     {
       name: '공통기술·데이터',
@@ -415,6 +509,8 @@ export const documentReview: DocumentReview = {
       state: 'pending',
       by: '',
       response: null,
+      read: 0,
+      total: 2,
     },
     {
       name: 'QA',
@@ -422,14 +518,72 @@ export const documentReview: DocumentReview = {
       confidence: '높음',
       state: 'done',
       by: '홍길동',
-      response: '확인 완료',
+      response: '작업 필요',
+      read: 1,
+      total: 4,
     },
   ],
 }
 
-export const receivedNotifications: ReceivedNotification[] = [
+// toUserId 가 있으면 그 사람에게만, 없으면 targetTeams 의 팀원에게 간다 (목업 전용 필드)
+export const receivedNotifications: (ReceivedNotification & { toUserId?: number })[] = [
+  {
+    id: 'ntf-apr-1',
+    kind: 'APPROVAL_REQUEST',
+    toUserId: 4,
+    docId: '1',
+    doc: '요구사항정의서',
+    version: 'v2',
+    time: '2시간 전',
+    from: '홍길동 · 기획팀',
+    unread: true,
+    overdue: false,
+    summary: [],
+    targetTeams: [],
+  },
+  {
+    id: 'ntf-cr-1',
+    kind: 'CHANGE_REQUEST',
+    toUserId: 1,
+    docId: '1',
+    doc: '요구사항정의서',
+    version: 'v2',
+    time: '30분 전',
+    from: '박서연 · 주문·결제 개발',
+    unread: true,
+    overdue: false,
+    summary: ['FR-012 적용 시점에 예약 주문 기준이 빠져 있어요. 결제 시점 기준인지 확인 부탁드립니다.'],
+    targetTeams: [],
+  },
+  {
+    id: 'ntf-upd-1',
+    kind: 'UPDATE',
+    docId: '2',
+    doc: 'UI 가이드',
+    version: 'v4',
+    time: '어제 16:40',
+    from: '홍길동 · 디자인&퍼블리싱',
+    unread: true,
+    overdue: false,
+    summary: ['장바구니 무료배송 배지 위치가 결제 버튼 위로 이동했습니다.'],
+    targetTeams: ['PMO'],
+  },
+  {
+    id: 'ntf-upd-2',
+    kind: 'UPDATE',
+    docId: '5',
+    doc: 'QA 테스트 케이스',
+    version: 'v5',
+    time: '3일 전',
+    from: '최유진 · QA',
+    unread: false,
+    overdue: false,
+    summary: ['승인 생략 문서 · 무료배송 경계값 케이스 4건이 바로 반영되었습니다.'],
+    targetTeams: ['PMO'],
+  },
   {
     id: 'ntf-1',
+    kind: 'CHANGE',
     docId: '1',
     doc: '요구사항정의서',
     version: 'v2',
@@ -442,6 +596,7 @@ export const receivedNotifications: ReceivedNotification[] = [
   },
   {
     id: 'ntf-2',
+    kind: 'CHANGE',
     docId: '2',
     doc: 'UI 가이드',
     version: 'v4',
@@ -458,6 +613,7 @@ export const receivedNotifications: ReceivedNotification[] = [
   },
   {
     id: 'ntf-3',
+    kind: 'CHANGE',
     docId: '3',
     doc: '배송비 계산 API 명세서',
     version: 'v2',
@@ -474,6 +630,7 @@ export const receivedNotifications: ReceivedNotification[] = [
   },
   {
     id: 'ntf-4',
+    kind: 'CHANGE',
     docId: '5',
     doc: 'QA 테스트 케이스',
     version: 'v5',
@@ -542,7 +699,7 @@ export const sentChanges: SentChange[] = [
   },
 ]
 
-// GET /documents/versions/{id}/analysis 목업의 changes (to_rows 결과와 같은 모양)
+// GET /documents/document-analysis/result/{id} 목업의 changes (to_rows 결과와 같은 모양)
 export const analysisChanges: ChangeRow[] = [
   {
     유형: '수정',
@@ -658,3 +815,79 @@ export const assistantFallback: AssistantAnswer = {
   text: '기준 문서(HEAD)에서 근거를 찾지 못했습니다. 승인된 문서에 없는 내용은 답하지 않습니다. 질문을 문서명이나 요구사항 ID와 함께 다시 적어주세요.',
   sources: [],
 }
+
+// PM(김민준)이 보낸 PL 초대. 이도윤이 수락하면 팀 생성 화면이 열린다
+export const invitations: Invitation[] = [
+  {
+    invitation_id: 1,
+    kind: 'PL',
+    status: 'PENDING',
+    project_id: 1,
+    project_name: '쇼핑몰 구축',
+    project_team_id: null,
+    team_name: null,
+    invited_by: '김민준',
+    invitee_user_id: 5,
+    invitee_name: '이도윤',
+    created_at: '2026-12-01T10:00:00+09:00',
+  },
+]
+
+export const changeRequests: ChangeRequest[] = [
+  {
+    id: 'cr-1',
+    doc_id: '1',
+    paragraph: 'FR-012 무료배송 기준 50,000원 → 70,000원',
+    message: 'FR-012 적용 시점에 예약 주문 기준이 빠져 있어요. 결제 시점 기준인지 확인 부탁드립니다.',
+    requester: '박서연',
+    requester_team: '주문·결제 개발',
+    status: '요청됨',
+    created_at: '2026-12-02T09:30:00+09:00',
+  },
+]
+
+export const projectOverview: ProjectOverview = {
+  stats: {
+    head_documents: 5,
+    pending_approvals: 2,
+    avg_approval_days: 0.8,
+    unread_alerts: 7,
+    overdue_alerts: 1,
+    open_change_requests: 1,
+  },
+  teams: [
+    { project_team_id: 1, name: '기획팀', leader_name: '최유진', member_count: 2, document_count: 1, unread_alerts: 0 },
+    { project_team_id: 2, name: '디자인&퍼블리싱', leader_name: null, member_count: 0, document_count: 1, unread_alerts: 3 },
+    { project_team_id: 3, name: '주문·결제 개발', leader_name: null, member_count: 1, document_count: 1, unread_alerts: 3 },
+    { project_team_id: 4, name: '회원·상품 개발', leader_name: null, member_count: 0, document_count: 0, unread_alerts: 0 },
+    { project_team_id: 5, name: '공통기술·데이터', leader_name: null, member_count: 0, document_count: 1, unread_alerts: 1 },
+    { project_team_id: 6, name: 'QA', leader_name: null, member_count: 0, document_count: 1, unread_alerts: 0 },
+    { project_team_id: 7, name: 'PMO', leader_name: '김민준', member_count: 1, document_count: 0, unread_alerts: 0 },
+  ],
+  documents: [
+    { id: '1', name: '요구사항정의서', team: '기획팀', head_version: 2, approval_policy: 'REQUIRED', state: 'PENDING_APPROVAL', approver: '최유진', updated_at: '2026-11-24T09:10:00+09:00', read_counts: [{ team: 'QA', read: 1, total: 4 }, { team: '디자인&퍼블리싱', read: 0, total: 3 }, { team: '주문·결제 개발', read: 0, total: 4 }, { team: '공통기술·데이터', read: 0, total: 2 }] },
+    { id: '2', name: 'UI 가이드', team: '디자인&퍼블리싱', head_version: 4, approval_policy: 'REQUIRED', state: 'HEAD', approver: null, updated_at: '2026-11-23T16:40:00+09:00', read_counts: [{ team: '디자인&퍼블리싱', read: 3, total: 3 }, { team: '주문·결제 개발', read: 4, total: 4 }] },
+    { id: '3', name: '배송비 계산 API 명세서', team: '주문·결제 개발', head_version: 2, approval_policy: 'REQUIRED', state: 'HEAD', approver: null, updated_at: '2026-11-22T14:05:00+09:00', read_counts: [{ team: '주문·결제 개발', read: 2, total: 4 }, { team: '공통기술·데이터', read: 2, total: 2 }] },
+    { id: '4', name: '주문 테이블 정의서', team: '공통기술·데이터', head_version: 1, approval_policy: 'REQUIRED', state: 'PENDING_APPROVAL', approver: '김민준', updated_at: '2026-11-20T11:12:00+09:00', read_counts: [] },
+    { id: '5', name: 'QA 테스트 케이스', team: 'QA', head_version: 5, approval_policy: 'SKIP', state: 'HEAD', approver: null, updated_at: '2026-11-24T08:55:00+09:00', read_counts: [{ team: 'QA', read: 4, total: 4 }, { team: '주문·결제 개발', read: 1, total: 4 }] },
+  ],
+  updates: [
+    { id: 'u1', doc_id: '1', doc: '요구사항정의서', version: 'v2', time: '30분 전', kind: 'CHANGE_REQUEST', message: '박서연(주문·결제 개발)이 FR-012 적용 시점 확인을 요청했습니다.' },
+    { id: 'u2', doc_id: '2', doc: 'UI 가이드', version: 'v4', time: '어제 16:40', kind: 'APPROVED', message: '장바구니 무료배송 배지 위치가 결제 버튼 위로 이동했습니다.' },
+    { id: 'u3', doc_id: '5', doc: 'QA 테스트 케이스', version: 'v5', time: '3일 전', kind: 'AUTO_MINOR', message: '오타 2곳이 경미한 변경으로 자동 반영되었습니다.' },
+    { id: 'u4', doc_id: '3', doc: '배송비 계산 API 명세서', version: 'v2', time: '11.22', kind: 'APPROVED', message: '도서산간 추가 배송비가 3,000원에서 5,000원으로 바뀌었습니다.' },
+  ],
+}
+
+export const auditLogs: AuditLog[] = [
+  { id: 'a9', at: '2026-12-02T09:30:00+09:00', actor: '박서연', category: 'RESPONSE', action: '변경 요청', target: '요구사항정의서 v2', detail: 'FR-012 적용 시점 확인 요청', flag: null, ai: null },
+  { id: 'a8', at: '2026-12-01T14:20:00+09:00', actor: '김민준', category: 'SUBMISSION', action: '승인', target: 'PMO 운영 계획 v3', detail: 'PM 본인 제출 문서', flag: '자기 승인', ai: null },
+  { id: 'a7', at: '2026-11-28T11:05:00+09:00', actor: '최유진', category: 'SPECIAL', action: 'HEAD 반영', target: '기능 목록 v4', detail: '승인 생략 문서에서 덮어쓰기 경고를 확인하고 그대로 반영 (사라진 문단 2곳)', flag: '승인 없는 덮어쓰기', ai: null },
+  { id: 'a6', at: '2026-11-24T09:12:00+09:00', actor: 'AI 판정', category: 'AI', action: '영향 팀 판정', target: '요구사항정의서 v2', detail: '공유 엔티티 FR-012, 참조 경로 요구사항정의서 → 배송비 계산 API 명세서', flag: null, ai: { suggested: ['디자인&퍼블리싱', '주문·결제 개발', '공통기술·데이터', 'QA', 'PMO'], added: [], removed: ['PMO'], reason: '일정·범위 변동 없음 (제출자 홍길동)' } },
+  { id: 'a5', at: '2026-11-24T09:10:00+09:00', actor: '홍길동', category: 'SUBMISSION', action: '제출', target: '요구사항정의서 v2', detail: '승인권자 최유진 지정', flag: null, ai: null },
+  { id: 'a4', at: '2026-11-24T08:55:00+09:00', actor: '시스템', category: 'SPECIAL', action: 'HEAD 반영', target: 'QA 테스트 케이스 v5', detail: '공백·문장부호만 바뀐 변경', flag: '자동 반영(경미)', ai: null },
+  { id: 'a3', at: '2026-11-23T17:02:00+09:00', actor: '박서연', category: 'RESPONSE', action: '작업 필요', target: 'UI 가이드 v4', detail: '주문·결제 개발 팀원 응답', flag: null, ai: null },
+  { id: 'a2', at: '2026-11-23T16:45:00+09:00', actor: '박서연', category: 'ACCESS', action: '다운로드', target: 'UI 가이드 v4', detail: '원본 파일 (문서 ID·버전 속성 기록)', flag: null, ai: null },
+  { id: 'a1', at: '2026-11-22T10:00:00+09:00', actor: '최유진', category: 'SPECIAL', action: '승인', target: '주문 테이블 정의서 v1', detail: '김민준 휴가 기간 PM 권한 위임', flag: 'PM 대행', ai: null },
+  { id: 'a0', at: '2026-11-21T15:30:00+09:00', actor: '김민준', category: 'SPECIAL', action: '롤백', target: '기능 목록 v3', detail: 'v3을 되돌려 v4 = v2와 같은 내용', flag: '롤백', ai: null },
+]

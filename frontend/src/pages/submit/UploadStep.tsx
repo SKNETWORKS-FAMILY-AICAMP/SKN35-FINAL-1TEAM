@@ -2,8 +2,8 @@ import { useState, type DragEvent } from 'react'
 import { Link } from 'react-router'
 
 import type { DocumentSummary } from '../../api/documents'
-import type { ProjectMember } from '../../api/project'
-import type { SubmissionMode } from '../../api/submissions'
+import type { Approver } from '../../api/project'
+import type { ApprovalMode, SubmissionMode } from '../../api/submissions'
 import SelectBox from '../../components/SelectBox'
 
 const ACCEPTED_EXTENSIONS = ['pdf', 'docx', 'pptx', 'hwp', 'hwpx', 'xlsx', 'md', 'txt']
@@ -38,8 +38,9 @@ interface UploadStepProps {
   projectDocuments: DocumentSummary[]
   teamDocuments: DocumentSummary[]
   selectedDoc: DocumentSummary | undefined
-  approvers: ProjectMember[]
+  approvers: Approver[]
   approverId: number | null
+  approvalMode: ApprovalMode
   submitting: boolean
   error: string
   onFileChange: (file: File | null) => void
@@ -88,6 +89,7 @@ function UploadStep({
   selectedDoc,
   approvers,
   approverId,
+  approvalMode,
   submitting,
   error,
   onFileChange,
@@ -241,7 +243,15 @@ function UploadStep({
           <p className="text-caption uppercase tracking-[0.18em] text-foreground-600">
             승인자
           </p>
-          {approvers.length > 0 ? (
+          {approvalMode === 'self' ? (
+            <p className="mt-2.5 flex items-center gap-2 rounded-md border border-primary-500/30 bg-primary-500/[0.06] px-3 py-2.5 text-body text-primary-200 sm:max-w-[calc(50%-4px)]">
+              <i className="ri-shield-user-line text-subtitle" /> 본인 승인
+            </p>
+          ) : approvalMode === 'skip' ? (
+            <p className="mt-2.5 flex items-center gap-2 rounded-md border border-background-600/70 bg-background-800/40 px-3 py-2.5 text-body text-foreground-200 sm:max-w-[calc(50%-4px)]">
+              <i className="ri-skip-forward-line text-subtitle" /> 승인 생략 문서
+            </p>
+          ) : approvers.length > 0 ? (
             <label className="mt-2.5 block sm:max-w-[calc(50%-4px)]">
               <span className="sr-only">승인자 선택</span>
               <SelectBox
@@ -250,7 +260,7 @@ function UploadStep({
               >
                 {approvers.map((m) => (
                   <option key={m.project_member_id} value={m.project_member_id}>
-                    {m.name}
+                    {m.name} · {m.is_pm ? 'PM' : 'PL'}
                   </option>
                 ))}
               </SelectBox>
@@ -263,7 +273,11 @@ function UploadStep({
           )}
           <p className="mt-2 flex items-center gap-1.5 text-caption text-foreground-500">
             <i className="ri-information-line text-body text-primary-400" />
-            업로드할 때 승인자가 함께 지정됩니다. 본인은 승인자로 지정할 수 없습니다.
+            {approvalMode === 'self'
+              ? 'PM·PL은 자기 문서를 바로 승인합니다. 화면과 감사 로그에 "자기 승인"으로 남습니다.'
+              : approvalMode === 'skip'
+                ? '이 문서는 승인 없이 바로 HEAD에 반영됩니다. 영향 팀 알림은 똑같이 갑니다.'
+                : 'PM과 우리 팀 PL 중 1명을 고릅니다. 제출 뒤에도 승인권자를 바꿀 수 있습니다.'}
           </p>
         </div>
 
@@ -280,7 +294,7 @@ function UploadStep({
           )}
           <button
             type="button"
-            disabled={!file || !approverId || submitting}
+            disabled={!file || (approvalMode === 'approver' && !approverId) || submitting}
             onClick={onStart}
             className="ml-auto flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-foreground-50 px-4 text-body font-medium text-background-950 transition hover:bg-foreground-100 disabled:cursor-not-allowed disabled:opacity-40"
           >
