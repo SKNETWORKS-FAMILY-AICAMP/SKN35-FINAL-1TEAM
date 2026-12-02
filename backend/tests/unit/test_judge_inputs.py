@@ -118,6 +118,13 @@ def test_DB에서_구한_재료는_팀별로_붙는다():
     ]
 
 
+def test_팀_없는_PM이_올린_문서는_모든_팀이_판정_대상이다():
+    result = build(owner_team=None)
+
+    assert [t["name"] for t in result["teams"]] == [t.name for t in ALL_TEAMS]
+    assert result["document"]["owner_team"] is None
+
+
 def test_바뀐_문서가_팀_내부면_판정할_팀이_없다():
     assert build(document_team_private=True)["teams"] == []
 

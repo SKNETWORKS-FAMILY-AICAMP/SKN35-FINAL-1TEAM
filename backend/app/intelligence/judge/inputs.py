@@ -16,6 +16,7 @@ LLM이 "이 변경 때문에 어느 팀이 산출물·코드를 고쳐야 하나
 지키는 규칙
 1. 후보를 미리 좁히지 않는다. 근거가 하나도 없는 팀도 넣는다 (재현율 보호, 기획서 6-3).
 2. 소유 팀은 규칙상 항상 알림을 받으므로 판정 대상에서 빼고 document.owner_team 에만 적는다.
+   팀이 없는 PM이 올린 문서는 소유 팀이 없다(None) → 모든 팀이 판정 대상.
 3. '팀 내부' 문서는 다른 팀 판정에 쓰지 않는다: 요약·공유 엔티티·참조 경로·관련 문단·과거 기록 모두.
    근거는 화면에 그대로 보이므로, 여기서 섞이면 내용이 새어 나간다.
 4. 바뀐 문서 자체가 '팀 내부'면 알림은 소유 팀 안에서만 → 판정할 팀이 없다 (IMP-06).
@@ -56,7 +57,7 @@ class ChangeRow:
     """diff 한 줄. analyze().rows 와 변경이력_정답.xlsx '변경 상세(diff)' 시트가 같은 열이다."""
 
     type: str                          # 추가 | 삭제 | 수정 | 이동, 표현만 바뀌면 "수정 (표현 수정)"
-    location: str                      # 예: "2. 기능 요구사항 > FR-012"
+    location: str                      # 예: "2. 기능 요구사항 > SFR-012"
     item: str                          # 표의 열 이름 (문단이면 "")
     before: str
     after: str
@@ -150,7 +151,7 @@ class TeamSignals:
 def build_judge_input(
     *,
     document_name: str,
-    owner_team: Team,
+    owner_team: Team | None,
     rows: Iterable[Mapping[str, object]],
     teams: Iterable[Team],
     signals: Mapping[int, TeamSignals] | None = None,
@@ -159,7 +160,7 @@ def build_judge_input(
     """판정 입력을 만든다.
 
     document_name:         바뀐 문서 이름
-    owner_team:            바뀐 문서의 소유 팀 (HEAD 버전의 project_team_id)
+    owner_team:            바뀐 문서의 소유 팀 (HEAD 버전의 project_team_id). 팀 없는 PM의 문서면 None
     rows:                  diff 결과 (analyze().rows 또는 정답 시트의 행). "노이즈"가 참인 행은 뺀다
     teams:                 프로젝트의 모든 팀 (소유 팀이 섞여 있어도 된다)
     signals:               team_id → 재료 5~7. 없으면 생략
@@ -176,15 +177,16 @@ def build_judge_input(
             change_nos_by_id[entity_id].append(no)
 
     private_documents = {doc.name for team in teams for doc in team.documents if doc.team_private}
+    owner_team_id = owner_team.team_id if owner_team else None
 
     judged_teams = [] if document_team_private else [
         _team_entry(team, change_nos_by_id, signals.get(team.team_id, TeamSignals()), private_documents)
         for team in teams
-        if team.team_id != owner_team.team_id
+        if team.team_id != owner_team_id
     ]
 
     return {
-        "document": {"name": document_name, "owner_team": owner_team.name},
+        "document": {"name": document_name, "owner_team": owner_team.name if owner_team else None},
         "changes": [_change_entry(no, change) for no, change in enumerate(changes, start=1)],
         "teams": judged_teams,
     }
