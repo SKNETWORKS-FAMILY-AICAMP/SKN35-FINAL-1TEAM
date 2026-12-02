@@ -30,7 +30,13 @@ _UNDERLINE_LEVEL = {"=": 1, "-": 2}
 
 
 def decode_text(data: bytes) -> str:
-    """UTF-8(BOM 포함) → CP949. 한국 공공·사내 문서의 TXT는 둘 중 하나가 대부분이다."""
+    """UTF-8(BOM 포함) → CP949. 한국 공공·사내 문서의 TXT는 둘 중 하나가 대부분이다.
+    BOM이 있는 UTF-16(메모장 '유니코드' 저장)도 받는다. BOM 없는 UTF-16은 구분할 수 없어 받지 않는다."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return data.decode("utf-16")
+        except UnicodeDecodeError:
+            pass
     for encoding in ("utf-8-sig", "cp949"):
         try:
             return data.decode(encoding)

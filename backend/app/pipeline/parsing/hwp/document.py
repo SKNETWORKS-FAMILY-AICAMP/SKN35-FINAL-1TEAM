@@ -7,13 +7,19 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from itertools import count
 from pathlib import Path
 from typing import Any
 
 from app.pipeline.models import Block, BlockKind, Location
 from app.pipeline.parsing.structured.base import FormatParser, ParseError
-from app.pipeline.parsing.structured.table_grid import Grid, GridCell, is_caption, structured_blocks
+from app.pipeline.parsing.structured.table_grid import (
+    Grid,
+    GridCell,
+    is_caption,
+    structured_blocks,
+)
 
 DictBlock = dict[str, Any]
 
@@ -96,10 +102,18 @@ class KordocParser(FormatParser):
     def _read(self, path: str, warnings: list[str]) -> list[Block]:
         from app.pipeline.parsing.hwp.hwp_parser import KordocCliClient, parse_hwp
 
-        if self._client is None:
-            self._client = KordocCliClient()
+        try:
+            if self._client is None:
+                self._client = KordocCliClient()
+        except ValueError as exc:
+            raise ParseError("한글 문서 파서(kordoc)가 설정되지 않았습니다. 관리자에게 알려 주세요.") from exc
+        # 화면에 서버 경로·명령이 나가지 않도록 kordoc 실행 문제는 여기서 사용자용 문구로 바꾼다
         try:
             return to_blocks(parse_hwp(path, self._client, warnings))
+        except subprocess.TimeoutExpired as exc:
+            raise ParseError("한글 문서를 읽는 시간이 너무 오래 걸려 중단했습니다. 문서를 나눠서 다시 올려 주세요.") from exc
+        except OSError as exc:  # node 실행 파일 없음 등 서버 설정 문제
+            raise ParseError("한글 문서 파서(kordoc)를 실행하지 못했습니다. 관리자에게 알려 주세요.") from exc
         except ValueError as exc:
             if "암호" in str(exc) or "password" in str(exc).lower():
                 raise ParseError("암호가 걸린 문서입니다. 암호를 풀고 다시 올려 주세요.") from exc

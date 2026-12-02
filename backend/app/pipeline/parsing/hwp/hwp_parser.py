@@ -186,11 +186,13 @@ class KordocCliClient:
         self.cli = cli or os.environ.get("KORDOC_CLI")
         if not self.cli:
             raise ValueError("kordoc cli.js 경로가 없음 (KORDOC_CLI 환경 변수 또는 cli 인자)")
+        if not Path(self.cli).is_file():  # 잘못된 경로를 '파일 손상'으로 안내하지 않도록 설정 문제로 구분
+            raise ValueError(f"kordoc cli.js가 없음: {self.cli}")
         self.node, self.timeout = node, timeout
 
     def parse(self, path: str) -> SimpleNamespace:
         proc = subprocess.run([self.node, self.cli, path, *KORDOC_ARGS],
-                              capture_output=True, timeout=self.timeout)
+                              check=False, capture_output=True, timeout=self.timeout)
         if proc.returncode != 0 or not proc.stdout.strip():
             err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
             return SimpleNamespace(success=False, code=f"exit {proc.returncode}", error=err[-1] if err else "출력 없음", blocks=[])

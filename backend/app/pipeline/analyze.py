@@ -14,21 +14,33 @@
 - 새 문서: head_path 없이 부른다 → 파싱만 하고 비교하지 않는다 (changes = [])
 - 수정본: head_path(현재 HEAD 원본)를 준다 → HEAD 대비 변경
 - 덮어쓰기 검사: base_path(제출자가 받아서 고친 기준 버전 원본)가 HEAD와 다를 때만
+- HEAD 파싱 재사용: 승인된 HEAD는 바뀌지 않으므로 result.head_document를 dump_document()로 저장해 두고
+  다음 분석에 head_document=load_document(...)로 넘기면 HEAD를 다시 파싱하지 않는다.
+  저장 키에는 parser_signature(head_path)를 넣어 파서가 바뀌면 다시 파싱되게 한다.
 - 순수 Python (fastapi·sqlalchemy·app.modules import 금지). 파일 경로만 받는다
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import json
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from app.pipeline.diff.diff import DocumentDiff, diff_documents, to_rows
 from app.pipeline.diff.three_way import OverwriteCheck, check_overwrite
-from app.pipeline.models import ParsedDocument
+from app.pipeline.models import Block, BlockKind, Location, ParsedDocument, TableCell
 from app.pipeline.parsing.structured import parser_for
 from app.pipeline.parsing.structured.base import DocumentParser, ParseError
 
-__all__ = ["AnalysisResult", "ParseError", "analyze", "parser_for_file"]
+__all__ = [
+    "AnalysisResult",
+    "ParseError",
+    "analyze",
+    "dump_document",
+    "load_document",
+    "parser_for_file",
+    "parser_signature",
+]
 
 _HWP_EXTENSIONS = {"hwp", "hwpx"}
 _TEXT_EXTENSIONS = {"md", "markdown", "txt"}
@@ -62,6 +74,7 @@ class AnalysisResult:
     parser_name: str
     parser_version: str
     document: ParsedDocument                    # 새 파일 파싱 결과 (임베딩 등 다음 단계에서 재사용)
+    head_document: ParsedDocument | None = None  # HEAD 파싱 결과 (다음 분석에서 재사용하도록 저장할 수 있음)
     diff: DocumentDiff | None = None            # HEAD → 새 파일. 새 문서면 None
     overwrite: OverwriteCheck | None = None     # 기준 ≠ HEAD 일 때만
     head_label: str = ""                        # 경고 문구에 넣을 HEAD 버전 (예: "v3")
@@ -95,12 +108,14 @@ def analyze(
     base_path: str | Path | None = None,
     head_label: str = "",
     kordoc_cli: str | None = None,
+    head_document: ParsedDocument | None = None,
 ) -> AnalysisResult:
     """제출 파일 하나를 분석한다. 어느 파일이든 읽지 못하면 ParseError (문구는 사용자용).
 
     new_path:  제출한 파일
     head_path: 현재 HEAD 원본 (새 문서면 None)
     base_path: 제출자가 받아서 고친 기준 버전 원본 (None이거나 HEAD와 같으면 덮어쓰기 검사 생략)
+    head_document: 저장해 둔 HEAD 파싱 결과. 주면 head_path를 다시 파싱하지 않는다 (head_path는 그대로 준다)
     """
     parsed: dict[Path, tuple[DocumentParser, ParsedDocument]] = {}
 
@@ -114,9 +129,9 @@ def analyze(
     parser, mine = parse(new_path)
     warnings = list(mine.warnings)
 
-    diff = overwrite = None
+    diff = overwrite = head = None
     if head_path is not None:
-        _, head = _parse_stored(parse, head_path, "현재 HEAD")
+        head = head_document or _parse_stored(parse, head_path, "현재 HEAD")[1]
         diff = diff_documents(head, mine)
         warnings.extend(diff.warnings)
         if base_path is not None and Path(base_path).resolve() != Path(head_path).resolve():
@@ -127,6 +142,7 @@ def analyze(
         parser_name=parser.name,
         parser_version=parser.version,
         document=mine,
+        head_document=head,
         diff=diff,
         overwrite=overwrite,
         head_label=head_label,
@@ -140,3 +156,39 @@ def _parse_stored(parse, path, label: str):
         return parse(path)
     except ParseError as exc:
         raise ParseError(f"{label} 원본을 읽지 못했습니다: {exc}") from exc
+
+
+def parser_signature(path: str | Path, *, kordoc_cli: str | None = None) -> str:
+    """이 파일을 읽을 파서의 이름·버전. 파싱 결과를 저장할 때 키에 넣어, 파서가 바뀌면 다시 파싱되게 한다."""
+    parser = parser_for_file(path, kordoc_cli=kordoc_cli)
+    return f"{parser.name}@{parser.version}"
+
+
+def dump_document(doc: ParsedDocument) -> str:
+    """ParsedDocument → JSON 문자열 (Redis 등에 저장용)."""
+    return json.dumps(asdict(doc), ensure_ascii=False, separators=(",", ":"))
+
+
+def load_document(text: str) -> ParsedDocument:
+    """dump_document()의 역. 형식이 맞지 않으면 ValueError (호출하는 쪽은 다시 파싱하면 된다)."""
+    try:
+        data = json.loads(text)
+        blocks = tuple(_load_block(b) for b in data["blocks"])
+        return ParsedDocument(blocks=blocks, source_format=data["source_format"], warnings=tuple(data["warnings"]))
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(f"저장된 파싱 결과 형식이 맞지 않음: {exc}") from exc
+
+
+def _load_block(b: dict) -> Block:
+    return Block(**{
+        **b,
+        "kind": BlockKind(b["kind"]),
+        "location": Location(**b["location"]),
+        "heading_path": tuple(b["heading_path"]),
+        "table_columns": tuple(b["table_columns"]),
+        "table_rows": tuple(tuple(row) for row in b["table_rows"]),
+        "table_column_spans": tuple(tuple(span) for span in b["table_column_spans"]),
+        "table_cells": tuple(
+            TableCell(**{**c, "column_indexes": tuple(c["column_indexes"])}) for c in b["table_cells"]
+        ),
+    })
