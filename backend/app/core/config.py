@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     # 개발·시연 때 공용 메일 차단에서 제외할 도메인
     ALLOWED_EMAIL_DOMAINS: list[str] = []
 
+    # 한글(HWP·HWPX) 파서 kordoc 수정판의 dist/cli.js 절대 경로 (backend/tools/kordoc 빌드 결과)
+    # 없으면 HWP·HWPX 분석만 "파서가 설정되지 않았습니다"로 실패하고 다른 형식은 그대로 동작
+    KORDOC_CLI: str | None = None
+
     @property
     def DATABASE_URL(self) -> str:
         password = quote_plus(self.POSTGRES_PASSWORD)

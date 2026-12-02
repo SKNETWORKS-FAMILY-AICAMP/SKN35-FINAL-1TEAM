@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.enums import YN, ApprovalStatus, DocumentGrade
 from app.core.exceptions import (
     AppError,
@@ -35,6 +36,7 @@ from app.documents.schemas import (
     DocumentSummary,
 )
 from app.organizations.models import User
+from app.pipeline.analyze import ParseError, analyze
 
 logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parents[2]
@@ -124,14 +126,44 @@ async def _validate_submission(
     return document, member, approver
 
 
+async def _head_file_path(db: AsyncSession, base_version_id: int | None) -> Path | None:
+    """기준(HEAD) 버전의 원본 파일. 새 문서면 None."""
+    if base_version_id is None:
+        return None
+    base = await doc_repo.get_version(db, base_version_id)
+    path = (BASE_DIR / base.s3_path).resolve() if base and base.s3_path else None
+    if path is None or not path.is_relative_to(BASE_DIR.resolve()) or not path.is_file():
+        raise NotFoundError("기준 버전 원본 파일을 찾을 수 없습니다.")
+    return path
+
+
 async def _run_document_analysis(
-    version_id: int, record: dict
+    version_id: int, record: dict, head_path: Path | None
 ) -> DocumentAnalysisResult:
-    # TODO: 저장 파일 parsing → parser 연결.
-    # TODO: base_version_id가 있으면 기존 버전과 diff → changes/overwrite 연결.
-    # 현재는 실제 분석을 수행하지 않는 화면 연동용 빈 결과다.
-    return DocumentAnalysisResult(
-        version_id=version_id, status="COMPLETED", placeholder=True
+    """파싱 → HEAD와 diff (pipeline.analyze). 파일을 읽지 못하면 FAILED + 사용자용 문구.
+
+    기준 버전 = 현재 HEAD 로 검증된 뒤라(_validate_submission) 덮어쓰기 검사(3자 비교)는
+    여기서는 해당이 없다. 기준 ≠ HEAD 제출을 받게 되면 base_path를 같이 넘기면 된다.
+    """
+    new_path = BASE_DIR / record["file_path"]
+    try:
+        result = await anyio.to_thread.run_sync(
+            lambda: analyze(new_path, head_path=head_path, kordoc_cli=settings.KORDOC_CLI)
+        )
+    except ParseError as exc:
+        return DocumentAnalysisResult(
+            version_id=version_id, status="FAILED", error=str(exc), placeholder=False
+        )
+    except Exception:
+        logger.exception("문서 분석 실패: %s", record["stored_filename"])
+        return DocumentAnalysisResult(
+            version_id=version_id,
+            status="FAILED",
+            error="문서를 분석하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+            placeholder=False,
+        )
+    return DocumentAnalysisResult.model_validate(
+        {"version_id": version_id, "status": "COMPLETED", "placeholder": False, **result.as_dict()}
     )
 
 
@@ -168,6 +200,7 @@ async def start_document_analysis(
             body.base_version_id,
             current_user,
         )
+        head_path = await _head_file_path(db, body.base_version_id)
         await anyio.to_thread.run_sync(
             lambda: STORAGE_DIR.mkdir(parents=True, exist_ok=True)
         )
@@ -203,10 +236,12 @@ async def start_document_analysis(
         }
         # JS Number의 정수 정밀도 범위 안에서 발급하는 Redis 전용 ID.
         # DB sequence는 승인 요청 전까지 사용하지 않는다.
+        # 분석은 한 번만 돌리고, ID가 겹쳐 다시 발급할 때는 version_id만 바꾼다.
+        result = await _run_document_analysis(0, record, head_path)
+        impact = await _judge_document_impact(record)
         for _ in range(5):
             version_id = secrets.randbits(52) or 1
-            result = await _run_document_analysis(version_id, record)
-            impact = await _judge_document_impact(record)
+            result = result.model_copy(update={"version_id": version_id})
             record["result"] = result.model_dump(by_alias=True)
             record["impact"] = impact.model_dump()
             if await _save_analysis(version_id, record, create=True):
