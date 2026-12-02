@@ -1,15 +1,32 @@
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, useParams } from 'react-router'
 
-import { documentQueries } from '../../api/documents'
+import {
+  APPROVAL_POLICY_LABEL,
+  documentQueries,
+  setApprovalPolicy,
+  type ApprovalPolicy,
+  type SubmissionStatus,
+} from '../../api/documents'
 import DiffView, { type DiffMode } from '../../components/DiffView'
 import Toast from '../../components/Toast'
 import { useCurrentUser } from '../../hooks/useAuth'
 import { useToast } from '../../hooks/useToast'
 import ApprovalPanel, { type ApprovalStatus } from './ApprovalPanel'
+import ChangeRequestList from './ChangeRequestList'
 import OwnerResponsePanel from './OwnerResponsePanel'
 import ReviewSidebar from './ReviewSidebar'
+import SubmitterPanel from './SubmitterPanel'
+
+const POLICIES: ApprovalPolicy[] = ['REQUIRED', 'SKIP']
+
+const STATUS_TO_APPROVAL: Record<SubmissionStatus, ApprovalStatus> = {
+  PENDING: 'pending',
+  APPROVED: 'approved',
+  REJECTED: 'rejected',
+  CANCELLED: 'pending',
+}
 
 const DIFF_MODES: { key: DiffMode; label: string }[] = [
   { key: 'split', label: '나란히' },
@@ -22,16 +39,36 @@ function Divider({ height = 'h-2.5' }: { height?: string }) {
 
 function DocumentReviewPage() {
   const { docId = '' } = useParams()
-  const { user, teamName, can } = useCurrentUser()
+  const queryClient = useQueryClient()
+  const { user, teamName, isPM, isPL, can } = useCurrentUser()
   const toast = useToast()
 
   const [mode, setMode] = useState<DiffMode>('split')
   const [showOverwrite, setShowOverwrite] = useState(false)
-  const [approvalStatus, setApprovalStatus] = useState<ApprovalStatus>('pending')
+  // 승인·반려 직후 화면에 바로 보이도록 서버 상태 위에 덮어쓴다 ("되돌리기"는 데모용)
+  const [statusOverride, setStatusOverride] = useState<ApprovalStatus | null>(null)
 
   const { data: review } = useQuery(documentQueries.review(docId))
 
+  const policyMutation = useMutation({
+    mutationFn: (policy: ApprovalPolicy) => setApprovalPolicy(docId, policy),
+    onSuccess: (_, policy) => {
+      queryClient.invalidateQueries({ queryKey: ['documents'] })
+      toast.show(
+        policy === 'SKIP'
+          ? '승인 생략 문서로 바꿨습니다. 다음 제출부터 승인 없이 바로 반영됩니다.'
+          : '승인 필수 문서로 바꿨습니다.',
+      )
+    },
+  })
+
   if (!review) return null
+
+  const approvalStatus = statusOverride ?? STATUS_TO_APPROVAL[review.status]
+  const isSubmitter = review.submitter === user.name
+  // 승인 요청은 제출자가 고른 승인권자 1명에게 간다. PM·PL 본인 제출은 자기 승인
+  const isMyApproval =
+    can.approve && review.approver === user.name && (!isSubmitter || can.selfApprove)
 
   return (
     <div className="space-y-5 pb-16">
@@ -79,6 +116,26 @@ function DocumentReviewPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {can.setApprovalPolicy(review.team) && (
+            <div
+              role="group"
+              aria-label="문서 승인 설정"
+              className="flex h-9 items-center rounded-md border border-background-600/70 bg-background-900/60 p-1"
+            >
+              {POLICIES.map((policy) => (
+                <button
+                  key={policy}
+                  type="button"
+                  aria-pressed={review.approvalPolicy === policy}
+                  disabled={policyMutation.isPending}
+                  onClick={() => review.approvalPolicy !== policy && policyMutation.mutate(policy)}
+                  className={`h-7 cursor-pointer whitespace-nowrap rounded-full px-3 text-small transition ${review.approvalPolicy === policy ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
+                >
+                  {APPROVAL_POLICY_LABEL[policy]}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="flex h-9 items-center rounded-md border border-background-600/70 bg-background-900/60 p-1">
             {DIFF_MODES.map((item) => (
               <button
@@ -161,7 +218,7 @@ function DocumentReviewPage() {
         <ReviewSidebar
           review={review}
           approvalStatus={approvalStatus}
-          onResetApproval={() => setApprovalStatus('pending')}
+          onResetApproval={() => setStatusOverride('pending')}
         />
       </div>
 
@@ -169,16 +226,23 @@ function DocumentReviewPage() {
         <OwnerResponsePanel review={review} team={teamName} onNotify={toast.show} />
       )}
 
-      {/* 승인자는 본인이 제출한 건을 승인할 수 없다 */}
-      {can.approve && review.submitter !== user.name && (
+      {isSubmitter && <SubmitterPanel review={review} onNotify={toast.show} />}
+
+      {isMyApproval && review.status !== 'CANCELLED' && (
         <ApprovalPanel
           review={review}
           status={approvalStatus}
           showOverwrite={showOverwrite}
-          onStatusChange={setApprovalStatus}
+          selfApproval={isSubmitter}
+          onStatusChange={setStatusOverride}
           onNotify={toast.show}
         />
       )}
+
+      <ChangeRequestList
+        docId={review.id}
+        canClose={isSubmitter || isPM || (isPL && review.team === teamName)}
+      />
 
       <Toast message={toast.message} />
     </div>

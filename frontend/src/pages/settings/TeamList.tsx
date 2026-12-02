@@ -21,14 +21,14 @@ function TeamList() {
       setError('')
       queryClient.invalidateQueries({ queryKey: ['projects', project.project_id] })
     },
-    onError: (err) => setError(errorMessage(err, '대표 팀장을 바꾸지 못했습니다.')),
+    onError: (err) => setError(errorMessage(err, '대표 PL을 바꾸지 못했습니다.')),
   })
 
   if (teams.length === 0) {
     return (
       <p className="rounded-md border border-background-700/70 px-4 py-6 text-center text-body text-foreground-500">
         아직 팀이 없습니다.
-        {isOwner ? ' 아래에서 첫 팀을 만들어 주세요.' : ' 프로젝트 오너가 팀을 만들면 표시됩니다.'}
+        {isOwner ? ' 아래에서 PL을 초대하면 PL이 팀을 만듭니다.' : ' PL이 팀을 만들면 표시됩니다.'}
       </p>
     )
   }
@@ -39,7 +39,7 @@ function TeamList() {
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         {teams.map((team) => {
           const teamMembers = members.filter((m) => m.project_team_id === team.project_team_id)
-          // 대표 팀장은 그 팀의 LEADER(또는 OWNER) 중에서만 고를 수 있다
+          // 대표 PL 은 그 팀의 LEADER(또는 OWNER) 중에서만 고를 수 있다
           const leaderCandidates = teamMembers.filter((m) => m.role !== 'MEMBER')
 
           return (
@@ -50,7 +50,7 @@ function TeamList() {
                     {team.name ?? '이름 없는 팀'}
                   </p>
                   <p className="mt-0.5 text-small text-foreground-500">
-                    대표 팀장 {team.team_leader_name ?? '-'} · {team.member_count}명
+                    대표 PL {team.team_leader_name ?? '-'} · {team.member_count}명
                   </p>
                 </div>
                 {isOwner && leaderCandidates.length > 1 && (
@@ -65,7 +65,7 @@ function TeamList() {
                         userId: Number(e.target.value),
                       })
                     }
-                    aria-label={`${team.name} 대표 팀장`}
+                    aria-label={`${team.name} 대표 PL`}
                   >
                     {leaderCandidates.map((m) => (
                       <option key={m.user_id} value={m.user_id}>

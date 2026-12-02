@@ -49,8 +49,13 @@ export function useCurrentUser() {
   if (!user || !project) throw new Error('useCurrentUser must be used inside AppLayout')
 
   const team = teams.find((t) => t.project_team_id === project.my_project_team_id)
-  // PM(OWNER)은 승인권자 지정 없이 역할로 승인한다
-  const canApprove = project.my_role === 'OWNER' || project.my_is_approval === 'Y'
+  const isPM = project.my_role === 'OWNER'
+  const isPL = project.my_role === 'LEADER'
+  // PMO 팀은 PM 과 함께 프로젝트 전체 현황을 본다 (기획서 4-1)
+  const isPMO = team?.name === 'PMO'
+  // PM·PL 은 승인권자 (제출자가 PM 과 자기 팀 PL 중 1명을 고른다)
+  const canApprove = isPM || isPL || project.my_is_approval === 'Y'
+  const roleLabel = PROJECT_ROLE_LABEL[project.my_role]
 
   return {
     user,
@@ -58,11 +63,20 @@ export function useCurrentUser() {
     projects,
     teams,
     teamName: team?.name ?? '소속 팀 없음',
-    roleLabel: canApprove ? '승인권자' : PROJECT_ROLE_LABEL[project.my_role],
+    roleLabel: canApprove && !isPM && !isPL ? `${roleLabel} · 승인권자` : roleLabel,
+    isPM,
+    isPL,
     // 화면 노출 기준. 실제 권한 판정은 백엔드가 한다
     can: {
       approve: canApprove,
+      // PM·PL 은 자기 문서를 바로 승인한다 ("자기 승인")
+      selfApprove: isPM || isPL,
       respond: !!team,
+      invitePL: isPM,
+      viewOverview: isPM || isPMO,
+      viewAudit: isPM || isPMO || isPL,
+      // 문서별 승인 설정: PM 은 모든 문서, PL 은 자기 팀 문서
+      setApprovalPolicy: (docTeam: string) => isPM || (isPL && docTeam === team?.name),
     },
   }
 }

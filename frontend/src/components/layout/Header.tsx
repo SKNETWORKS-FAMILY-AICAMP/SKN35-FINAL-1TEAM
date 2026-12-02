@@ -12,6 +12,9 @@ const PAGE_TITLES: Record<string, string> = {
   '/notifications': '변경 알림',
   '/submit': '변경 제출',
   '/assistant': 'AI 어시스턴트',
+  '/overview': '전체 현황',
+  '/settings': '조직 관리',
+  '/audit': '감사 · 추론 로그',
 }
 
 const SEARCH_LIMIT = 5

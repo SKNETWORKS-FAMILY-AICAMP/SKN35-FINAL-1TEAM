@@ -1,13 +1,14 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useLocation } from 'react-router'
 
 import { errorMessage } from '../../api/client'
-import { documentQueries, uploadDocument } from '../../api/documents'
+import { documentQueries, startDocumentAnalysis } from '../../api/documents'
 import { projectQueries } from '../../api/project'
 import {
   requestApproval,
   submissionQueries,
+  type ApprovalMode,
   type ApprovalRequestBody,
   type SubmissionMode,
 } from '../../api/submissions'
@@ -50,43 +51,56 @@ function Stepper({ current }: { current: number }) {
 }
 
 function SubmitPage() {
-  const { user, project } = useCurrentUser()
+  const { user, project, can } = useCurrentUser()
+  // 검토 화면의 "제출 수정"에서 오면 그 문서를 미리 고른다
+  const location = useLocation()
+  const editingDocumentId = (location.state as { documentId?: string } | null)?.documentId
   const [file, setFile] = useState<File | null>(null)
   const [mode, setMode] = useState<SubmissionMode>('existing')
-  const [documentId, setDocumentId] = useState<string | null>(null)
-  // 업로드 응답의 version_id. 분석 결과·승인 요청을 이 값으로 조회한다
+  const [documentId, setDocumentId] = useState<string | null>(editingDocumentId ?? null)
+  // 분석 시작 응답의 version_id (Redis 임시 ID). 분석 결과·영향 팀·승인 요청을 이 값으로 부른다
   const [versionId, setVersionId] = useState<number | null>(null)
   const [approvalSent, setApprovalSent] = useState<{ teamCount: number } | null>(null)
   const [approverId, setApproverId] = useState<number | null>(null)
 
   const { data: documents = [] } = useQuery(documentQueries.list(project.project_id))
-  // 새 버전은 내 팀 문서에만 올릴 수 있다
-  const teamDocuments = documents.filter((d) => d.projectTeamId === project.my_project_team_id)
+  // 새 버전은 내 팀 문서에만 올릴 수 있다. 목록 응답에 팀 id 가 없어 팀 이름으로 맞춘다
+  const { data: teams = [] } = useQuery(projectQueries.teams(project.project_id))
+  const myTeamName = teams.find((t) => t.project_team_id === project.my_project_team_id)?.name
+  const teamDocuments = myTeamName ? documents.filter((d) => d.team === myTeamName) : []
   const selectedMode = teamDocuments.length === 0 ? 'new' : mode
   const selectedDoc =
     selectedMode === 'existing'
       ? (teamDocuments.find((d) => d.id === documentId) ?? teamDocuments[0])
       : undefined
 
-  // 승인권자(is_approval=Y) 중 본인 제외. 백엔드도 본인 승인을 막는다
-  const { data: members = [] } = useQuery(projectQueries.members(project.project_id))
-  const approvers = members.filter((m) => m.is_approval === 'Y' && m.user_id !== user.user_id)
+  // 승인권자 후보: PM + 우리 팀 PL (본인 제외)
+  const { data: approverList } = useQuery(projectQueries.approvers(project.project_id))
+  const approvers = approverList?.approvers ?? []
   const selectedApprover = approvers.find((m) => m.project_member_id === approverId) ?? approvers[0]
+  // PM·PL 은 자기 승인, 승인 생략 문서는 바로 반영. 이때는 내 project_member_id 를 보낸다
+  const { data: members = [] } = useQuery(projectQueries.members(project.project_id))
+  const myMemberId = members.find((m) => m.user_id === user.user_id)?.project_member_id
+  const approvalMode: ApprovalMode =
+    selectedDoc?.approvalPolicy === 'SKIP'
+      ? 'skip'
+      : can.selfApprove || approverList?.self_approval
+        ? 'self'
+        : 'approver'
+  const approverMemberId =
+    approvalMode === 'approver' ? selectedApprover?.project_member_id : myMemberId
 
   const create = useMutation({
     mutationFn: async (target: File) => {
       if (!project.my_project_team_id) throw new Error('소속 팀이 없어 제출할 수 없습니다.')
-      if (!selectedApprover) throw new Error('승인자를 선택해 주세요.')
-      if (selectedDoc && selectedDoc.headVersionId == null) {
-        throw new Error('아직 승인된 버전이 없는 문서라 새 버전을 올릴 수 없습니다.')
-      }
-      return uploadDocument({
+      if (!approverMemberId) throw new Error('승인자를 선택해 주세요.')
+      return startDocumentAnalysis({
         file: target,
         projectId: project.project_id,
         projectTeamId: project.my_project_team_id,
-        approverMemberId: selectedApprover.project_member_id,
+        approverMemberId,
         documentId: selectedDoc?.documentId,
-        baseVersionId: selectedDoc?.headVersionId ?? undefined,
+        baseVersionId: selectedDoc?.headVersionId,
       })
     },
     onSuccess: (uploaded) => setVersionId(uploaded.version_id),
@@ -149,6 +163,7 @@ function SubmitPage() {
           selectedDoc={selectedDoc}
           approvers={approvers}
           approverId={selectedApprover?.project_member_id ?? null}
+          approvalMode={approvalMode}
           submitting={create.isPending}
           error={create.error?.message ?? ''}
           onFileChange={setFile}
@@ -178,6 +193,7 @@ function SubmitPage() {
           isNewDocument={!selectedDoc}
           impact={impact.data}
           impactError={impact.isError}
+          approvalMode={approvalMode}
           approverName={selectedApprover?.name ?? ''}
           submitting={approval.isPending}
           submitError={approval.error ? errorMessage(approval.error, '승인 요청을 보내지 못했습니다.') : ''}
@@ -196,8 +212,10 @@ function SubmitPage() {
           </h2>
           <p className="mt-1.5 text-body leading-relaxed text-foreground-400">
             {selectedDoc ? `${selectedDoc.name} v${selectedDoc.version + 1}` : file?.name} · 알림
-            대상 {approvalSent?.teamCount}팀 · 승인자에게 알림이 갔습니다. 승인되면 검증된 3줄
-            요약이 팀에 발송됩니다.
+            대상 {approvalSent?.teamCount}팀 ·{' '}
+            {approvalMode === 'approver'
+              ? '승인자에게 알림이 갔습니다. 승인되면 검증된 3줄 요약이 팀에 발송됩니다.'
+              : 'HEAD에 반영되어 영향 팀에 알림이 발송됩니다.'}
           </p>
           <div className="mt-5 flex flex-wrap justify-center gap-2">
             <Link

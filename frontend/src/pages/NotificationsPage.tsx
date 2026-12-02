@@ -4,17 +4,31 @@ import { Link } from 'react-router'
 
 import type { TeamResponse } from '../api/documents'
 import {
+  NOTIFICATION_KIND_LABEL,
   notificationQueries,
   respondToNotification,
+  type NotificationKind,
   type ReceivedNotification,
   type SentChange,
 } from '../api/notifications'
-import Badge from '../components/Badge'
+import Badge, { type BadgeTone } from '../components/Badge'
+import ChangeRequestDialog from '../components/ChangeRequestDialog'
 import Toast from '../components/Toast'
 import { useCurrentUser } from '../hooks/useAuth'
 import { useToast } from '../hooks/useToast'
 
 type Tab = 'received' | 'sent'
+
+// 변경·새 문서 알림만 확인 응답(작업 필요 / 작업 없음)을 받는다 (기획서 5-2)
+const NEEDS_RESPONSE: NotificationKind[] = ['CHANGE', 'NEW_DOCUMENT']
+
+const KIND_TONE: Record<NotificationKind, BadgeTone> = {
+  CHANGE: 'primary',
+  NEW_DOCUMENT: 'primary',
+  APPROVAL_REQUEST: 'warning',
+  UPDATE: 'neutral',
+  CHANGE_REQUEST: 'warning',
+}
 
 interface Stat {
   label: string
@@ -104,6 +118,7 @@ function NotificationsPage() {
   const toast = useToast()
   const { can } = useCurrentUser()
   const [tab, setTab] = useState<Tab>('received')
+  const [requestTarget, setRequestTarget] = useState<ReceivedNotification | null>(null)
 
   const { data: received = [] } = useQuery(notificationQueries.received())
   const { data: sent = [] } = useQuery(notificationQueries.sent())
@@ -113,14 +128,14 @@ function NotificationsPage() {
       respondToNotification(id, response),
     onSuccess: (_, { response }) => {
       queryClient.invalidateQueries({ queryKey: notificationQueries.received().queryKey })
-      toast.show(`'${response}'로 응답했습니다. 확인 현황에 기록되었습니다.`)
+      toast.show(`'${response}'로 응답했습니다. 제출자 화면의 읽음 카운트에 반영됩니다.`)
     },
   })
 
   const unreadCount = received.filter((n) => n.unread).length
   const stats = tab === 'received' ? receivedStats(received) : sentStats(sent)
   const tabs: { key: Tab; label: string }[] = [
-    { key: 'received', label: `받은 변경 ${unreadCount}` },
+    { key: 'received', label: `받은 알림 ${unreadCount}` },
     { key: 'sent', label: `보낸 변경 ${sent.length}` },
   ]
 
@@ -176,6 +191,7 @@ function NotificationsPage() {
                   />
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
+                      <Badge tone={KIND_TONE[n.kind]}>{NOTIFICATION_KIND_LABEL[n.kind]}</Badge>
                       <Link
                         to={`/documents/${n.docId}`}
                         className="cursor-pointer text-subtitle font-medium text-foreground-50 transition hover:text-primary-300"
@@ -219,26 +235,44 @@ function NotificationsPage() {
                 >
                   <i className="ri-download-2-line text-lead" /> 원본
                 </button>
-                {n.unread && can.respond ? (
+                {NEEDS_RESPONSE.includes(n.kind) && (
+                  <button
+                    type="button"
+                    onClick={() => setRequestTarget(n)}
+                    className="cursor-pointer whitespace-nowrap px-1 text-small text-foreground-400 underline-offset-2 transition hover:text-primary-200 hover:underline"
+                  >
+                    변경 요청
+                  </button>
+                )}
+                {n.kind === 'APPROVAL_REQUEST' ? (
+                  <Link
+                    to={`/documents/${n.docId}`}
+                    className="ml-auto h-7 cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 px-3 py-1 text-small font-medium text-background-950 transition hover:bg-foreground-100"
+                  >
+                    승인하러 가기
+                  </Link>
+                ) : !NEEDS_RESPONSE.includes(n.kind) ? (
+                  <p className="ml-auto text-caption text-foreground-500">확인 응답 필요 없음</p>
+                ) : n.unread && can.respond ? (
                   <div className="ml-auto flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => respond.mutate({ id: n.id, response: '확인 완료' })}
+                      onClick={() => respond.mutate({ id: n.id, response: '작업 필요' })}
                       className="h-7 cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 px-3 text-small font-medium text-background-950 transition hover:bg-foreground-100"
                     >
-                      확인 완료
+                      작업 필요
                     </button>
                     <button
                       type="button"
-                      onClick={() => respond.mutate({ id: n.id, response: '영향 없음' })}
+                      onClick={() => respond.mutate({ id: n.id, response: '작업 없음' })}
                       className="h-7 cursor-pointer whitespace-nowrap rounded-md border border-background-600/80 px-3 text-small text-foreground-200 transition hover:border-background-500 hover:text-foreground-50"
                     >
-                      영향 없음
+                      작업 없음
                     </button>
                   </div>
                 ) : (
                   <p className="ml-auto flex items-center gap-1 text-caption text-accent-400">
-                    <i className="ri-check-double-line" /> 확인 완료
+                    <i className="ri-check-double-line" /> 응답 완료
                   </p>
                 )}
               </div>
@@ -326,6 +360,19 @@ function NotificationsPage() {
             />
           )}
         </section>
+      )}
+
+      {requestTarget && (
+        <ChangeRequestDialog
+          docId={requestTarget.docId}
+          docName={`${requestTarget.doc} ${requestTarget.version}`}
+          paragraphs={[]}
+          onClose={() => setRequestTarget(null)}
+          onSent={() => {
+            setRequestTarget(null)
+            toast.show('변경 요청을 보냈습니다. 문서 제출자와 그 팀 PL에게 알림이 갑니다.')
+          }}
+        />
       )}
 
       <Toast message={toast.message} textSize="text-small" />

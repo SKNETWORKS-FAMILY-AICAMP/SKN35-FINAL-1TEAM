@@ -3,6 +3,7 @@ import { useState } from 'react'
 
 import { approveDocument, rejectDocument, type DocumentReview } from '../../api/documents'
 import Badge from '../../components/Badge'
+import ImpactTeamEditor from './ImpactTeamEditor'
 
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected'
 
@@ -12,6 +13,8 @@ interface ApprovalPanelProps {
   review: DocumentReview
   status: ApprovalStatus
   showOverwrite: boolean
+  // PM·PL 이 자기 문서를 승인할 때. 화면과 감사 로그에 "자기 승인"으로 남는다
+  selfApproval: boolean
   onStatusChange: (status: ApprovalStatus) => void
   onNotify: (message: string) => void
 }
@@ -20,6 +23,7 @@ function ApprovalPanel({
   review,
   status,
   showOverwrite,
+  selfApproval,
   onStatusChange,
   onNotify,
 }: ApprovalPanelProps) {
@@ -65,9 +69,11 @@ function ApprovalPanel({
           </p>
         </div>
         <Badge tone="warning" icon="ri-checkbox-circle-line">
-          승인권자
+          {selfApproval ? '자기 승인' : '승인권자'}
         </Badge>
       </div>
+
+      {status === 'pending' && <ImpactTeamEditor review={review} onNotify={onNotify} />}
 
       {status === 'pending' && (
         <div className="mt-4 flex flex-wrap gap-2">

@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
 
 import {
   documentQueries,
@@ -7,6 +8,7 @@ import {
   type TeamResponse,
 } from '../../api/documents'
 import Badge from '../../components/Badge'
+import ChangeRequestDialog from '../../components/ChangeRequestDialog'
 
 interface OwnerResponsePanelProps {
   review: DocumentReview
@@ -14,15 +16,17 @@ interface OwnerResponsePanelProps {
   onNotify: (message: string) => void
 }
 
+// 영향 팀 팀원의 확인 응답. 어느 버튼이든 읽음 카운트만 올리고 판정 근거로는 쓰지 않는다 (기획서 5-1)
 function OwnerResponsePanel({ review, team, onNotify }: OwnerResponsePanelProps) {
   const queryClient = useQueryClient()
+  const [requestOpen, setRequestOpen] = useState(false)
   const myTeam = review.teams.find((t) => t.name === team)
 
   const respond = useMutation({
     mutationFn: (response: TeamResponse) => respondToChange(review.id, team, response),
     onSuccess: (_, response) => {
       queryClient.invalidateQueries({ queryKey: documentQueries.review(review.id).queryKey })
-      onNotify(`${team} · '${response}'로 응답했습니다. 확인 현황에 기록되었습니다.`)
+      onNotify(`'${response}'로 응답했습니다. 제출자 화면의 읽음 카운트에 반영됩니다.`)
     },
   })
 
@@ -30,43 +34,66 @@ function OwnerResponsePanel({ review, team, onNotify }: OwnerResponsePanelProps)
     <section className="panel border-primary-500/25 p-5 md:p-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-title font-medium text-foreground-50">영향 팀 확인</h2>
+          <h2 className="text-title font-medium text-foreground-50">변경 확인</h2>
           <p className="mt-1 text-small text-foreground-500">
-            {team} 담당자로 응답합니다. 응답은 확인 현황과 변경 알림에 바로 반영됩니다.
+            {team} 팀원으로 응답합니다. 응답은 확인 표시이며 영향 팀 판정에는 쓰지 않습니다.
           </p>
         </div>
         <Badge tone="primary" icon="ri-team-line">
-          {team} 담당자
+          {team} 읽음 {myTeam?.read ?? 0}/{myTeam?.total ?? 0}
         </Badge>
       </div>
 
-      {myTeam?.state === 'done' ? (
+      {myTeam?.state === 'done' && myTeam.response ? (
         <div className="mt-4 flex flex-wrap items-center gap-2 rounded-md border border-accent-500/30 bg-accent-500/10 px-3.5 py-3 text-body text-accent-200">
           <i className="ri-checkbox-circle-line text-subtitle" />
-          {team} 확인 완료
-          {myTeam.response && myTeam.response !== '확인 완료' && (
-            <span className="text-foreground-400">· {myTeam.response}</span>
-          )}
+          {myTeam.response}로 응답했습니다
+          {myTeam.by && <span className="text-foreground-400">· {myTeam.by}</span>}
         </div>
       ) : (
         <div className="mt-4 flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={() => respond.mutate('확인 완료')}
+            onClick={() => respond.mutate('작업 필요')}
             disabled={respond.isPending}
             className="flex h-10 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-5 text-body font-semibold text-background-950 shadow-glow transition hover:bg-primary-400"
           >
-            <i className="ri-check-line text-subtitle" /> 확인 완료
+            <i className="ri-tools-line text-subtitle" /> 작업 필요
           </button>
           <button
             type="button"
-            onClick={() => respond.mutate('영향 없음')}
+            onClick={() => respond.mutate('작업 없음')}
             disabled={respond.isPending}
             className="flex h-10 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-600/80 px-5 text-body text-foreground-200 transition hover:border-background-500 hover:text-foreground-50"
           >
-            <i className="ri-check-double-line text-subtitle" /> 영향 없음
+            <i className="ri-check-double-line text-subtitle" /> 작업 없음
           </button>
         </div>
+      )}
+
+      {/* 확인 버튼과 따로 둔다 (세 번째 버튼으로 넣으면 읽음 카운트의 의미가 흐려진다) */}
+      <p className="mt-4 border-t border-background-700/60 pt-3 text-small text-foreground-500">
+        변경 내용에 문제가 있나요?{' '}
+        <button
+          type="button"
+          onClick={() => setRequestOpen(true)}
+          className="cursor-pointer text-primary-300 underline-offset-2 hover:text-primary-200 hover:underline"
+        >
+          변경 요청
+        </button>
+      </p>
+
+      {requestOpen && (
+        <ChangeRequestDialog
+          docId={review.id}
+          docName={review.name}
+          paragraphs={review.changeItems.map((c) => c.label)}
+          onClose={() => setRequestOpen(false)}
+          onSent={() => {
+            setRequestOpen(false)
+            onNotify('변경 요청을 보냈습니다. 문서 제출자와 그 팀 PL에게 알림이 갑니다.')
+          }}
+        />
       )}
     </section>
   )
