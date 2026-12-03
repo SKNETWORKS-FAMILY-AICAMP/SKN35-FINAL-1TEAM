@@ -259,11 +259,16 @@ def _call(name: str, args: list, position: tuple[int, int], cache: dict):
         if name in ("UPPER", "LOWER"):
             return first.upper() if name == "UPPER" else first.lower()
         if name in ("LEFT", "RIGHT"):
-            size = int(_number(args[1])) if len(args) > 1 else 1
-            return first[:size] if name == "LEFT" else first[len(first) - size:] if size else ""
+            size = _number(args[1]) if len(args) > 1 else 1.0
+            if size is ERROR or size < 0:
+                return ERROR
+            size = int(size)
+            return first[:size] if name == "LEFT" else first[-size:] if size else ""
         if name == "MID":
-            start, size = int(_number(args[1])) - 1, int(_number(args[2]))
-            return first[start:start + size] if start >= 0 else ERROR
+            start, size = _number(args[1]), _number(args[2])
+            if ERROR in (start, size) or start < 1 or size < 0:
+                return ERROR
+            return first[int(start) - 1:int(start) - 1 + int(size)]
         second = _text(args[1])
         if second is ERROR:
             return ERROR

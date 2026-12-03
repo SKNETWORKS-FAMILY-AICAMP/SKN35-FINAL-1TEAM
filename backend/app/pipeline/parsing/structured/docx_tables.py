@@ -5,8 +5,10 @@
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 
+from .base import ParseError
 from .table_grid import Grid, GridCell, is_caption, is_red, plain, rich_text
 
+_MAX_COLUMNS = 1000     # Word 화면에서 만들 수 있는 열은 63개다. 그보다 훨씬 크면 조작된 값이다.
 _OFF = {"0", "false", "off", "none"}
 _MATH_TEXT = "{http://schemas.openxmlformats.org/officeDocument/2006/math}t"
 _FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
@@ -42,6 +44,15 @@ def _first(value, fallback):
     return fallback if value is None else value
 
 
+def _style_chain(style):
+    """스타일과 바탕 스타일을 차례로 낸다. basedOn이 순환하는 문서는 한 바퀴에서 멈춘다."""
+    seen = set()
+    while style is not None and style.element not in seen:
+        seen.add(style.element)
+        yield style
+        style = style.base_style
+
+
 class _Styles:
     # 스타일을 ID로 빠르게 찾을 수 있도록 문서의 스타일 목록을 정리한다.
     def __init__(self, document) -> None:
@@ -53,11 +64,9 @@ class _Styles:
 
     # 스타일과 그 바탕 스타일에서 처음 지정된 글꼴 속성을 찾는다.
     def font(self, style_id, read):
-        style = self.get(style_id)
-        while style is not None:
+        for style in _style_chain(self.get(style_id)):
             if style.type != 3 and (value := read(style.font)) is not None:     # 3 = 표 스타일
                 return value
-            style = style.base_style
         return None
 
     # 스타일 상속을 따라 굵은 글자 지정 여부를 찾는다.
@@ -97,10 +106,7 @@ def _table_format(table, styles: _Styles, row: int, column: int, rows: int, colu
         ("band1Horz", not on("noHBand", 0x200) and (row - first_row) % 2 == 0),
         ("band2Horz", not on("noHBand", 0x200) and (row - first_row) % 2 == 1),
     ]
-    chain, style = [], styles.get(_style_id(table, f"{qn('w:tblPr')}/{qn('w:tblStyle')}"))
-    while style is not None:
-        chain.append(style.element)
-        style = style.base_style
+    chain = [s.element for s in _style_chain(styles.get(_style_id(table, f"{qn('w:tblPr')}/{qn('w:tblStyle')}")))]
     sources = [
         found for name, applies in parts if applies for element in chain
         for found in element.findall(qn("w:tblStylePr")) if found.get(qn("w:type")) == name
@@ -276,6 +282,8 @@ def read_word_table(element, styles: _Styles) -> Grid:
             column += span
         columns = max(columns, column + after)
 
+    if columns > _MAX_COLUMNS:
+        raise ParseError(f"표의 열 수가 너무 많습니다 ({columns}열, 최대 {_MAX_COLUMNS}열).")
     title = ""
     caption = element.find(f"{qn('w:tblPr')}/{qn('w:tblCaption')}")
     if caption is not None:

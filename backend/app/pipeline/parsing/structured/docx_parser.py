@@ -20,6 +20,7 @@ from .docx_tables import (
     _blocks,
     _caption_before,
     _paragraph,
+    _style_chain,
     _style_id,
     _Styles,
     read_word_table,
@@ -38,7 +39,7 @@ def _kind(paragraph, styles: _Styles) -> tuple[BlockKind, int]:
     outline = None if properties is None else properties.find(qn("w:outlineLvl"))
     numbered = properties is not None and properties.find(qn("w:numPr")) is not None
     style = styles.get(_style_id(paragraph, f"{qn('w:pPr')}/{qn('w:pStyle')}"))
-    while style is not None:    # 사용자 스타일은 바탕 스타일을 따라 올라간다.
+    for style in _style_chain(style):    # 사용자 스타일은 바탕 스타일을 따라 올라간다.
         name = style.name or ""
         if name.lower() == "title":
             return BlockKind.HEADING, 0
@@ -50,7 +51,6 @@ def _kind(paragraph, styles: _Styles) -> tuple[BlockKind, int]:
                 outline = own.find(qn("w:outlineLvl"))
             numbered = numbered or own.find(qn("w:numPr")) is not None
         numbered = numbered or name.lower().startswith("list")
-        style = style.base_style
     if outline is not None and (level := int(outline.get(qn("w:val"), 9))) < 9:
         return BlockKind.HEADING, level + 1
     return (BlockKind.LIST_ITEM if numbered else BlockKind.PARAGRAPH), 0
