@@ -1,0 +1,27 @@
+name: Deploy to EC2
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  deploy:
+    name: Deploy to EC2 on main push
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }} # EC2 퍼블릭 IP 또는 도메인
+          username: ${{ secrets.EC2_USER }} # 예: ubuntu (Ubuntu AMI), ec2-user (Amazon Linux)
+          key: ${{ secrets.EC2_SSH_KEY }} # .pem 파일 내용 전체
+          port: 22
+          command_timeout: 30m # 백엔드 이미지(docling·torch) 첫 빌드가 오래 걸림
+          script: |
+            set -e
+            cd ~/SKN35-FINAL-1TEAM                  # EC2에 미리 clone 해둔 프로젝트 경로
+            git pull origin main
+            docker compose -f docker-compose.prod.yml up -d --build
+            docker image prune -f                   # 이전 빌드 이미지 정리 (디스크 확보)
