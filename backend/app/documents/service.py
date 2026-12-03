@@ -36,7 +36,13 @@ from app.documents.schemas import (
     DocumentSummary,
 )
 from app.organizations.models import User
-from app.pipeline.analyze import ParseError, analyze
+from app.pipeline.analyze import (
+    ParseError,
+    analyze,
+    cache_signature,
+    dump_document,
+    load_document,
+)
 
 logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parents[2]
@@ -44,6 +50,13 @@ STORAGE_DIR = BASE_DIR / "storage" / "temp"
 HEAD_DIR = BASE_DIR / "storage" / "head"
 MAX_FILE_SIZE = 50 * 1024 * 1024
 CHUNK_SIZE = 1024 * 1024
+# 같은 파일·같은 기준 버전 분석 결과 재사용 (재시도·중복 클릭 때 다시 파싱하지 않기)
+ANALYSIS_CACHE_TTL = 24 * 60 * 60
+# 승인된 HEAD 파싱 결과 재사용 (HEAD 원본은 바뀌지 않음. 파서·pipeline 코드가 바뀌면 키가 달라짐)
+PARSED_HEAD_TTL = 7 * 24 * 60 * 60
+# 같은 파일 분석이 동시에 들어오면 하나만 파싱하고 나머지는 결과를 기다린다 (kordoc 시간 제한 180초 + 여유)
+ANALYSIS_LOCK_TTL = 240
+ANALYSIS_WAIT_INTERVAL = 0.5
 
 
 def _analysis_key(version_id: int) -> str:
@@ -126,6 +139,40 @@ async def _validate_submission(
     return document, member, approver
 
 
+def _analysis_cache_key(record: dict, signature: str) -> str:
+    # 회사·기준 버전·파일 내용·확장자·파서와 pipeline 코드(cache_signature)가 같으면 파싱·diff 결과도 같다
+    base = record["base_version_id"] or "new"
+    suffix = Path(record["stored_filename"]).suffix
+    return f"documents:analysis-cache:{record['company_id']}:{base}:{record['file_hash']}{suffix}:{signature}"
+
+
+async def _cache_get(key: str) -> str | None:
+    """캐시는 보조 수단이라 Redis 오류가 나도 분석은 그대로 진행한다."""
+    try:
+        return await redis_client.get(key)
+    except RedisError:
+        logger.warning("분석 캐시 조회 실패: %s", key, exc_info=True)
+        return None
+
+
+async def _cache_set(key: str, value: str, ttl: int) -> None:
+    try:
+        await redis_client.set(key, value, ex=ttl)
+    except RedisError:
+        logger.warning("분석 캐시 저장 실패: %s", key, exc_info=True)
+
+
+async def _load_parsed_head(key: str):
+    raw = await _cache_get(key)
+    if raw is None:
+        return None
+    try:
+        return await anyio.to_thread.run_sync(lambda: load_document(raw))
+    except ValueError:
+        logger.warning("저장된 HEAD 파싱 결과를 읽지 못해 다시 파싱합니다: %s", key)
+        return None
+
+
 async def _head_file_path(db: AsyncSession, base_version_id: int | None) -> Path | None:
     """기준(HEAD) 버전의 원본 파일. 새 문서면 None."""
     if base_version_id is None:
@@ -140,15 +187,73 @@ async def _head_file_path(db: AsyncSession, base_version_id: int | None) -> Path
 async def _run_document_analysis(
     version_id: int, record: dict, head_path: Path | None
 ) -> DocumentAnalysisResult:
+    """같은 회사·기준 버전에 같은 파일이 다시 오면 저장된 결과를 쓰고 파싱하지 않는다.
+
+    동시에 같은 파일이 두 번 오면(중복 클릭) 먼저 온 요청만 파싱하고, 뒤 요청은 그 결과를 기다린다.
+    COMPLETED 결과만 저장한다 (FAILED는 서버 일시 오류일 수 있어 다시 시도하게 둔다).
+    """
+    new_path = BASE_DIR / record["file_path"]
+    try:
+        signature = await anyio.to_thread.run_sync(
+            lambda: cache_signature(new_path, kordoc_cli=settings.KORDOC_CLI)
+        )
+    except ParseError:
+        # 지원하지 않는 형식·파서 설정 문제 → 캐시 없이 바로 FAILED 결과를 만든다
+        return await _parse_and_diff(version_id, record, head_path)
+    cache_key = _analysis_cache_key(record, signature)
+    lock_key = f"{cache_key}:lock"
+    token = uuid4().hex
+    waited = 0.0
+    while True:
+        if (cached := await _cache_get(cache_key)) is not None:
+            return DocumentAnalysisResult.model_validate_json(cached)
+        try:
+            locked = await redis_client.set(lock_key, token, nx=True, ex=ANALYSIS_LOCK_TTL)
+        except RedisError:
+            logger.warning("분석 잠금 실패, 잠금 없이 분석합니다: %s", lock_key, exc_info=True)
+            locked = None
+        if locked or locked is None or waited >= ANALYSIS_LOCK_TTL:
+            break
+        await anyio.sleep(ANALYSIS_WAIT_INTERVAL)
+        waited += ANALYSIS_WAIT_INTERVAL
+    try:
+        result = await _parse_and_diff(version_id, record, head_path)
+        if result.status == "COMPLETED":
+            await _cache_set(cache_key, result.model_dump_json(by_alias=True), ANALYSIS_CACHE_TTL)
+        return result
+    finally:
+        if locked:
+            try:
+                if await redis_client.get(lock_key) == token:
+                    await redis_client.delete(lock_key)
+            except RedisError:
+                logger.warning("분석 잠금 해제 실패 (TTL로 풀림): %s", lock_key, exc_info=True)
+
+
+async def _parse_and_diff(
+    version_id: int, record: dict, head_path: Path | None
+) -> DocumentAnalysisResult:
     """파싱 → HEAD와 diff (pipeline.analyze). 파일을 읽지 못하면 FAILED + 사용자용 문구.
 
     기준 버전 = 현재 HEAD 로 검증된 뒤라(_validate_submission) 덮어쓰기 검사(3자 비교)는
     여기서는 해당이 없다. 기준 ≠ HEAD 제출을 받게 되면 base_path를 같이 넘기면 된다.
     """
     new_path = BASE_DIR / record["file_path"]
+    head_key = head_document = None
     try:
+        if head_path is not None:
+            signature = await anyio.to_thread.run_sync(
+                lambda: cache_signature(head_path, kordoc_cli=settings.KORDOC_CLI)
+            )
+            head_key = f"documents:parsed-head:{record['base_version_id']}:{signature}"
+            head_document = await _load_parsed_head(head_key)
         result = await anyio.to_thread.run_sync(
-            lambda: analyze(new_path, head_path=head_path, kordoc_cli=settings.KORDOC_CLI)
+            lambda: analyze(
+                new_path,
+                head_path=head_path,
+                kordoc_cli=settings.KORDOC_CLI,
+                head_document=head_document,
+            )
         )
     except ParseError as exc:
         return DocumentAnalysisResult(
@@ -162,6 +267,9 @@ async def _run_document_analysis(
             error="문서를 분석하지 못했습니다. 잠시 후 다시 시도해 주세요.",
             placeholder=False,
         )
+    if head_key and head_document is None and result.head_document is not None:
+        dumped = await anyio.to_thread.run_sync(lambda: dump_document(result.head_document))
+        await _cache_set(head_key, dumped, PARSED_HEAD_TTL)
     return DocumentAnalysisResult.model_validate(
         {"version_id": version_id, "status": "COMPLETED", "placeholder": False, **result.as_dict()}
     )
