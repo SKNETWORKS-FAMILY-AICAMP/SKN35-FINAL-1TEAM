@@ -309,9 +309,11 @@ def _xlsx_headers(grid: Grid, first: int) -> tuple[int, bool, tuple[int, ...]] |
         return len(plain(cell.text)) <= 40 and data_pattern(cell.text) is None
 
     # 가장자리 셀에만 공통 서식이 있는지 확인한다.
+    # 본문 일부 행을 강조해도 머리글은 유지해야 하므로, 나머지 칸의 서식은 20%까지 허용한다.
+    # shortcut: 임의로 잡은 비율, 머리글 판정이 흔들리는 문서가 나오면 조정한다.
     def styled(edge, rest):
         return bool(edge and rest) and any(
-            all(getattr(c, attr) for c in edge) and not any(getattr(c, attr) for c in rest)
+            all(getattr(c, attr) for c in edge) and sum(bool(getattr(c, attr)) for c in rest) * 5 <= len(rest)
             for attr in ("bold", "shaded")
         )
 
@@ -604,10 +606,16 @@ def structured_blocks(
                  for index, (left, _) in enumerate(column_spans, start=1)]
         duplicates = Counter(names)
         seen = Counter()
+        taken = {name for name in names if duplicates[name] == 1}   # 번호를 붙일 때 피할 원래 이름
         columns = []
         for name in names:
+            if duplicates[name] == 1:
+                columns.append(name)
+                continue
             seen[name] += 1
-            columns.append(f"{name}({seen[name]})" if duplicates[name] > 1 else name)
+            while f"{name}({seen[name]})" in taken:
+                seen[name] += 1
+            columns.append(f"{name}({seen[name]})")
         columns = tuple(columns)
     data_start = titles + count
     names_only = [plain(name) for name in columns]

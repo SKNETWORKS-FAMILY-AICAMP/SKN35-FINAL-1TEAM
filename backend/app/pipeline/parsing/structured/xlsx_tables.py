@@ -11,16 +11,23 @@ from dataclasses import dataclass
 from datetime import date, datetime, time
 from statistics import median
 
+from lxml import etree
 from openpyxl import load_workbook
 from openpyxl.cell.rich_text import CellRichText, TextBlock
 from openpyxl.styles.colors import COLOR_INDEX
 from openpyxl.utils.cell import column_index_from_string, get_column_letter, range_boundaries
 
+from .base import ParseError
 from .xlsx_formula import Unsupported, compare, evaluate, scalar, truth
 from .table_grid import Grid, GridCell, adjust_lightness, data_pattern, is_caption, is_red, plain, rich_text, theme_colors
 
 _MAX_GAP = 2    # 이 줄 수까지의 빈 행은 표 안의 빈 행일 수 있다
-_NUMBER_FORMAT = re.compile(r"^(?:#,##)?0(?:\.(?P<decimals>0+))?(?P<percent>%?)$")
+# Excel의 소수 자릿수는 30까지다. 더 긴 서식은 따르지 않는다.
+_NUMBER_FORMAT = re.compile(r"^(?:#,##)?0(?:\.(?P<decimals>0{1,30}))?(?P<percent>%?)$")
+# 병합·링크 범위와 표 영역의 칸 수 상한. 파일은 작아도 범위가 크면 파싱이 끝나지 않는다.
+# shortcut: 임의로 잡은 값, 실제 산출물이 걸리면 조정한다.
+_MAX_RANGE_CELLS = 200_000      # openpyxl이 칸을 실제로 만드는 범위의 합
+_MAX_TABLE_CELLS = 1_000_000    # 시트 하나에서 훑는 표 영역의 합
 
 
 @dataclass
@@ -309,8 +316,28 @@ def _continues(upper, lower, cells) -> bool:
     return kind is not None and all(data_pattern(value) == kind for value in above)
 
 
+def _check_ranges(path: str) -> None:
+    """openpyxl은 병합·링크 범위의 모든 칸을 만들므로, 전체를 읽기 전에 범위 크기를 확인한다."""
+    book = load_workbook(path, read_only=True)      # 읽기 전용은 칸을 만들지 않는다.
+    try:
+        total = 0
+        for sheet in book.worksheets:
+            with book._archive.open(sheet._worksheet_path) as xml:
+                for _, node in etree.iterparse(xml, tag=("{*}mergeCell", "{*}hyperlink"), resolve_entities=False):
+                    if ref := node.get("ref"):
+                        left, top, right, bottom = range_boundaries(ref)
+                        # 행·열 전체 참조(A:A, 1:1)는 한쪽 경계가 없으므로 시트 끝까지로 본다.
+                        total += ((right or 16_384) - (left or 1) + 1) * ((bottom or 1_048_576) - (top or 1) + 1)
+                    node.clear()
+                    if total > _MAX_RANGE_CELLS:
+                        raise ParseError(f"시트 '{sheet.title}': 병합·링크 범위가 너무 큽니다.")
+    finally:
+        book.close()
+
+
 # 보이는 시트를 읽어 제목·문장·표 영역 목록과 경고를 반환한다.
 def read_workbook(path: str) -> tuple[list[SheetPart], list[str]]:
+    _check_ranges(path)
     values = load_workbook(path, data_only=True, rich_text=True)
     palette = theme_colors(values.loaded_theme)
     formulas = None
@@ -323,7 +350,8 @@ def read_workbook(path: str) -> tuple[list[SheetPart], list[str]]:
         merges = []
         for area in sheet.merged_cells.ranges:
             merges.append((area.min_row, area.min_col, area.max_row, area.max_col))
-        stored = {(c.row, c.column): c for row in sheet.iter_rows() for c in row}
+        # iter_rows()는 마지막 칸까지의 빈 칸을 모두 만들므로 저장된 칸만 읽는다.
+        stored = dict(sorted(sheet._cells.items()))
         if any(r in hidden_rows or c in hidden_columns for (r, c), cell in stored.items() if cell.value is not None):
             warnings.append(f"시트 '{sheet.title}': 숨긴 행·열의 값은 읽지 않음")
         # 저장된 계산값이 없는 수식은 수식 문자열을 대신 쓴다.
@@ -426,6 +454,8 @@ def read_workbook(path: str) -> tuple[list[SheetPart], list[str]]:
                 merged[target] = (upper[0], upper[1], box[2], upper[3])
 
         merged = sorted(dict.fromkeys([*merged, *declared]))
+        if sum((b - t + 1) * (r - l + 1) for t, l, b, r in merged) > _MAX_TABLE_CELLS:
+            raise ParseError(f"시트 '{sheet.title}': 표 영역이 너무 넓습니다. 멀리 떨어진 칸이나 큰 표 범위를 정리해 주세요.")
 
         # 표 바로 위에 홀로 있는 칸은 그 표의 제목
         titles: dict[tuple[int, int, int, int], tuple[str, int]] = {}    # 표 → (제목, 화면 행)
