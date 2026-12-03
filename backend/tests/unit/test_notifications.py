@@ -1,9 +1,13 @@
 from datetime import UTC, datetime
-from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
 from app.auth.dependencies import get_current_user
 from app.core.enums import YN, ApprovalStatus
 from app.core.exceptions import AppError, NotFoundError, app_error_handler
@@ -12,20 +16,15 @@ from app.db.base import Base
 from app.db.session import get_db
 from app.documents import service as document_service
 from app.documents.models import Document, DocumentApproval, DocumentVersion
-from app.documents.schemas import (
-    DocumentResubmitRequest,
-    NewDocumentUploadRequest,
-    UpdateDocumentUploadRequest,
-)
 from app.notifications import repository, service
 from app.notifications.router import router
-from app.notifications.schemas import NotificationCreate, NotificationResponse
+from app.notifications.schemas import (
+    ImpactNotificationTargets,
+    NotificationCreate,
+    NotificationResponse,
+)
 from app.organizations.models import Company, User
 from app.projects.models import Project, ProjectMember, ProjectMemberRole, ProjectTeam
-from fastapi import FastAPI, UploadFile
-from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session
 
 
 class AsyncSessionAdapter:
@@ -48,6 +47,9 @@ class AsyncSessionAdapter:
 
     async def scalars(self, statement):
         return self.session.scalars(statement)
+
+    async def execute(self, statement):
+        return self.session.execute(statement)
 
 
 @pytest.fixture
@@ -121,6 +123,7 @@ async def test_repository_uses_member_id_for_storage_and_user_id_for_delivery(da
         database,
         NotificationCreate(
             approval_id=1,
+            project_id=1,
             to_user_id=20,
             from_user_id=10,
             title="승인 요청",
@@ -144,6 +147,7 @@ async def test_list_and_read_are_scoped_to_recipient_and_company(database):
             database,
             NotificationCreate(
                 approval_id=1,
+                project_id=1,
                 to_user_id=recipient,
                 from_user_id=10,
                 title="승인 요청",
@@ -193,6 +197,7 @@ def notification_response():
     return NotificationResponse(
         notification_id=9,
         approval_id=8,
+        project_id=1,
         to_user_id=20,
         from_user_id=10,
         title="문서 승인 요청",
@@ -224,7 +229,10 @@ async def test_notification_creation_uses_approval_participants(monkeypatch):
     create = AsyncMock(return_value=notification_response())
     monkeypatch.setattr(repository, "get_recipient_user_id", lookup)
     monkeypatch.setattr(repository, "create_notification", create)
-    approval = SimpleNamespace(approval_id=8, to_user_id=20, from_user_id=10)
+    monkeypatch.setattr(repository, "get_version_project_id", AsyncMock(return_value=1))
+    approval = SimpleNamespace(
+        approval_id=8, version_id=1, to_user_id=20, from_user_id=10
+    )
     recipient, notification = await service.create_approval_notification(
         object(), approval, "설계서"
     )
@@ -237,95 +245,6 @@ async def test_notification_creation_uses_approval_participants(monkeypatch):
     with pytest.raises(NotFoundError):
         await service.create_approval_notification(object(), approval, "설계서")
     assert create.await_count == 1
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["new", "update", "resubmit"])
-@pytest.mark.parametrize("failure", [None, "save", "commit", "send"])
-async def test_upload_transaction_and_notification_order(
-    tmp_path, monkeypatch, mode, failure
-):
-    events = []
-    db = SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock())
-
-    async def commit():
-        events.append("commit")
-        if failure == "commit":
-            raise RuntimeError("commit failed")
-
-    async def create(*args):
-        events.append("save")
-        if failure == "save":
-            raise RuntimeError("save failed")
-        return 22, notification_response()
-
-    async def send(*args):
-        events.append("send")
-        assert events[:2] == ["save", "commit"]
-        assert list((tmp_path / "temp").iterdir())
-        if failure == "send":
-            raise OSError("closed")
-        return 1
-
-    db.commit.side_effect = commit
-    monkeypatch.setattr(document_service, "BASE_DIR", tmp_path)
-    monkeypatch.setattr(document_service, "STORAGE_DIR", tmp_path / "temp")
-    monkeypatch.setattr(service, "create_approval_notification", create)
-    monkeypatch.setattr(service.manager, "send_to_user", AsyncMock(side_effect=send))
-    repo = document_service.doc_repo
-    document = SimpleNamespace(
-        document_id=1, project_id=1, is_deleted=YN.N, head_version_id=5
-    )
-    version = SimpleNamespace(
-        version_id=6,
-        document_id=1,
-        project_team_id=1,
-        upload_user=10,
-        base_version_id=5,
-        name="old",
-        document_grade="PROJECT_PRIVATE",
-    )
-    returns = {
-        "get_project": SimpleNamespace(company_id=1),
-        "get_member": SimpleNamespace(project_member_id=10, project_team_id=1),
-        "get_team": SimpleNamespace(project_id=1),
-        "get_approver": SimpleNamespace(
-            project_id=1, project_member_id=20, is_approval=YN.Y
-        ),
-        "get_document_for_update": document,
-        "get_version": version,
-        "get_approval_for_version": SimpleNamespace(status=ApprovalStatus.REJECTED),
-        "has_pending_approval": False,
-        "create_document": document,
-        "create_document_version": SimpleNamespace(version_id=7, version_number=None),
-        "create_document_approval": SimpleNamespace(
-            approval_id=8, status=ApprovalStatus.PENDING
-        ),
-    }
-    for name, value in returns.items():
-        monkeypatch.setattr(repo, name, AsyncMock(return_value=value))
-    file = UploadFile(filename="document.txt", file=BytesIO(b"document content"))
-    values = {"file": file, "project_id": 1, "project_team_id": 1, "to_user_id": 20}
-    if mode == "new":
-        body = NewDocumentUploadRequest(**values)
-    elif mode == "update":
-        body = UpdateDocumentUploadRequest(**values, document_id=1, base_version_id=5)
-    else:
-        body = DocumentResubmitRequest(file=file, version_id=6, to_user_id=20)
-    user = SimpleNamespace(user_id=11, company_id=1)
-    if failure in {"save", "commit"}:
-        with pytest.raises(RuntimeError):
-            await document_service._upload_document(db, body, user)
-        db.rollback.assert_awaited_once()
-        assert "send" not in events
-        assert list((tmp_path / "temp").iterdir()) == []
-    else:
-        result = await document_service._upload_document(db, body, user)
-        assert result.approval_id == 8
-        assert events == ["save", "commit", "send"]
-        db.rollback.assert_not_awaited()
-        assert len(list((tmp_path / "temp").iterdir())) == 1
-    assert file.file.closed
 
 
 def test_notification_api_authentication_validation_and_read_ownership(monkeypatch):
@@ -365,3 +284,289 @@ def test_notification_api_authentication_validation_and_read_ownership(monkeypat
             repository, "mark_as_read", AsyncMock(return_value=response)
         )
         assert client.patch("/api/v1/notifications/9/read").json()["is_read"] == "Y"
+
+
+@pytest.mark.asyncio
+async def test_impact_targets_survive_until_approval_and_missing_data_is_not_empty(
+    monkeypatch,
+):
+    from fakeredis.aioredis import FakeRedis
+
+    from app.core.exceptions import ConflictError
+
+    redis = FakeRedis()
+    monkeypatch.setattr(service, "redis_client", redis)
+    targets = ImpactNotificationTargets(project_id=1, team_ids=[1], summary="변경 요약")
+    await service.save_impact_targets(8, targets)
+    assert await service.load_impact_targets(8, 1) == targets
+    assert await redis.ttl("notifications:impact:8") == -1
+    with pytest.raises(ConflictError):
+        await service.load_impact_targets(8, 2)
+    with pytest.raises(ConflictError):
+        await service.load_impact_targets(9, 1)
+    await service.save_impact_targets(10, targets.model_copy(update={"team_ids": []}))
+    assert (await service.load_impact_targets(10, 1)).team_ids == []
+    await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_bulk_impact_notifications_filter_project_team_and_deleted_users(
+    database,
+):
+    database.session.get(User, 33).is_deleted = YN.Y
+    approval = database.session.get(DocumentApproval, 1)
+    approval.status = ApprovalStatus.APPROVED
+    approval.decided_at = datetime.now(UTC)
+    targets = ImpactNotificationTargets(
+        project_id=1, team_ids=[1, 1, 999], summary="요약"
+    )
+    deliveries = await service.create_impact_notifications(
+        database, approval, "설계서", targets
+    )
+    assert {user_id for user_id, _ in deliveries} == {11, 22}
+    assert {n.to_user_id for _, n in deliveries} == {10, 20}
+    assert all(n.from_user_id == 20 and n.project_id == 1 for _, n in deliveries)
+    assert all("요약" in n.content for _, n in deliveries)
+    assert await repository.get_team_recipients(database, 2, [1]) == []
+    targets.team_ids = []
+    assert (
+        await service.create_impact_notifications(database, approval, "설계서", targets)
+        == []
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [ApprovalStatus.APPROVED, ApprovalStatus.REJECTED])
+async def test_decision_notification_goes_back_to_submitter(database, status):
+    approval = database.session.get(DocumentApproval, 1)
+    approval.status = status
+    approval.decided_at = datetime.now(UTC)
+    approval.reject_reason = "수정 필요" if status == ApprovalStatus.REJECTED else None
+    user_id, notification = await service.create_decision_notification(
+        database, approval, 1, "설계서"
+    )
+    assert user_id == 11
+    assert notification.to_user_id == 10
+    assert notification.from_user_id == 20
+    if status == ApprovalStatus.REJECTED:
+        assert "수정 필요" in notification.content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+@pytest.mark.parametrize("failure", [None, "save", "commit", "send"])
+async def test_decision_transaction_order_and_file_recovery(
+    tmp_path, monkeypatch, decision, failure
+):
+    events = []
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    source = temp / "document.txt"
+    source.write_text("content", encoding="utf-8")
+    monkeypatch.setattr(document_service, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(document_service, "STORAGE_DIR", temp)
+    monkeypatch.setattr(document_service, "HEAD_DIR", tmp_path / "head")
+    document = SimpleNamespace(document_id=1, project_id=1, head_version_id=None)
+    version = SimpleNamespace(
+        version_id=1,
+        base_version_id=None,
+        name="설계서",
+        s3_path="temp/document.txt",
+        version_number=None,
+    )
+    approval = SimpleNamespace(approval_id=8, status=ApprovalStatus.PENDING)
+    monkeypatch.setattr(
+        document_service,
+        "_get_pending_approval",
+        AsyncMock(return_value=(document, version, approval)),
+    )
+    monkeypatch.setattr(
+        document_service.doc_repo, "next_version_number", AsyncMock(return_value=1)
+    )
+    monkeypatch.setattr(
+        service,
+        "load_impact_targets",
+        AsyncMock(
+            return_value=ImpactNotificationTargets(
+                project_id=1, team_ids=[1], summary="요약"
+            )
+        ),
+    )
+
+    async def create(*args):
+        events.append("save")
+        if failure == "save":
+            raise RuntimeError("save failed")
+        return 11, notification_response()
+
+    async def commit():
+        events.append("commit")
+        if failure == "commit":
+            raise RuntimeError("commit failed")
+
+    async def send(*args):
+        events.append("send")
+        assert events[:2] == ["save", "commit"]
+        if failure == "send":
+            raise OSError("disconnected")
+        return 1
+
+    monkeypatch.setattr(service, "create_decision_notification", create)
+    impact = AsyncMock(return_value=[])
+    monkeypatch.setattr(service, "create_impact_notifications", impact)
+    monkeypatch.setattr(service.manager, "send_to_user", AsyncMock(side_effect=send))
+    db = SimpleNamespace(
+        flush=AsyncMock(), commit=AsyncMock(side_effect=commit), rollback=AsyncMock()
+    )
+    operation = (
+        document_service.approve_document(db, 8, object())
+        if decision == "approve"
+        else document_service.reject_document(db, 8, "수정 필요", object())
+    )
+    if failure in {"save", "commit"}:
+        with pytest.raises(RuntimeError):
+            await operation
+        db.rollback.assert_awaited_once()
+        assert source.is_file()
+        assert "send" not in events
+    else:
+        response = await operation
+        assert response.status == (
+            ApprovalStatus.APPROVED
+            if decision == "approve"
+            else ApprovalStatus.REJECTED
+        )
+        assert events == ["save", "commit", "send"]
+        db.rollback.assert_not_awaited()
+        assert not source.exists()
+        if decision == "approve":
+            assert (tmp_path / "head" / "document.txt").is_file()
+            impact.assert_awaited_once()
+        else:
+            assert list(temp.iterdir()) == []
+            impact.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["new", "retry", "save_failure", "commit_failure"])
+async def test_approval_request_notification_is_atomic_and_retry_does_not_duplicate(
+    tmp_path, monkeypatch, mode
+):
+    from app.documents.schemas import ApprovalRequest
+
+    (tmp_path / "temp").mkdir()
+    (tmp_path / "temp" / "document.txt").write_text("content", encoding="utf-8")
+    monkeypatch.setattr(document_service, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(document_service, "STORAGE_DIR", tmp_path / "temp")
+    body = ApprovalRequest(teams=["team"], excludeReason="", summaryOverride="요약")
+    record = {
+        "result": {"status": "COMPLETED"},
+        "impact": {"impactTeams": [{"name": "team"}]},
+        "file_path": "temp/document.txt",
+        "project_id": 1,
+        "project_team_id": 1,
+        "to_user_id": 20,
+        "document_id": None,
+        "base_version_id": None,
+        "name": "설계서",
+        "file_hash": "a" * 64,
+        "change_note": None,
+        "document_grade": "PROJECT_PRIVATE",
+        "approval_request": body.model_dump(),
+    }
+    monkeypatch.setattr(
+        document_service, "_load_owned_analysis", AsyncMock(return_value=record)
+    )
+    monkeypatch.setattr(
+        document_service, "_save_analysis", AsyncMock(return_value=True)
+    )
+    document = SimpleNamespace(document_id=1, project_id=1)
+    version = SimpleNamespace(
+        version_id=1, version_number=None, name="설계서", upload_user=10
+    )
+    approval = SimpleNamespace(approval_id=8, status=ApprovalStatus.PENDING)
+    member = SimpleNamespace(project_member_id=10)
+    approver = SimpleNamespace(project_member_id=20)
+    monkeypatch.setattr(
+        document_service,
+        "_validate_submission",
+        AsyncMock(return_value=(None, member, approver)),
+    )
+    repo = document_service.doc_repo
+    for name, value in {
+        "lock_analysis_submission": None,
+        "get_submission_by_path": (document, version, approval)
+        if mode == "retry"
+        else None,
+        "get_member": member,
+        "get_project_teams": [SimpleNamespace(name="team", project_team_id=3)],
+        "create_document": document,
+        "create_document_version": version,
+        "create_document_approval": approval,
+    }.items():
+        monkeypatch.setattr(repo, name, AsyncMock(return_value=value))
+    events = []
+
+    async def create(*args):
+        events.append("save")
+        if mode == "save_failure":
+            raise RuntimeError("save failed")
+        return 22, notification_response()
+
+    async def commit():
+        events.append("commit")
+        if mode == "commit_failure":
+            raise RuntimeError("commit failed")
+
+    async def send(*args):
+        events.append("send")
+
+    monkeypatch.setattr(service, "create_approval_notification", create)
+    snapshot = AsyncMock()
+    monkeypatch.setattr(service, "save_impact_targets", snapshot)
+    monkeypatch.setattr(service.manager, "send_to_user", AsyncMock(side_effect=send))
+    db = SimpleNamespace(commit=AsyncMock(side_effect=commit), rollback=AsyncMock())
+    user = SimpleNamespace(user_id=11)
+    if mode.endswith("failure"):
+        with pytest.raises(RuntimeError):
+            await document_service.request_document_approval(db, 100, body, user)
+        db.rollback.assert_awaited_once()
+        assert "send" not in events
+    else:
+        response = await document_service.request_document_approval(db, 100, body, user)
+        assert response.approval_id == 8
+        assert events == (["commit"] if mode == "retry" else ["save", "commit", "send"])
+        if mode == "retry":
+            snapshot.assert_not_awaited()
+        else:
+            assert snapshot.await_args.args[1].team_ids == [3]
+
+
+def test_websocket_authentication_and_live_delivery(monkeypatch):
+    from app.notifications import websocket
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1")
+    monkeypatch.setattr(websocket, "_authenticate", AsyncMock(return_value=22))
+    with (
+        TestClient(app) as client,
+        client.websocket_connect("/api/v1/notifications/ws") as ws,
+    ):
+        assert ws.receive_json() == {"type": "connected"}
+        assert (
+            client.portal.call(service.send_notification, 22, notification_response())
+            == 1
+        )
+        assert ws.receive_json()["data"]["notification_id"] == 9
+    assert 22 not in service.manager._connections
+
+    monkeypatch.setattr(websocket, "_authenticate", AsyncMock(return_value=None))
+    from starlette.websockets import WebSocketDisconnect
+
+    with (
+        TestClient(app) as client,
+        client.websocket_connect("/api/v1/notifications/ws") as ws,
+    ):
+        with pytest.raises(WebSocketDisconnect) as exc:
+            ws.receive_json()
+        assert exc.value.code == 1008
