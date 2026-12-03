@@ -6,11 +6,14 @@
 - 파서 이름과 버전은 문서 버전 기록에 남긴다 (버전이 바뀌면 문단 분할이 달라질 수 있음).
 """
 
+import logging
 from importlib.metadata import version
 from pathlib import Path
 from typing import Protocol
 
 from app.pipeline.models import Block, ParsedDocument
+
+logger = logging.getLogger(__name__)
 
 
 class ParseError(Exception):
@@ -62,14 +65,17 @@ class FormatParser:
         if suffix not in self.extensions:
             raise ParseError(f"지원하지 않는 형식: {suffix!r}")
         if not Path(path).is_file():
-            raise ParseError(f"파일을 찾을 수 없음: {path}")
+            logger.error("파싱할 파일이 없음: %s", path)
+            raise ParseError("파일을 찾을 수 없습니다. 다시 올려 주세요.")
         warnings: list[str] = []
         try:
             blocks = self._read(path, warnings)
         except ParseError:
             raise
         except Exception as exc:
-            raise ParseError(f"문서 변환 실패: {path} ({exc})") from exc
+            # ParseError 문구는 사용자에게 그대로 보이므로 경로·내부 오류는 로그에만 남긴다.
+            logger.exception("문서 변환 실패: %s", path)
+            raise ParseError("문서를 읽지 못했습니다. 파일이 손상되지 않았는지 확인해 주세요.") from exc
         if not blocks:
             warnings.append("추출된 텍스트가 없음 (스캔본 또는 빈 문서 의심)")
         return ParsedDocument(blocks=tuple(blocks), source_format=suffix, warnings=tuple(warnings))

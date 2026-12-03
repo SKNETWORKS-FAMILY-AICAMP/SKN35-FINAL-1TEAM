@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from app.safety.guardrails.document.exceptions import FileRejectedError
+from app.safety.guardrails.doc_guard.exceptions import FileRejectedError
 
 # 일반 텍스트로 읽는 확장자
 TEXT_EXTENSIONS = {"md", "txt"}
