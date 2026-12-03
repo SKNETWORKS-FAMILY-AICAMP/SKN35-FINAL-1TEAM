@@ -2,7 +2,7 @@
 
 import re
 
-from app.safety.guardrails.pii.models import PiiType
+from app.safety.pii.models import PiiType
 
 # 주민등록번호·전화번호 경계. "TEL010-…", "주민번호-900101-…"처럼 글자가 붙어도 잡고, 긴 숫자의 일부는 제외한다.
 _START = r"(?<!\d)(?<!\d-)"

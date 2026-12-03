@@ -1,7 +1,7 @@
 """
 * 인젝션 검사용 정규화: 꾸미거나 숨긴 글자를 펴서 검사용 사본을 만든다.
 
-공격인지 판단하지 않는다 (탐지는 safety/guardrails/prompt_injection).
+공격인지 판단하지 않는다 (탐지는 safety/prompt_injection).
 결과는 검사에만 쓴다. 화면 표시·문서 비교에는 원문과 normalize.py를 쓴다.
 """
 
