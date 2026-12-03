@@ -1,0 +1,63 @@
+# 배포(EC2)용 — postgres, redis, backend, frontend 를 한 번에 실행
+#   docker compose -f docker-compose.prod.yml up -d --build
+# 로컬 개발용은 docker-compose.yml (DB·Redis만)
+# 외부에는 frontend 80 포트만 열고, DB·Redis·백엔드는 컨테이너 내부 네트워크로만 통신
+name: company-brain
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    env_file: .env
+    # .env 의 로컬 주소(localhost)를 컨테이너 이름으로 덮어씀
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      REDIS_URL: redis://redis:6379/0
+      KORDOC_CLI: /opt/kordoc/dist/cli.js
+    volumes:
+      - storage:/app/storage        # 업로드·HEAD 파일 (재배포해도 유지)
+      - model_cache:/root/.cache    # docling 모델 다운로드 캐시
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+
+volumes:
+  pgdata:
+  storage:
+  model_cache:
