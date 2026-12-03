@@ -70,7 +70,8 @@ def hwpx_header_footer_texts(path: str | Path) -> set[str]:
     return out
 
 
-_NOTE_MARK_RE = re.compile(r"^(\S{1,8}?)\s+")
+# 주석 번호: 숫자·기호·원문자로만 된 첫 토막 ("63)", "(2)", "*", "①"). 글자가 든 첫 단어("참고")는 번호가 아니다
+_NOTE_MARK_RE = re.compile(r"^((?:\d|[^\w\s]|[\u2460-\u24ff]){1,8}?)\s+")
 
 
 def strip_note_marks(note: str, host: str) -> str:

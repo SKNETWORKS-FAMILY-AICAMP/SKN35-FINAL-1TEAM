@@ -22,6 +22,7 @@ from app.pipeline.parsing.structured.table_grid import (
 )
 
 DictBlock = dict[str, Any]
+ADAPTER_REVISION = 2   # 2: 각주 번호 떼기를 숫자·기호 토막으로 제한 (2026-12-03)
 
 
 def to_grid(cells: list[dict[str, Any]], title: str = "") -> Grid:
@@ -89,7 +90,7 @@ class KordocParser(FormatParser):
 
     @property
     def version(self) -> str:
-        """kordoc 엔진 버전 (cli.js 위 package.json). 수정판이면 '+skn35'를 붙인다 (예: 4.25.31+skn35)."""
+        """kordoc 엔진 버전 (cli.js 위 package.json) + 어댑터 판. 수정판이면 '+skn35' (예: 4.25.31+skn35.a2)."""
         cli = getattr(self._client, "cli", None) or os.environ.get("KORDOC_CLI")
         try:
             root = Path(cli).resolve().parent.parent
@@ -97,7 +98,10 @@ class KordocParser(FormatParser):
         except (TypeError, OSError, KeyError, ValueError):
             return "unknown"
         # 수정판(build_kordoc.sh로 패치 적용)이면 표시 — 문서 버전 기록에서 원본 kordoc 결과와 구분한다
-        return version + "+skn35" if (root / "tests" / "fork-role-equation-caption.test.ts").exists() else version
+        version += "+skn35" if (root / "tests" / "fork-role-equation-caption.test.ts").exists() else ""
+        # 어댑터(kordoc 결과 → 블록) 판: 문서 버전 기록에서 같은 kordoc이라도 어댑터 규칙이 달랐음을 구분한다
+        # (캐시 무효화는 analyze.cache_signature의 코드 해시가 자동으로 한다)
+        return f"{version}.a{ADAPTER_REVISION}"
 
     def _read(self, path: str, warnings: list[str]) -> list[Block]:
         from app.pipeline.parsing.hwp.hwp_parser import KordocCliClient, parse_hwp

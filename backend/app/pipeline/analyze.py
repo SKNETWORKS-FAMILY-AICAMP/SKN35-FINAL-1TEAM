@@ -16,14 +16,16 @@
 - 덮어쓰기 검사: base_path(제출자가 받아서 고친 기준 버전 원본)가 HEAD와 다를 때만
 - HEAD 파싱 재사용: 승인된 HEAD는 바뀌지 않으므로 result.head_document를 dump_document()로 저장해 두고
   다음 분석에 head_document=load_document(...)로 넘기면 HEAD를 다시 파싱하지 않는다.
-  저장 키에는 parser_signature(head_path)를 넣어 파서가 바뀌면 다시 파싱되게 한다.
+  저장 키에는 cache_signature(head_path)를 넣어 파서·pipeline 코드가 바뀌면 다시 파싱되게 한다.
 - 순수 Python (fastapi·sqlalchemy·app.modules import 금지). 파일 경로만 받는다
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 from app.pipeline.diff.diff import DocumentDiff, diff_documents, to_rows
@@ -36,11 +38,13 @@ __all__ = [
     "AnalysisResult",
     "ParseError",
     "analyze",
+    "cache_signature",
     "dump_document",
     "load_document",
     "parser_for_file",
-    "parser_signature",
 ]
+
+_PIPELINE_DIR = Path(__file__).resolve().parent
 
 _HWP_EXTENSIONS = {"hwp", "hwpx"}
 _TEXT_EXTENSIONS = {"md", "markdown", "txt"}
@@ -122,8 +126,11 @@ def analyze(
     def parse(path: str | Path) -> tuple[DocumentParser, ParsedDocument]:
         key = Path(path).resolve()
         if key not in parsed:
-            parser = parser_for_file(key, kordoc_cli=kordoc_cli)
-            parsed[key] = (parser, parser.parse(str(key)))
+            try:
+                parser = parser_for_file(key, kordoc_cli=kordoc_cli)
+                parsed[key] = (parser, parser.parse(str(key)))
+            except ParseError as exc:
+                raise ParseError(_user_message(str(exc), key)) from exc
         return parsed[key]
 
     parser, mine = parse(new_path)
@@ -150,6 +157,12 @@ def analyze(
     )
 
 
+def _user_message(message: str, path: Path) -> str:
+    """ParseError 문구는 화면에 그대로 나간다. 파서가 실수로 서버 경로를 넣어도 파일 이름만 남긴다 (안전망)."""
+    message = message.replace(str(path), path.name).replace(path.as_posix(), path.name)
+    return message.replace(str(path.parent), "")
+
+
 def _parse_stored(parse, path, label: str):
     """이미 승인된 원본(HEAD·기준 버전)을 읽지 못하면 제출자 잘못이 아니므로 문구를 구분한다."""
     try:
@@ -158,10 +171,24 @@ def _parse_stored(parse, path, label: str):
         raise ParseError(f"{label} 원본을 읽지 못했습니다: {exc}") from exc
 
 
-def parser_signature(path: str | Path, *, kordoc_cli: str | None = None) -> str:
-    """이 파일을 읽을 파서의 이름·버전. 파싱 결과를 저장할 때 키에 넣어, 파서가 바뀌면 다시 파싱되게 한다."""
+@lru_cache(maxsize=1)
+def pipeline_fingerprint() -> str:
+    """app/pipeline 아래 .py 파일 내용의 해시 (프로세스마다 한 번 계산).
+    파서·정규화·diff 코드 중 하나라도 바뀌면 값이 달라진다 → 사람이 판 번호를 올리지 않아도 캐시가 새로 만들어진다."""
+    h = hashlib.sha256()
+    for f in sorted(_PIPELINE_DIR.rglob("*.py")):
+        h.update(f.relative_to(_PIPELINE_DIR).as_posix().encode("utf-8"))
+        h.update(f.read_bytes())
+    return h.hexdigest()[:12]
+
+
+def cache_signature(path: str | Path, *, kordoc_cli: str | None = None) -> str:
+    """파싱·분석 결과를 저장할 때 키에 넣는 값: 파서 이름@버전 + pipeline 코드 해시.
+    - 파서 버전: 외부 엔진(kordoc 등)이 바뀐 경우
+    - 코드 해시: 우리 파서·정규화·diff 코드가 바뀐 경우 (버전 문자열을 안 올려도 잡힌다)
+    지원하지 않는 형식이거나 파서 설정이 없으면 ParseError."""
     parser = parser_for_file(path, kordoc_cli=kordoc_cli)
-    return f"{parser.name}@{parser.version}"
+    return f"{parser.name}@{parser.version}#{pipeline_fingerprint()}"
 
 
 def dump_document(doc: ParsedDocument) -> str:

@@ -5,7 +5,7 @@
 import re
 
 # 폭 없는 글자 (ZWSP, ZWNJ, ZWJ, WORD JOINER, BOM, SOFT HYPHEN) → 지운다
-_ZERO_WIDTH = re.compile("[​‌‍⁠﻿­]")
+_ZERO_WIDTH = re.compile("[\u200b\u200c\u200d\u2060\ufeff\u00ad]")
 # \s는 NBSP( )·전각 공백(　)· ~ ·줄바꿈·탭을 모두 포함한다
 _SPACES = re.compile(r"\s+")
 
