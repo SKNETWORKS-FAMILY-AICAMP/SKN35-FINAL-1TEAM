@@ -27,7 +27,17 @@ const SUMMARY_MAX = 500
 // "수정 (표현 수정)" 처럼 뒤에 붙는 말을 떼고 앞 낱말만 본다
 const changeKind = (row: ChangeRow) => row.유형.split(' ')[0]
 
+const squash = (text: string) => text.normalize('NFC').replace(/\s+/g, ' ').trim()
+
+// 표의 행 이름(첫 열)이 바뀌면 그 행의 칸을 모두 내려 준다. 그중 값이 그대로인 칸
+// (예: '구매팀장 전결 → 구매팀장 전결')은 바뀐 줄로 세지 않고 흐리게 보여 준다.
+const isSameValue = (row: ChangeRow) =>
+  Boolean(row.항목) &&
+  (changeKind(row) === '수정' || changeKind(row) === '이동') &&
+  squash(row['이전 값']) === squash(row['이후 값'])
+
 function diffRowClass(row: ChangeRow) {
+  if (isSameValue(row)) return 'diff-row diff-same'
   const kind = changeKind(row)
   if (kind === '추가') return 'diff-row diff-added'
   if (kind === '삭제') return 'diff-row diff-removed'
@@ -42,6 +52,25 @@ function ChangeRows({ rows, compact }: { rows: ChangeRow[]; compact?: boolean })
     <ul className="mt-3 space-y-2">
       {rows.map((row, i) => {
         const kind = changeKind(row)
+        if (isSameValue(row)) {
+          return (
+            <li key={`${row.위치}-${row.항목}-${i}`} className={diffRowClass(row)}>
+              <p className="flex flex-wrap items-center gap-x-1.5 text-caption text-foreground-500">
+                <span className="font-medium text-foreground-400">값 그대로</span>
+                <span aria-hidden>·</span>
+                <span>{row.위치}</span>
+                <span aria-hidden>·</span>
+                <span>{row.항목} 칸</span>
+              </p>
+              <p className={`mt-1 ${oldText} leading-relaxed text-foreground-400`}>
+                {row['이후 값']}
+              </p>
+              <p className="mt-1 text-caption text-foreground-500">
+                행 이름이 바뀌어 같은 행의 칸을 함께 보여 줍니다.
+              </p>
+            </li>
+          )
+        }
         return (
           <li key={`${row.위치}-${row.항목}-${i}`} className={diffRowClass(row)}>
             <p className="flex flex-wrap items-center gap-x-1.5 text-caption text-foreground-500">
@@ -108,7 +137,8 @@ function ReviewStep({
   const notReady = impact?.placeholder === true
   const teams = editedTeams ?? impact?.impactTeams ?? []
   const rows = analysis.changes
-  const countOf = (kind: string) => rows.filter((r) => changeKind(r) === kind).length
+  const countOf = (kind: string) =>
+    rows.filter((r) => changeKind(r) === kind && !isSameValue(r)).length
 
   const included = teams.filter((t) => t.checked)
   const excluded = teams.filter((t) => !t.checked)

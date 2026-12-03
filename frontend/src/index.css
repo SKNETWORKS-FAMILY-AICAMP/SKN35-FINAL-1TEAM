@@ -357,6 +357,11 @@
     text-decoration: line-through color-mix(in oklab, var(--diff-removed) 50%, transparent);
   }
 
+  .diff-same {
+    background: color-mix(in oklab, var(--color-background-800) 30%, transparent);
+    border-left-color: var(--color-background-600);
+  }
+
   .diff-modified {
     background: var(--diff-modified-bg);
     border-left-color: var(--diff-modified);

@@ -27,15 +27,26 @@ from app.pipeline.parsing.structured.table_grid import (
 
 _UNDERLINE = re.compile(r"^\s*([=\-~#*_])\1{2,}\s*$")
 _UNDERLINE_LEVEL = {"=": 1, "-": 2}
+MAX_TABLE_COLUMNS = 1000   # 이보다 넓은 '|' 줄은 표로 보지 않는다
 
 
 def decode_text(data: bytes) -> str:
-    """UTF-8(BOM 포함) → CP949. 한국 공공·사내 문서의 TXT는 둘 중 하나가 대부분이다."""
+    """UTF-8(BOM 포함) → CP949. 한국 공공·사내 문서의 TXT는 둘 중 하나가 대부분이다.
+    BOM이 있는 UTF-16(메모장 '유니코드' 저장)도 받는다. BOM 없는 UTF-16은 구분할 수 없어 받지 않는다."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return data.decode("utf-16")
+        except UnicodeDecodeError:
+            pass
     for encoding in ("utf-8-sig", "cp949"):
         try:
-            return data.decode(encoding)
+            text = data.decode(encoding)
         except UnicodeDecodeError:
             continue
+        # NUL은 텍스트 문서에 없다: BOM 없는 UTF-16이나 이름만 .txt인 바이너리 → 깨진 글자로 비교하지 않고 거절
+        if "\x00" in text:
+            break
+        return text
     raise ParseError("글자 인코딩을 알 수 없는 텍스트 파일입니다. UTF-8로 저장해 다시 올려 주세요.")
 
 
@@ -62,6 +73,9 @@ def pipe_table_blocks(
 ) -> list[Block]:
     """칸 목록 행들 → 팀 공통 table_grid로 "열 이름: 값" 행 Block (HWP·DOCX와 같은 규칙)"""
     width = max(len(r) for r in rows)
+    if width > MAX_TABLE_COLUMNS:
+        # 엑셀 열 주소(최대 XFD)를 넘는 '|' 줄은 표가 아니다 → 줄마다 문단으로 (table_grid 주소 계산 오류 방지)
+        return _rows_as_paragraphs(rows, title, heading_path, next_index)
     cells = [
         GridCell(row=i, column=j, end_row=i + 1, end_column=j + 1, text=row[j] if j < len(row) else "")
         for i, row in enumerate(rows)
@@ -70,6 +84,13 @@ def pipe_table_blocks(
     grid = Grid(rows=len(rows), columns=width, cells=cells, title=title,
                 header_hint=1, hint_is_explicit=explicit_header)
     return structured_blocks(grid, Location(), heading_path, next_index)
+
+
+def _rows_as_paragraphs(rows: list[list[str]], title: str, heading_path: tuple[str, ...],
+                        next_index: Callable[[], int]) -> list[Block]:
+    lines = ([title] if title else []) + [" | ".join(c for c in r if c) for r in rows]
+    return [Block(BlockKind.PARAGRAPH, Location(index=next_index()), line, heading_path=heading_path)
+            for line in lines if line.strip()]
 
 
 class HeadingStack:
@@ -145,7 +166,7 @@ class TextParser(FormatParser):
     """TXT: 외부 패키지 없이 직접 읽는다."""
 
     name = "txt-plain"
-    version = "1.0"     # 분할 규칙이 바뀌면 올린다 (문서 버전 기록에 남음)
+    version = "1.1"     # 분할 규칙이 바뀌면 올린다 (문서 버전 기록에 남음)
     extensions = ("txt",)
 
     def _read(self, path: str, warnings: list[str]) -> list[Block]:
