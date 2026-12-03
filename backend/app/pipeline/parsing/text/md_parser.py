@@ -35,19 +35,31 @@ _QUOTE = re.compile(r"^ {0,3}>\s?")
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _WORD = re.compile(r"\w")
 
-_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
-_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
-_EMPHASIS = re.compile(r"(\*\*|__|\*|_|~~)(?=\S)(.+?)(?<=\S)\1")
-_CODE = re.compile(r"`([^`]+)`")
+# 길이 상한: 닫는 기호가 없는 '[a](' · '*a ' 반복 줄에서 시작점마다 끝까지 훑어 제곱 시간이 걸리지 않도록
+_IMAGE = re.compile(r"!\[[^\]\n]{0,1000}\]\([^)\n]{0,2000}\)")
+_LINK = re.compile(r"\[([^\]\n]{1,1000})\]\([^)\n]{0,2000}\)")
+# '*' '~~'는 글자 사이에서도 꾸밈. '_'는 앞뒤가 글자면 꾸밈이 아니다 (TB_LOGIN_HISTORY, get_user_by_id)
+_EMPHASIS = re.compile(r"(\*\*|\*|~~)(?=\S)(.{1,500}?)(?<=\S)\1")
+_UNDERSCORE = re.compile(r"(?<!\w)(__|_)(?=\S)(.{1,500}?)(?<=\S)\1(?!\w)")
+_CODE = re.compile(r"`([^`\n]{1,2000})`")
+
+
+def _plain(text: str) -> str:
+    text = _IMAGE.sub("", text)
+    text = _LINK.sub(r"\1", text)
+    text = _EMPHASIS.sub(r"\2", text)
+    return _UNDERSCORE.sub(r"\2", text)
 
 
 def inline_text(text: str) -> str:
-    """꾸밈 기호를 떼고 글자만 (원문 내용은 바꾸지 않는다)"""
-    text = _IMAGE.sub("", text)
-    text = _LINK.sub(r"\1", text)
-    text = _CODE.sub(r"\1", text)
-    text = _EMPHASIS.sub(r"\2", text)
-    text = re.sub(r" {2,}", " ", text)   # 이미지를 뗀 자리 등 겹친 공백 (MD에서 공백 수는 의미 없음)
+    """꾸밈 기호를 떼고 글자만 (원문 내용은 바꾸지 않는다). `코드` 안은 꾸밈 기호를 떼지 않는다."""
+    parts, pos = [], 0
+    for m in _CODE.finditer(text):
+        parts.append(_plain(text[pos:m.start()]))
+        parts.append(m[1])
+        pos = m.end()
+    parts.append(_plain(text[pos:]))
+    text = re.sub(r" {2,}", " ", "".join(parts))   # 이미지를 뗀 자리 등 겹친 공백 (MD에서 공백 수는 의미 없음)
     return text.replace("\\|", "|").strip()
 
 
@@ -154,7 +166,7 @@ class MarkdownParser(FormatParser):
     """MD: 외부 패키지 없이 직접 읽는다."""
 
     name = "md-plain"
-    version = "1.0"     # 분할 규칙이 바뀌면 올린다 (문서 버전 기록에 남음)
+    version = "1.1"     # 분할 규칙이 바뀌면 올린다 (문서 버전 기록에 남음)
     extensions = ("md", "markdown")
 
     def _read(self, path: str, warnings: list[str]) -> list[Block]:
