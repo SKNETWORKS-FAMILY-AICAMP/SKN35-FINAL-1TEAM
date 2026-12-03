@@ -30,7 +30,15 @@ from pathlib import Path
 
 from app.pipeline.diff.diff import DocumentDiff, diff_documents, to_rows
 from app.pipeline.diff.three_way import OverwriteCheck, check_overwrite
-from app.pipeline.models import Block, BlockKind, Location, ParsedDocument, TableCell
+from app.pipeline.entities.extract import extract_entities
+from app.pipeline.models import (
+    Block,
+    BlockKind,
+    Entity,
+    Location,
+    ParsedDocument,
+    TableCell,
+)
 from app.pipeline.parsing.structured import parser_for
 from app.pipeline.parsing.structured.base import DocumentParser, ParseError
 
@@ -83,6 +91,7 @@ class AnalysisResult:
     overwrite: OverwriteCheck | None = None     # 기준 ≠ HEAD 일 때만
     head_label: str = ""                        # 경고 문구에 넣을 HEAD 버전 (예: "v3")
     warnings: tuple[str, ...] = field(default=())
+    entities: tuple[Entity, ...] = ()           # 새 파일의 산출물 ID (CHG-02). 판정 입력·참조 관계용, 화면 응답(as_dict)엔 없음
 
     @property
     def rows(self) -> list[dict[str, str]]:
@@ -154,6 +163,7 @@ def analyze(
         overwrite=overwrite,
         head_label=head_label,
         warnings=tuple(warnings),
+        entities=tuple(extract_entities(mine)),
     )
 
 

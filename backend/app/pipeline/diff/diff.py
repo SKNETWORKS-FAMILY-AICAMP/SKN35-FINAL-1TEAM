@@ -105,8 +105,8 @@ class DocumentDiff:
 
 # ───────────── 내부 도우미 ─────────────
 
-def _refs(doc: ParsedDocument) -> list[ParagraphRef]:
-    """노이즈를 뺀 비교 단위 목록"""
+def paragraph_refs(doc: ParsedDocument) -> list[ParagraphRef]:
+    """노이즈를 뺀 비교 단위 목록 (diff·엔티티 추출이 같은 문단·위치 기준을 쓰도록 공개)"""
     out = []
     section, count = None, 0
     for p in finalize_blocks(doc):
@@ -239,7 +239,7 @@ def _pair_similar(olds: list[ParagraphRef], news: list[ParagraphRef]) -> tuple[l
 
 def diff_documents(old: ParsedDocument, new: ParsedDocument) -> DocumentDiff:
     """이전 버전(old, 보통 HEAD) → 새 파일(new)의 문단 변경."""
-    a, b = _refs(old), _refs(new)
+    a, b = paragraph_refs(old), paragraph_refs(new)
     unstable = old.source_format in _UNSTABLE_ORDER or new.source_format in _UNSTABLE_ORDER
     warnings = []
     if old.source_format != new.source_format:
