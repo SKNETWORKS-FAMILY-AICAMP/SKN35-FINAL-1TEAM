@@ -8,8 +8,10 @@ from app.safety.pii.patterns import (
     ADDRESS_HEADER,
     LABELED_ADDRESS,
     MASK_TOKEN,
+    NOT_ACCOUNT_BEFORE,
     PATTERNS,
     PHONE_KEYWORD,
+    URL_PATH_BEFORE,
 )
 
 
@@ -25,6 +27,10 @@ def detect_pii(text: str, context: str = "") -> list[PiiFinding]:
             start, end = match.span()
             if any(start < other.end and other.start < end for other in found):
                 continue
+            if pii_type is not PiiType.ADDRESS and URL_PATH_BEFORE.search(text[max(0, start - 200):start]):
+                continue    # API·URL 경로 속 숫자 (가리면 경로가 깨져 엔티티도 사라진다)
+            if pii_type is PiiType.PHONE and _is_placeholder(match.group()):
+                continue    # 형식 예시 "010-0000-0000"
             if pii_type is PiiType.ACCOUNT and not _is_account(text, start, end, context):
                 continue
             if pii_type is PiiType.PHONE and _is_bare_landline(match.group()) and not _near(PHONE_KEYWORD, text, start, end, context):
@@ -68,7 +74,15 @@ def _around(text: str, start: int, end: int, taken: list[PiiFinding]) -> list[Pi
 
 def _is_account(text: str, start: int, end: int, context: str) -> bool:
     digits = sum(char.isdigit() for char in text[start:end])
+    if NOT_ACCOUNT_BEFORE.search(text[max(0, start - 15):start]):
+        return False
     return 10 <= digits <= 16 and _near(ACCOUNT_KEYWORD, text, start, end, context)
+
+
+def _is_placeholder(value: str) -> bool:
+    """산출물의 형식 예시 "010-0000-0000", "02-000-0000": 국번·가입자 번호(끝 7자리)가 한 숫자 반복이면 실제 번호가 아니다."""
+    tail = "".join(char for char in value if char.isdigit())[-7:]
+    return len(set(tail)) == 1
 
 
 def _is_bare_landline(value: str) -> bool:
