@@ -2,8 +2,8 @@
 
 import re
 
-from app.safety.guardrails.pii.models import PiiFinding, PiiType
-from app.safety.guardrails.pii.patterns import (
+from app.safety.pii.models import PiiFinding, PiiType
+from app.safety.pii.patterns import (
     ACCOUNT_KEYWORD,
     ADDRESS_HEADER,
     LABELED_ADDRESS,

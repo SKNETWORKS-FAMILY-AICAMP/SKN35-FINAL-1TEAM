@@ -13,7 +13,7 @@ import hmac
 import re
 from collections.abc import Iterable
 
-from app.safety.guardrails.pii.models import PiiFinding, PiiType
+from app.safety.pii.models import PiiFinding, PiiType
 
 
 def mask_pii(text: str, findings: Iterable[PiiFinding], key: str) -> str:

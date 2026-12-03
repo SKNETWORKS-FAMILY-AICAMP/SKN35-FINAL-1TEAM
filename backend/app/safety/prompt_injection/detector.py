@@ -8,7 +8,7 @@
     hits = detect_injection(text.compact, text.has_hidden)
 """
 
-from app.safety.guardrails.prompt_injection.patterns import PATTERNS
+from app.safety.prompt_injection.patterns import PATTERNS
 
 
 def detect_injection(compact: str, has_hidden: bool = False) -> list[str]:
