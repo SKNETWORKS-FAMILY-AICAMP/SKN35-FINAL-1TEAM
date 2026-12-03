@@ -10,6 +10,7 @@ class NotificationCreate(BaseModel):
     """검증된 승인 요청으로부터 서버 내부에서 생성하는 저장 데이터."""
 
     approval_id: int = Field(gt=0)
+    project_id: int = Field(gt=0)
     to_user_id: int = Field(gt=0, description="수신자의 project_member_id")
     from_user_id: int = Field(gt=0, description="발신자의 project_member_id")
     title: str = Field(min_length=1)
@@ -21,6 +22,7 @@ class NotificationResponse(BaseModel):
 
     notification_id: int
     approval_id: int
+    project_id: int
     to_user_id: int = Field(description="수신자의 project_member_id")
     from_user_id: int = Field(description="발신자의 project_member_id")
     title: str
@@ -32,3 +34,11 @@ class NotificationResponse(BaseModel):
 class NotificationEvent(BaseModel):
     type: Literal["notification"] = "notification"
     data: NotificationResponse
+
+
+class ImpactNotificationTargets(BaseModel):
+    """LLM 판정 후 제출자가 확정한 대상. 승인까지 Redis에 보관한다."""
+
+    project_id: int = Field(gt=0)
+    team_ids: list[int] = Field(default_factory=list)
+    summary: str = Field(max_length=500)

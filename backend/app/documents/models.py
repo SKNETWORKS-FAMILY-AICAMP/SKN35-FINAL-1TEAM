@@ -1,7 +1,7 @@
 from datetime import datetime
 
 from sqlalchemy import (
-    CheckConstraint, DateTime, Enum, ForeignKey, Identity, String, Text,
+    CheckConstraint, DateTime, Enum, ForeignKey, String, Text,
     UniqueConstraint, func,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -13,7 +13,7 @@ from app.db.base import Base
 class Document(Base):
     __tablename__ = "document"
 
-    document_id: Mapped[int] = mapped_column(Identity(always=False), primary_key=True)
+    document_id: Mapped[int] = mapped_column(primary_key=True)
     project_id: Mapped[int] = mapped_column(ForeignKey('project.project_id'))
     head_version_id: Mapped[int | None] = mapped_column(
         ForeignKey(
@@ -36,7 +36,7 @@ class DocumentVersion(Base):
         UniqueConstraint('document_id', 'version_number', name='uq_document_version_number'),
     )
 
-    version_id: Mapped[int] = mapped_column(Identity(always=False), primary_key=True)
+    version_id: Mapped[int] = mapped_column(primary_key=True)
     document_id: Mapped[int] = mapped_column(ForeignKey('document.document_id'))
     project_team_id: Mapped[int] = mapped_column(ForeignKey('project_team.project_team_id'))
     name: Mapped[str] = mapped_column(String(255))
@@ -68,7 +68,7 @@ class DocumentApproval(Base):
         ),
     )
 
-    approval_id: Mapped[int] = mapped_column(Identity(always=False), primary_key=True)
+    approval_id: Mapped[int] = mapped_column(primary_key=True)
     version_id: Mapped[int] = mapped_column(ForeignKey('document_version.version_id'), unique=True)
     to_user_id: Mapped[int] = mapped_column(ForeignKey('project_member.project_member_id'))
     from_user_id: Mapped[int] = mapped_column(ForeignKey('project_member.project_member_id'))
