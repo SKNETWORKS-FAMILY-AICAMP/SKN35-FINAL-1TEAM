@@ -7,30 +7,27 @@ import {
   addProjectMembers,
   PROJECT_ROLE_LABEL,
   projectQueries,
-  type ProjectMemberCreateItem,
+  type AssignableRole,
 } from '../../api/project'
 import SelectBox from '../../components/SelectBox'
 import { useCurrentUser } from '../../hooks/useAuth'
 import { submitClass } from './formStyles'
-
-type AddableRole = ProjectMemberCreateItem['role']
 
 function AddMemberForm() {
   const queryClient = useQueryClient()
   const { project, teams } = useCurrentUser()
   const { data: users = [] } = useQuery(organizationQueries.users())
   const { data: members = [] } = useQuery(projectQueries.members(project.project_id))
-  const isOwner = project.my_role === 'OWNER'
+  const isPM = project.my_role === 'PM'
 
-  // OWNER 는 모든 팀, LEADER 는 자기 팀에만 추가할 수 있다
-  const teamOptions = isOwner
+  // PM 은 모든 팀, PL 은 자기 팀에만 추가할 수 있다
+  const teamOptions = isPM
     ? teams
     : teams.filter((t) => t.project_team_id === project.my_project_team_id)
 
   const [teamId, setTeamId] = useState('')
   const [userId, setUserId] = useState('')
-  const [role, setRole] = useState<AddableRole>('MEMBER')
-  const [isApproval, setIsApproval] = useState(false)
+  const [role, setRole] = useState<AssignableRole>('MEMBER')
   const [error, setError] = useState('')
 
   const selectedTeamId =
@@ -45,14 +42,11 @@ function AddMemberForm() {
           user_id: Number(userId),
           project_team_id: Number(selectedTeamId),
           role,
-          // 승인권자는 LEADER 만 지정할 수 있다
-          is_approval: role === 'LEADER' && isApproval ? 'Y' : 'N',
         },
       ]),
     onSuccess: () => {
       setUserId('')
       setRole('MEMBER')
-      setIsApproval(false)
       queryClient.invalidateQueries({ queryKey: ['projects', project.project_id] })
     },
     onError: (err) =>
@@ -107,36 +101,23 @@ function AddMemberForm() {
           ))}
         </SelectBox>
       </label>
-      {isOwner && (
-        <div className="flex flex-wrap items-center gap-4">
-          {(['MEMBER', 'LEADER'] as const).map((r) => (
-            <label
-              key={r}
-              className="flex cursor-pointer items-center gap-2 text-body text-foreground-300"
-            >
-              <input
-                type="radio"
-                name="member-role"
-                checked={role === r}
-                onChange={() => setRole(r)}
-                className="h-4 w-4 cursor-pointer accent-primary-500"
-              />
-              {PROJECT_ROLE_LABEL[r]}
-            </label>
-          ))}
-          {role === 'LEADER' && (
-            <label className="flex cursor-pointer items-center gap-2 text-body text-foreground-300">
-              <input
-                type="checkbox"
-                checked={isApproval}
-                onChange={(e) => setIsApproval(e.target.checked)}
-                className="h-4 w-4 cursor-pointer accent-primary-500"
-              />
-              승인권자로 지정
-            </label>
-          )}
-        </div>
-      )}
+      <div className="flex flex-wrap items-center gap-4">
+        {(['MEMBER', 'PL'] as const).map((r) => (
+          <label
+            key={r}
+            className="flex cursor-pointer items-center gap-2 text-body text-foreground-300"
+          >
+            <input
+              type="radio"
+              name="member-role"
+              checked={role === r}
+              onChange={() => setRole(r)}
+              className="h-4 w-4 cursor-pointer accent-primary-500"
+            />
+            {PROJECT_ROLE_LABEL[r]}
+          </label>
+        ))}
+      </div>
       {error && <p className="text-small text-red-300">{error}</p>}
       <button type="submit" disabled={mutation.isPending} className={`${submitClass} w-full`}>
         {mutation.isPending ? '추가하는 중…' : '멤버 추가'}

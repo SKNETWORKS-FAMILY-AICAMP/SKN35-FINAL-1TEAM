@@ -15,14 +15,66 @@ async def send_verification_code(email: str, code: str, expire_minutes: int) -> 
         logger.warning("[개발용 메일] %s 인증번호: %s", email, code)
         return
 
+    await _send(
+        email,
+        "[회사 공용 브레인] 이메일 인증번호",
+        f"인증번호: {code}\n\n{expire_minutes}분 안에 입력해 주세요.\n"
+        "본인이 요청하지 않았다면 이 메일을 무시해 주세요.",
+        "인증 메일을 보낼 수 없습니다. 잠시 후 다시 시도해 주세요.",
+    )
+
+
+# PL 초대 메일 발송 (MAIL_ENABLED=false면 서버 콘솔에 출력)
+async def send_project_invitation(
+    email: str, project_name: str, inviter_name: str
+) -> None:
+    if not settings.MAIL_ENABLED:
+        logger.warning(
+            "[개발용 메일] %s PL 초대: %s (%s)", email, project_name, inviter_name
+        )
+        return
+
+    await _send(
+        email,
+        f"[회사 공용 브레인] '{project_name}' 프로젝트 PL 초대",
+        f"{inviter_name}님이 '{project_name}' 프로젝트의 PL로 초대했습니다.\n\n"
+        f"아래 주소에서 로그인한 뒤 초대를 수락하고 팀을 만들어 주세요.\n"
+        f"{settings.FRONTEND_URL}",
+        "초대 메일을 보낼 수 없습니다. 잠시 후 다시 시도해 주세요.",
+    )
+
+
+# 팀원 초대 메일 발송 (MAIL_ENABLED=false면 서버 콘솔에 출력)
+async def send_team_invitation(
+    email: str, project_name: str, team_name: str, inviter_name: str
+) -> None:
+    if not settings.MAIL_ENABLED:
+        logger.warning(
+            "[개발용 메일] %s 팀 초대: %s / %s (%s)",
+            email,
+            project_name,
+            team_name,
+            inviter_name,
+        )
+        return
+
+    await _send(
+        email,
+        f"[회사 공용 브레인] '{project_name}' 프로젝트 {team_name} 팀 초대",
+        f"{inviter_name}님이 '{project_name}' 프로젝트의 "
+        f"{team_name} 팀으로 초대했습니다.\n\n"
+        f"아래 주소에서 로그인한 뒤 초대를 수락해 주세요.\n"
+        f"{settings.FRONTEND_URL}",
+        "초대 메일을 보낼 수 없습니다. 잠시 후 다시 시도해 주세요.",
+    )
+
+
+async def _send(email: str, subject: str, content: str, error_detail: str) -> None:
     message = EmailMessage()
     message["From"] = settings.MAIL_FROM or settings.SMTP_USERNAME
     message["To"] = email
-    message["Subject"] = "[회사 공용 브레인] 이메일 인증번호"
-    message.set_content(
-        f"인증번호: {code}\n\n{expire_minutes}분 안에 입력해 주세요.\n"
-        "본인이 요청하지 않았다면 이 메일을 무시해 주세요."
-    )
+    message["Subject"] = subject
+    message.set_content(content)
 
     try:
         await aiosmtplib.send(
@@ -35,6 +87,4 @@ async def send_verification_code(email: str, code: str, expire_minutes: int) -> 
             timeout=10,
         )
     except (aiosmtplib.SMTPException, OSError):
-        raise ServiceUnavailableError(
-            "인증 메일을 보낼 수 없습니다. 잠시 후 다시 시도해 주세요."
-        ) from None
+        raise ServiceUnavailableError(error_detail) from None

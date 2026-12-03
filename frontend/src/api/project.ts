@@ -3,7 +3,7 @@ import { queryOptions } from '@tanstack/react-query'
 import { request } from './client'
 
 export type ProjectStatus = 'START' | 'END'
-export type ProjectMemberRole = 'OWNER' | 'LEADER' | 'MEMBER'
+export type ProjectMemberRole = 'PM' | 'PL' | 'MEMBER'
 export type YN = 'Y' | 'N'
 
 export const PROJECT_STATUS_LABEL: Record<ProjectStatus, string> = {
@@ -11,10 +11,10 @@ export const PROJECT_STATUS_LABEL: Record<ProjectStatus, string> = {
   END: '종료',
 }
 
-// 기획서 기준 이름: OWNER = PM(프로젝트를 만든 사람), LEADER = PL
+// PM: 프로젝트를 만든 사람(팀 소속 없음), PL: 팀마다 1명 이상
 export const PROJECT_ROLE_LABEL: Record<ProjectMemberRole, string> = {
-  OWNER: 'PM',
-  LEADER: 'PL',
+  PM: 'PM',
+  PL: 'PL',
   MEMBER: '멤버',
 }
 
@@ -31,20 +31,26 @@ export interface Project {
 
 export interface ProjectDetail extends Project {
   updated_at: string
-  my_is_approval: YN
   my_project_team_id: number | null
 }
 
+export interface ProjectTeamPL {
+  user_id: number
+  name: string
+}
+
+// 팀 설명·키워드는 영향 팀 판정의 근거. 팀의 PL 은 여러 명일 수 있다
 export interface ProjectTeam {
   project_team_id: number
   project_id: number
-  name: string | null
-  team_leader: number | null
-  team_leader_name: string | null
+  name: string
+  description: string | null
+  keywords: string[]
+  pls: ProjectTeamPL[]
   member_count: number
 }
 
-// 팀 없는 OWNER(PM)는 project_team_id 가 null
+// 팀 없는 PM 은 project_team_id 가 null
 export interface ProjectMember {
   project_member_id: number
   project_team_id: number | null
@@ -52,10 +58,9 @@ export interface ProjectMember {
   name: string
   email: string
   role: ProjectMemberRole
-  is_approval: YN
 }
 
-// 승인권자 후보: 내 팀 승인권자 LEADER + PM. 승인 요청의 to_user_id 에는 project_member_id 를 보낸다
+// 승인권자 후보: 내 팀 PL + PM. 승인 요청의 to_user_id 에는 project_member_id 를 보낸다
 export interface Approver {
   project_member_id: number
   project_team_id: number | null
@@ -65,24 +70,19 @@ export interface Approver {
   is_pm: boolean
 }
 
-// PM 본인 제출은 자기 승인이라 self_approval=true, approvers 는 빈 배열
+// PM·PL 본인 제출은 자기 승인이라 self_approval=true, approvers 는 빈 배열
 export interface ApproverList {
   self_approval: boolean
   approvers: Approver[]
 }
 
-export interface ProjectTeamCreateRequest {
-  name: string
-  team_leader: number
-  is_approval: YN
-}
+// PM 은 부여할 수 없다. PL 이면 승인권자
+export type AssignableRole = Exclude<ProjectMemberRole, 'PM'>
 
-// OWNER 는 부여할 수 없고, 승인권자(is_approval=Y)는 LEADER 만 가능
 export interface ProjectMemberCreateItem {
   user_id: number
   project_team_id: number
-  role: Exclude<ProjectMemberRole, 'OWNER'>
-  is_approval: YN
+  role: AssignableRole
 }
 
 // 아래 두 타입은 백엔드 미구현 (MSW 목업)
@@ -151,7 +151,7 @@ export const projectQueries = {
     }),
 }
 
-// 프로젝트 생성: MANAGER·ADMIN 만 가능, 만든 사람이 OWNER
+// 프로젝트 생성: MANAGER·ADMIN 만 가능, 만든 사람이 PM
 export function createProject(name: string) {
   return request<Omit<Project, 'my_role'>>('/projects', {
     method: 'POST',
@@ -159,15 +159,7 @@ export function createProject(name: string) {
   })
 }
 
-// 팀 생성: OWNER 만 가능, 대표 팀장을 그 팀의 LEADER 로 함께 등록
-export function createProjectTeam(projectId: number, body: ProjectTeamCreateRequest) {
-  return request<ProjectTeam>(`/projects/${projectId}/teams`, {
-    method: 'POST',
-    body: JSON.stringify(body),
-  })
-}
-
-// 멤버 일괄 추가: OWNER 는 모든 팀, LEADER 는 자기 팀에 MEMBER 만
+// 멤버 일괄 추가: PM 은 모든 팀, PL 은 자기 팀에 PL·멤버 추가
 export function addProjectMembers(projectId: number, members: ProjectMemberCreateItem[]) {
   return request<{ members: unknown[] }>(`/projects/${projectId}/members`, {
     method: 'POST',
@@ -175,15 +167,19 @@ export function addProjectMembers(projectId: number, members: ProjectMemberCreat
   })
 }
 
-// 대표 팀장 변경: OWNER 만 가능, 그 팀의 LEADER 중에서만
-export function updateTeamLeader(projectId: number, projectTeamId: number, teamLeader: number) {
-  return request<ProjectTeam>(`/projects/${projectId}/teams/${projectTeamId}/leader`, {
+// PL 권한 부여·해제: PM 은 모든 팀, PL 은 자기 팀 멤버. 팀의 마지막 PL 은 해제할 수 없다
+export function updateProjectMember(
+  projectId: number,
+  projectMemberId: number,
+  role: AssignableRole,
+) {
+  return request<ProjectMember>(`/projects/${projectId}/members/${projectMemberId}`, {
     method: 'PATCH',
-    body: JSON.stringify({ team_leader: teamLeader }),
+    body: JSON.stringify({ role }),
   })
 }
 
-// ---- 아래는 백엔드 미구현 (MSW 목업). 기획서 4장 "팀 구성": PM은 PL만 초대하고, PL이 팀을 만든다
+// ---- 초대. 기획서 4장 "팀 구성": PM은 PL만 초대하고, PL이 팀을 만들면서 팀원을 초대한다
 
 export type InvitationKind = 'PL' | 'MEMBER'
 export type InvitationStatus = 'PENDING' | 'ACCEPTED'
@@ -194,14 +190,17 @@ export interface Invitation {
   status: InvitationStatus
   project_id: number
   project_name: string
-  project_team_id: number | null // 멤버 초대일 때만
+  project_team_id: number | null // PL 초대는 수락해서 팀을 만든 뒤에만
   team_name: string | null
   invited_by: string
   invitee_user_id: number
   invitee_name: string
   created_at: string
+  // 내가 받은 PL 초대에만 채워진다: 팀원으로 초대할 수 없는 사람 (프로젝트 멤버, 초대 대기 중인 사람)
+  excluded_user_ids: number[]
 }
 
+// 키워드는 1개 이상 필수, 팀원에게는 멤버 초대가 간다
 export interface TeamCreateFromInvitation {
   name: string
   description: string
@@ -222,7 +221,7 @@ export const invitationQueries = {
     }),
 }
 
-// PL 초대: PM만 가능
+// PL 초대: PM만 가능, 초대 메일도 발송
 export function invitePLs(projectId: number, userIds: number[]) {
   return request<Invitation[]>(`/projects/${projectId}/invitations`, {
     method: 'POST',
