@@ -2,6 +2,7 @@ from fastapi import APIRouter
 
 from app.auth.router import router as auth_router
 from app.documents.router import router as documents_router
+from app.notifications.router import router as notifications_router
 from app.organizations.router import router as organizations_router
 from app.organizations.router import users_router
 from app.projects.router import router as projects_router
@@ -12,3 +13,4 @@ api_router.include_router(organizations_router)
 api_router.include_router(users_router)
 api_router.include_router(projects_router)
 api_router.include_router(documents_router)
+api_router.include_router(notifications_router)

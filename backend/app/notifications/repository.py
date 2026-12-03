@@ -2,6 +2,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.enums import YN
+from app.documents.models import Document, DocumentVersion
 from app.notifications.models import Notification
 from app.notifications.schemas import NotificationCreate
 from app.organizations.models import User
@@ -18,6 +19,33 @@ async def create_notification(
     return notification
 
 
+async def create_notifications(
+    db: AsyncSession, bodies: list[NotificationCreate]
+) -> list[Notification]:
+    notifications = [Notification(**body.model_dump()) for body in bodies]
+    for notification in notifications:
+        db.add(notification)
+    if notifications:
+        await db.flush()
+    return notifications
+
+
+async def get_team_recipients(db: AsyncSession, project_id: int, team_ids: list[int]):
+    # 프로젝트 경계를 DB에서 다시 확인하고 탈퇴(삭제) 사용자는 제외한다.
+    return (
+        await db.execute(
+            select(ProjectMember.project_member_id, ProjectMember.user_id)
+            .join(User, User.user_id == ProjectMember.user_id)
+            .where(
+                ProjectMember.project_id == project_id,
+                ProjectMember.project_team_id.in_(set(team_ids)),
+                User.is_deleted == YN.N,
+            )
+            .order_by(ProjectMember.project_member_id)
+        )
+    ).all()
+
+
 async def get_recipient_user_id(db: AsyncSession, project_member_id: int) -> int | None:
     """알림 테이블의 멤버 ID를 웹소켓 연결 관리용 사용자 ID로 변환한다."""
     return await db.scalar(
@@ -27,6 +55,14 @@ async def get_recipient_user_id(db: AsyncSession, project_member_id: int) -> int
             ProjectMember.project_member_id == project_member_id,
             User.is_deleted == YN.N,
         )
+    )
+
+
+async def get_version_project_id(db: AsyncSession, version_id: int) -> int | None:
+    return await db.scalar(
+        select(Document.project_id)
+        .join(DocumentVersion, DocumentVersion.document_id == Document.document_id)
+        .where(DocumentVersion.version_id == version_id)
     )
 
 
