@@ -69,9 +69,9 @@ function getMockMember(request: Request) {
   return { ...member, name: account.name, team: team?.name ?? '' }
 }
 
-// PM·PL·승인권자 지정 멤버는 승인할 수 있다. 본인 제출 건은 자기 승인(PM·PL)만 가능
+// PM·PL 은 승인할 수 있다. 본인 제출 건은 자기 승인
 function canApproveAsMock(member: NonNullable<ReturnType<typeof getMockMember>>) {
-  return member.role !== 'MEMBER' || member.is_approval === 'Y'
+  return member.role !== 'MEMBER'
 }
 
 const nameOf = (userId: number) => accounts.find((a) => a.user_id === userId)?.name ?? ''
@@ -88,7 +88,6 @@ function membersOf(projectId: number) {
         name: account.name,
         email: account.email,
         role: m.role,
-        is_approval: m.is_approval,
       }
     })
 }
@@ -119,7 +118,7 @@ async function startDocumentAnalysis(request: Request) {
   if (!approver) {
     return HttpResponse.json({ detail: '프로젝트 승인자를 찾을 수 없습니다.' }, { status: 404 })
   }
-  if (approver.is_approval !== 'Y') {
+  if (approver.role === 'MEMBER') {
     return HttpResponse.json({ detail: '선택한 멤버에게 승인 권한이 없습니다.' }, { status: 403 })
   }
   if (approver.user_id === userId) {
@@ -235,7 +234,6 @@ export const implementedHandlers = [
       ...found.project,
       updated_at: found.project.created_at,
       my_role: found.member.role,
-      my_is_approval: found.member.is_approval,
       my_project_team_id: found.member.project_team_id,
     })
   }),
@@ -246,13 +244,12 @@ export const implementedHandlers = [
     const teams = projectTeams
       .filter((t) => t.project_id === projectId)
       .map((t) => {
-        const leader = members.find(
-          (m) => m.project_team_id === t.project_team_id && m.role === 'LEADER',
-        )
+        const pls = members
+          .filter((m) => m.project_team_id === t.project_team_id && m.role === 'PL')
+          .map((m) => ({ user_id: m.user_id, name: m.name }))
         return {
           ...t,
-          team_leader: leader?.user_id ?? null,
-          team_leader_name: leader?.name ?? null,
+          pls,
           member_count: members.filter((m) => m.project_team_id === t.project_team_id).length,
         }
       })
@@ -281,12 +278,11 @@ export const implementedHandlers = [
       project_id: project.project_id,
       project_team_id: null,
       user_id: userId,
-      role: 'OWNER',
-      is_approval: 'Y',
+      role: 'PM',
     })
     return HttpResponse.json(project, { status: 201 })
   }),
-  // 승인권자 후보: PM + 내 팀 PL (본인 제외). PM 본인 제출은 자기 승인
+  // 승인권자 후보: PM + 내 팀 PL (본인 제외). PM·PL 본인 제출은 자기 승인
   http.get<{ projectId: string }>(`${API}/projects/:projectId/approvers`, ({ params, request }) => {
     const found = findProjectForUser(Number(params.projectId), getUserId(request))
     if (!found) return forbidden()
@@ -295,11 +291,12 @@ export const implementedHandlers = [
       .filter(
         (m) =>
           m.user_id !== member.user_id &&
-          (m.role === 'OWNER' ||
-            (m.role === 'LEADER' && m.project_team_id === member.project_team_id)),
+          (m.role === 'PM' ||
+            (m.role === 'PL' && m.project_team_id === member.project_team_id)),
       )
-      .map((m) => ({ ...m, is_pm: m.role === 'OWNER' }))
-    return HttpResponse.json({ self_approval: member.role === 'OWNER', approvers })
+      .map((m) => ({ ...m, is_pm: m.role === 'PM' }))
+    if (member.role !== 'MEMBER') return HttpResponse.json({ self_approval: true, approvers: [] })
+    return HttpResponse.json({ self_approval: false, approvers })
   }),
 
   http.post(`${API}/documents/document-analysis`, ({ request }) => startDocumentAnalysis(request)),
@@ -328,6 +325,127 @@ export const implementedHandlers = [
         version_number: null,
         status: 'PENDING',
       })
+    },
+  ),
+
+  // 초대: PM 은 PL 만 초대하고, PL 이 수락하면서 팀을 만든다
+  http.get(`${API}/invitations`, ({ request }) => {
+    const userId = getUserId(request)
+    if (!userId) return unauthorized()
+    // PL 초대에는 팀원 후보에서 뺄 사람(프로젝트 멤버, 초대 대기 중인 사람)을 함께 준다
+    return HttpResponse.json(
+      invitations
+        .filter((i) => i.invitee_user_id === userId && i.status === 'PENDING')
+        .map((i) => ({
+          ...i,
+          excluded_user_ids:
+            i.kind === 'PL'
+              ? [
+                  ...projectMembers.filter((m) => m.project_id === i.project_id),
+                  ...invitations
+                    .filter((x) => x.project_id === i.project_id && x.status === 'PENDING')
+                    .map((x) => ({ user_id: x.invitee_user_id })),
+                ].map((m) => m.user_id)
+              : [],
+        })),
+    )
+  }),
+  http.get<{ projectId: string }>(`${API}/projects/:projectId/invitations`, ({ params }) =>
+    HttpResponse.json(invitations.filter((i) => i.project_id === Number(params.projectId))),
+  ),
+  http.post<{ projectId: string }, { user_ids: number[] }>(
+    `${API}/projects/:projectId/invitations`,
+    async ({ params, request }) => {
+      const userId = getUserId(request)
+      const projectId = Number(params.projectId)
+      const pm = projectMembers.find((m) => m.project_id === projectId && m.user_id === userId)
+      if (pm && pm.role !== 'PM') return forbidden()
+      const { user_ids } = await request.json()
+      const project = projects.find((p) => p.project_id === projectId)!
+      const created = user_ids.map((inviteeId) => {
+        const invitation = {
+          invitation_id: Math.max(0, ...invitations.map((i) => i.invitation_id)) + 1,
+          kind: 'PL' as const,
+          status: 'PENDING' as const,
+          project_id: projectId,
+          project_name: project.name,
+          project_team_id: null,
+          team_name: null,
+          invited_by: userId ? nameOf(userId) : '',
+          invitee_user_id: inviteeId,
+          invitee_name: nameOf(inviteeId),
+          created_at: new Date().toISOString(),
+          excluded_user_ids: [],
+        }
+        invitations.push(invitation)
+        return invitation
+      })
+      return HttpResponse.json(created, { status: 201 })
+    },
+  ),
+  http.post<{ invitationId: string }>(
+    `${API}/invitations/:invitationId/accept`,
+    async ({ params, request }) => {
+      const userId = getUserId(request)
+      const invitation = invitations.find((i) => i.invitation_id === Number(params.invitationId))
+      if (!invitation || invitation.invitee_user_id !== userId) return notFound()
+      if (invitation.status !== 'PENDING') {
+        return HttpResponse.json({ detail: '이미 처리된 초대입니다.' }, { status: 409 })
+      }
+      const nextMemberId = () => Math.max(...projectMembers.map((m) => m.project_member_id)) + 1
+
+      if (invitation.kind === 'MEMBER') {
+        projectMembers.push({
+          project_member_id: nextMemberId(),
+          project_id: invitation.project_id,
+          project_team_id: invitation.project_team_id,
+          user_id: userId,
+          role: 'MEMBER',
+        })
+        invitation.status = 'ACCEPTED'
+        return HttpResponse.json(
+          projectTeams.find((t) => t.project_team_id === invitation.project_team_id),
+        )
+      }
+
+      const body = (await request.json()) as TeamCreateFromInvitation
+      if (!body.name?.trim()) {
+        return HttpResponse.json({ detail: '팀 이름을 입력해 주세요.' }, { status: 400 })
+      }
+      const team = {
+        project_team_id: Math.max(...projectTeams.map((t) => t.project_team_id)) + 1,
+        project_id: invitation.project_id,
+        name: body.name.trim(),
+        description: body.description.trim() || null,
+        keywords: body.keywords,
+        pls: [{ user_id: userId, name: nameOf(userId) }],
+        member_count: 1,
+      }
+      projectTeams.push(team)
+      projectMembers.push({
+        project_member_id: nextMemberId(),
+        project_id: invitation.project_id,
+        project_team_id: team.project_team_id,
+        user_id: userId,
+        role: 'PL',
+      })
+      invitation.status = 'ACCEPTED'
+      // 팀원에게는 멤버 초대가 간다
+      for (const memberId of body.member_user_ids) {
+        invitations.push({
+          ...invitation,
+          invitation_id: Math.max(...invitations.map((i) => i.invitation_id)) + 1,
+          kind: 'MEMBER',
+          status: 'PENDING',
+          project_team_id: team.project_team_id,
+          team_name: team.name,
+          invited_by: nameOf(userId),
+          invitee_user_id: memberId,
+          invitee_name: nameOf(memberId),
+          created_at: new Date().toISOString(),
+        })
+      }
+      return HttpResponse.json(team, { status: 201 })
     },
   ),
 ]
@@ -401,113 +519,6 @@ export const pendingHandlers = [
     target.unread = false
     return noContent()
   }),
-
-  // 초대: PM 은 PL 만 초대하고, PL 이 수락하면서 팀을 만든다
-  http.get(`${API}/invitations`, ({ request }) => {
-    const userId = getUserId(request)
-    if (!userId) return unauthorized()
-    return HttpResponse.json(
-      invitations.filter((i) => i.invitee_user_id === userId && i.status === 'PENDING'),
-    )
-  }),
-  http.get<{ projectId: string }>(`${API}/projects/:projectId/invitations`, ({ params }) =>
-    HttpResponse.json(invitations.filter((i) => i.project_id === Number(params.projectId))),
-  ),
-  http.post<{ projectId: string }, { user_ids: number[] }>(
-    `${API}/projects/:projectId/invitations`,
-    async ({ params, request }) => {
-      const userId = getUserId(request)
-      const projectId = Number(params.projectId)
-      const pm = projectMembers.find((m) => m.project_id === projectId && m.user_id === userId)
-      if (pm && pm.role !== 'OWNER') return forbidden()
-      const { user_ids } = await request.json()
-      const project = projects.find((p) => p.project_id === projectId)!
-      const created = user_ids.map((inviteeId) => {
-        const invitation = {
-          invitation_id: Math.max(0, ...invitations.map((i) => i.invitation_id)) + 1,
-          kind: 'PL' as const,
-          status: 'PENDING' as const,
-          project_id: projectId,
-          project_name: project.name,
-          project_team_id: null,
-          team_name: null,
-          invited_by: userId ? nameOf(userId) : '',
-          invitee_user_id: inviteeId,
-          invitee_name: nameOf(inviteeId),
-          created_at: new Date().toISOString(),
-        }
-        invitations.push(invitation)
-        return invitation
-      })
-      return HttpResponse.json(created, { status: 201 })
-    },
-  ),
-  http.post<{ invitationId: string }>(
-    `${API}/invitations/:invitationId/accept`,
-    async ({ params, request }) => {
-      const userId = getUserId(request)
-      const invitation = invitations.find((i) => i.invitation_id === Number(params.invitationId))
-      if (!invitation || invitation.invitee_user_id !== userId) return notFound()
-      if (invitation.status !== 'PENDING') {
-        return HttpResponse.json({ detail: '이미 처리된 초대입니다.' }, { status: 409 })
-      }
-      const nextMemberId = () => Math.max(...projectMembers.map((m) => m.project_member_id)) + 1
-
-      if (invitation.kind === 'MEMBER') {
-        projectMembers.push({
-          project_member_id: nextMemberId(),
-          project_id: invitation.project_id,
-          project_team_id: invitation.project_team_id,
-          user_id: userId,
-          role: 'MEMBER',
-          is_approval: 'N',
-        })
-        invitation.status = 'ACCEPTED'
-        return HttpResponse.json(
-          projectTeams.find((t) => t.project_team_id === invitation.project_team_id),
-        )
-      }
-
-      const body = (await request.json()) as TeamCreateFromInvitation
-      if (!body.name?.trim()) {
-        return HttpResponse.json({ detail: '팀 이름을 입력해 주세요.' }, { status: 400 })
-      }
-      const team = {
-        project_team_id: Math.max(...projectTeams.map((t) => t.project_team_id)) + 1,
-        project_id: invitation.project_id,
-        name: body.name.trim(),
-        team_leader: userId,
-        team_leader_name: nameOf(userId),
-        member_count: 1,
-      }
-      projectTeams.push(team)
-      projectMembers.push({
-        project_member_id: nextMemberId(),
-        project_id: invitation.project_id,
-        project_team_id: team.project_team_id,
-        user_id: userId,
-        role: 'LEADER',
-        is_approval: 'Y',
-      })
-      invitation.status = 'ACCEPTED'
-      // 팀원에게는 멤버 초대가 간다
-      for (const memberId of body.member_user_ids) {
-        invitations.push({
-          ...invitation,
-          invitation_id: Math.max(...invitations.map((i) => i.invitation_id)) + 1,
-          kind: 'MEMBER',
-          status: 'PENDING',
-          project_team_id: team.project_team_id,
-          team_name: team.name,
-          invited_by: nameOf(userId),
-          invitee_user_id: memberId,
-          invitee_name: nameOf(memberId),
-          created_at: new Date().toISOString(),
-        })
-      }
-      return HttpResponse.json(team, { status: 201 })
-    },
-  ),
 
   http.get(`${API}/projects/:projectId/overview`, () => HttpResponse.json(projectOverview)),
   http.get(`${API}/projects/:projectId/audit-logs`, () => HttpResponse.json(auditLogs)),
