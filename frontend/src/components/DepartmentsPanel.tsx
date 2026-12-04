@@ -14,10 +14,12 @@ const inputClass =
 interface DepartmentsPanelProps {
   // 부서 생성은 ADMIN 만 가능
   canCreate: boolean
+  // 목록을 따로 그리는 화면(회사 관리)에서는 추가 폼만 쓴다
+  hideList?: boolean
 }
 
 // 직원 가입은 부서가 하나 이상 있어야 열린다 (가입 시 부서를 고르기 때문)
-function DepartmentsPanel({ canCreate }: DepartmentsPanelProps) {
+function DepartmentsPanel({ canCreate, hideList = false }: DepartmentsPanelProps) {
   const queryClient = useQueryClient()
   const { data: departments = [], isPending } = useQuery(organizationQueries.departments())
   const [name, setName] = useState('')
@@ -54,7 +56,7 @@ function DepartmentsPanel({ canCreate }: DepartmentsPanelProps) {
         </p>
       )}
 
-      {departments.length > 0 && (
+      {!hideList && departments.length > 0 && (
         <ul className="divide-y divide-background-700/70 rounded-md border border-background-700/70">
           {departments.map((dept) => (
             <li key={dept.dept_id} className="flex items-baseline gap-3 px-4 py-3">

@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router'
 
 import DepartmentsPanel from '../../components/DepartmentsPanel'
 import InvitePLForm from '../../components/InvitePLForm'
@@ -85,9 +86,19 @@ function SettingsPage() {
         <h2 className="text-heading text-foreground-50">회사 부서</h2>
         <p className="text-small text-foreground-500">
           직원은 가입할 때 이 목록에서 부서를 고릅니다.
-          {user.user_type === 'ADMIN' ? '' : ' 부서 등록은 회사 관리자만 할 수 있습니다.'}
+          {user.user_type === 'ADMIN' ? (
+            <>
+              {' '}
+              <Link to="/admin" className="text-primary-300 underline-offset-2 hover:underline">
+                회사 관리
+              </Link>
+              에서 부서와 직원을 관리합니다.
+            </>
+          ) : (
+            ' 부서 등록은 회사 관리자만 할 수 있습니다.'
+          )}
         </p>
-        <DepartmentsPanel canCreate={user.user_type === 'ADMIN'} />
+        <DepartmentsPanel canCreate={false} />
       </section>
     </div>
   )
