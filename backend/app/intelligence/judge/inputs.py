@@ -6,7 +6,7 @@ LLM이 "이 변경 때문에 어느 팀이 산출물·코드를 고쳐야 하나
 입력 재료 7가지                          어디서 오나                        언제
 1. 변경 문단 + 유형                      diff (analyze().rows)              MVP
 2. 팀 설명·키워드                        project_team                       MVP
-3. 팀 담당 산출물 요약                   팀 소유 HEAD 문서의 이름·개요       MVP
+3. 팀 소유 문서 정보                     팀 소유 HEAD 문서의 이름·구조       MVP
 4. 공유 엔티티 (+ 팀 문서 속 위치)       변경 ID ∩ 팀 문서 ID               MVP
 5. 참조 거리·경로                        참조 관계 재귀 쿼리 (CHG-03)        2단계
 6. 관련 문단 유사도                      pgvector 검색 (CHG-05)             2단계
@@ -99,7 +99,7 @@ class TeamDocument:
     """팀이 소유한 HEAD 문서 하나."""
 
     name: str
-    summary: str                       # 문서 개요: 제목 경로 몇 개를 이은 글 (문서 LLM 요약은 만들지 않기로 함)
+    outline: str                       # 문서 구조: 제목 경로 몇 개를 이은 글 (LLM 요약이 아니다)
     entities: tuple[EntityRef, ...] = ()
     team_private: bool = False         # 공개 범위가 '팀 내부'인지
 
@@ -220,7 +220,7 @@ def _team_entry(
         "name": team.name,
         "description": team.description,
         "keywords": list(team.keywords),
-        "documents": [{"name": doc.name, "summary": doc.summary} for doc in documents],
+        "documents": [{"name": doc.name, "outline": doc.outline} for doc in documents],
         "shared_entities": [
             {"id": entity.id, "change_nos": change_nos_by_id[entity.id], "document": doc.name, "location": entity.location}
             for doc in documents
