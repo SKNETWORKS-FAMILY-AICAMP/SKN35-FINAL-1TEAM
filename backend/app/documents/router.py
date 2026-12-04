@@ -75,6 +75,16 @@ async def request_document_approval(
     return await service.request_document_approval(db, version_id, body, current_user)
 
 
+@router.delete("/approval-request/{version_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def cancel_approval_request(
+    version_id: AnalysisId,
+    db: SessionDep,
+    current_user: CurrentUser,
+):
+    await service.cancel_approval_request(db, version_id, current_user)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 # 프로젝트 멤버가 열람할 수 있는 승인된 HEAD 문서 목록
 @router.get("", response_model=list[DocumentSummary])
 async def list_documents(
