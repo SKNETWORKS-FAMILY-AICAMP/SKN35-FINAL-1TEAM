@@ -15,6 +15,11 @@ class Document(Base):
 
     document_id: Mapped[int] = mapped_column(primary_key=True)
     project_id: Mapped[int] = mapped_column(ForeignKey('project.project_id'))
+    need_approval: Mapped[YN] = mapped_column(
+        Enum(YN, name="yn"),
+        default=YN.Y,
+        server_default=YN.Y.value,
+    )
     head_version_id: Mapped[int | None] = mapped_column(
         ForeignKey(
             'document_version.version_id',

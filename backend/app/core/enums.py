@@ -14,6 +14,7 @@ class ApprovalStatus(str, enum.Enum):
     APPROVED = "APPROVED"
     PENDING = "PENDING"
     REJECTED = "REJECTED"
+    CANCELED = "CANCELED"
 
 class ProjectMemberRole(str, enum.Enum):
     PM = "PM"

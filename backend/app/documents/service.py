@@ -13,7 +13,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.enums import YN, ApprovalStatus, DocumentGrade
+from app.core.enums import YN, ApprovalStatus, DocumentGrade, ProjectMemberRole
 from app.core.exceptions import (
     AppError,
     ConflictError,
@@ -30,6 +30,7 @@ from app.documents.schemas import (
     DocumentAnalysisRequest,
     DocumentAnalysisResult,
     DocumentAnalysisStartResponse,
+    DocumentApprovalPolicyRequest,
     DocumentApproveResponse,
     DocumentImpactResult,
     DocumentRejectResponse,
@@ -490,6 +491,186 @@ async def request_document_approval(
     return response
 
 
+async def _load_submitted_approval(
+    db: AsyncSession, version_id: int, current_user: User
+):
+    """Redis 분석 ID로 제출을 찾고 승인·반려와 같은 순서로 DB 행을 잠근다."""
+    await doc_repo.lock_analysis_submission(db, version_id)
+
+    record = await _load_owned_analysis(version_id, current_user)
+    existing = await doc_repo.get_submission_by_path(
+        db, record["file_path"], record.get("approval_response", {}).get("version_id")
+    )
+
+    if existing is None:
+        raise NotFoundError("승인 요청을 찾을 수 없습니다.")
+    
+    document, version, _ = existing
+    document = await doc_repo.get_document_for_update(db, document.document_id)
+    if document is None:
+        raise NotFoundError("문서를 찾을 수 없습니다.")
+    
+    project = await doc_repo.get_project(db, document.project_id)
+    if project is None or project.company_id != current_user.company_id:
+        raise NotFoundError("프로젝트를 찾을 수 없습니다.")
+    
+    member = await doc_repo.get_member(db, document.project_id, current_user.user_id)
+    approval = await doc_repo.get_approval_for_version(db, version.version_id)
+
+    if approval is None:
+        raise NotFoundError("승인 요청을 찾을 수 없습니다.")
+    
+    if document.is_deleted == YN.Y and not (
+        approval.status == ApprovalStatus.CANCELED
+        and version.base_version_id is None
+        and document.head_version_id is None
+    ):
+        raise NotFoundError("문서를 찾을 수 없습니다.")
+    
+    if (
+        member is None
+        or version.upload_user != member.project_member_id
+        or approval.from_user_id != member.project_member_id
+    ):
+        raise ForbiddenError("제출자만 승인 요청을 취소할 수 있습니다.")
+    
+    return record, document, version, approval
+
+
+async def _sync_approval_analysis(version_id, record, document, version, approval):
+    # DB가 승인 상태의 원본이다. Redis 쓰기 실패 시 같은 요청을 재시도해 복구한다.
+    record["to_user_id"] = approval.to_user_id
+    record["approval_response"] = ApprovalRequestResponse(
+        analysis_version_id=version_id,
+        document_id=document.document_id,
+        version_id=version.version_id,
+        approval_id=approval.approval_id,
+        version_number=version.version_number,
+        status=approval.status,
+    ).model_dump(mode="json")
+
+    await _save_analysis(version_id, record)
+
+
+async def cancel_approval_request(
+    db: AsyncSession, version_id: int, current_user: User
+) -> None:
+    original_path = None
+    staged_path = None
+    cleanup_path = None
+
+    try:
+        record, document, version, approval = await _load_submitted_approval(
+            db, version_id, current_user
+        )
+
+        if approval.status == ApprovalStatus.PENDING:
+            if document.head_version_id == version.version_id:
+                raise ConflictError("현재 HEAD 버전은 취소할 수 없습니다.")
+            
+            if version.s3_path:
+                source = (BASE_DIR / version.s3_path).resolve()
+                if (
+                    not source.is_relative_to(STORAGE_DIR.resolve())
+                    or source == STORAGE_DIR.resolve()
+                ):
+                    raise AppError("허용되지 않은 제출 파일 경로입니다.")
+                
+                # DB 실패 시 복구할 수 있도록 먼저 같은 디렉터리에서 이름만 변경한다.
+                staged = source.with_name(f".{source.name}.{version.version_id}.canceled")
+                if staged.exists():
+                    raise ConflictError("취소 파일 정리가 진행 중입니다.")
+                
+                if source.is_file():
+                    await anyio.to_thread.run_sync(lambda: source.rename(staged))
+                    original_path, staged_path = source, staged
+                    cleanup_path = staged
+
+            approval.status = ApprovalStatus.CANCELED
+            approval.decided_at = datetime.now(UTC)
+            version.s3_path = None
+
+            if version.base_version_id is None:
+                document.is_deleted = YN.Y
+        elif approval.status == ApprovalStatus.CANCELED:
+            # DB 확정 후 파일 삭제가 실패한 경우, 반복 취소로 잔여 파일을 정리한다.
+            source = (BASE_DIR / record["file_path"]).resolve()
+
+            if (
+                not source.is_relative_to(STORAGE_DIR.resolve())
+                or source == STORAGE_DIR.resolve()
+            ):
+                raise AppError("허용되지 않은 제출 파일 경로입니다.")
+            
+            cleanup_path = source.with_name(
+                f".{source.name}.{version.version_id}.canceled"
+            )
+        else:
+            raise ConflictError("승인 대기 중인 요청만 취소할 수 있습니다.")
+        
+        # 승인 이력과 기존 HEAD는 유지한다. 파일은 DB commit 이후 실제 삭제한다.
+        await db.flush()
+        await db.commit()
+    except Exception:
+        try:
+            await db.rollback()
+        finally:
+            if staged_path is not None:
+                await anyio.to_thread.run_sync(lambda: staged_path.rename(original_path))
+        raise
+
+    if cleanup_path is not None:
+        try:
+            await anyio.to_thread.run_sync(lambda: cleanup_path.unlink(missing_ok=True))
+        except OSError as exc:
+            logger.exception("취소된 임시 파일 삭제 실패: %s", cleanup_path)
+            raise ServiceUnavailableError(
+                "승인 요청은 취소되었으나 임시 파일을 삭제하지 못했습니다. 다시 시도해주세요."
+            ) from exc
+
+    await _sync_approval_analysis(version_id, record, document, version, approval)
+
+
+async def update_document_approval_policy(
+    db: AsyncSession,
+    document_id: int,
+    body: DocumentApprovalPolicyRequest,
+    current_user: User,
+) -> None:
+    document = await doc_repo.get_document_for_update(db, document_id)
+    if document is None or document.is_deleted == YN.Y:
+        raise NotFoundError("문서를 찾을 수 없습니다.")
+    
+    project = await doc_repo.get_project(db, document.project_id)
+    if project is None or project.company_id != current_user.company_id:
+        raise NotFoundError("문서를 찾을 수 없습니다.")
+    
+    member = await doc_repo.get_member(db, document.project_id, current_user.user_id)
+    if member is None:
+        raise NotFoundError("문서를 찾을 수 없습니다.")
+    
+    if project.project_owner != current_user.user_id:
+        if member.role != ProjectMemberRole.LEADER or member.project_team_id is None:
+            raise ForbiddenError("PM 또는 문서 소유 팀의 PL만 승인 정책을 변경할 수 있습니다.")
+        
+        version = (
+            await doc_repo.get_version(db, document.head_version_id)
+            
+            if document.head_version_id is not None
+            else await doc_repo.get_latest_document_version(db, document_id)
+        )
+
+        if (
+            version is None
+            or version.document_id != document_id
+            or version.project_team_id != member.project_team_id
+        ):
+            raise ForbiddenError("PM 또는 문서 소유 팀의 PL만 승인 정책을 변경할 수 있습니다.")
+        
+    need_approval = YN.Y if body.policy == "REQUIRED" else YN.N
+    await doc_repo.update_document_approval_policy(db, document, need_approval)
+
+
 async def list_documents(db: AsyncSession, current_user: User, project_id: int):
     project = await doc_repo.get_project(db, project_id)
     if project is None or project.company_id != current_user.company_id:
@@ -525,6 +706,7 @@ async def list_documents(db: AsyncSession, current_user: User, project_id: int):
                 id=str(document.document_id),
                 documentId=document.document_id,
                 headVersionId=version.version_id,
+                approvalPolicy="REQUIRED" if document.need_approval == YN.Y else "SKIP",
                 name=version.name,
                 team=team_name,
                 owner=owner_name,

@@ -136,6 +136,13 @@ class ApprovalRequestResponse(BaseModel):
     status: ApprovalStatus
 
 
+ApprovalPolicy = Literal["REQUIRED", "SKIP"]
+
+
+class DocumentApprovalPolicyRequest(BaseModel):
+    policy: ApprovalPolicy
+
+
 class DocumentSummary(BaseModel):
     id: str
     name: str
@@ -151,6 +158,7 @@ class DocumentSummary(BaseModel):
     size: str
     documentId: int
     headVersionId: int
+    approvalPolicy: ApprovalPolicy = "REQUIRED"
 
 
 class DocumentApproveRequest(BaseModel):
