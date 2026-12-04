@@ -135,15 +135,36 @@ class PastDecision:
     change: str                        # 그때 바뀐 내용 한 줄 (마스킹된 글)
     action: str                        # "추가" | "제외"
     actor: str                         # "제출자" | "승인권자"
+    days_ago: int                      # 기록이 생긴 지 며칠 지났나. LLM이 "최근 기록을 더 믿는" 근거
+
+
+def pick_past_decisions(
+    candidates: Iterable[tuple[PastDecision, float]],
+    *,
+    k: int = 5,
+    half_life_days: float = 30.0,
+) -> tuple[PastDecision, ...]:
+    """과거 기록 후보 중 프롬프트에 넣을 상위 k개를 고른다.
+
+    candidates: (기록, 이번 변경과의 유사도 0~1) 쌍. 유사도는 호출하는 쪽이 구한다 (pgvector 등).
+    점수 = 유사도 × 0.5^(경과일 / 반감기) → 비슷하면서 최근인 기록이 위로 온다.
+    기록을 전부 넣으면 입력이 길어져 판정이 흐려지므로 k개로 자른다.
+    """
+    # ponytail: k·반감기는 고정 기본값. 실험(과거 기록 ablation)으로 조정한다.
+    def score(item: tuple[PastDecision, float]) -> float:
+        decision, similarity = item
+        return similarity * 0.5 ** (decision.days_ago / half_life_days)
+
+    return tuple(decision for decision, _ in sorted(candidates, key=score, reverse=True)[:k])
 
 
 @dataclass(frozen=True)
 class TeamSignals:
     """한 팀에 대한 재료 5~7. 없는 재료는 빈 값으로 둔다."""
 
-    reference_path: tuple[str, ...] = ()   # 바뀐 문서 → … → 팀 문서 (문서 이름). 비면 연결 없음
-    related_paragraphs: tuple[RelatedParagraph, ...] = ()
-    past_decisions: tuple[PastDecision, ...] = ()
+    reference_path: tuple[str, ...] = ()   # 참조 경로: 바뀐 문서 → … → 팀 문서 (문서 이름). 비면 연결 없음
+    related_paragraphs: tuple[RelatedParagraph, ...] = () # 관련 문단 유사도
+    past_decisions: tuple[PastDecision, ...] = ()     # 과거 기록 : pick_past_decisions() 로 고른 상위 k개
 
 
 # ───────────── 문제지 만들기 (LLM 판정기(IMP-02)에 넘기는 입력 데이터 함수) ─────────────
