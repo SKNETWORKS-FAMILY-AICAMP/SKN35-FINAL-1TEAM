@@ -71,6 +71,38 @@ class DepartmentCreateRequest(BaseModel):
         return v
 
 
+# 부서 수정 api request: 보낸 항목만 수정
+class DepartmentUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=50)
+    description: str | None = Field(default=None, min_length=1, max_length=255)
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+
+        v = v.strip()
+
+        if not v:
+            raise ValueError("부서 이름을 입력해주세요.")
+
+        return v
+
+    @field_validator("description")
+    @classmethod
+    def strip_description(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+
+        v = v.strip()
+
+        if not v:
+            raise ValueError("부서 설명을 입력해주세요.")
+
+        return v
+
+
 # 부서 생성 api response
 class DepartmentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -82,3 +114,23 @@ class DepartmentResponse(BaseModel):
 
 class DepartmentListResponse(BaseModel):
     departments: list[DepartmentResponse]
+
+
+# 회사 정보 수정 api request: 메일 도메인은 바꿀 수 없음
+class CompanyUpdateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=50)
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, v: str) -> str:
+        v = v.strip()
+
+        if not v:
+            raise ValueError("회사 이름을 입력해주세요.")
+
+        return v
+
+
+# 직원 부서 이동 api request
+class UserDepartmentUpdateRequest(BaseModel):
+    dept_id: int = Field(gt=0)

@@ -1,4 +1,4 @@
-from sqlalchemy import exists, select
+from sqlalchemy import exists, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.enums import YN
@@ -142,7 +142,7 @@ async def department_name_exists(db: AsyncSession, company_id: int, name: str) -
     )
 
 
-# 부서 행 생서 후 반환
+# 부서 행 생성 후 반환
 async def create_department(
     db: AsyncSession, company_id: int, name: str, description: str
 ) -> Department:
@@ -152,3 +152,19 @@ async def create_department(
     await db.flush()
 
     return department
+
+
+# 회사의 부서를 이름으로 조회 (삭제된 부서 포함)
+async def get_department_by_name(
+    db: AsyncSession, company_id: int, name: str
+) -> Department | None:
+    return await db.scalar(
+        select(Department).where(
+            Department.company_id == company_id, Department.name == name
+        )
+    )
+
+
+# 부서 소속 직원들의 부서를 해제
+async def clear_users_department(db: AsyncSession, dept_id: int) -> None:
+    await db.execute(update(User).where(User.dept_id == dept_id).values(dept_id=None))
