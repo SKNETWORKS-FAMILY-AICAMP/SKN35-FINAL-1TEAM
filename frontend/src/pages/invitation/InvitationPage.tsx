@@ -85,6 +85,7 @@ function InvitationPage() {
           <div className="mt-5">
             <TeamCreateForm
               myUserId={me.user_id}
+              excludedUserIds={invitation.excluded_user_ids}
               submitting={acceptPL.isPending}
               error={acceptPL.error ? errorMessage(acceptPL.error, '팀을 만들지 못했습니다.') : ''}
               onSubmit={(body) => acceptPL.mutate(body)}

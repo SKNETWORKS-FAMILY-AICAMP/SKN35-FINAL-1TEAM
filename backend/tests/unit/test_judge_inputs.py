@@ -13,6 +13,7 @@ from app.intelligence.judge.inputs import (
     TeamSignals,
     build_judge_input,
     extract_ids,
+    pick_past_decisions,
 )
 
 CHG_001_ROWS = [
@@ -89,7 +90,7 @@ def test_팀_내부_문서는_어떤_근거에도_쓰지_않는다():
     signals = {DATA.team_id: TeamSignals(
         reference_path=("요구사항정의서", private),
         related_paragraphs=(RelatedParagraph(private, "2. 보관 기간", "주문 정보는 5년 보관", 0.8),),
-        past_decisions=(PastDecision(private, "보관 기간 3년 → 5년", "추가", "제출자"),),
+        past_decisions=(PastDecision(private, "보관 기간 3년 → 5년", "추가", "제출자", 3),),
     )}
 
     data_team = team(build(signals=signals), "공통기술·연계&데이터(DA)")
@@ -105,7 +106,7 @@ def test_DB에서_구한_재료는_팀별로_붙는다():
     signals = {ORDER.team_id: TeamSignals(
         reference_path=("요구사항정의서", "인터페이스정의서_주문결제"),
         related_paragraphs=(RelatedParagraph("인터페이스정의서_주문결제", "IF-021 > 응답", "배송비 필드", 0.71),),
-        past_decisions=(PastDecision("요구사항정의서", "SFR-011 쿠폰 중복 불가", "추가", "승인권자"),),
+        past_decisions=(PastDecision("요구사항정의서", "SFR-011 쿠폰 중복 불가", "추가", "승인권자", 12),),
     )}
 
     order = team(build(signals=signals), "주문·결제 업무개발")
@@ -114,7 +115,7 @@ def test_DB에서_구한_재료는_팀별로_붙는다():
     assert order["reference_distance"] == 1
     assert order["related_paragraphs"][0]["score"] == 0.71
     assert order["past_decisions"] == [
-        {"document": "요구사항정의서", "change": "SFR-011 쿠폰 중복 불가", "action": "추가", "actor": "승인권자"},
+        {"document": "요구사항정의서", "change": "SFR-011 쿠폰 중복 불가", "action": "추가", "actor": "승인권자", "days_ago": 12},
     ]
 
 
@@ -153,3 +154,16 @@ def test_산출물_ID만_뽑는다():
     text = "기준SFR-012 변경, PER-001 응답 시간, FR-012(옛 형식), TB_ORDER.DLV_FEE, SCR-005·006, CHG-001 요청, AES-256, DATA-03"
 
     assert extract_ids(text) == {"SFR-012", "PER-001", "TB_ORDER", "SCR-005"}
+
+
+def test_과거_기록은_유사도와_최신성을_함께_보고_상위_k개만_고른다():
+    old_similar = PastDecision("요구사항정의서", "SFR-012 배송비 기준 변경", "추가", "제출자", 90)
+    new_similar = PastDecision("요구사항정의서", "SFR-012 배송비 문구 변경", "추가", "제출자", 3)
+    new_unrelated = PastDecision("화면설계서", "SCR-001 로고 위치", "제외", "승인권자", 1)
+
+    picked = pick_past_decisions(
+        [(old_similar, 0.9), (new_unrelated, 0.1), (new_similar, 0.8)], k=2, half_life_days=30
+    )
+
+    # 0.9×0.5^3≈0.11 < 0.8×0.5^0.1≈0.75 → 오래된 기록은 비슷해도 밀린다. 관련 없는 기록(≈0.098)은 잘린다
+    assert picked == (new_similar, old_similar)

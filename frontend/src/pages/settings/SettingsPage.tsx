@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router'
 
 import DepartmentsPanel from '../../components/DepartmentsPanel'
 import InvitePLForm from '../../components/InvitePLForm'
@@ -9,14 +10,14 @@ import TeamList from './TeamList'
 
 function SettingsPage() {
   const { user, project } = useCurrentUser()
-  const isOwner = project.my_role === 'OWNER'
+  const isPM = project.my_role === 'PM'
   const { data: invitations = [] } = useQuery({
     ...invitationQueries.ofProject(project.project_id),
-    enabled: isOwner,
+    enabled: isPM,
   })
   const plInvitations = invitations.filter((i) => i.kind === 'PL')
-  // PL 은 자기 팀에 멤버만 추가할 수 있다
-  const canAddMembers = isOwner || project.my_role === 'LEADER'
+  // PL 은 자기 팀에만 PL·멤버를 추가할 수 있다
+  const canAddMembers = isPM || project.my_role === 'PL'
 
   return (
     <div className="mx-auto w-full max-w-[1120px] space-y-12 pb-16">
@@ -38,9 +39,9 @@ function SettingsPage() {
         <TeamList />
       </section>
 
-      {(isOwner || canAddMembers) && (
+      {canAddMembers && (
         <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {isOwner && (
+          {isPM && (
             <div className="panel p-6">
               <h3 className="text-subtitle text-foreground-100">PL 초대</h3>
               <p className="mt-1 text-small text-foreground-500">
@@ -69,9 +70,9 @@ function SettingsPage() {
             <div className="panel p-6">
               <h3 className="text-subtitle text-foreground-100">멤버 추가</h3>
               <p className="mt-1 text-small text-foreground-500">
-                {isOwner
-                  ? '모든 팀에 PL·멤버를 추가할 수 있습니다. 승인권자는 PL만 지정할 수 있습니다.'
-                  : '내 팀에 팀원을 추가할 수 있습니다.'}
+                {isPM
+                  ? '모든 팀에 PL·멤버를 추가할 수 있습니다. PL은 팀 문서의 승인권자입니다.'
+                  : '내 팀에 PL·팀원을 추가할 수 있습니다. PL은 팀 문서의 승인권자입니다.'}
               </p>
               <div className="mt-4">
                 <AddMemberForm />
@@ -85,9 +86,19 @@ function SettingsPage() {
         <h2 className="text-heading text-foreground-50">회사 부서</h2>
         <p className="text-small text-foreground-500">
           직원은 가입할 때 이 목록에서 부서를 고릅니다.
-          {user.user_type === 'ADMIN' ? '' : ' 부서 등록은 회사 관리자만 할 수 있습니다.'}
+          {user.user_type === 'ADMIN' ? (
+            <>
+              {' '}
+              <Link to="/admin" className="text-primary-300 underline-offset-2 hover:underline">
+                회사 관리
+              </Link>
+              에서 부서와 직원을 관리합니다.
+            </>
+          ) : (
+            ' 부서 등록은 회사 관리자만 할 수 있습니다.'
+          )}
         </p>
-        <DepartmentsPanel canCreate={user.user_type === 'ADMIN'} />
+        <DepartmentsPanel canCreate={false} />
       </section>
     </div>
   )

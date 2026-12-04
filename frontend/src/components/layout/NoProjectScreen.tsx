@@ -4,7 +4,6 @@ import { Link } from 'react-router'
 import { authQueries } from '../../api/auth'
 import { PROJECT_CREATOR_LEVELS } from '../../api/organizations'
 import { invitationQueries } from '../../api/project'
-import DepartmentsPanel from '../DepartmentsPanel'
 import InvitationList from '../InvitationList'
 
 interface NoProjectScreenProps {
@@ -53,10 +52,12 @@ function NoProjectScreen({ onLogout }: NoProjectScreenProps) {
       )}
 
       {isAdmin && (
-        <div className="panel mt-2 w-full max-w-[420px] p-6">
-          <p className="mb-3 text-left text-lead text-foreground-100">회사 부서</p>
-          <DepartmentsPanel canCreate />
-        </div>
+        <Link
+          to="/admin"
+          className="flex h-10 items-center gap-1.5 rounded-md border border-background-600/80 px-5 text-body text-foreground-100 transition hover:bg-background-800/60"
+        >
+          <i className="ri-building-line text-subtitle" /> 회사 관리 (부서 · 직원)
+        </Link>
       )}
 
       <button
