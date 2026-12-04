@@ -13,7 +13,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.enums import YN, ApprovalStatus, DocumentGrade
+from app.core.enums import YN, ApprovalStatus, DocumentGrade, ProjectMemberRole
 from app.core.exceptions import (
     AppError,
     ConflictError,
@@ -30,6 +30,7 @@ from app.documents.schemas import (
     DocumentAnalysisRequest,
     DocumentAnalysisResult,
     DocumentAnalysisStartResponse,
+    DocumentApprovalPolicyRequest,
     DocumentApproveResponse,
     DocumentImpactResult,
     DocumentRejectResponse,
@@ -490,6 +491,46 @@ async def request_document_approval(
     return response
 
 
+async def update_document_approval_policy(
+    db: AsyncSession,
+    document_id: int,
+    body: DocumentApprovalPolicyRequest,
+    current_user: User,
+) -> None:
+    document = await doc_repo.get_document_for_update(db, document_id)
+    if document is None or document.is_deleted == YN.Y:
+        raise NotFoundError("문서를 찾을 수 없습니다.")
+    
+    project = await doc_repo.get_project(db, document.project_id)
+    if project is None or project.company_id != current_user.company_id:
+        raise NotFoundError("문서를 찾을 수 없습니다.")
+    
+    member = await doc_repo.get_member(db, document.project_id, current_user.user_id)
+    if member is None:
+        raise NotFoundError("문서를 찾을 수 없습니다.")
+    
+    if project.project_owner != current_user.user_id:
+        if member.role != ProjectMemberRole.LEADER or member.project_team_id is None:
+            raise ForbiddenError("PM 또는 문서 소유 팀의 PL만 승인 정책을 변경할 수 있습니다.")
+        
+        version = (
+            await doc_repo.get_version(db, document.head_version_id)
+            
+            if document.head_version_id is not None
+            else await doc_repo.get_latest_document_version(db, document_id)
+        )
+
+        if (
+            version is None
+            or version.document_id != document_id
+            or version.project_team_id != member.project_team_id
+        ):
+            raise ForbiddenError("PM 또는 문서 소유 팀의 PL만 승인 정책을 변경할 수 있습니다.")
+        
+    need_approval = YN.Y if body.policy == "REQUIRED" else YN.N
+    await doc_repo.update_document_approval_policy(db, document, need_approval)
+
+
 async def list_documents(db: AsyncSession, current_user: User, project_id: int):
     project = await doc_repo.get_project(db, project_id)
     if project is None or project.company_id != current_user.company_id:
@@ -525,6 +566,7 @@ async def list_documents(db: AsyncSession, current_user: User, project_id: int):
                 id=str(document.document_id),
                 documentId=document.document_id,
                 headVersionId=version.version_id,
+                approvalPolicy="REQUIRED" if document.need_approval == YN.Y else "SKIP",
                 name=version.name,
                 team=team_name,
                 owner=owner_name,

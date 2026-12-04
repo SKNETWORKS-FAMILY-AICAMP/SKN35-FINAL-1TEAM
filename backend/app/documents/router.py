@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query, status
+from fastapi import APIRouter, Depends, Path, Query, Response, status
 from fastapi.responses import FileResponse
 
 from app.auth.dependencies import CurrentUser
@@ -12,6 +12,7 @@ from app.documents.schemas import (
     DocumentAnalysisRequest,
     DocumentAnalysisResult,
     DocumentAnalysisStartResponse,
+    DocumentApprovalPolicyRequest,
     DocumentApproveRequest,
     DocumentApproveResponse,
     DocumentImpactResult,
@@ -22,6 +23,17 @@ from app.documents.schemas import (
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 AnalysisId = Annotated[int, Path(gt=0, le=2**52 - 1)]
+
+
+@router.patch("/approval_policy/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def update_document_approval_policy(
+    document_id: Annotated[int, Path(gt=0)],
+    db: SessionDep,
+    current_user: CurrentUser,
+    body: DocumentApprovalPolicyRequest,
+):
+    await service.update_document_approval_policy(db, document_id, body, current_user)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post(
