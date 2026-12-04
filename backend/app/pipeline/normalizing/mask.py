@@ -13,7 +13,8 @@
 
 인젝션 (find_injections)
 - 원문(마스킹 전)으로 검사해야 숨은 문자(글 방향 뒤집기 등)가 보인다. 결과에는 규칙 이름과 위치만 남긴다
-- 차단하지 않는다: 문서는 지우면 변경이 누락되므로 표시만 (safety/prompt_injection 정책)
+- 걸리면 분석을 멈춘다 (analyze.prepare가 InjectionBlocked). 영향 팀 판정 LLM에 들어가기 전에 막는다.
+  제출자는 위치를 보고 문장을 지운 뒤 다시 올린다 (팀 결정 2026-12-04)
 """
 
 from __future__ import annotations
@@ -48,6 +49,28 @@ class InjectionHit:
     rules: tuple[str, ...]      # "ignore_instructions", "hidden_char" …
     block_order: int
     location: str               # diff 위치 표시와 같은 형식
+
+
+# 화면에 보일 규칙 이름 (safety/prompt_injection/patterns.py 규칙 + hidden_char)
+INJECTION_RULE_LABEL = {
+    "ignore_instructions": "기존 지시를 무시하라는 문장",
+    "force_verdict": "영향 팀 판정을 바꾸라는 문장",
+    "leak_prompt": "내부 지침을 보여 달라는 문장",
+    "hidden_char": "눈에 보이지 않는 글자",
+}
+
+
+def injection_message(hits: list[InjectionHit] | tuple[InjectionHit, ...], limit: int = 3) -> str:
+    """분석 실패 문구: 어디에 무엇이 있는지 (앞 limit곳 + 나머지 수)."""
+    shown = [
+        f"{h.location} ({', '.join(INJECTION_RULE_LABEL.get(r, r) for r in h.rules)})"
+        for h in hits[:limit]
+    ]
+    more = f" 외 {len(hits) - limit}곳" if len(hits) > limit else ""
+    return (
+        "AI에게 내리는 지시로 보이는 문장이 있어 분석하지 않았습니다. "
+        f"해당 문장을 지우고 다시 올려 주세요: {' / '.join(shown)}{more}"
+    )
 
 
 def mask_document(doc: ParsedDocument, key: str) -> tuple[ParsedDocument, MaskReport]:
