@@ -3,6 +3,7 @@ import { RouterProvider } from 'react-router/dom'
 
 import AppLayout from './components/layout/AppLayout'
 import StandaloneLayout from './components/layout/StandaloneLayout'
+import AdminPage from './pages/admin/AdminPage'
 import AssistantPage from './pages/AssistantPage'
 import AuditLogPage from './pages/AuditLogPage'
 import DashboardPage from './pages/DashboardPage'
@@ -41,6 +42,7 @@ const router = createBrowserRouter([
     children: [
       { path: '/projects/new', element: <NewProjectPage /> },
       { path: '/invitations/:invitationId', element: <InvitationPage /> },
+      { path: '/admin', element: <AdminPage /> },
     ],
   },
   { path: '*', element: <NotFoundPage /> },
