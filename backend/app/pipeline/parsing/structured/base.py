@@ -6,15 +6,21 @@
 - 파서 이름과 버전은 문서 버전 기록에 남긴다 (버전이 바뀌면 문단 분할이 달라질 수 있음).
 """
 
+import logging
 from importlib.metadata import version
 from pathlib import Path
 from typing import Protocol
 
 from app.pipeline.models import Block, ParsedDocument
 
+logger = logging.getLogger(__name__)
+
 
 class ParseError(Exception):
     """파일을 읽을 수 없어 파싱이 불가능한 경우 (파일 손상, 지원하지 않는 형식 등).
+
+    메시지는 화면에 그대로 보이는 사용자용 문구다. 서버 경로·라이브러리 예외 원문은 넣지 않고
+    `raise ParseError(...) from exc`로 원인에 남긴다 (서버 로그에서 확인).
 
     읽었지만 일부가 이상한 경우(병합 셀, 빈 페이지 등)는 예외가 아니라
     ParsedDocument.warnings에 담는다.
@@ -62,14 +68,16 @@ class FormatParser:
         if suffix not in self.extensions:
             raise ParseError(f"지원하지 않는 형식: {suffix!r}")
         if not Path(path).is_file():
-            raise ParseError(f"파일을 찾을 수 없음: {path}")
+            logger.warning("파싱할 파일이 없음: %s", path)
+            raise ParseError("업로드한 파일을 찾지 못했습니다. 다시 올려 주세요.")
         warnings: list[str] = []
         try:
             blocks = self._read(path, warnings)
         except ParseError:
             raise
         except Exception as exc:
-            raise ParseError(f"문서 변환 실패: {path} ({exc})") from exc
+            logger.warning("문서 변환 실패: %s", path, exc_info=True)
+            raise ParseError("문서를 읽지 못했습니다. 파일이 손상되지 않았는지 확인해 주세요.") from exc
         if not blocks:
             warnings.append("추출된 텍스트가 없음 (스캔본 또는 빈 문서 의심)")
         return ParsedDocument(blocks=tuple(blocks), source_format=suffix, warnings=tuple(warnings))

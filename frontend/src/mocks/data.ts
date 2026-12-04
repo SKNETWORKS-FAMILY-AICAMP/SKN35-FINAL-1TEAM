@@ -93,8 +93,9 @@ export const projectTeams: ProjectTeam[] = SHOP_TEAMS.map((name, i) => ({
   project_team_id: i + 1,
   project_id: 1,
   name,
-  team_leader: null,
-  team_leader_name: null,
+  description: null,
+  keywords: [],
+  pls: [],
   member_count: 0,
 }))
 
@@ -111,15 +112,13 @@ export const projectMembers: (Omit<ProjectMember, 'name' | 'email'> & { project_
     project_team_id: 1,
     user_id: 1,
     role: 'MEMBER',
-    is_approval: 'N',
   },
   {
     project_member_id: 2,
     project_id: 1,
     project_team_id: 7,
     user_id: 2,
-    role: 'OWNER',
-    is_approval: 'Y',
+    role: 'PM',
   },
   {
     project_member_id: 3,
@@ -127,15 +126,13 @@ export const projectMembers: (Omit<ProjectMember, 'name' | 'email'> & { project_
     project_team_id: 3,
     user_id: 3,
     role: 'MEMBER',
-    is_approval: 'N',
   },
   {
     project_member_id: 5,
     project_id: 1,
     project_team_id: 1,
     user_id: 4,
-    role: 'LEADER',
-    is_approval: 'Y',
+    role: 'PL',
   },
   {
     project_member_id: 4,
@@ -143,7 +140,6 @@ export const projectMembers: (Omit<ProjectMember, 'name' | 'email'> & { project_
     project_team_id: 1,
     user_id: 1,
     role: 'MEMBER',
-    is_approval: 'N',
   },
 ]
 
@@ -830,6 +826,7 @@ export const invitations: Invitation[] = [
     invitee_user_id: 5,
     invitee_name: '이도윤',
     created_at: '2026-12-01T10:00:00+09:00',
+    excluded_user_ids: [],
   },
 ]
 

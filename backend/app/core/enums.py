@@ -16,8 +16,8 @@ class ApprovalStatus(str, enum.Enum):
     REJECTED = "REJECTED"
 
 class ProjectMemberRole(str, enum.Enum):
-    OWNER = "OWNER"
-    LEADER = "LEADER"
+    PM = "PM"
+    PL = "PL"
     MEMBER = "MEMBER"
 
 class DocumentGrade(str, enum.Enum):

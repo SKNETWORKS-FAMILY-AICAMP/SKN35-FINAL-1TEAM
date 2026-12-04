@@ -6,13 +6,16 @@ Docling 분석이 실패하면 원본 좌표만으로 다시 읽는다. 표 해�
 
 from __future__ import annotations
 
+import logging
 import re
 from collections import Counter, defaultdict, deque
 from contextlib import closing
+from functools import lru_cache
 from itertools import count
 from pathlib import Path
 from statistics import median
 from tempfile import TemporaryDirectory
+from threading import Lock
 
 from docling.datamodel.base_models import ConversionStatus, InputFormat
 from docling.datamodel.pipeline_options import PdfPipelineOptions
@@ -65,6 +68,8 @@ from .table_grid import (
     is_caption,
     plain,
 )
+
+logger = logging.getLogger(__name__)
 
 # 본문(BODY) 레이어만 읽는다.
 #   FURNITURE  : 머리글/바닥글, 페이지 번호  → 노이즈
@@ -314,6 +319,18 @@ def _native_blocks(path, warnings):
     return blocks
 
 
+# 변환기와 PDFium은 여러 스레드가 동시에 쓰지 않게 한다.
+_PDF_LOCK = Lock()
+
+
+# 변환기는 모델을 불러와 무겁고, 새로 만들 때마다 메모리와 스레드가 남아 프로세스에서 하나만 만든다.
+@lru_cache(maxsize=1)
+def _converter() -> DocumentConverter:
+    return DocumentConverter(format_options={
+        InputFormat.PDF: PdfFormatOption(pipeline_options=PdfPipelineOptions(do_ocr=False)),
+    })
+
+
 class PdfParser(FormatParser):
     """Use native PDF characters with Docling layout and geometric table recovery."""
 
@@ -321,27 +338,16 @@ class PdfParser(FormatParser):
     extensions = ("pdf",)
     _package = "docling"
 
-    # 무거운 변환기는 비워 두고 처음 사용할 때 만든다.
-    def __init__(self) -> None:
-        # DocumentConverter는 생성/첫 사용 때 모델을 불러와 무겁다.
-        # 그래서 처음 parse()를 부를 때 한 번만 만들고 계속 재사용한다.
-        self._converter: DocumentConverter | None = None
-
-    # 문서 변환기를 처음 필요할 때 만들고 이후 호출에서도 재사용한다.
-    def _get_converter(self) -> DocumentConverter:
-        if self._converter is None:
-            self._converter = DocumentConverter(format_options={
-                InputFormat.PDF: PdfFormatOption(pipeline_options=PdfPipelineOptions(do_ocr=False)),
-            })
-        return self._converter
-
     # Docling 분석이 실패하면 PDF의 원본 글자 좌표를 사용해 다시 추출한다.
     def _read(self, path: str, warnings: list[str]) -> list[Block]:
-        try:
-            return self._read_docling(path, warnings)
-        except Exception as exc:
-            warnings.append(f"Docling PDF 분석 실패 ({type(exc).__name__}). PDF 원본 좌표로 복구했습니다.")
-            return _native_blocks(path, warnings)
+        # shortcut: PDF는 프로세스에서 한 번에 하나만 읽는다. 대기가 길어지면 워커 프로세스를 늘린다.
+        with _PDF_LOCK:
+            try:
+                return self._read_docling(path, warnings)
+            except Exception as exc:
+                logger.exception("Docling PDF 분석 실패: %s", path)
+                warnings.append(f"Docling PDF 분석 실패 ({type(exc).__name__}). PDF 원본 좌표로 복구했습니다.")
+                return _native_blocks(path, warnings)
 
     def _read_docling(self, path: str, warnings: list[str]) -> list[Block]:
         """보이지 않는 글자를 뺀 PDF를 Docling의 읽기 순서로 Block으로 만든다."""
@@ -353,7 +359,7 @@ class PdfParser(FormatParser):
                 if not complete:    # 남은 숨긴 글자가 섞일 수 있으면 Docling에 넘기지 않는다.
                     raise ParseError("PDF의 숨긴 글자를 제거할 수 없음")
                 path = cleaned
-            result = self._get_converter().convert(path, raises_on_error=True)
+            result = _converter().convert(path, raises_on_error=True)
             # 일부 페이지만 성공한 경우: 예외는 아니지만 결과가 불완전하므로 알린다.
             if result.status == ConversionStatus.PARTIAL_SUCCESS:
                 warnings.append("일부 페이지/요소 변환 실패 (partial_success)")
@@ -403,9 +409,10 @@ class PdfParser(FormatParser):
                     model_results[page] = read_camelot_tables(
                         path, page, doc.pages[page].size.height, pdf_chars[page - 1],
                     )
-                except Exception as exc:
+                except Exception:
                     model_failed = True
-                    warnings.append(f"PDF Camelot 표 구조 분석 실패 (page={page}): {exc}")
+                    logger.exception("PDF Camelot 표 구조 분석 실패 (page=%s)", page)
+                    warnings.append(f"PDF Camelot 표 구조 분석 실패 (page={page})")
             return model_results.get(page, [])
 
         known = defaultdict(list)
@@ -424,8 +431,9 @@ class PdfParser(FormatParser):
             try:
                 with closing(pdf[page - 1]) as pdf_page:
                     tables = find_tables(pdf_page, chars, known[page], caption_boxes[page])
-            except Exception as exc:
-                warnings.append(f"PDF 누락 표 탐색 실패 (page={page}): {exc}")
+            except Exception:
+                logger.exception("PDF 누락 표 탐색 실패 (page=%s)", page)
+                warnings.append(f"PDF 누락 표 탐색 실패 (page={page})")
                 tables = []
             claimed = [*known[page], *(table.box for table in tables)]
             if page in doc.pages and has_unclaimed_table_text(chars, claimed):
@@ -485,8 +493,9 @@ class PdfParser(FormatParser):
                         grid = grid_from_docling(item, pdf_page, chars)
                         try:
                             grid = repair_grid(grid, pdf_page, box, chars, lambda: model_tables(number))
-                        except Exception as exc:
-                            warnings.append(f"PDF 표 구조 보완 실패 (page={number}): {exc}")
+                        except Exception:
+                            logger.exception("PDF 표 구조 보완 실패 (page=%s)", number)
+                            warnings.append(f"PDF 표 구조 보완 실패 (page={number})")
                     grid.title = _caption_text(item, doc) or captions.get(item.self_ref, "")
                     emit_pdf_grid(grid, number, box, path_now)
                     # 표 인식이 빠뜨린 글자는 버리지 않고 따로 남긴다.

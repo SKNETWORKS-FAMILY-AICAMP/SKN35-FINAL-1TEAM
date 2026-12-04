@@ -145,7 +145,8 @@ def _hidden_indexes(page, text) -> set[int]:
     # 화면 좌표와 글자 좌표가 어긋나는 회전·잘라내기 페이지는 화면 대조를 하지 않는다.
     if not light or page.get_rotation() or any(abs(value) > 0.01 for value in page.get_cropbox()[:2]):
         return hidden
-    scale, height = 2, page.get_height()
+    height = page.get_height()
+    scale = min(2, 3500 / max(page.get_width(), height))    # 큰 페이지는 줄여 그려 메모리를 제한한다.
     with closing(page.render(scale=scale)) as bitmap:
         image = bitmap.to_numpy()
         for index in light:
@@ -460,9 +461,9 @@ def find_missing_pdf_tables(
     ruled = []
     for path in page.get_objects(filter=[raw.FPDF_PAGEOBJ_PATH]):
         left, bottom, right, top = path.get_bounds()
-        bounds = left, height - top, right, height - bottom
+        path_box = left, height - top, right, height - bottom
         if max(right - left, top - bottom) >= 20 and not any(
-            box_contains((x0 - 3, y0 - 3, x1 + 3, y1 + 3), bounds)
+            box_contains((x0 - 3, y0 - 3, x1 + 3, y1 + 3), path_box)
             for x0, y0, x1, y1 in known
         ):
             ruled = [

@@ -108,7 +108,12 @@ class Paragraph:
 
 @dataclass(frozen=True)
 class Entity:
-    """문단에서 찾은 요구사항 번호·화면 번호·API명 (12단계)."""
-    paragraph_order: int             # 속한 문단의 order
-    kind: str                        # "REQ" | "SCR" | "API"
-    value: str                       # 정규화된 값 (예: "REQ-023")
+    """문서에서 찾은 산출물 ID 하나와 그 자리 (CHG-02, pipeline/entities/extract.py).
+    같은 ID가 여러 문단에 나오면 문단마다 하나씩 (수정 후보 위치를 보여 주려고)."""
+    id: str                          # 매칭 키: "SFR-012", "TB_ORDER", "TB_ORDER.DLV_FEE", "/api/v1/orders"
+    kind: str                        # 접두어 "SFR"·"IF"… 또는 "TB" | "COLUMN" | "API"
+    group: str                       # 요구사항 | 프로세스 | 화면 | 인터페이스 | 테이블 | UI | 테스트 | API
+    role: str                        # "define"(제목·표 행 키에 있음 = 이 문서가 정의) | "mention"(참조)
+    block_order: int                 # ParsedDocument.blocks 위치 (원문 문단을 찾아감)
+    location: str                    # 화면용 위치 (diff 위치 표시와 같은 형식, 예: "3. 주문 API > IF-021")
+    from_range: bool = False         # 'IF-025 ~ IF-031'을 펼쳐서 얻은 중간 번호 (글자로는 안 나옴)

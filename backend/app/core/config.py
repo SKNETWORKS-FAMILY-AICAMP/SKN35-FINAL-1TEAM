@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     SMTP_PASSWORD: str = ""
     MAIL_FROM: str = ""
     EMAIL_VERIFICATION_TOKEN_EXPIRE_MINUTES: int = 30
+    # 초대 메일에 넣을 프론트엔드 주소
+    FRONTEND_URL: str = "http://localhost:5173"
     # 개발·시연 때 공용 메일 차단에서 제외할 도메인
     ALLOWED_EMAIL_DOMAINS: list[str] = []
 

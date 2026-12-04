@@ -16,7 +16,7 @@ from pptx.util import Pt
 
 from app.pipeline.models import Block, BlockKind, Location
 from .base import FormatParser
-from .pptx_tables import nest_overlapping, read_slide_table, slide_text
+from .pptx_tables import nest_overlapping, read_slide_table, slide_text, _theme
 from .table_grid import Grid, GridCell, _paged_table_blocks, is_caption
 
 _TITLES = {PP_PLACEHOLDER.TITLE, PP_PLACEHOLDER.CENTER_TITLE, PP_PLACEHOLDER.VERTICAL_TITLE}
@@ -189,8 +189,15 @@ class PptxParser(FormatParser):
     extensions = ("pptx",)
     _package = "python-pptx"
 
-    # 보이는 슬라이드의 제목·본문·표를 화면 순서대로 블록으로 만든다.
     def _read(self, path: str, warnings: list[str]) -> list[Block]:
+        try:
+            return self._read_slides(path, warnings)
+        finally:
+            # 테마 캐시가 pptx 패키지 전체를 붙잡으므로 파일마다 비운다.
+            _theme.cache_clear()
+
+    # 보이는 슬라이드의 제목·본문·표를 화면 순서대로 블록으로 만든다.
+    def _read_slides(self, path: str, warnings: list[str]) -> list[Block]:
         blocks: list[Block] = []
         table_number = 0
         previous_table = None

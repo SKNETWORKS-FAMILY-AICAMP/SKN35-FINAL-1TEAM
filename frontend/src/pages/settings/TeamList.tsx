@@ -2,9 +2,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 
 import { errorMessage } from '../../api/client'
-import { PROJECT_ROLE_LABEL, projectQueries, updateTeamLeader } from '../../api/project'
+import {
+  PROJECT_ROLE_LABEL,
+  projectQueries,
+  updateProjectMember,
+  type AssignableRole,
+  type ProjectMember,
+} from '../../api/project'
 import Badge from '../../components/Badge'
-import SelectBox from '../../components/SelectBox'
 import { useCurrentUser } from '../../hooks/useAuth'
 
 function TeamList() {
@@ -12,23 +17,28 @@ function TeamList() {
   const { project, teams } = useCurrentUser()
   const { data: members = [] } = useQuery(projectQueries.members(project.project_id))
   const [error, setError] = useState('')
-  const isOwner = project.my_role === 'OWNER'
+  const isPM = project.my_role === 'PM'
+  const isPL = project.my_role === 'PL'
 
-  const leaderMutation = useMutation({
-    mutationFn: ({ teamId, userId }: { teamId: number; userId: number }) =>
-      updateTeamLeader(project.project_id, teamId, userId),
+  const roleMutation = useMutation({
+    mutationFn: ({ memberId, role }: { memberId: number; role: AssignableRole }) =>
+      updateProjectMember(project.project_id, memberId, role),
     onSuccess: () => {
       setError('')
       queryClient.invalidateQueries({ queryKey: ['projects', project.project_id] })
     },
-    onError: (err) => setError(errorMessage(err, '대표 PL을 바꾸지 못했습니다.')),
+    onError: (err) => setError(errorMessage(err, 'PL 권한을 바꾸지 못했습니다.')),
   })
+
+  // PL 권한 부여·해제: PM 은 모든 팀, PL 은 자기 팀 멤버 (팀의 마지막 PL 은 백엔드가 막는다)
+  const canChangeRole = (m: ProjectMember) =>
+    m.role !== 'PM' && (isPM || (isPL && m.project_team_id === project.my_project_team_id))
 
   if (teams.length === 0) {
     return (
       <p className="rounded-md border border-background-700/70 px-4 py-6 text-center text-body text-foreground-500">
         아직 팀이 없습니다.
-        {isOwner ? ' 아래에서 PL을 초대하면 PL이 팀을 만듭니다.' : ' PL이 팀을 만들면 표시됩니다.'}
+        {isPM ? ' 아래에서 PL을 초대하면 PL이 팀을 만듭니다.' : ' PL이 팀을 만들면 표시됩니다.'}
       </p>
     )
   }
@@ -39,40 +49,23 @@ function TeamList() {
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         {teams.map((team) => {
           const teamMembers = members.filter((m) => m.project_team_id === team.project_team_id)
-          // 대표 PL 은 그 팀의 LEADER(또는 OWNER) 중에서만 고를 수 있다
-          const leaderCandidates = teamMembers.filter((m) => m.role !== 'MEMBER')
 
           return (
             <div key={team.project_team_id} className="panel p-5">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="truncate text-subtitle text-foreground-50">
-                    {team.name ?? '이름 없는 팀'}
-                  </p>
-                  <p className="mt-0.5 text-small text-foreground-500">
-                    대표 PL {team.team_leader_name ?? '-'} · {team.member_count}명
-                  </p>
-                </div>
-                {isOwner && leaderCandidates.length > 1 && (
-                  <SelectBox
-                    compact
-                    wrapperClassName="block w-36 shrink-0"
-                    value={team.team_leader ?? ''}
-                    disabled={leaderMutation.isPending}
-                    onChange={(e) =>
-                      leaderMutation.mutate({
-                        teamId: team.project_team_id,
-                        userId: Number(e.target.value),
-                      })
-                    }
-                    aria-label={`${team.name} 대표 PL`}
-                  >
-                    {leaderCandidates.map((m) => (
-                      <option key={m.user_id} value={m.user_id}>
-                        {m.name}
-                      </option>
+              <div className="min-w-0">
+                <p className="truncate text-subtitle text-foreground-50">{team.name}</p>
+                <p className="mt-0.5 text-small text-foreground-500">
+                  PL {team.pls.map((pl) => pl.name).join(', ') || '-'} · {team.member_count}명
+                </p>
+                {team.description && (
+                  <p className="mt-2 text-small text-foreground-400">{team.description}</p>
+                )}
+                {team.keywords.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {team.keywords.map((k) => (
+                      <Badge key={k}>{k}</Badge>
                     ))}
-                  </SelectBox>
+                  </div>
                 )}
               </div>
               <ul className="mt-4 divide-y divide-background-700/60">
@@ -89,8 +82,24 @@ function TeamList() {
                         {m.email}
                       </span>
                     </span>
-                    {m.is_approval === 'Y' && <Badge tone="primary">승인권자</Badge>}
-                    <Badge>{PROJECT_ROLE_LABEL[m.role]}</Badge>
+                    <Badge tone={m.role === 'PL' ? 'primary' : undefined}>
+                      {PROJECT_ROLE_LABEL[m.role]}
+                    </Badge>
+                    {canChangeRole(m) && (
+                      <button
+                        type="button"
+                        disabled={roleMutation.isPending}
+                        onClick={() =>
+                          roleMutation.mutate({
+                            memberId: m.project_member_id,
+                            role: m.role === 'PL' ? 'MEMBER' : 'PL',
+                          })
+                        }
+                        className="shrink-0 cursor-pointer whitespace-nowrap rounded-md border border-background-600/70 px-2 py-1 text-caption text-foreground-300 transition hover:border-primary-500/50 hover:text-foreground-100 disabled:cursor-default disabled:opacity-50"
+                      >
+                        {m.role === 'PL' ? 'PL 해제' : 'PL 지정'}
+                      </button>
+                    )}
                   </li>
                 ))}
               </ul>

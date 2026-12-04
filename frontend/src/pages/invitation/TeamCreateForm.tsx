@@ -32,12 +32,20 @@ const inputClass =
 
 interface TeamCreateFormProps {
   myUserId: number
+  // PM·다른 PL·초대 대기 중인 사람은 팀원으로 초대할 수 없다
+  excludedUserIds: number[]
   submitting: boolean
   error: string
   onSubmit: (body: TeamCreateFromInvitation) => void
 }
 
-function TeamCreateForm({ myUserId, submitting, error, onSubmit }: TeamCreateFormProps) {
+function TeamCreateForm({
+  myUserId,
+  excludedUserIds,
+  submitting,
+  error,
+  onSubmit,
+}: TeamCreateFormProps) {
   const { data: users = [] } = useQuery(organizationQueries.users())
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
@@ -56,6 +64,8 @@ function TeamCreateForm({ myUserId, submitting, error, onSubmit }: TeamCreateFor
   }
 
   const handleKeywordKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    // 한글 조합 중 Enter 는 무시한다. 조합 중에 추가하면 마지막 글자가 입력칸에 남는다
+    if (e.nativeEvent.isComposing) return
     if (e.key === 'Enter' || e.key === ',') {
       e.preventDefault()
       addKeywords(keywordInput)
@@ -170,7 +180,7 @@ function TeamCreateForm({ myUserId, submitting, error, onSubmit }: TeamCreateFor
         </span>
         <ul className="max-h-[220px] divide-y divide-background-700/60 overflow-y-auto rounded-md border border-background-700/70">
           {users
-            .filter((u) => u.user_id !== myUserId)
+            .filter((u) => u.user_id !== myUserId && !excludedUserIds.includes(u.user_id))
             .map((u) => (
               <li key={u.user_id}>
                 <label className="flex cursor-pointer items-center gap-3 px-3 py-2.5 hover:bg-background-800/50">

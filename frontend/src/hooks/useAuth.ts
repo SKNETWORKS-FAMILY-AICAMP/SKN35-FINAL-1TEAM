@@ -49,13 +49,12 @@ export function useCurrentUser() {
   if (!user || !project) throw new Error('useCurrentUser must be used inside AppLayout')
 
   const team = teams.find((t) => t.project_team_id === project.my_project_team_id)
-  const isPM = project.my_role === 'OWNER'
-  const isPL = project.my_role === 'LEADER'
+  const isPM = project.my_role === 'PM'
+  const isPL = project.my_role === 'PL'
   // PMO 팀은 PM 과 함께 프로젝트 전체 현황을 본다 (기획서 4-1)
   const isPMO = team?.name === 'PMO'
   // PM·PL 은 승인권자 (제출자가 PM 과 자기 팀 PL 중 1명을 고른다)
-  const canApprove = isPM || isPL || project.my_is_approval === 'Y'
-  const roleLabel = PROJECT_ROLE_LABEL[project.my_role]
+  const canApprove = isPM || isPL
 
   return {
     user,
@@ -63,7 +62,7 @@ export function useCurrentUser() {
     projects,
     teams,
     teamName: team?.name ?? '소속 팀 없음',
-    roleLabel: canApprove && !isPM && !isPL ? `${roleLabel} · 승인권자` : roleLabel,
+    roleLabel: PROJECT_ROLE_LABEL[project.my_role],
     isPM,
     isPL,
     // 화면 노출 기준. 실제 권한 판정은 백엔드가 한다
