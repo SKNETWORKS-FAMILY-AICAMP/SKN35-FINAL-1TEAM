@@ -3,7 +3,7 @@ BEGIN;
 -- =========================================================
 -- ENUM 타입
 -- =========================================================
-CREATE TYPE approval_status     AS ENUM ('APPROVED', 'PENDING', 'REJECTED');
+CREATE TYPE approval_status     AS ENUM ('APPROVED', 'PENDING', 'REJECTED', 'CANCELED');
 CREATE TYPE yn                  AS ENUM ('Y', 'N');
 CREATE TYPE user_level          AS ENUM ('LIMITED', 'MANAGER', 'ADMIN');
 CREATE TYPE project_status      AS ENUM ('START', 'END');
@@ -109,6 +109,7 @@ CREATE TABLE document (
     project_id       integer NOT NULL REFERENCES project (project_id),
     head_version_id  integer UNIQUE,  -- FK는 document_version 생성 후 추가 (순환 참조)
     is_deleted       yn NOT NULL DEFAULT 'N',
+    need_approval    yn NOT NULL DEFAULT 'Y',  -- 승인 정책 (N이면 승인 생략)
     created_at       timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
