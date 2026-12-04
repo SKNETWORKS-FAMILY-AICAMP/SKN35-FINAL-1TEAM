@@ -7,6 +7,7 @@ import type {
   ImpactCandidate,
   ImpactSuggestion,
 } from '../../api/submissions'
+import AnalysisNotices, { MaskedText } from '../../components/AnalysisNotices'
 import Badge from '../../components/Badge'
 
 type SummaryScenario = 'verified' | 'failed'
@@ -63,7 +64,7 @@ function ChangeRows({ rows, compact }: { rows: ChangeRow[]; compact?: boolean })
                 <span>{row.항목} 칸</span>
               </p>
               <p className={`mt-1 ${oldText} leading-relaxed text-foreground-400`}>
-                {row['이후 값']}
+                <MaskedText text={row['이후 값']} />
               </p>
               <p className="mt-1 text-caption text-foreground-500">
                 행 이름이 바뀌어 같은 행의 칸을 함께 보여 줍니다.
@@ -86,12 +87,12 @@ function ChangeRows({ rows, compact }: { rows: ChangeRow[]; compact?: boolean })
             </p>
             {kind !== '추가' && row['이전 값'] && (
               <p className={`mt-1 ${oldText} leading-relaxed text-red-200/80 line-through`}>
-                {row['이전 값']}
+                <MaskedText text={row['이전 값']} />
               </p>
             )}
             {kind !== '삭제' && row['이후 값'] && (
               <p className={`mt-1 ${newText} leading-relaxed text-foreground-50`}>
-                {row['이후 값']}
+                <MaskedText text={row['이후 값']} />
               </p>
             )}
           </li>
@@ -190,6 +191,12 @@ function ReviewStep({
               </div>
             </div>
           )}
+
+          <AnalysisNotices
+            pii={analysis.pii}
+            warnings={analysis.warnings}
+            audience="submitter"
+          />
 
           <div className="panel p-4 md:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">

@@ -470,6 +470,7 @@ export const documentReview: DocumentReview = {
     message:
       'HEAD 덮어쓰기 1곳 감지: 다른 사람이 먼저 고친 FR-015 반품 배송비 문단이 이 파일에 없습니다. 그대로 반영하면 그 변경이 사라집니다.',
   },
+  pii: { total: 2, by_type: { PHONE: 1, ACCOUNT: 1 } },
   parser: { engine: 'Docling', paragraphCount: 8 },
   paragraphs: reviewParagraphs,
   changeItems: [
@@ -727,6 +728,15 @@ export const analysisChanges: ChangeRow[] = [
     '이후 값': '70,000',
   },
 ]
+
+// 파일명에 "개인정보"가 들어간 제출의 추가 변경 행: 개인정보는 pipeline이 가린 토큰으로 내려온다
+export const analysisPiiChange: ChangeRow = {
+  유형: '수정',
+  위치: '1. 개요 · 담당자 표 · 2행',
+  항목: '연락처',
+  '이전 값': '배송 문의 담당 [PHONE_3f9a01c2] (주민번호 [RRN_7fdc0c26] 확인 후 처리)',
+  '이후 값': '배송 문의 담당 [PHONE_b81e44d0] (주민번호 [RRN_7fdc0c26] 확인 후 처리)',
+}
 
 export const impactCandidates: ImpactCandidate[] = [
   {

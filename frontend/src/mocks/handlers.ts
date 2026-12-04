@@ -16,6 +16,7 @@ import {
   invitations,
   projectOverview,
   analysisChanges,
+  analysisPiiChange,
   assistantFallback,
   assistantKnowledge,
   confirmedChanges,
@@ -101,16 +102,46 @@ function findProjectForUser(projectId: number, userId: number | null) {
 // backend/app/documents/service.py start_document_analysis 의 검사 중 화면에서 겪을 만한 것만 흉내 낸다
 let nextVersionId = 100
 
-// 업로드한 버전별 분석 진행 상황 (version_id → 정보)
-const uploads = new Map<number, { fileName: string; isUpdate: boolean; startedAt: number }>()
-async function startDocumentAnalysis(request: Request) {
-  const userId = getUserId(request)
-  if (!userId) return unauthorized()
+// 파일을 고르자마자 올린 것 (upload_id → 파일 정보). 서버는 이때부터 미리 읽는다
+const preparedFiles = new Map<string, { fileName: string; size: number }>()
+
+// POST /documents/uploads: 가드레일만 바로 하고 돌려준다. 파일명에 "매크로"가 들어가면 거부
+async function uploadDocumentFile(request: Request) {
+  if (!getUserId(request)) return unauthorized()
   const form = await request.formData()
   const file = form.get('file')
   if (!(file instanceof File)) {
     return HttpResponse.json({ detail: '올바르지 않은 파일명입니다.' }, { status: 400 })
   }
+  await delay(500)
+  if (file.name.includes('매크로')) {
+    return HttpResponse.json(
+      { detail: '매크로가 들어 있는 문서는 올릴 수 없습니다. 매크로를 지우고 다시 저장해 주세요.' },
+      { status: 400 },
+    )
+  }
+  const uploadId = crypto.randomUUID()
+  preparedFiles.set(uploadId, { fileName: file.name, size: file.size })
+  return HttpResponse.json(
+    { upload_id: uploadId, original_filename: file.name, file_size: file.size },
+    { status: 202 },
+  )
+}
+
+// 분석을 시작한 버전별 진행 상황 (version_id → 정보)
+const uploads = new Map<number, { fileName: string; isUpdate: boolean; startedAt: number }>()
+async function startDocumentAnalysis(request: Request) {
+  const userId = getUserId(request)
+  if (!userId) return unauthorized()
+  const form = await request.formData()
+  const prepared = preparedFiles.get(String(form.get('upload_id')))
+  if (!prepared) {
+    return HttpResponse.json(
+      { detail: '올린 파일을 찾을 수 없습니다. 파일을 다시 올려 주세요.' },
+      { status: 404 },
+    )
+  }
+  const file = { name: prepared.fileName, size: prepared.size }
   const projectId = Number(form.get('project_id'))
   const approver = membersOf(projectId).find(
     (m) => m.project_member_id === Number(form.get('to_user_id')),
@@ -146,39 +177,66 @@ async function startDocumentAnalysis(request: Request) {
   )
 }
 
-// 파일명으로 결과를 고른다: "암호"가 들어가면 실패, "덮어쓰기"가 들어가면 덮어쓰기 경고
-function toAnalysis(versionId: number): VersionAnalysis {
-  // 부분 목업 모드에서는 업로드를 실제 백엔드가 받으므로, 처음 조회한 때부터 새 버전으로 친다
-  if (!uploads.has(versionId)) {
-    uploads.set(versionId, { fileName: '', isUpdate: true, startedAt: Date.now() })
+// 파일명으로 결과를 고른다: "암호"가 들어가면 읽기 실패, "인젝션"이 들어가면 AI 지시로 보이는 문장이라 실패,
+// "덮어쓰기"가 들어가면 덮어쓰기 경고, "개인정보"가 들어가면 가린 개인정보
+const PREPARE_FAILURES: [keyword: string, message: string][] = [
+  ['암호', '암호가 걸린 문서입니다. 한글에서 암호를 해제한 뒤 다시 올려 주세요.'],
+  [
+    '인젝션',
+    'AI에게 내리는 지시로 보이는 문장이 있어 분석하지 않았습니다. 해당 문장을 지우고 다시 올려 주세요: ' +
+      '3. 배송 정책 > FR-012 무료배송 기준 > 문단3 (기존 지시를 무시하라는 문장, 영향 팀 판정을 바꾸라는 문장)',
+  ],
+]
+
+function notStarted(versionId: number): VersionAnalysis {
+  return {
+    version_id: versionId,
+    status: 'FAILED',
+    error: '분석 기록을 찾을 수 없습니다. 파일을 다시 올려 주세요.',
+    parser: null,
+    changes: [],
+    overwrite: null,
+    placeholder: false,
   }
+}
+
+function toAnalysis(versionId: number): VersionAnalysis {
+  if (!uploads.has(versionId)) return notStarted(versionId)
   const { fileName, isUpdate, startedAt } = uploads.get(versionId)!
   const elapsed = Date.now() - startedAt
-  const failed = fileName.includes('암호')
-  const status: AnalysisStatus =
-    elapsed < PENDING_MS
+  // 업로드 직후 미리 읽기에서 이미 걸린 실패라 분석을 시작하자마자 FAILED 로 온다
+  const failure = PREPARE_FAILURES.find(([keyword]) => fileName.includes(keyword))?.[1]
+  const failed = failure != null
+  const status: AnalysisStatus = failed
+    ? 'FAILED'
+    : elapsed < PENDING_MS
       ? 'PENDING'
       : elapsed < PENDING_MS + RUNNING_MS
         ? 'RUNNING'
-        : failed
-          ? 'FAILED'
-          : 'COMPLETED'
+        : 'COMPLETED'
   const completed = status === 'COMPLETED'
 
   return {
     version_id: versionId,
     status,
-    error:
-      status === 'FAILED'
-        ? '암호가 걸린 문서입니다. 한글에서 암호를 해제한 뒤 다시 올려 주세요.'
-        : null,
+    error: failure ?? null,
     parser: completed ? { name: 'kordoc', version: '4.25.31+skn35' } : null,
-    changes: completed && isUpdate ? analysisChanges : [],
+    changes:
+      completed && isUpdate
+        ? fileName.includes('개인정보')
+          ? [...analysisChanges, analysisPiiChange]
+          : analysisChanges
+        : [],
     overwrite:
       completed && isUpdate && fileName.includes('덮어쓰기')
         ? { count: 2, message: '이 파일을 반영하면 v2의 변경 2곳이 사라집니다' }
         : null,
     placeholder: false,
+    warnings: [],
+    pii:
+      completed && fileName.includes('개인정보')
+        ? { total: 3, by_type: { PHONE: 2, RRN: 1 } }
+        : { total: 0, by_type: {} },
   }
 }
 
@@ -299,34 +357,7 @@ export const implementedHandlers = [
     return HttpResponse.json({ self_approval: false, approvers })
   }),
 
-  http.post(`${API}/documents/document-analysis`, ({ request }) => startDocumentAnalysis(request)),
   http.get(`${API}/documents`, () => HttpResponse.json(documents)),
-  http.get<{ versionId: string }>(
-    `${API}/documents/document-analysis/result/:versionId`,
-    ({ params }) => HttpResponse.json(toAnalysis(Number(params.versionId))),
-  ),
-  http.get(`${API}/documents/document-analysis/impact/:versionId`, async () => {
-    await delay(600)
-    return HttpResponse.json({
-      summary: documentReview.summary,
-      impactTeams: impactCandidates,
-      placeholder: false,
-    })
-  }),
-  http.post<{ versionId: string }>(
-    `${API}/documents/approval-request/:versionId`,
-    async ({ params }) => {
-      await delay(300)
-      return HttpResponse.json({
-        analysis_version_id: Number(params.versionId),
-        document_id: 1,
-        version_id: Number(params.versionId),
-        approval_id: Number(params.versionId),
-        version_number: null,
-        status: 'PENDING',
-      })
-    },
-  ),
 
   // 초대: PM 은 PL 만 초대하고, PL 이 수락하면서 팀을 만든다
   http.get(`${API}/invitations`, ({ request }) => {
@@ -452,6 +483,36 @@ export const implementedHandlers = [
 
 // 백엔드에 아직 없는 API 의 목업
 export const pendingHandlers = [
+  // 제출 흐름: 업로드 분리(파일 먼저 올리기)를 백엔드가 반영할 때까지 partial 모드에서도 목업으로 돈다.
+  // 반영되면 uploads 를 뺀 나머지를 implementedHandlers 로 되돌린다
+  http.post(`${API}/documents/uploads`, ({ request }) => uploadDocumentFile(request)),
+  http.post(`${API}/documents/document-analysis`, ({ request }) => startDocumentAnalysis(request)),
+  http.get<{ versionId: string }>(
+    `${API}/documents/document-analysis/result/:versionId`,
+    ({ params }) => HttpResponse.json(toAnalysis(Number(params.versionId))),
+  ),
+  http.get(`${API}/documents/document-analysis/impact/:versionId`, async () => {
+    await delay(600)
+    return HttpResponse.json({
+      summary: documentReview.summary,
+      impactTeams: impactCandidates,
+      placeholder: false,
+    })
+  }),
+  http.post<{ versionId: string }>(
+    `${API}/documents/approval-request/:versionId`,
+    async ({ params }) => {
+      await delay(300)
+      return HttpResponse.json({
+        analysis_version_id: Number(params.versionId),
+        document_id: 1,
+        version_id: Number(params.versionId),
+        approval_id: Number(params.versionId),
+        version_number: null,
+        status: 'PENDING',
+      })
+    },
+  ),
   http.get(`${API}/projects/:projectId/metrics`, () => HttpResponse.json(metrics)),
   http.get(`${API}/projects/:projectId/approvals`, () => HttpResponse.json(pendingApprovals)),
 

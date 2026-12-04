@@ -13,6 +13,7 @@ import DiffView, { type DiffMode } from '../../components/DiffView'
 import Toast from '../../components/Toast'
 import { useCurrentUser } from '../../hooks/useAuth'
 import { useToast } from '../../hooks/useToast'
+import AnalysisNotices from '../../components/AnalysisNotices'
 import ApprovalPanel, { type ApprovalStatus } from './ApprovalPanel'
 import ChangeRequestList from './ChangeRequestList'
 import OwnerResponsePanel from './OwnerResponsePanel'
@@ -197,6 +198,8 @@ function DocumentReviewPage() {
           </p>
         </div>
       )}
+
+      <AnalysisNotices pii={review.pii} audience="approver" />
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
         <section className="panel p-3 md:p-4">

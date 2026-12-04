@@ -119,11 +119,23 @@ export interface ChangeRow {
 export interface VersionAnalysis {
   version_id: number
   status: AnalysisStatus
-  error: string | null // FAILED 일 때 ParseError 안내 문구
+  error: string | null // FAILED 일 때 안내 문구 (파일을 못 읽음, AI 지시로 보이는 문장 등). 업로드 화면에 그대로 보여 준다
   parser: { name: string; version: string } | null
   changes: ChangeRow[] // 새 문서는 []
   overwrite: { count: number; message: string } | null // 새 문서·덮어쓰기 없음이면 null
   placeholder: boolean // 백엔드가 아직 실제 분석 없이 빈 결과를 줄 때 true
+  // 아래 둘은 백엔드 스키마에 추가 요청 중 (없으면 빈 값으로 본다)
+  warnings?: string[] // 파싱 경고 (스캔본 의심 쪽, 병합 셀 등)
+  pii?: PiiSummary // 가린 개인정보 (SEC-01·03, APV-07)
+  // AI 지시로 보이는 문장(SUB-03)은 표시하지 않고 분석 실패(FAILED + error)로 온다
+}
+
+// 개인정보 종류. 화면에는 [PHONE_1a2b3c4d] 같은 토큰으로 나온다 (같은 값은 같은 토큰)
+export type PiiType = 'RRN' | 'PHONE' | 'ACCOUNT' | 'ADDRESS'
+
+export interface PiiSummary {
+  total: number // 문서 안 서로 다른 값 수
+  by_type: Partial<Record<PiiType, number>>
 }
 
 export type SubmissionStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED'
@@ -149,6 +161,7 @@ export interface DocumentReview {
   summary: string[]
   verification: { passed: boolean; rewrites: number; checkedAt: string; agent: string }
   overwrite: { count: number; message: string }
+  pii?: PiiSummary // 승인 화면 "개인정보 N건 감지" (APV-07)
   parser: { engine: string; paragraphCount: number }
   paragraphs: ParagraphDiff[]
   changeItems: ChangeItem[]
@@ -217,7 +230,7 @@ export interface DocumentAnalysisStartResponse {
 }
 
 export interface StartAnalysisBody {
-  file: File
+  uploadId: string // uploadDocumentFile 응답의 upload_id (파일은 미리 올려 둔다)
   projectId: number
   projectTeamId: number
   approverMemberId: number // 승인자의 project_member_id
@@ -226,10 +239,11 @@ export interface StartAnalysisBody {
   baseVersionId?: number
 }
 
-// 파일을 올리고 분석을 시작한다. DB 에는 승인 요청(approval-request) 때 처음 저장된다
+// 미리 올려 둔 파일로 HEAD 비교·영향 팀 판정을 시작한다. DB 에는 승인 요청(approval-request) 때 처음 저장된다.
+// 업로드 뒤 준비 작업(파싱·마스킹·인젝션 검사)이 실패했으면 결과가 FAILED + error 로 온다
 export function startDocumentAnalysis(body: StartAnalysisBody) {
   const form = new FormData()
-  form.append('file', body.file)
+  form.append('upload_id', body.uploadId)
   form.append('project_id', String(body.projectId))
   form.append('project_team_id', String(body.projectTeamId))
   form.append('to_user_id', String(body.approverMemberId))
@@ -244,6 +258,22 @@ export function startDocumentAnalysis(body: StartAnalysisBody) {
 }
 
 // ---- 아래는 백엔드 미구현 (MSW 목업)
+
+// POST /documents/uploads 응답. 가드레일(형식·크기·매크로·악성 파일)을 통과하면 바로 돌아오고,
+// 파싱·개인정보 마스킹·인젝션 검사는 뒤에서(Celery) 이어서 한다. 걸리면 400 + detail
+export interface UploadResponse {
+  upload_id: string
+  original_filename: string
+  file_size: number
+}
+
+// 파일을 고르자마자 올린다. 사용자가 문서·승인자를 고르는 동안 서버가 미리 읽어 두어 분석 대기 시간을 줄인다
+export function uploadDocumentFile(file: File, projectId: number) {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('project_id', String(projectId))
+  return request<UploadResponse>('/documents/uploads', { method: 'POST', body: form })
+}
 
 // 문서별 "승인 필수 / 승인 생략" 지정: PM, 그 문서 소유 팀 PL
 export function setApprovalPolicy(docId: string, policy: ApprovalPolicy) {

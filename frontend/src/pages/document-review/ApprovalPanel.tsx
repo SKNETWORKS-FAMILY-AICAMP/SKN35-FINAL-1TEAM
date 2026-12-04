@@ -169,6 +169,12 @@ function ApprovalPanel({
                   HEAD 덮어쓰기 {review.overwrite.count}곳은 반영 후 해결 여부가 기록됩니다.
                 </li>
               )}
+              {(review.pii?.total ?? 0) > 0 && (
+                <li className="flex gap-2">
+                  <i className="ri-arrow-right-s-line text-primary-400" />
+                  개인정보 {review.pii?.total}건은 가린 상태로 DB·검색·AI에 반영됩니다.
+                </li>
+              )}
             </ul>
             <div className="mt-4 flex gap-2">
               <button
