@@ -112,6 +112,23 @@ async def get_version(db: AsyncSession, version_id: int):
     return await db.get(DocumentVersion, version_id)
 
 
+async def get_latest_document_version(db: AsyncSession, document_id: int):
+    # 첫 승인 전에는 HEAD가 없어 가장 최근 제출 버전으로 문서 소유 팀을 판단한다.
+    return await db.scalar(
+        select(DocumentVersion)
+        .where(DocumentVersion.document_id == document_id)
+        .order_by(DocumentVersion.created_at.desc(), DocumentVersion.version_id.desc())
+        .limit(1)
+    )
+
+
+async def update_document_approval_policy(
+    db: AsyncSession, document: Document, need_approval: YN
+) -> None:
+    document.need_approval = need_approval
+    await db.flush()
+
+
 async def lock_analysis_submission(db: AsyncSession, analysis_id: int):
     # 운영 PostgreSQL에서 프로세스/워커 사이의 동일 제출 INSERT를 직렬화한다.
     # 음수 키를 사용해 일반 DB ID 기반 잠금과 구분한다. commit/rollback 시 자동 해제.
