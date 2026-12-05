@@ -7,7 +7,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import mailer
 from app.auth import repository as auth_repo
-from app.auth.schemas import EmailVerificationConfirmResponse
+from app.auth.schemas import (
+    AccountInvitationResponse,
+    EmailVerificationConfirmResponse,
+)
 from app.core.config import settings
 from app.core.enums import VerificationPurpose
 from app.core.exceptions import (
@@ -21,6 +24,7 @@ from app.core.security import (
     create_access_token,
     create_email_verification_token,
     create_refresh_token,
+    decode_account_invitation_token,
     decode_email_verification_token,
     decode_token,
     hash_password,
@@ -29,7 +33,7 @@ from app.core.security import (
     verify_password,
 )
 from app.organizations import repository as user_repo
-from app.organizations.models import Company, User, UserLevel
+from app.organizations.models import Company, User, UserLevel, UserStatus
 from app.organizations.schemas import DepartmentResponse
 
 VERIFICATION_CODE_EXPIRE_MINUTES = 10
@@ -60,7 +64,8 @@ PUBLIC_EMAIL_DOMAINS = {
 async def authenticate(db: AsyncSession, email: str, password: str) -> User:
     user = await user_repo.get_active_user_by_email(db, email)
 
-    if user is None:
+    # 비밀번호를 아직 정하지 않은 초대 계정도 없는 계정과 같게 처리
+    if user is None or user.password_hash is None:
         # 없는 이메일이어도 해시 검증을 한 번 돌려 응답 시간으로 계정 존재를 알 수 없게 함
         verify_password(password, DUMMY_HASH)
         raise UnauthorizedError("이메일 또는 비밀번호가 올바르지 않습니다.")
@@ -172,6 +177,13 @@ async def send_email_verification(
 
     if email_domain in PUBLIC_EMAIL_DOMAINS and email_domain not in allowed_domains:
         raise AppError("회사 메일로만 가입할 수 있습니다.")
+
+    invited = await user_repo.get_active_user_by_email(db, email)
+
+    if invited is not None and invited.status == UserStatus.INVITED:
+        raise ConflictError(
+            "관리자가 이미 등록한 계정입니다. 초대 메일에서 비밀번호를 설정해 주세요."
+        )
 
     if await user_repo.email_exists(db, email):
         raise ConflictError("이미 가입된 이메일입니다.")
@@ -290,3 +302,55 @@ async def signup(
         raise ConflictError("이미 가입된 이메일입니다.") from None
 
     return user, company
+
+
+# 초대 토큰으로 아직 비밀번호를 정하지 않은 직원 조회
+async def _get_invited_user(db: AsyncSession, token: str) -> User:
+    expired = "초대 링크가 만료되었거나 올바르지 않습니다. 회사 관리자에게 재발송을 요청해 주세요."
+
+    try:
+        user_id = decode_account_invitation_token(token)
+    except jwt.InvalidTokenError:
+        raise AppError(expired) from None
+
+    user = await user_repo.get_active_user_by_id(db, user_id)
+
+    if user is None:
+        raise AppError(expired)
+
+    # 비밀번호를 정하면 ACTIVE가 되므로 같은 링크는 한 번만 쓸 수 있음
+    if user.status != UserStatus.INVITED:
+        raise ConflictError("이미 비밀번호를 설정한 계정입니다. 로그인해 주세요.")
+
+    return user
+
+
+# 계정 초대 링크 확인: 비밀번호 설정 화면에 이름·이메일·회사·부서를 보여줌
+async def get_account_invitation(
+    db: AsyncSession, token: str
+) -> AccountInvitationResponse:
+    user = await _get_invited_user(db, token)
+    company = await user_repo.get_company_by_id(db, user.company_id)
+    department = (
+        await user_repo.get_company_department(db, user.company_id, user.dept_id)
+        if user.dept_id is not None
+        else None
+    )
+
+    return AccountInvitationResponse(
+        email=user.email,
+        name=user.name,
+        company_name=company.name if company else None,
+        dept_name=department.name if department else None,
+    )
+
+
+# 계정 초대 수락: 비밀번호를 저장하고 로그인 가능한 상태로 바꿈
+async def accept_account_invitation(
+    db: AsyncSession, token: str, password: str
+) -> None:
+    user = await _get_invited_user(db, token)
+
+    user.password_hash = hash_password(password)
+    user.status = UserStatus.ACTIVE
+    await db.flush()

@@ -1,6 +1,6 @@
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.organizations.models import UserLevel
+from app.organizations.models import UserLevel, UserStatus
 
 
 # 내 회사 조회 응답
@@ -21,6 +21,7 @@ class CompanyUserResponse(BaseModel):
     name: str
     email: str
     user_type: UserLevel
+    status: UserStatus
 
 
 # 회사 직원 목록 응답
@@ -134,3 +135,28 @@ class CompanyUpdateRequest(BaseModel):
 # 직원 부서 이동 api request
 class UserDepartmentUpdateRequest(BaseModel):
     dept_id: int = Field(gt=0)
+
+
+# 엑셀 일괄 등록: 행 하나의 검증 결과 (errors가 비어 있으면 등록 가능)
+class UserImportRowResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    row_number: int
+    name: str
+    email: str
+    dept_name: str
+    user_type: UserLevel | None
+    errors: list[str]
+
+
+# 엑셀 일괄 등록 미리보기 응답: DB에는 저장하지 않음
+class UserImportPreviewResponse(BaseModel):
+    rows: list[UserImportRowResponse]
+    valid_count: int
+    error_count: int
+
+
+# 엑셀 일괄 등록 응답: 정상 행만 등록하고 오류 행은 그대로 돌려줌
+class UserImportResponse(BaseModel):
+    created_count: int
+    skipped_rows: list[UserImportRowResponse]

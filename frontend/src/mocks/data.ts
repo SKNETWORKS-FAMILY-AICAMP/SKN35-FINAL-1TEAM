@@ -28,6 +28,7 @@ export const accounts: (CompanyUser & { password: string })[] = [
     name: '홍길동',
     email: 'gildong.hong@hedy.co.kr',
     user_type: 'LIMITED',
+    status: 'ACTIVE',
     password: 'brain2026!',
   },
   {
@@ -36,6 +37,7 @@ export const accounts: (CompanyUser & { password: string })[] = [
     name: '김민준',
     email: 'minjun.kim@hedy.co.kr',
     user_type: 'MANAGER',
+    status: 'ACTIVE',
     password: 'brain2026!',
   },
   {
@@ -44,6 +46,7 @@ export const accounts: (CompanyUser & { password: string })[] = [
     name: '박서연',
     email: 'seoyeon.park@hedy.co.kr',
     user_type: 'LIMITED',
+    status: 'ACTIVE',
     password: 'brain2026!',
   },
   {
@@ -52,6 +55,7 @@ export const accounts: (CompanyUser & { password: string })[] = [
     name: '최유진',
     email: 'yujin.choi@hedy.co.kr',
     user_type: 'LIMITED',
+    status: 'ACTIVE',
     password: 'brain2026!',
   },
   // 프로젝트에 아직 없고 PL 초대만 받은 직원 (초대 수락 → 팀 생성 흐름 확인용)
@@ -61,6 +65,7 @@ export const accounts: (CompanyUser & { password: string })[] = [
     name: '이도윤',
     email: 'doyun.lee@hedy.co.kr',
     user_type: 'LIMITED',
+    status: 'ACTIVE',
     password: 'brain2026!',
   },
   {
@@ -69,6 +74,7 @@ export const accounts: (CompanyUser & { password: string })[] = [
     name: '정하늘',
     email: 'haneul.jung@hedy.co.kr',
     user_type: 'LIMITED',
+    status: 'ACTIVE',
     password: 'brain2026!',
   },
 ]

@@ -1,8 +1,10 @@
-from fastapi import APIRouter, status
+from urllib.parse import quote
+
+from fastapi import APIRouter, BackgroundTasks, Response, UploadFile, status
 
 from app.auth.dependencies import CurrentUser
 from app.db.session import SessionDep
-from app.organizations import service
+from app.organizations import rules, service
 from app.organizations.schemas import (
     CompanyResponse,
     CompanyUpdateRequest,
@@ -14,8 +16,19 @@ from app.organizations.schemas import (
     DepartmentUpdateRequest,
     MeResponse,
     UserDepartmentUpdateRequest,
+    UserImportPreviewResponse,
+    UserImportResponse,
     UserTypeUpdateRequest,
 )
+
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+IMPORT_TEMPLATE_FILENAME = "직원_등록_양식.xlsx"
+
+
+# 업로드 파일을 한도 + 1바이트까지만 읽음 (한도 초과 여부는 service가 판단)
+async def _read_upload(file: UploadFile) -> bytes:
+    return await file.read(rules.MAX_IMPORT_FILE_BYTES + 1)
+
 
 router = APIRouter(prefix="/companies", tags=["companies"])
 users_router = APIRouter(prefix="/users", tags=["users"])
@@ -32,6 +45,59 @@ async def get_my_company(db: SessionDep, current_user: CurrentUser):
 async def get_company_users(db: SessionDep, current_user: CurrentUser):
     users = await service.get_company_users(db, current_user)
     return {"users": users}
+
+
+# 직원 엑셀 일괄 등록 샘플 양식 다운로드: ADMIN만 가능
+@router.get("/users/import-template")
+async def get_user_import_template(db: SessionDep, current_user: CurrentUser):
+    content = await service.get_user_import_template(db, current_user)
+    return Response(
+        content,
+        media_type=XLSX_MEDIA_TYPE,
+        headers={
+            "Content-Disposition": "attachment; "
+            f"filename*=UTF-8''{quote(IMPORT_TEMPLATE_FILENAME)}"
+        },
+    )
+
+
+# 직원 엑셀 일괄 등록 미리보기: 행별 검증 결과만 반환 (저장 안 함)
+@router.post("/users/import/preview", response_model=UserImportPreviewResponse)
+async def preview_user_import(
+    file: UploadFile, db: SessionDep, current_user: CurrentUser
+):
+    return await service.preview_user_import(
+        db, current_user, file.filename, await _read_upload(file)
+    )
+
+
+# 직원 엑셀 일괄 등록: 정상 행만 초대 상태로 만들고, 초대 메일은 commit 뒤 백그라운드로 발송
+@router.post(
+    "/users/import",
+    response_model=UserImportResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def import_users(
+    file: UploadFile,
+    db: SessionDep,
+    current_user: CurrentUser,
+    background_tasks: BackgroundTasks,
+):
+    response, company_name, invitations = await service.import_users(
+        db, current_user, file.filename, await _read_upload(file)
+    )
+    background_tasks.add_task(
+        service.send_account_invitations, company_name, invitations
+    )
+    return response
+
+
+# 초대 메일 재발송: ADMIN만 가능, 비밀번호를 아직 정하지 않은 직원만
+@router.post("/users/{user_id}/invitation", status_code=status.HTTP_204_NO_CONTENT)
+async def resend_account_invitation(
+    user_id: int, db: SessionDep, current_user: CurrentUser
+):
+    await service.resend_account_invitation(db, current_user, user_id)
 
 
 # 직원 권한 변경: ADMIN만 가능, LIMITED·MANAGER 사이에서만 변경

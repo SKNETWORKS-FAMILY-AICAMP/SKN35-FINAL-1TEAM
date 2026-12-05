@@ -75,6 +75,28 @@ export function signup(body: SignupRequest) {
   return request<unknown>('/auth/signup', { method: 'POST', body: JSON.stringify(body) })
 }
 
+// 엑셀로 등록된 직원의 비밀번호 설정 (backend/app/auth/schemas.py 의 AccountInvitation*)
+export interface AccountInvitation {
+  email: string
+  name: string
+  company_name: string | null
+  dept_name: string | null
+}
+
+export function verifyAccountInvitation(token: string) {
+  return request<AccountInvitation>('/auth/account-invitations/verify', {
+    method: 'POST',
+    body: JSON.stringify({ token }),
+  })
+}
+
+export function acceptAccountInvitation(token: string, password: string) {
+  return request<void>('/auth/account-invitations/accept', {
+    method: 'POST',
+    body: JSON.stringify({ token, password }),
+  })
+}
+
 export function companySignup(body: CompanyRegisterRequest) {
   return request<unknown>('/auth/company-signup', { method: 'POST', body: JSON.stringify(body) })
 }

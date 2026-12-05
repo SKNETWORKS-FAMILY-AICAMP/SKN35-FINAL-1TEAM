@@ -5,6 +5,8 @@ import { errorMessage } from '../../api/client'
 import {
   deleteUser,
   organizationQueries,
+  USER_LEVEL_LABEL,
+  resendAccountInvitation,
   updateUserDepartment,
   updateUserType,
   type CompanyUser,
@@ -14,12 +16,6 @@ import Modal from '../../components/Modal'
 import SelectBox from '../../components/SelectBox'
 
 type EditableLevel = Exclude<UserLevel, 'ADMIN'>
-
-const LEVEL_LABEL: Record<UserLevel, string> = {
-  LIMITED: '일반',
-  MANAGER: '매니저',
-  ADMIN: '관리자',
-}
 
 // 저장 전까지 바꾼 값만 들고 있는다
 interface RowChange {
@@ -83,6 +79,13 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
       const saved = total - messages.length
       if (saved > 0) onNotify(`직원 ${saved}명의 정보를 수정했습니다.`)
     },
+  })
+
+  const resendMutation = useMutation({
+    mutationFn: (user: CompanyUser) => resendAccountInvitation(user.user_id),
+    onSuccess: (_, user) => onNotify(`${user.name} 님에게 초대 메일을 다시 보냈습니다.`),
+    onError: (err) =>
+      onNotify(errorMessage(err, '초대 메일을 보내지 못했습니다. 잠시 후 다시 시도해 주세요.')),
   })
 
   const deleteMutation = useMutation({
@@ -182,9 +185,17 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
               const isMe = user.user_id === myUserId
               return (
                 <tr key={user.user_id} className={change ? 'bg-amber-400/5' : undefined}>
-                  <td className="px-4 py-2.5 text-body text-foreground-100">
+                  <td className="whitespace-nowrap px-4 py-2.5 text-body text-foreground-100">
                     {user.name}
                     {isMe && <span className="ml-1.5 text-caption text-foreground-500">나</span>}
+                    {user.status === 'INVITED' && (
+                      <span
+                        title="초대 메일을 받았지만 아직 비밀번호를 정하지 않았습니다"
+                        className="ml-1.5 rounded-full border border-amber-400/40 px-1.5 py-0.5 text-caption text-amber-300"
+                      >
+                        초대됨
+                      </span>
+                    )}
                   </td>
                   <td className="truncate px-4 py-2.5 text-small text-foreground-400">
                     {user.email}
@@ -212,7 +223,7 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
                   <td className="px-4 py-2">
                     {isAdmin ? (
                       <span className="px-2.5 text-small text-foreground-400">
-                        {LEVEL_LABEL.ADMIN}
+                        {USER_LEVEL_LABEL.ADMIN}
                       </span>
                     ) : (
                       <SelectBox
@@ -223,12 +234,22 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
                         }
                         aria-label={`${user.name} 권한`}
                       >
-                        <option value="LIMITED">{LEVEL_LABEL.LIMITED}</option>
-                        <option value="MANAGER">{LEVEL_LABEL.MANAGER}</option>
+                        <option value="LIMITED">{USER_LEVEL_LABEL.LIMITED}</option>
+                        <option value="MANAGER">{USER_LEVEL_LABEL.MANAGER}</option>
                       </SelectBox>
                     )}
                   </td>
-                  <td className="px-4 py-2 text-right">
+                  <td className="space-x-1.5 whitespace-nowrap px-4 py-2 text-right">
+                    {user.status === 'INVITED' && (
+                      <button
+                        type="button"
+                        disabled={resendMutation.isPending}
+                        onClick={() => resendMutation.mutate(user)}
+                        className="h-8 cursor-pointer whitespace-nowrap rounded-md border border-background-600/80 px-3 text-small text-foreground-300 transition hover:bg-background-800/60 disabled:cursor-default disabled:opacity-60"
+                      >
+                        재발송
+                      </button>
+                    )}
                     {!isAdmin && !isMe && (
                       <button
                         type="button"

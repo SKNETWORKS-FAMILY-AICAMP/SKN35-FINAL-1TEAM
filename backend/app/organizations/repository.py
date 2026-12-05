@@ -2,7 +2,7 @@ from sqlalchemy import exists, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.enums import YN
-from app.organizations.models import Company, Department, User, UserLevel
+from app.organizations.models import Company, Department, User, UserLevel, UserStatus
 
 
 # 삭제되지 않은 사용자를 이메일로 조회
@@ -34,6 +34,37 @@ async def create_company(db: AsyncSession, name: str, email_domain: str) -> Comp
     db.add(company)
     await db.flush()  # company_id를 받아오기 위해
     return company
+
+
+# 이미 쓰이는 이메일만 골라 반환 (삭제된 사용자 포함, email 컬럼이 UNIQUE라서)
+async def get_existing_emails(db: AsyncSession, emails: list[str]) -> set[str]:
+    if not emails:
+        return set()
+
+    result = await db.scalars(select(User.email).where(User.email.in_(emails)))
+    return set(result)
+
+
+# 초대 상태(비밀번호 없음) 사용자 여러 명을 한 번에 생성
+async def create_invited_users(
+    db: AsyncSession, company_id: int, users: list[tuple[str, str, int, UserLevel]]
+) -> list[User]:
+    """users: (이름, 이메일, 부서 id, 권한) 목록"""
+    created = [
+        User(
+            company_id=company_id,
+            dept_id=dept_id,
+            name=name,
+            email=email,
+            password_hash=None,
+            status=UserStatus.INVITED,
+            user_type=user_type,
+        )
+        for name, email, dept_id, user_type in users
+    ]
+    db.add_all(created)
+    await db.flush()
+    return created
 
 
 # 사용자 행 생성 후 반환

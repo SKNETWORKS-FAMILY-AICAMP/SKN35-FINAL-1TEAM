@@ -73,6 +73,25 @@ class SignupResponse(BaseModel):
     company_name: str | None
 
 
+# 계정 초대 링크 확인 api request (엑셀로 등록된 직원의 비밀번호 설정 화면)
+class AccountInvitationRequest(BaseModel):
+    token: str = Field(min_length=1)
+
+
+# 계정 초대 링크 확인 api response: 비밀번호 설정 화면에 보여줄 정보
+class AccountInvitationResponse(BaseModel):
+    email: str
+    name: str
+    company_name: str | None
+    dept_name: str | None
+
+
+# 계정 초대 수락(비밀번호 설정) api request
+class AccountInvitationAcceptRequest(BaseModel):
+    token: str = Field(min_length=1)
+    password: str = Field(min_length=8, max_length=128)
+
+
 # 회사 첫 등록 인증번호 발송 api request
 class CompanyVerificationRequest(BaseModel):
     company_name: str = Field(min_length=1, max_length=50)

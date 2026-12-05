@@ -4,6 +4,8 @@ import { useState } from 'react'
 import { errorMessage } from '../api/client'
 import { organizationQueries } from '../api/organizations'
 import { invitationQueries, invitePLs, projectQueries } from '../api/project'
+import SelectBox from './SelectBox'
+import UserMetaBadges from './UserMetaBadges'
 
 interface InvitePLFormProps {
   projectId: number
@@ -16,9 +18,11 @@ interface InvitePLFormProps {
 function InvitePLForm({ projectId, myUserId, submitLabel = 'PL 초대 보내기', onInvited }: InvitePLFormProps) {
   const queryClient = useQueryClient()
   const { data: users = [] } = useQuery(organizationQueries.users())
+  const { data: departments = [] } = useQuery(organizationQueries.departments())
   const { data: members = [] } = useQuery(projectQueries.members(projectId))
   const { data: invitations = [] } = useQuery(invitationQueries.ofProject(projectId))
   const [keyword, setKeyword] = useState('')
+  const [deptFilter, setDeptFilter] = useState('')
   const [selected, setSelected] = useState<number[]>([])
   const [error, setError] = useState('')
 
@@ -27,12 +31,16 @@ function InvitePLForm({ projectId, myUserId, submitLabel = 'PL 초대 보내기'
   const invitedIds = new Set(
     invitations.filter((i) => i.status === 'PENDING').map((i) => i.invitee_user_id),
   )
+  const deptName = (deptId: number | null) =>
+    departments.find((d) => d.dept_id === deptId)?.name ?? '부서 없음'
   const q = keyword.trim()
   const candidates = users.filter(
     (u) =>
       u.user_id !== myUserId &&
       !memberIds.has(u.user_id) &&
-      (!q || u.name.includes(q) || u.email.includes(q)),
+      (!deptFilter ||
+        (deptFilter === 'none' ? u.dept_id === null : u.dept_id === Number(deptFilter))) &&
+      (!q || u.name.includes(q) || u.email.includes(q) || deptName(u.dept_id).includes(q)),
   )
 
   const invite = useMutation({
@@ -52,12 +60,29 @@ function InvitePLForm({ projectId, myUserId, submitLabel = 'PL 초대 보내기'
 
   return (
     <div className="space-y-3">
-      <input
-        value={keyword}
-        onChange={(e) => setKeyword(e.target.value)}
-        placeholder="이름 또는 이메일 검색"
-        className="h-10 w-full rounded-md border border-background-600/70 bg-background-800/50 px-3 text-body text-foreground-100 outline-none transition placeholder:text-foreground-600 focus:border-primary-500/60"
-      />
+      {/* 고른 직원은 필터·검색을 바꿔도 그대로 남는다 */}
+      <div className="flex flex-wrap gap-2">
+        <SelectBox
+          wrapperClassName="block w-40"
+          value={deptFilter}
+          onChange={(e) => setDeptFilter(e.target.value)}
+          aria-label="부서 필터"
+        >
+          <option value="">전체 부서</option>
+          {departments.map((d) => (
+            <option key={d.dept_id} value={d.dept_id}>
+              {d.name}
+            </option>
+          ))}
+          <option value="none">부서 없음</option>
+        </SelectBox>
+        <input
+          value={keyword}
+          onChange={(e) => setKeyword(e.target.value)}
+          placeholder="이름, 이메일 또는 부서 검색"
+          className="h-10 min-w-0 flex-1 rounded-md border border-background-600/70 bg-background-800/50 px-3 text-body text-foreground-100 outline-none transition placeholder:text-foreground-600 focus:border-primary-500/60"
+        />
+      </div>
       <ul className="max-h-[260px] divide-y divide-background-700/60 overflow-y-auto rounded-md border border-background-700/70">
         {candidates.length === 0 && (
           <li className="px-3 py-4 text-center text-small text-foreground-500">
@@ -82,6 +107,7 @@ function InvitePLForm({ projectId, myUserId, submitLabel = 'PL 초대 보내기'
                   <span className="block truncate text-body text-foreground-100">{u.name}</span>
                   <span className="block truncate text-caption text-foreground-500">{u.email}</span>
                 </span>
+                <UserMetaBadges user={u} />
                 {pending && <span className="text-caption text-foreground-500">초대 대기</span>}
               </label>
             </li>

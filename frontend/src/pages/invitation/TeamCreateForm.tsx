@@ -3,6 +3,8 @@ import { useState, type FormEvent, type KeyboardEvent } from 'react'
 
 import { organizationQueries } from '../../api/organizations'
 import type { TeamCreateFromInvitation } from '../../api/project'
+import SelectBox from '../../components/SelectBox'
+import UserMetaBadges from '../../components/UserMetaBadges'
 
 const MAX_TEAM_NAME = 50
 const MAX_DESCRIPTION = 300
@@ -47,12 +49,22 @@ function TeamCreateForm({
   onSubmit,
 }: TeamCreateFormProps) {
   const { data: users = [] } = useQuery(organizationQueries.users())
+  const { data: departments = [] } = useQuery(organizationQueries.departments())
+  const [deptFilter, setDeptFilter] = useState('')
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [keywordInput, setKeywordInput] = useState('')
   const [keywords, setKeywords] = useState<string[]>([])
   const [memberIds, setMemberIds] = useState<number[]>([])
   const [formError, setFormError] = useState('')
+
+  const candidates = users.filter(
+    (u) =>
+      u.user_id !== myUserId &&
+      !excludedUserIds.includes(u.user_id) &&
+      (!deptFilter ||
+        (deptFilter === 'none' ? u.dept_id === null : u.dept_id === Number(deptFilter))),
+  )
 
   const addKeywords = (raw: string) => {
     const next = raw
@@ -175,28 +187,52 @@ function TeamCreateForm({
       </div>
 
       <div>
-        <span className="mb-1.5 block text-small text-foreground-500">
-          멤버 초대 <span className="text-foreground-600">(팀을 만들면 초대가 갑니다)</span>
-        </span>
-        <ul className="max-h-[220px] divide-y divide-background-700/60 overflow-y-auto rounded-md border border-background-700/70">
-          {users
-            .filter((u) => u.user_id !== myUserId && !excludedUserIds.includes(u.user_id))
-            .map((u) => (
-              <li key={u.user_id}>
-                <label className="flex cursor-pointer items-center gap-3 px-3 py-2.5 hover:bg-background-800/50">
-                  <input
-                    type="checkbox"
-                    checked={memberIds.includes(u.user_id)}
-                    onChange={() => toggleMember(u.user_id)}
-                    className="h-4 w-4 cursor-pointer accent-primary-500"
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-body text-foreground-100">{u.name}</span>
-                    <span className="block truncate text-caption text-foreground-500">{u.email}</span>
-                  </span>
-                </label>
-              </li>
+        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-small text-foreground-500">
+            멤버 초대 <span className="text-foreground-600">(팀을 만들면 초대가 갑니다)</span>
+          </span>
+          {/* 고른 멤버는 필터를 바꿔도 그대로 남는다 */}
+          <SelectBox
+            compact
+            wrapperClassName="block w-40"
+            value={deptFilter}
+            onChange={(e) => setDeptFilter(e.target.value)}
+            aria-label="부서 필터"
+          >
+            <option value="">전체 부서</option>
+            {departments.map((d) => (
+              <option key={d.dept_id} value={d.dept_id}>
+                {d.name}
+              </option>
             ))}
+            <option value="none">부서 없음</option>
+          </SelectBox>
+        </div>
+        <ul className="max-h-[220px] divide-y divide-background-700/60 overflow-y-auto rounded-md border border-background-700/70">
+          {candidates.length === 0 && (
+            <li className="px-3 py-4 text-center text-small text-foreground-500">
+              {deptFilter
+                ? '이 부서에는 초대할 수 있는 직원이 없습니다.'
+                : '초대할 수 있는 직원이 없습니다.'}
+            </li>
+          )}
+          {candidates.map((u) => (
+            <li key={u.user_id}>
+              <label className="flex cursor-pointer items-center gap-3 px-3 py-2.5 hover:bg-background-800/50">
+                <input
+                  type="checkbox"
+                  checked={memberIds.includes(u.user_id)}
+                  onChange={() => toggleMember(u.user_id)}
+                  className="h-4 w-4 cursor-pointer accent-primary-500"
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-body text-foreground-100">{u.name}</span>
+                  <span className="block truncate text-caption text-foreground-500">{u.email}</span>
+                </span>
+                <UserMetaBadges user={u} />
+              </label>
+            </li>
+          ))}
         </ul>
       </div>
 

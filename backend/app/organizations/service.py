@@ -1,13 +1,32 @@
+import logging
+
 from redis.asyncio import Redis
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth import mailer
 from app.auth import service as auth_service
+from app.core.config import settings
 from app.core.enums import YN, VerificationPurpose
-from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
-from app.core.security import hash_password
+from app.core.exceptions import (
+    AppError,
+    ConflictError,
+    ContentTooLargeError,
+    ForbiddenError,
+    NotFoundError,
+    ServiceUnavailableError,
+)
+from app.core.security import create_account_invitation_token, hash_password
 from app.organizations import repository as org_repo
-from app.organizations.models import Company, Department, User, UserLevel
+from app.organizations import rules
+from app.organizations.models import Company, Department, User, UserLevel, UserStatus
+from app.organizations.schemas import (
+    UserImportPreviewResponse,
+    UserImportResponse,
+    UserImportRowResponse,
+)
+
+logger = logging.getLogger(__name__)
 
 
 # 회사 첫 등록: 도메인 중복을 확인하고 회사명과 함께 인증번호 발송
@@ -263,3 +282,146 @@ async def delete_user(db: AsyncSession, current_user: User, user_id: int) -> Non
     target.is_deleted = YN.Y
     target.refresh_token = None
     await db.flush()
+
+
+# 직원 엑셀 일괄 등록 샘플 양식: ADMIN만 가능. 두 번째 시트에 현재 부서 목록을 넣음
+async def get_user_import_template(db: AsyncSession, current_user: User) -> bytes:
+    if current_user.user_type != UserLevel.ADMIN:
+        raise ForbiddenError("직원을 등록할 권한이 없습니다.")
+
+    departments = await get_company_departments(db, current_user)
+
+    return rules.build_import_template([d.name for d in departments])
+
+
+# 엑셀 일괄 등록 공통: ADMIN 확인 → 파일 읽기 → 행마다 검증
+async def _read_user_import(
+    db: AsyncSession, current_user: User, filename: str | None, content: bytes
+) -> tuple[Company, list[rules.ImportRow], dict[str, int]]:
+    if current_user.user_type != UserLevel.ADMIN:
+        raise ForbiddenError("직원을 등록할 권한이 없습니다.")
+
+    if not (filename or "").lower().endswith(".xlsx"):
+        raise AppError("엑셀(.xlsx) 파일만 올릴 수 있습니다.")
+
+    if len(content) > rules.MAX_IMPORT_FILE_BYTES:
+        raise ContentTooLargeError("파일은 5MB 이하만 올릴 수 있습니다.")
+
+    company = await get_my_company(db, current_user)
+
+    try:
+        rows = rules.read_import_file(content)
+    except rules.ImportFileError as e:
+        raise AppError(str(e)) from None
+
+    departments = await org_repo.get_company_departments(db, company.company_id)
+    dept_ids_by_name = {d.name: d.dept_id for d in departments}
+
+    rules.validate_import_rows(
+        rows,
+        email_domain=company.email_domain,
+        dept_ids_by_name=dept_ids_by_name,
+        registered_emails=await org_repo.get_existing_emails(
+            db, [row.email for row in rows if row.email]
+        ),
+    )
+
+    return company, rows, dept_ids_by_name
+
+
+# 엑셀 일괄 등록 미리보기: 검증 결과만 돌려주고 DB에는 저장하지 않음
+async def preview_user_import(
+    db: AsyncSession, current_user: User, filename: str | None, content: bytes
+) -> UserImportPreviewResponse:
+    _, rows, _ = await _read_user_import(db, current_user, filename, content)
+    error_count = sum(1 for row in rows if row.errors)
+
+    return UserImportPreviewResponse(
+        rows=[UserImportRowResponse.model_validate(row) for row in rows],
+        valid_count=len(rows) - error_count,
+        error_count=error_count,
+    )
+
+
+# 엑셀 일괄 등록: 같은 파일을 다시 검증한 뒤 정상 행만 초대 상태로 생성
+# 반환: (응답, 회사 이름, 초대 메일 보낼 (이메일, 토큰) 목록) - 메일은 commit 뒤에 보냄
+async def import_users(
+    db: AsyncSession, current_user: User, filename: str | None, content: bytes
+) -> tuple[UserImportResponse, str | None, list[tuple[str, str]]]:
+    company, rows, dept_ids_by_name = await _read_user_import(
+        db, current_user, filename, content
+    )
+    valid_rows = [row for row in rows if not row.errors]
+
+    if not valid_rows:
+        raise AppError(
+            "등록할 수 있는 직원이 없습니다. 오류를 고친 뒤 다시 올려 주세요."
+        )
+
+    try:
+        users = await org_repo.create_invited_users(
+            db,
+            company.company_id,
+            [
+                (row.name, row.email, dept_ids_by_name[row.dept_name], row.user_type)
+                for row in valid_rows
+            ],
+        )
+    except IntegrityError:
+        # 검증과 저장 사이에 같은 이메일이 가입된 경우
+        raise ConflictError(
+            "그 사이 가입된 이메일이 있습니다. 파일을 다시 확인해 주세요."
+        ) from None
+
+    response = UserImportResponse(
+        created_count=len(users),
+        skipped_rows=[
+            UserImportRowResponse.model_validate(row) for row in rows if row.errors
+        ],
+    )
+    invitations = [
+        (user.email, create_account_invitation_token(user.user_id)) for user in users
+    ]
+
+    return response, company.name, invitations
+
+
+# 초대 메일 여러 통 발송 (응답 후 백그라운드에서 실행, 실패한 메일은 로그만 남김)
+async def send_account_invitations(
+    company_name: str | None, invitations: list[tuple[str, str]]
+) -> None:
+    for email, token in invitations:
+        try:
+            await mailer.send_account_invitation(
+                email,
+                company_name,
+                token,
+                settings.ACCOUNT_INVITATION_TOKEN_EXPIRE_DAYS,
+            )
+        except ServiceUnavailableError:
+            logger.warning("계정 초대 메일 발송 실패: %s", email)
+
+
+# 초대 메일 재발송: ADMIN만 가능. 아직 비밀번호를 정하지 않은 직원만
+async def resend_account_invitation(
+    db: AsyncSession, current_user: User, user_id: int
+) -> None:
+    if current_user.user_type != UserLevel.ADMIN:
+        raise ForbiddenError("초대 메일을 보낼 권한이 없습니다.")
+
+    target = await org_repo.get_active_user_by_id(db, user_id)
+
+    if target is None or target.company_id != current_user.company_id:
+        raise NotFoundError("사용자를 찾을 수 없습니다.")
+
+    if target.status != UserStatus.INVITED:
+        raise ConflictError("이미 비밀번호를 설정한 직원입니다.")
+
+    company = await get_my_company(db, current_user)
+
+    await mailer.send_account_invitation(
+        target.email,
+        company.name,
+        create_account_invitation_token(target.user_id),
+        settings.ACCOUNT_INVITATION_TOKEN_EXPIRE_DAYS,
+    )

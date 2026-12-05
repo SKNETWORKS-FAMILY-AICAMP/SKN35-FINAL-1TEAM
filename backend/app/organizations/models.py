@@ -1,7 +1,16 @@
 import enum
 from datetime import datetime
 
-from sqlalchemy import DateTime, Enum, ForeignKey, String, Text, UniqueConstraint, func
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    Enum,
+    ForeignKey,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.enums import YN
@@ -12,6 +21,12 @@ class UserLevel(str, enum.Enum):
     LIMITED = "LIMITED"
     MANAGER = "MANAGER"
     ADMIN = "ADMIN"
+
+
+# INVITED: 관리자가 엑셀로 등록했고 아직 비밀번호를 정하지 않음 / ACTIVE: 로그인 가능
+class UserStatus(str, enum.Enum):
+    INVITED = "INVITED"
+    ACTIVE = "ACTIVE"
 
 
 class Company(Base):
@@ -37,13 +52,25 @@ class Department(Base):
 
 class User(Base):
     __tablename__ = "user"
+    __table_args__ = (
+        # 활성 계정은 비밀번호 필수 (초대 상태만 비밀번호 없음)
+        CheckConstraint(
+            "status = 'INVITED' OR password_hash IS NOT NULL",
+            name="ck_user_active_password",
+        ),
+    )
 
     user_id: Mapped[int] = mapped_column(primary_key=True)
     company_id: Mapped[int] = mapped_column(ForeignKey("company.company_id"))
     dept_id: Mapped[int | None] = mapped_column(ForeignKey("department.dept_id"))
     name: Mapped[str] = mapped_column(String(50))
     email: Mapped[str] = mapped_column(String(255), unique=True)
-    password_hash: Mapped[str] = mapped_column(String(255))
+    password_hash: Mapped[str | None] = mapped_column(String(255))
+    status: Mapped[UserStatus] = mapped_column(
+        Enum(UserStatus, name="user_status"),
+        default=UserStatus.ACTIVE,
+        server_default=UserStatus.ACTIVE.value,
+    )
 
     refresh_token: Mapped[str | None] = mapped_column(String(255))
     user_type: Mapped[UserLevel] = mapped_column(

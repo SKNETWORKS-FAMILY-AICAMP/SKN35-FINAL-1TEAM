@@ -69,6 +69,31 @@ async def send_team_invitation(
     )
 
 
+# 계정 초대 메일 발송: 엑셀로 등록된 직원에게 비밀번호 설정 링크 전달
+# (MAIL_ENABLED=false면 서버 콘솔에 링크 출력)
+async def send_account_invitation(
+    email: str, company_name: str | None, token: str, expire_days: int
+) -> None:
+    link = f"{settings.FRONTEND_URL}/account-invitation?token={token}"
+
+    if not settings.MAIL_ENABLED:
+        logger.warning("[개발용 메일] %s 계정 초대: %s", email, link)
+        return
+
+    company = company_name or "회사"
+
+    await _send(
+        email,
+        f"[회사 공용 브레인] {company}에서 계정을 만들었습니다",
+        f"{company} 관리자가 회사 공용 브레인 계정을 만들었습니다.\n\n"
+        f"아래 주소에서 비밀번호를 설정하면 바로 로그인할 수 있습니다.\n"
+        f"{link}\n\n"
+        f"이 링크는 {expire_days}일 동안 유효합니다. "
+        "만료되면 회사 관리자에게 초대 메일 재발송을 요청해 주세요.",
+        "초대 메일을 보낼 수 없습니다. 잠시 후 다시 시도해 주세요.",
+    )
+
+
 async def _send(email: str, subject: str, content: str, error_detail: str) -> None:
     message = EmailMessage()
     message["From"] = settings.MAIL_FROM or settings.SMTP_USERNAME

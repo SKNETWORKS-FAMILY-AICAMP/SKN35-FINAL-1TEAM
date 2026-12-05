@@ -70,6 +70,15 @@ def create_email_verification_token(
     )
 
 
+# 계정 초대 토큰 생성 (엑셀로 등록된 직원이 비밀번호를 정할 때 사용)
+def create_account_invitation_token(user_id: int) -> str:
+    return _create_token(
+        user_id,
+        "account_invitation",
+        timedelta(days=settings.ACCOUNT_INVITATION_TOKEN_EXPIRE_DAYS),
+    )
+
+
 # 토큰의 서명·만료·종류를 검증하고 payload 반환
 def _decode_payload(token: str, expected_type: str) -> dict:
     payload = jwt.decode(
@@ -87,6 +96,11 @@ def _decode_payload(token: str, expected_type: str) -> dict:
 # 토큰의 서명·만료·종류를 검증하고 user_id 반환
 def decode_token(token: str, expected_type: str) -> int:
     return int(_decode_payload(token, expected_type)["sub"])
+
+
+# 계정 초대 토큰을 검증하고 user_id 반환
+def decode_account_invitation_token(token: str) -> int:
+    return decode_token(token, "account_invitation")
 
 
 # 메일 인증 완료 토큰을 검증하고 (이메일, 용도, 회사 이름) 반환

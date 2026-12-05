@@ -3,6 +3,7 @@ import { RouterProvider } from 'react-router/dom'
 
 import AppLayout from './components/layout/AppLayout'
 import StandaloneLayout from './components/layout/StandaloneLayout'
+import AccountInvitationPage from './pages/AccountInvitationPage'
 import AdminPage from './pages/admin/AdminPage'
 import AssistantPage from './pages/AssistantPage'
 import AuditLogPage from './pages/AuditLogPage'
@@ -22,6 +23,8 @@ import SubmitPage from './pages/submit/SubmitPage'
 const router = createBrowserRouter([
   { path: '/', element: <LandingPage /> },
   { path: '/login', element: <LoginPage /> },
+  // 엑셀로 등록된 직원이 초대 메일 링크로 비밀번호를 정하는 화면 (로그인 전)
+  { path: '/account-invitation', element: <AccountInvitationPage /> },
   {
     element: <AppLayout />,
     children: [

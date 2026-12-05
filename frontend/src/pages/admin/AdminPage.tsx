@@ -6,6 +6,7 @@ import Toast from '../../components/Toast'
 import { useToast } from '../../hooks/useToast'
 import CompanyInfoPanel from './CompanyInfoPanel'
 import DepartmentManager from './DepartmentManager'
+import EmployeeImport from './EmployeeImport'
 import EmployeeTable from './EmployeeTable'
 
 // 회사 관리: ADMIN 전용. 참여 중인 프로젝트가 없어도 열리도록 StandaloneLayout 아래에 둔다
@@ -40,6 +41,15 @@ function AdminPage() {
           직원은 가입할 때 이 목록에서 부서를 고릅니다.
         </p>
         <DepartmentManager onNotify={toast.show} />
+      </section>
+
+      <section className="space-y-4">
+        <h2 className="text-heading text-foreground-50">직원 일괄 등록</h2>
+        <p className="text-small text-foreground-500">
+          양식을 내려받아 직원 정보를 적고 올리면, 확인을 거쳐 한 번에 등록합니다. 등록된 직원은 메일로
+          받은 링크에서 비밀번호만 정하면 됩니다.
+        </p>
+        <EmployeeImport onNotify={toast.show} />
       </section>
 
       <section className="space-y-4">
