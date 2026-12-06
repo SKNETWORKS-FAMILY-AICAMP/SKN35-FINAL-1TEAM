@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 
 import {
+  changeItemsOf,
   documentQueries,
   respondToChange,
   type DocumentReview,
@@ -87,7 +88,7 @@ function OwnerResponsePanel({ review, team, onNotify }: OwnerResponsePanelProps)
         <ChangeRequestDialog
           docId={review.id}
           docName={review.name}
-          paragraphs={review.changeItems.map((c) => c.label)}
+          paragraphs={changeItemsOf(review.view).map((c) => c.label)}
           onClose={() => setRequestOpen(false)}
           onSent={() => {
             setRequestOpen(false)

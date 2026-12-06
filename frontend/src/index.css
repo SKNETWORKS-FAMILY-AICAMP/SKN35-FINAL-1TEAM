@@ -371,6 +371,22 @@
     color: var(--diff-modified-text);
   }
 
+  /* 문단 안 바뀐 구간 (변경 보기 CHG-06) */
+  .diff-mark-del {
+    border-radius: 3px;
+    padding: 0 1px;
+    background: color-mix(in oklab, var(--diff-removed) 24%, transparent);
+    color: var(--diff-removed);
+    text-decoration: line-through color-mix(in oklab, var(--diff-removed) 60%, transparent);
+  }
+
+  .diff-mark-ins {
+    border-radius: 3px;
+    padding: 0 1px;
+    background: color-mix(in oklab, var(--diff-added) 24%, transparent);
+    color: var(--diff-added);
+  }
+
   .landing-kicker {
     font-size: 12px;
     font-weight: 500;
