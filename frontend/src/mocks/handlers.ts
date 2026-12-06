@@ -129,7 +129,16 @@ async function uploadDocumentFile(request: Request) {
 }
 
 // 분석을 시작한 버전별 진행 상황 (version_id → 정보)
-const uploads = new Map<number, { fileName: string; isUpdate: boolean; startedAt: number }>()
+const uploads = new Map<
+  number,
+  {
+    fileName: string
+    isUpdate: boolean
+    startedAt: number
+    mode: 'approver' | 'self' | 'skip'
+    documentId: number | null
+  }
+>()
 async function startDocumentAnalysis(request: Request) {
   const userId = getUserId(request)
   if (!userId) return unauthorized()
@@ -149,17 +158,24 @@ async function startDocumentAnalysis(request: Request) {
   if (!approver) {
     return HttpResponse.json({ detail: '프로젝트 승인자를 찾을 수 없습니다.' }, { status: 404 })
   }
-  if (approver.role === 'MEMBER') {
+  // 승인 방식: 승인 생략 문서는 바로 반영(승인자 = 본인), PM·PL 본인 제출은 자기 승인(승인자 = 본인),
+  // 그 외는 다른 승인권자 지정. 승인권자 후보 API(self_approval)와 같은 규칙
+  const documentId = form.get('document_id') ? Number(form.get('document_id')) : null
+  const skip = documents.find((d) => d.documentId === documentId)?.approvalPolicy === 'SKIP'
+  const isSelf = approver.user_id === userId
+  let mode: 'approver' | 'self' | 'skip' = 'approver'
+  if (isSelf && skip) mode = 'skip'
+  else if (isSelf && approver.role !== 'MEMBER') mode = 'self'
+  else if (approver.role === 'MEMBER') {
     return HttpResponse.json({ detail: '선택한 멤버에게 승인 권한이 없습니다.' }, { status: 403 })
-  }
-  if (approver.user_id === userId) {
+  } else if (isSelf) {
     return HttpResponse.json({ detail: '본인을 승인자로 지정할 수 없습니다.' }, { status: 400 })
   }
-  const isUpdate = form.get('document_id') != null && form.get('base_version_id') != null
+  const isUpdate = documentId != null && form.get('base_version_id') != null
   const storedFilename = `${crypto.randomUUID().replaceAll('-', '')}${file.name.slice(file.name.lastIndexOf('.')).toLowerCase()}`
   await delay(400)
   const versionId = nextVersionId++
-  uploads.set(versionId, { fileName: file.name, isUpdate, startedAt: Date.now() })
+  uploads.set(versionId, { fileName: file.name, isUpdate, startedAt: Date.now(), mode, documentId })
   return HttpResponse.json(
     {
       version_id: versionId,
@@ -503,13 +519,18 @@ export const pendingHandlers = [
     `${API}/documents/approval-request/:versionId`,
     async ({ params }) => {
       await delay(300)
+      const versionId = Number(params.versionId)
+      const started = uploads.get(versionId)
+      // 자기 승인·승인 생략은 승인 대기 없이 바로 HEAD 새 버전이 된다
+      const direct = started != null && started.mode !== 'approver'
+      const doc = documents.find((d) => d.documentId === started?.documentId)
       return HttpResponse.json({
-        analysis_version_id: Number(params.versionId),
-        document_id: 1,
-        version_id: Number(params.versionId),
-        approval_id: Number(params.versionId),
-        version_number: null,
-        status: 'PENDING',
+        analysis_version_id: versionId,
+        document_id: started?.documentId ?? 1,
+        version_id: versionId,
+        approval_id: versionId,
+        version_number: direct ? (doc?.version ?? 0) + 1 : null,
+        status: direct ? 'APPROVED' : 'PENDING',
       })
     },
   ),
