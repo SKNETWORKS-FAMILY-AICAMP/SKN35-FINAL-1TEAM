@@ -3,7 +3,7 @@
 
   1) prepare(새 파일)  — 업로드 직후 Celery에서. HEAD를 몰라도 되는 일:
      파서 고르기 → 파싱 → 개인정보 마스킹 → 인젝션 검사 (걸리면 InjectionBlocked)
-  2) analyze(준비 결과, HEAD…) — "분석 시작" 뒤. HEAD와 비교 → 덮어쓰기 검사 → 화면용 행
+  2) analyze(준비 결과, HEAD…) — "분석 시작" 뒤. HEAD와 비교 → 덮어쓰기 검사 → 화면용 행·변경 보기 묶음
 
     from app.pipeline.analyze import prepare, analyze, ParseError, InjectionBlocked
     # 업로드 직후 (Celery)
@@ -15,7 +15,8 @@
     # "분석 시작" 뒤
     result = analyze(prepared=PreparedDocument.loads(저장값), head_path=..., base_path=..., head_label="v3",
                      kordoc_cli=settings.KORDOC_CLI, mask_key=settings.PII_MASK_KEY)
-    payload = result.as_dict()   # GET /documents/versions/{id}/analysis 의 parser·changes·overwrite·warnings·pii
+    payload = result.as_dict()   # GET /documents/versions/{id}/analysis 의 parser·changes·overwrite·warnings·pii·view
+                                 # view(변경 보기 CHG-06)는 승인해 HEAD에 반영할 때 버전과 함께 저장한다
 
   analyze(new_path, …)처럼 파일 경로를 바로 주면 안에서 prepare()까지 한 번에 한다 (예전 방식 그대로).
 
@@ -42,6 +43,7 @@ from pathlib import Path
 
 from app.pipeline.diff.diff import DocumentDiff, diff_documents, to_rows
 from app.pipeline.diff.three_way import OverwriteCheck, check_overwrite
+from app.pipeline.diff.view import ChangeView, change_view
 from app.pipeline.entities.extract import extract_entities
 from app.pipeline.models import (
     Block,
@@ -161,6 +163,7 @@ class AnalysisResult:
     warnings: tuple[str, ...] = field(default=())
     entities: tuple[Entity, ...] = ()           # 새 파일의 산출물 ID (CHG-02). 판정 입력·참조 관계용, 화면 응답(as_dict)엔 없음
     pii: MaskReport = field(default_factory=lambda: MaskReport({}))          # 새 파일에서 가린 개인정보 건수 (승인 화면 APV-07)
+    view: ChangeView | None = None              # 변경 보기 묶음 (CHG-06): 바뀐 문단 + 앞뒤 1문단. 새 문서면 None
 
     @property
     def rows(self) -> list[dict[str, str]]:
@@ -181,6 +184,7 @@ class AnalysisResult:
             "overwrite": overwrite,
             "warnings": list(self.warnings),
             "pii": {"total": self.pii.total, "by_type": dict(self.pii.by_type)},
+            "view": self.view.as_dict() if self.view else None,
         }
 
 
@@ -255,6 +259,7 @@ def analyze(
         document=mine,
         head_document=head,
         diff=diff,
+        view=change_view(head, mine, diff) if diff else None,
         overwrite=overwrite,
         head_label=head_label,
         warnings=tuple(warnings),
