@@ -507,6 +507,8 @@ export const documentReview: DocumentReview = {
   submitter: '홍길동',
   status: 'PENDING',
   approver: '최유진',
+  approvalId: 1,
+  analysisId: 1,
   approvalPolicy: 'REQUIRED',
   fileName: '요구사항정의서_v2.docx',
   headVersion: 'v1',

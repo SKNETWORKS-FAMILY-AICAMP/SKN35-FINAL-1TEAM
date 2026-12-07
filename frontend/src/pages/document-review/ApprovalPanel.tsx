@@ -32,7 +32,7 @@ function ApprovalPanel({
   const [reason, setReason] = useState('')
 
   const approve = useMutation({
-    mutationFn: () => approveDocument(review.id),
+    mutationFn: () => approveDocument(review.approvalId),
     onSuccess: () => {
       onStatusChange('approved')
       setConfirmOpen(false)
@@ -41,7 +41,7 @@ function ApprovalPanel({
   })
 
   const reject = useMutation({
-    mutationFn: () => rejectDocument(review.id, reason),
+    mutationFn: () => rejectDocument(review.approvalId, reason),
     onSuccess: () => {
       onStatusChange('rejected')
       setRejectOpen(false)

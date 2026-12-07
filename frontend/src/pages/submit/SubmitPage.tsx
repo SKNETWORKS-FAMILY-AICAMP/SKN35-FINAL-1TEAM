@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { Link, useLocation } from 'react-router'
+import { Link } from 'react-router'
 
 import { errorMessage } from '../../api/client'
 import { documentQueries, startDocumentAnalysis, uploadDocumentFile } from '../../api/documents'
@@ -55,9 +55,6 @@ function Stepper({ current }: { current: number }) {
 
 function SubmitPage() {
   const { user, project, can } = useCurrentUser()
-  // 검토 화면의 "제출 수정"에서 오면 그 문서를 미리 고른다
-  const location = useLocation()
-  const editingDocumentId = (location.state as { documentId?: string } | null)?.documentId
   const [file, setFile] = useState<File | null>(null)
   // 파일을 고르자마자 올려 받은 ID. 서버는 이때부터 파싱·마스킹·인젝션 검사를 미리 한다
   const [uploadId, setUploadId] = useState<string | null>(null)
@@ -65,7 +62,7 @@ function SubmitPage() {
   const [failure, setFailure] = useState('')
   const startedAt = useRef(0)
   const [mode, setMode] = useState<SubmissionMode>('existing')
-  const [documentId, setDocumentId] = useState<string | null>(editingDocumentId ?? null)
+  const [documentId, setDocumentId] = useState<string | null>(null)
   // 분석 시작 응답의 version_id (Redis 임시 ID). 분석 결과·영향 팀·승인 요청을 이 값으로 부른다
   const [versionId, setVersionId] = useState<number | null>(null)
   const [approvalSent, setApprovalSent] = useState<{ teamCount: number } | null>(null)
