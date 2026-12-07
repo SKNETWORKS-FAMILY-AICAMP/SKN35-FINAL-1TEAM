@@ -69,7 +69,11 @@ class ChangeRow:
             value = row.get(key)
             return "" if value is None else str(value)
 
-        # analyze()는 "유형", 정답 시트는 "구분"이라는 열 이름을 쓴다.
+        # 파이프라인과 데이터셋의 열 이름이 어긋나면 빈칸으로 조용히 들어가 LLM이 빈 변경을 판정하게 된다 → 여기서 error를 발생시켜서 막는다.
+        if not (text("위치") or text("이전 값") or text("이후 값")):
+            raise ValueError(f"diff 행의 위치·이전 값·이후 값이 모두 비었습니다. 열 이름을 확인하세요: {sorted(row)}")
+
+        # analyze()는 "유형", 엑셀 (데이터셋) 정답 시트는 "구분"이라는 열 이름을 쓴다.
         return cls(
             type=text("유형") or text("구분"),
             location=text("위치"),
