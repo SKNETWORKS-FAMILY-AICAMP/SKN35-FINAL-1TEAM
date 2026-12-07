@@ -116,7 +116,8 @@ export interface DocumentSummary {
   owner: string
   version: number
   scope: Scope
-  updatedAt: string
+  updatedAt: string // 화면 표시용 "MM.DD HH:mm"
+  updatedAtTime: number // 정렬·기간 계산용 (ms). 백엔드 updatedAt 을 그대로 읽은 값
   changes: number
   pending: boolean
   summary: string
@@ -124,6 +125,9 @@ export interface DocumentSummary {
   size: string
   approvalPolicy?: ApprovalPolicy // 백엔드 응답에 아직 없음. 없으면 승인 필수로 본다
 }
+
+// GET /documents 응답 그대로 (updatedAtTime 은 화면용으로 프론트에서 붙인다)
+export type DocumentSummaryResponse = Omit<DocumentSummary, 'updatedAtTime'>
 
 const pad = (n: number) => String(n).padStart(2, '0')
 
@@ -145,11 +149,12 @@ function readableSize(size: string) {
   return size && Number.isFinite(bytes) ? formatFileSize(bytes) : size
 }
 
-function toDisplay(doc: DocumentSummary): DocumentSummary {
+function toDisplay(doc: DocumentSummaryResponse): DocumentSummary {
   return {
     ...doc,
     ext: doc.ext.toUpperCase() as FileExt,
     updatedAt: formatDateTime(doc.updatedAt),
+    updatedAtTime: new Date(doc.updatedAt).getTime() || 0,
     size: readableSize(doc.size),
   }
 }
@@ -228,7 +233,9 @@ export const documentQueries = {
     queryOptions({
       queryKey: ['documents', { projectId }],
       queryFn: async () => {
-        const documents = await request<DocumentSummary[]>(`/documents?project_id=${projectId}`)
+        const documents = await request<DocumentSummaryResponse[]>(
+          `/documents?project_id=${projectId}`,
+        )
         return documents.map(toDisplay)
       },
       enabled: projectId > 0,
