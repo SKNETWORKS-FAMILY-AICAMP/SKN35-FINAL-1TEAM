@@ -16,7 +16,13 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.auth.dependencies import get_current_user
-from app.core.enums import YN, ApprovalStatus, DocumentGrade, ProjectMemberRole
+from app.core.enums import (
+    YN,
+    ApprovalMode,
+    ApprovalStatus,
+    DocumentGrade,
+    ProjectMemberRole,
+)
 from app.core.exceptions import (
     AppError,
     ConflictError,
@@ -152,12 +158,15 @@ async def test_pm_pl_self_approval_is_immediate(env, user_id, team_id):
     started = await analyzed(env, user_id, 100 + user_id, team_id)
     assert started.status == "COMPLETED"
     response = await service.request_document_approval(env.db, started.version_id, BODY, env.user(user_id))
-    assert (response.status, response.version_number, response.approval_mode) == (ApprovalStatus.APPROVED, 1, "SELF")
-    assert response.is_self_approval
+    assert (response.status, response.version_number, response.approval_mode) == (ApprovalStatus.APPROVED, 1, ApprovalMode.SELF)
+    assert response.is_self_approval == YN.Y
     version = env.session.get(DocumentVersion, response.version_id)
     assert version.project_team_id == team_id
     assert env.session.get(Document, response.document_id).head_version_id == version.version_id
     approval = env.session.get(DocumentApproval, response.approval_id)
+    env.session.expire(approval)
+    assert approval.is_self_approval is YN.Y
+    assert approval.approval_mode is ApprovalMode.SELF
     assert approval.to_user_id == approval.from_user_id == 100 + user_id
     assert approval.decided_at is not None
     assert (env.root / version.s3_path).is_file()
@@ -181,8 +190,8 @@ async def test_member_self_assignment_is_rejected_but_db_skip_policy_is_honored(
     started = await analyzed(env, 3, 103, 10, document)
     assert started.status == "COMPLETED"
     result = await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
-    assert (result.status, result.version_number, result.approval_mode) == (ApprovalStatus.APPROVED, 2, "SKIP")
-    assert result.is_self_approval
+    assert (result.status, result.version_number, result.approval_mode) == (ApprovalStatus.APPROVED, 2, ApprovalMode.SKIP)
+    assert result.is_self_approval == YN.Y
 
 
 @pytest.mark.asyncio
@@ -201,7 +210,8 @@ async def test_skip_policy_is_revalidated_at_final_submission(env):
 async def test_member_normal_approval_stays_pending_until_designated_approver(env, approver_id):
     started = await analyzed(env, 3, approver_id, 10)
     result = await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
-    assert result.status == ApprovalStatus.PENDING and not result.is_self_approval
+    assert result.status == ApprovalStatus.PENDING and result.is_self_approval == YN.N
+    assert result.approval_mode == ApprovalMode.NORMAL
     with pytest.raises(ForbiddenError):
         await service.approve_document(env.db, result.approval_id, env.user(4))
     approved = await service.approve_document(env.db, result.approval_id, env.user(approver_id - 100))
@@ -289,7 +299,7 @@ async def test_sql_constraint_rejects_inconsistent_self_flag(env):
     env.session.add(version)
     env.session.flush()
     env.session.add(DocumentApproval(version_id=version.version_id, to_user_id=101,
-                                     from_user_id=101, is_self_approval=False))
+                                     from_user_id=101, is_self_approval=YN.N))
     with pytest.raises(IntegrityError, match="ck_approval_self_flag"):
         env.session.flush()
     env.session.rollback()
@@ -326,6 +336,8 @@ async def test_upload_document_contract(env):
         result = client.post(f'/api/v1/documents/approval-request/{started.json()["version_id"]}',
                              json=BODY.model_dump())
         assert result.status_code == 200 and result.json()["status"] == "APPROVED", result.text
+        assert result.json()["is_self_approval"] == "Y"
+        assert result.json()["approval_mode"] == "SELF"
         assert client.get("/api/v1/documents?project_id=1").json()[0]["projectTeamId"] is None
         policy = client.patch(f'/api/v1/documents/approval_policy/{result.json()["document_id"]}',
                               json={"policy": "SKIP"})

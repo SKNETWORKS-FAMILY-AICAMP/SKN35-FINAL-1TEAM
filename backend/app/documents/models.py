@@ -1,4 +1,5 @@
 from datetime import datetime
+
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -9,12 +10,12 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
-    false,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
-from app.core.enums import YN, ApprovalStatus, DocumentGrade
+
+from app.core.enums import YN, ApprovalMode, ApprovalStatus, DocumentGrade
 from app.db.base import Base
 
 
@@ -91,7 +92,7 @@ class DocumentApproval(Base):
     __tablename__ = "document_approval"
     __table_args__ = (
         CheckConstraint(
-            'is_self_approval = (to_user_id = from_user_id)',
+            "(is_self_approval = 'Y') = (to_user_id = from_user_id)",
             name='ck_approval_self_flag',
         ),
         CheckConstraint(
@@ -112,8 +113,14 @@ class DocumentApproval(Base):
     version_id: Mapped[int] = mapped_column(ForeignKey('document_version.version_id'), unique=True)
     to_user_id: Mapped[int] = mapped_column(ForeignKey('project_member.project_member_id'))
     from_user_id: Mapped[int] = mapped_column(ForeignKey('project_member.project_member_id'))
-    is_self_approval: Mapped[bool] = mapped_column(default=False, server_default=false())
-    approval_mode: Mapped[str] = mapped_column(String(10), default='NORMAL', server_default='NORMAL')
+    is_self_approval: Mapped[YN] = mapped_column(
+        Enum(YN, name="yn"), default=YN.N, server_default=YN.N.value
+    )
+    approval_mode: Mapped[ApprovalMode] = mapped_column(
+        Enum(ApprovalMode, name="approval_mode"),
+        default=ApprovalMode.NORMAL,
+        server_default=ApprovalMode.NORMAL.value,
+    )
     status: Mapped[ApprovalStatus] = mapped_column(
         Enum(ApprovalStatus, name="approval_status"),
         default=ApprovalStatus.PENDING,

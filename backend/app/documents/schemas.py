@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 from fastapi import File, Form, UploadFile
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from app.core.enums import ApprovalStatus, DocumentGrade
+from app.core.enums import YN, ApprovalMode, ApprovalStatus, DocumentGrade
 
 
 class DocumentAnalysisRequest(BaseModel):
@@ -194,8 +194,8 @@ class ApprovalRequestResponse(BaseModel):
     approval_id: int
     version_number: int | None = None
     status: ApprovalStatus
-    is_self_approval: bool = False
-    approval_mode: Literal["NORMAL", "SELF", "SKIP"] = "NORMAL"
+    is_self_approval: YN = YN.N
+    approval_mode: ApprovalMode = ApprovalMode.NORMAL
 
 
 ApprovalPolicy = Literal["REQUIRED", "SKIP"]

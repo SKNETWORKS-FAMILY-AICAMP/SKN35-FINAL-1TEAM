@@ -14,7 +14,13 @@ from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.enums import YN, ApprovalStatus, DocumentGrade, ProjectMemberRole
+from app.core.enums import (
+    YN,
+    ApprovalMode,
+    ApprovalStatus,
+    DocumentGrade,
+    ProjectMemberRole,
+)
 from app.core.exceptions import (
     AppError,
     ConflictError,
@@ -662,7 +668,7 @@ async def request_document_approval(
             )
             skip = document.need_approval == YN.N
             self_approval = approver.project_member_id == member.project_member_id
-            mode = "SKIP" if skip else "SELF" if self_approval else "NORMAL"
+            mode = ApprovalMode.SKIP if skip else ApprovalMode.SELF if self_approval else ApprovalMode.NORMAL
             approval = await doc_repo.create_document_approval(
                 db,
                 version_id=version.version_id,
@@ -670,7 +676,7 @@ async def request_document_approval(
                 from_user_id=member.project_member_id,
                 approval_mode=mode,
             )
-            if mode != "NORMAL":
+            if mode != ApprovalMode.NORMAL:
                 moved_from, moved_to = await _move_submission_to_head(document, version)
                 await _complete_approval(db, document, version, approval)
             response = ApprovalRequestResponse(
