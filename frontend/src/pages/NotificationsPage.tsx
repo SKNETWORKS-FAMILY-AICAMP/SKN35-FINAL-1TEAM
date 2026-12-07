@@ -19,7 +19,7 @@ import { useToast } from '../hooks/useToast'
 
 type Tab = 'received' | 'sent'
 
-// 변경·새 문서 알림만 확인 응답(작업 필요 / 작업 없음)을 받는다 (기획서 5-2)
+// 변경·새 문서 알림만 확인 응답(작업 필요 / 작업 불필요)을 받는다 (기획서 5-2)
 const NEEDS_RESPONSE: NotificationKind[] = ['CHANGE', 'NEW_DOCUMENT']
 
 const KIND_TONE: Record<NotificationKind, BadgeTone> = {
@@ -264,10 +264,10 @@ function NotificationsPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => respond.mutate({ id: n.id, response: '작업 없음' })}
+                      onClick={() => respond.mutate({ id: n.id, response: '작업 불필요' })}
                       className="h-7 cursor-pointer whitespace-nowrap rounded-md border border-background-600/80 px-3 text-small text-foreground-200 transition hover:border-background-500 hover:text-foreground-50"
                     >
-                      작업 없음
+                      작업 불필요
                     </button>
                   </div>
                 ) : (

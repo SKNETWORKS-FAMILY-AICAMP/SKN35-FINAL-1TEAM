@@ -153,7 +153,7 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
           ))}
         </ul>
         <p className="mt-2.5 text-caption leading-relaxed text-foreground-600">
-          팀원이 작업 필요·작업 없음 중 하나를 누르면 읽음 수가 올라갑니다. 2일 동안 응답이 없으면 리마인드가 갑니다.
+          팀원이 작업 필요·작업 불필요 중 하나를 누르면 읽음 수가 올라갑니다. 2일 동안 응답이 없으면 리마인드가 갑니다.
         </p>
       </div>
 
