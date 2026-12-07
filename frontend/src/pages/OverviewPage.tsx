@@ -2,21 +2,10 @@ import { useQuery } from '@tanstack/react-query'
 import { Link, Navigate } from 'react-router'
 
 import { APPROVAL_POLICY_LABEL } from '../api/documents'
-import {
-  governanceQueries,
-  type TeamReadCount,
-  type UpdateItem,
-} from '../api/governance'
-import Badge, { type BadgeTone } from '../components/Badge'
+import { governanceQueries, type TeamReadCount } from '../api/governance'
+import Badge from '../components/Badge'
+import RecentUpdates from '../components/RecentUpdates'
 import { useCurrentUser } from '../hooks/useAuth'
-
-const UPDATE_KIND: Record<UpdateItem['kind'], { label: string; tone: BadgeTone }> = {
-  APPROVED: { label: '승인 반영', tone: 'accent' },
-  AUTO_MINOR: { label: '자동 반영(경미)', tone: 'neutral' },
-  NEW_DOCUMENT: { label: '새 문서', tone: 'primary' },
-  ROLLBACK: { label: '롤백', tone: 'warning' },
-  CHANGE_REQUEST: { label: '변경 요청', tone: 'warning' },
-}
 
 function ReadCounts({ counts }: { counts: TeamReadCount[] }) {
   if (counts.length === 0) return <span className="text-caption text-foreground-600">알림 전</span>
@@ -61,8 +50,8 @@ function OverviewPage() {
           프로젝트 전체 현황
         </h1>
         <p className="mt-3 max-w-2xl text-lead leading-[1.8] text-foreground-400">
-          PM·PMO는 모든 팀과 문서의 진행 상황을 봅니다. 승인권자로 지정된 건이 아니면 확인 응답이
-          필요 없는 업데이트 알림으로 받습니다.
+          PM·PMO는 모든 팀과 문서의 진행 상황을 봅니다. 알림은 승인권자로 지정된 건만 받고, 나머지
+          변경은 최근 업데이트에서 확인합니다.
         </p>
       </section>
 
@@ -181,29 +170,7 @@ function OverviewPage() {
         </div>
 
         <aside className="panel h-fit p-5 xl:sticky xl:top-[96px]">
-          <div className="flex items-center justify-between">
-            <h2 className="text-title text-foreground-50">업데이트 알림</h2>
-            <span className="text-caption text-foreground-500">확인 응답 필요 없음</span>
-          </div>
-          <ul className="mt-3 space-y-3">
-            {overview.updates.map((item) => (
-              <li key={item.id} className="border-b border-background-800/70 pb-3 last:border-0">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge tone={UPDATE_KIND[item.kind].tone}>{UPDATE_KIND[item.kind].label}</Badge>
-                  <span className="text-caption text-foreground-500">{item.time}</span>
-                </div>
-                <Link
-                  to={`/documents/${item.doc_id}`}
-                  className="mt-1.5 block text-body text-foreground-100 transition hover:text-primary-300"
-                >
-                  {item.doc} {item.version}
-                </Link>
-                <p className="mt-0.5 text-small leading-relaxed text-foreground-400">
-                  {item.message}
-                </p>
-              </li>
-            ))}
-          </ul>
+          <RecentUpdates projectId={project.project_id} />
         </aside>
       </div>
     </div>

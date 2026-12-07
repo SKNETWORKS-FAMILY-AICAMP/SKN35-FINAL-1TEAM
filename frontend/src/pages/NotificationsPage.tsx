@@ -26,7 +26,6 @@ const KIND_TONE: Record<NotificationKind, BadgeTone> = {
   CHANGE: 'primary',
   NEW_DOCUMENT: 'primary',
   APPROVAL_REQUEST: 'warning',
-  UPDATE: 'neutral',
   CHANGE_REQUEST: 'warning',
 }
 
