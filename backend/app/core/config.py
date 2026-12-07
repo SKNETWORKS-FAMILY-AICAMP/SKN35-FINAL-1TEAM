@@ -47,6 +47,11 @@ class Settings(BaseSettings):
     # 없으면 HWP·HWPX 분석만 "파서가 설정되지 않았습니다"로 실패하고 다른 형식은 그대로 동작
     KORDOC_CLI: str | None = None
 
+    # 파일 저장소 (app/storage): local | s3. 비어 있으면 local
+    STORAGE_BACKEND: str = "local"
+    # local일 때 루트 폴더. 비어 있으면 backend/storage
+    LOCAL_STORAGE_DIR: str = ""
+
     @property
     def DATABASE_URL(self) -> str:
         password = quote_plus(self.POSTGRES_PASSWORD)
