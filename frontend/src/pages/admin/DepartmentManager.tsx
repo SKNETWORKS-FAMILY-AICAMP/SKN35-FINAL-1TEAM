@@ -3,6 +3,7 @@ import { useState, type FormEvent } from 'react'
 
 import { errorMessage } from '../../api/client'
 import {
+  COMPANY_USERS_KEY,
   deleteDepartment,
   organizationQueries,
   updateDepartment,
@@ -26,7 +27,6 @@ interface DepartmentManagerProps {
 function DepartmentManager({ onNotify }: DepartmentManagerProps) {
   const queryClient = useQueryClient()
   const { data: departments = [] } = useQuery(organizationQueries.departments())
-  const { data: users = [] } = useQuery(organizationQueries.users())
   const [editing, setEditing] = useState<Department | null>(null)
   const [deleting, setDeleting] = useState<Department | null>(null)
   const [deleteError, setDeleteError] = useState('')
@@ -36,7 +36,7 @@ function DepartmentManager({ onNotify }: DepartmentManagerProps) {
     onSuccess: (_, dept) => {
       // 소속 직원의 부서가 비므로 직원 목록도 다시 불러온다
       queryClient.invalidateQueries({ queryKey: organizationQueries.departments().queryKey })
-      queryClient.invalidateQueries({ queryKey: organizationQueries.users().queryKey })
+      queryClient.invalidateQueries({ queryKey: COMPANY_USERS_KEY })
       setDeleting(null)
       onNotify(`${dept.name} 부서를 삭제했습니다.`)
     },
@@ -44,7 +44,9 @@ function DepartmentManager({ onNotify }: DepartmentManagerProps) {
       setDeleteError(errorMessage(err, '부서를 삭제하지 못했습니다. 잠시 후 다시 시도해 주세요.')),
   })
 
-  const memberCount = (deptId: number) => users.filter((u) => u.dept_id === deptId).length
+  // 부서별 인원은 부서 목록 응답(member_count)에 들어 있다
+  const memberCount = (deptId: number) =>
+    departments.find((d) => d.dept_id === deptId)?.member_count ?? 0
 
   return (
     <div className="space-y-4">

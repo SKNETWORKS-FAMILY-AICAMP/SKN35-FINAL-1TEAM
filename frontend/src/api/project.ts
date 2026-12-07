@@ -179,6 +179,44 @@ export function updateProjectMember(
   })
 }
 
+// 프로젝트 수정: PM 만 가능, 보낸 항목만 변경 (END 면 초대·멤버 추가가 막히고 START 로 재개)
+export function updateProject(
+  projectId: number,
+  body: { name?: string; status?: ProjectStatus },
+) {
+  return request<ProjectDetail>(`/projects/${projectId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(body),
+  })
+}
+
+// PM 재지정: 현재 PM 또는 회사 ADMIN. 새 PM 은 팀에서 빠지고, 기존 PM 은 프로젝트에서 제외된다
+export function updateProjectPM(projectId: number, userId: number) {
+  return request<ProjectMember>(`/projects/${projectId}/pm`, {
+    method: 'PUT',
+    body: JSON.stringify({ user_id: userId }),
+  })
+}
+
+// 팀 정보 수정: PM 또는 그 팀 PL. 보낸 항목만 변경, 키워드는 보낸 목록으로 통째로 교체
+export interface ProjectTeamUpdate {
+  name?: string
+  description?: string | null
+  keywords?: string[]
+}
+
+export function updateProjectTeam(projectId: number, teamId: number, body: ProjectTeamUpdate) {
+  return request<ProjectTeam>(`/projects/${projectId}/teams/${teamId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(body),
+  })
+}
+
+// 멤버 삭제: PM 은 모든 팀, PL 은 자기 팀. PM 과 팀의 마지막 PL 은 삭제할 수 없다
+export function deleteProjectMember(projectId: number, projectMemberId: number) {
+  return request<void>(`/projects/${projectId}/members/${projectMemberId}`, { method: 'DELETE' })
+}
+
 // ---- 초대. 기획서 4장 "팀 구성": PM은 PL만 초대하고, PL이 팀을 만들면서 팀원을 초대한다
 
 export type InvitationKind = 'PL' | 'MEMBER'
@@ -214,6 +252,7 @@ export const invitationQueries = {
       queryKey: ['invitations', 'mine'],
       queryFn: () => request<Invitation[]>('/invitations'),
     }),
+  // PM 은 프로젝트의 모든 초대, PL 은 자기 팀 멤버 초대만 받는다
   ofProject: (projectId: number) =>
     queryOptions({
       queryKey: ['projects', projectId, 'invitations'],
@@ -240,4 +279,14 @@ export function acceptPLInvitation(invitationId: number, body: TeamCreateFromInv
 // 멤버 초대 수락 = 그 팀에 참여
 export function acceptMemberInvitation(invitationId: number) {
   return request<ProjectTeam>(`/invitations/${invitationId}/accept`, { method: 'POST' })
+}
+
+// 초대 거절: 초대받은 본인, 대기 중 초대만
+export function declineInvitation(invitationId: number) {
+  return request<void>(`/invitations/${invitationId}`, { method: 'DELETE' })
+}
+
+// 초대 취소: PM 은 모든 초대, PL 은 자기 팀 멤버 초대만 (대기 중 초대만)
+export function cancelInvitation(projectId: number, invitationId: number) {
+  return request<void>(`/projects/${projectId}/invitations/${invitationId}`, { method: 'DELETE' })
 }

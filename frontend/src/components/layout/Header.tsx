@@ -14,6 +14,7 @@ const PAGE_TITLES: Record<string, string> = {
   '/assistant': 'AI 어시스턴트',
   '/overview': '전체 현황',
   '/settings': '조직 관리',
+  '/admin': '회사 관리',
   '/audit': '감사 · 추론 로그',
 }
 

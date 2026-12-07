@@ -24,9 +24,36 @@ class CompanyUserResponse(BaseModel):
     status: UserStatus
 
 
-# 회사 직원 목록 응답
+DEFAULT_USER_PAGE_SIZE = 20
+MAX_USER_PAGE_SIZE = 100
+NO_DEPARTMENT = "none"
+
+
+# 회사 직원 목록 query: 페이지 + 검색 조건 (보낸 조건만 적용)
+class CompanyUsersQuery(BaseModel):
+    page: int = Field(default=1, ge=1)
+    size: int = Field(default=DEFAULT_USER_PAGE_SIZE, ge=1, le=MAX_USER_PAGE_SIZE)
+    # 부서 id, 또는 "none"(부서 없음)
+    dept_id: str | None = Field(default=None, pattern=r"^([1-9][0-9]*|none)$")
+    # 이름·이메일 부분 일치
+    q: str | None = Field(default=None, max_length=100)
+    user_type: list[UserLevel] = Field(default_factory=list)
+
+    @field_validator("q")
+    @classmethod
+    def strip_q(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+
+        return v.strip() or None
+
+
+# 회사 직원 목록 응답 (한 페이지)
 class CompanyUsersResponse(BaseModel):
     users: list[CompanyUserResponse]
+    total: int
+    page: int
+    size: int
 
 
 # 내 정보 조회 응답
@@ -113,8 +140,13 @@ class DepartmentResponse(BaseModel):
     description: str | None
 
 
+# 부서 목록의 부서 1개: 재직 직원 수 포함
+class DepartmentListItem(DepartmentResponse):
+    member_count: int
+
+
 class DepartmentListResponse(BaseModel):
-    departments: list[DepartmentResponse]
+    departments: list[DepartmentListItem]
 
 
 # 회사 정보 수정 api request: 메일 도메인은 바꿀 수 없음
