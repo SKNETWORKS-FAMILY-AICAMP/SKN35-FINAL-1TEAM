@@ -64,6 +64,9 @@ class Settings(BaseSettings):
     S3_KMS_KEY_ID: str = ""
     S3_REQUIRE_VERSIONING: bool = True
 
+    # Celery 브로커 (app/worker). 비어 있으면 REDIS_URL을 같이 쓴다
+    CELERY_BROKER_URL: str = ""
+
     @property
     def DATABASE_URL(self) -> str:
         password = quote_plus(self.POSTGRES_PASSWORD)
