@@ -3,7 +3,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.core.enums import YN, ApprovalStatus, DocumentGrade
-from app.documents.models import Document, DocumentApproval, DocumentVersion
+from app.documents.models import (
+    Document,
+    DocumentApproval,
+    DocumentVersion,
+)
 from app.organizations.models import User
 from app.projects.models import Project, ProjectMember, ProjectTeam
 
@@ -73,7 +77,7 @@ async def list_head_documents(db: AsyncSession, user: User, project_id: int):
                 ProjectMember,
                 ProjectMember.project_id == Project.project_id,
             )
-            .join(
+            .outerjoin(
                 ProjectTeam,
                 DocumentVersion.project_team_id == ProjectTeam.project_team_id,
             )
@@ -112,6 +116,22 @@ async def get_version(db: AsyncSession, version_id: int):
     return await db.get(DocumentVersion, version_id)
 
 
+async def get_document(db: AsyncSession, document_id: int):
+    return await db.get(Document, document_id)
+
+
+async def get_version_by_analysis_id(db: AsyncSession, analysis_id: int):
+    return await db.scalar(
+        select(DocumentVersion).where(DocumentVersion.analysis_id == analysis_id)
+    )
+
+
+async def get_version_approval(db: AsyncSession, version_id: int):
+    return await db.scalar(
+        select(DocumentApproval).where(DocumentApproval.version_id == version_id)
+    )
+
+
 async def get_latest_document_version(db: AsyncSession, document_id: int):
     # 첫 승인 전에는 HEAD가 없어 가장 최근 제출 버전으로 문서 소유 팀을 판단한다.
     return await db.scalar(
@@ -137,7 +157,8 @@ async def lock_analysis_submission(db: AsyncSession, analysis_id: int):
 
 
 async def get_submission_by_path(
-    db: AsyncSession, file_path: str, version_id: int | None = None
+    db: AsyncSession, file_path: str, version_id: int | None = None,
+    analysis_id: int | None = None,
 ):
     return (
         await db.execute(
@@ -152,6 +173,7 @@ async def get_submission_by_path(
                 or_(
                     DocumentVersion.s3_path == file_path,
                     DocumentVersion.version_id == version_id,
+                    DocumentVersion.analysis_id == analysis_id if analysis_id is not None else False,
                 )
             )
         )
@@ -218,15 +240,19 @@ async def create_document_version(
     db: AsyncSession,
     *,
     document_id: int,
-    project_team_id: int,
+    project_team_id: int | None,
     name: str,
     upload_user: int,
     version_number: int | None,
     base_version_id: int | None,
     s3_path: str,
     file_hash: str,
-    change_note: str | None,
     document_grade: DocumentGrade,
+    analysis_id: int | None = None,
+    analysis_changes: list[dict] | None = None,
+    change_view: dict | None = None,
+    summary: list[str] | None = None,
+    analysis_metadata: dict | None = None,
 ) -> DocumentVersion:
     version = DocumentVersion(
         document_id=document_id,
@@ -237,8 +263,12 @@ async def create_document_version(
         base_version_id=base_version_id,
         s3_path=s3_path,
         file_hash=file_hash,
-        change_note=change_note,
         document_grade=document_grade,
+        analysis_id=analysis_id,
+        analysis_changes=analysis_changes if analysis_changes is not None else [],
+        change_view=change_view,
+        summary=summary if summary is not None else [],
+        analysis_metadata=analysis_metadata,
     )
     db.add(version)
     await db.flush()
@@ -251,11 +281,14 @@ async def create_document_approval(
     version_id: int,
     to_user_id: int,
     from_user_id: int,
+    approval_mode: str = "NORMAL",
 ) -> DocumentApproval:
     approval = DocumentApproval(
         version_id=version_id,
         to_user_id=to_user_id,
         from_user_id=from_user_id,
+        is_self_approval=to_user_id == from_user_id,
+        approval_mode=approval_mode,
         status=ApprovalStatus.PENDING,
     )
     db.add(approval)

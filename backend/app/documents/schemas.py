@@ -8,18 +8,20 @@ from app.core.enums import ApprovalStatus, DocumentGrade
 
 
 class DocumentAnalysisRequest(BaseModel):
-    file: UploadFile
+    file: UploadFile | None = None
+    upload_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     project_id: int = Field(gt=0)
-    project_team_id: int = Field(gt=0)
+    project_team_id: int | None = Field(default=None, gt=0)
     to_user_id: int = Field(gt=0, description="승인자의 project_member_id")
     document_id: int | None = Field(default=None, gt=0)
     base_version_id: int | None = Field(default=None, gt=0)
     name: str | None = Field(default=None, min_length=1, max_length=255)
-    change_note: str | None = None
     document_grade: DocumentGrade = DocumentGrade.PROJECT_PRIVATE
 
     @model_validator(mode="after")
     def validate_base(self):
+        if (self.file is None) == (self.upload_id is None):
+            raise ValueError("file 또는 upload_id 중 하나를 지정해주세요.")
         if (self.document_id is None) != (self.base_version_id is None):
             raise ValueError("document_id와 base_version_id를 함께 지정해주세요.")
         return self
@@ -27,14 +29,14 @@ class DocumentAnalysisRequest(BaseModel):
     @classmethod
     def as_form(
         cls,
-        file: Annotated[UploadFile, File()],
         project_id: Annotated[int, Form(gt=0)],
-        project_team_id: Annotated[int, Form(gt=0)],
         to_user_id: Annotated[int, Form(gt=0)],
+        file: Annotated[UploadFile | None, File()] = None,
+        upload_id: Annotated[str | None, Form()] = None,
+        project_team_id: Annotated[int | None, Form(gt=0)] = None,
         document_id: Annotated[int | None, Form(gt=0)] = None,
         base_version_id: Annotated[int | None, Form(gt=0)] = None,
         name: Annotated[str | None, Form(min_length=1, max_length=255)] = None,
-        change_note: Annotated[str | None, Form()] = None,
         document_grade: Annotated[
             DocumentGrade, Form()
         ] = DocumentGrade.PROJECT_PRIVATE,
@@ -46,13 +48,13 @@ class DocumentAnalysisRequest(BaseModel):
         try:
             return cls(
                 file=file,
+                upload_id=upload_id,
                 project_id=project_id,
                 project_team_id=project_team_id,
                 to_user_id=to_user_id,
                 document_id=document_id,
                 base_version_id=base_version_id,
                 name=name,
-                change_note=change_note,
                 document_grade=document_grade,
             )
         except ValidationError as exc:
@@ -60,6 +62,12 @@ class DocumentAnalysisRequest(BaseModel):
 
 
 AnalysisStatus = Literal["PENDING", "RUNNING", "COMPLETED", "FAILED"]
+
+
+class DocumentUploadResponse(BaseModel):
+    upload_id: str
+    original_filename: str
+    file_size: int
 
 
 class DocumentAnalysisStartResponse(BaseModel):
@@ -98,6 +106,45 @@ class OverwriteInfo(BaseModel):
     message: str
 
 
+class DiffSegment(BaseModel):
+    op: Literal["equal", "insert", "delete", "replace"]
+    old: str
+    new: str
+
+
+class CellChange(BaseModel):
+    column: str
+    old: str
+    new: str
+
+
+class ViewParagraph(BaseModel):
+    id: str
+    type: Literal["unchanged", "added", "removed", "modified", "moved"]
+    before: str | None
+    after: str | None
+    location: str
+    moved_from: str | None = None
+    trivial: bool = False
+    segments: list[DiffSegment] = Field(default_factory=list)
+    cells: list[CellChange] = Field(default_factory=list)
+
+
+class ViewHunk(BaseModel):
+    skipped: int = Field(ge=0)
+    paragraphs: list[ViewParagraph]
+
+
+class ChangeView(BaseModel):
+    hunks: list[ViewHunk]
+    skipped_after: int = Field(ge=0)
+
+
+class PiiSummary(BaseModel):
+    total: int = Field(ge=0)
+    by_type: dict[str, int] = Field(default_factory=dict)
+
+
 class DocumentAnalysisResult(BaseModel):
     version_id: int
     status: AnalysisStatus
@@ -105,7 +152,20 @@ class DocumentAnalysisResult(BaseModel):
     parser: ParserInfo | None = None
     changes: list[ChangeRow] = Field(default_factory=list)
     overwrite: OverwriteInfo | None = None
+    view: ChangeView | None = None
+    warnings: list[str] = Field(default_factory=list)
+    pii: PiiSummary | None = None
     placeholder: bool = True
+
+
+class DocumentVersionAnalysisResult(DocumentAnalysisResult):
+    """DB version_id 기준. 승인·반려·취소 이후에도 저장된 결과를 반환한다."""
+
+    document_id: int
+    analysis_version_id: int | None = None
+    approval_id: int | None = None
+    approval_status: ApprovalStatus | None = None
+    summary: list[str] = Field(default_factory=list)
 
 
 class ImpactCandidate(BaseModel):
@@ -134,6 +194,8 @@ class ApprovalRequestResponse(BaseModel):
     approval_id: int
     version_number: int | None = None
     status: ApprovalStatus
+    is_self_approval: bool = False
+    approval_mode: Literal["NORMAL", "SELF", "SKIP"] = "NORMAL"
 
 
 ApprovalPolicy = Literal["REQUIRED", "SKIP"]
@@ -158,6 +220,7 @@ class DocumentSummary(BaseModel):
     size: str
     documentId: int
     headVersionId: int
+    projectTeamId: int | None = None
     approvalPolicy: ApprovalPolicy = "REQUIRED"
 
 

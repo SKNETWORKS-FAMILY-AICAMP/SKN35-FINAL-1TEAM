@@ -37,7 +37,7 @@ class PolicySession:
 
 
 @pytest.fixture
-def policy_api():
+def policy_api(sqlite_schema):
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool,
     )
@@ -55,22 +55,22 @@ def policy_api():
         ])
         session.flush()
         session.add_all([
-            Project(project_id=1, company_id=1, project_owner=1, name="project"),
-            Project(project_id=2, company_id=1, project_owner=5, name="other project"),
+            Project(project_id=1, company_id=1, name="project"),
+            Project(project_id=2, company_id=1, name="other project"),
         ])
         session.flush()
         session.add_all([
-            ProjectTeam(project_team_id=10, project_id=1, name="team", team_leader=2),
-            ProjectTeam(project_team_id=11, project_id=1, name="other team", team_leader=4),
-            ProjectTeam(project_team_id=20, project_id=2, name="team 2", team_leader=5),
+            ProjectTeam(project_team_id=10, project_id=1, name="team"),
+            ProjectTeam(project_team_id=11, project_id=1, name="other team"),
+            ProjectTeam(project_team_id=20, project_id=2, name="team 2"),
         ])
         session.flush()
         for user_id, project_id, team_id, role in (
-            (1, 1, None, ProjectMemberRole.OWNER),
-            (2, 1, 10, ProjectMemberRole.LEADER),
+            (1, 1, None, ProjectMemberRole.PM),
+            (2, 1, 10, ProjectMemberRole.PL),
             (3, 1, 10, ProjectMemberRole.MEMBER),
-            (4, 1, 11, ProjectMemberRole.LEADER),
-            (5, 2, None, ProjectMemberRole.OWNER),
+            (4, 1, 11, ProjectMemberRole.PL),
+            (5, 2, None, ProjectMemberRole.PM),
         ):
             session.add(ProjectMember(
                 project_member_id=user_id, user_id=user_id, project_id=project_id,

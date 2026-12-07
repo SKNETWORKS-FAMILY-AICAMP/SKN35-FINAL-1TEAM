@@ -1,6 +1,16 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    Path,
+    Query,
+    Response,
+    UploadFile,
+    status,
+)
 from fastapi.responses import FileResponse
 
 from app.auth.dependencies import CurrentUser
@@ -19,10 +29,22 @@ from app.documents.schemas import (
     DocumentRejectRequest,
     DocumentRejectResponse,
     DocumentSummary,
+    DocumentUploadResponse,
+    DocumentVersionAnalysisResult,
 )
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 AnalysisId = Annotated[int, Path(gt=0, le=2**52 - 1)]
+
+
+@router.post("/upload-document", response_model=DocumentUploadResponse, status_code=status.HTTP_201_CREATED)
+async def upload_document_file(
+    db: SessionDep,
+    current_user: CurrentUser,
+    file: Annotated[UploadFile, File()],
+    project_id: Annotated[int, Form(gt=0)],
+):
+    return await service.upload_document_file(db, file, project_id, current_user)
 
 
 @router.patch("/approval_policy/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -53,9 +75,16 @@ async def start_document_analysis(
     "/document-analysis/result/{version_id}", response_model=DocumentAnalysisResult
 )
 async def get_document_analysis_result(
-    version_id: AnalysisId, current_user: CurrentUser
+    version_id: AnalysisId, db: SessionDep, current_user: CurrentUser
 ):
-    return await service.get_document_analysis_result(version_id, current_user)
+    return await service.get_document_analysis_result(db, version_id, current_user)
+
+
+@router.get("/versions/{version_id}/analysis", response_model=DocumentVersionAnalysisResult)
+async def get_version_analysis(
+    version_id: Annotated[int, Path(gt=0)], db: SessionDep, current_user: CurrentUser
+):
+    return await service.get_version_analysis(db, version_id, current_user)
 
 
 @router.get(

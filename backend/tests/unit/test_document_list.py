@@ -35,7 +35,7 @@ class ReadSession:
 
 
 @pytest.fixture
-def database():
+def database(sqlite_schema):
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine)
     with Session(engine) as session:
@@ -48,12 +48,12 @@ def database():
         for project_id in (1, 2, 3):
             session.add(Project(
                 project_id=project_id, company_id=1,
-                name=f"project {project_id}", project_owner=1,
+                name=f"project {project_id}",
             ))
             session.flush()
             session.add(ProjectTeam(
                 project_team_id=project_id, project_id=project_id,
-                name=f"team {project_id}", team_leader=1,
+                name=f"team {project_id}",
             ))
             session.flush()
             session.add(ProjectMember(
@@ -61,7 +61,7 @@ def database():
                 project_team_id=project_id, user_id=1,
             ))
         session.add(ProjectTeam(
-            project_team_id=4, project_id=1, name="other team", team_leader=1,
+            project_team_id=4, project_id=1, name="other team",
         ))
         session.flush()
         # Accessible projects, another team's private document, deleted
