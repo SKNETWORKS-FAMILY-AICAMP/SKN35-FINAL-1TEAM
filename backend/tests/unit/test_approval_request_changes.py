@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -23,14 +22,16 @@ from app.core.exceptions import (
 from app.db.session import get_db
 from app.documents import service
 from app.documents.router import router
+from app.storage.local import LocalStorage
 
 
 @pytest_asyncio.fixture
 async def submission(monkeypatch, tmp_path):
-    monkeypatch.setattr(service, "BASE_DIR", tmp_path)
-    monkeypatch.setattr(service, "STORAGE_DIR", tmp_path / "storage" / "temp")
-    service.STORAGE_DIR.mkdir(parents=True)
-    source = service.STORAGE_DIR / "test.txt"
+    storage = LocalStorage(tmp_path / "storage")
+    monkeypatch.setattr(service, "get_storage", lambda: storage)
+    monkeypatch.setattr(service.settings, "STORAGE_BACKEND", "local")
+    source = storage.root / "company_1/temp/test.txt"
+    source.parent.mkdir(parents=True)
     source.write_text("submitted content", encoding="utf-8")
     redis = FakeRedis(decode_responses=True)
     monkeypatch.setattr(service, "redis_client", redis)
@@ -38,7 +39,7 @@ async def submission(monkeypatch, tmp_path):
     record = {
         "user_id": 1,
         "company_id": 1,
-        "file_path": "storage/temp/test.txt",
+        "file_path": "company_1/temp/test.txt",
         "to_user_id": 20,
         "result": {"status": "COMPLETED"},
         "impact": {"impactTeams": []},
@@ -55,7 +56,7 @@ async def submission(monkeypatch, tmp_path):
         project_team_id=3,
         version_number=None,
         base_version_id=50,
-        s3_path="storage/temp/test.txt",
+        s3_path="company_1/temp/test.txt",
     )
     approval = SimpleNamespace(
         approval_id=200,
@@ -83,6 +84,7 @@ async def submission(monkeypatch, tmp_path):
         approval=approval,
         db=db,
         source=source,
+        storage=storage,
     )
     await redis.aclose()
 
@@ -102,7 +104,7 @@ async def test_cancel_is_idempotent_and_preserves_head_and_analysis(submission):
     assert stored["result"] == s.record["result"]
     assert s.version.s3_path is None
     assert not s.source.exists()
-    assert list(service.STORAGE_DIR.iterdir()) == []
+    assert list(s.source.parent.iterdir()) == []
 
 
 @pytest.mark.asyncio
@@ -111,7 +113,7 @@ async def test_cancel_new_and_updated_document(submission, new_document):
     s = submission
     s.version.base_version_id = None if new_document else 50
     s.document.head_version_id = None if new_document else 50
-    head = service.BASE_DIR / "storage" / "head" / "head.txt"
+    head = s.storage.root / "company_1/head/head.txt"
     head.parent.mkdir()
     head.write_text("approved content", encoding="utf-8")
     await service.cancel_approval_request(s.db, 123, s.user)
@@ -120,7 +122,7 @@ async def test_cancel_new_and_updated_document(submission, new_document):
     assert s.document.is_deleted == (YN.Y if new_document else YN.N)
     assert s.document.head_version_id == (None if new_document else 50)
     assert head.read_text(encoding="utf-8") == "approved content"
-    assert list(service.STORAGE_DIR.iterdir()) == []
+    assert list(s.source.parent.iterdir()) == []
 
     # 새 문서는 삭제 표시 이후에도 반복 취소로 파일·Redis 정리를 재시도할 수 있다.
     await service.cancel_approval_request(s.db, 123, s.user)
@@ -136,7 +138,7 @@ async def test_db_failure_restores_temp_file(submission, failure):
         await service.cancel_approval_request(s.db, 123, s.user)
     s.db.rollback.assert_awaited_once()
     assert s.source.read_text(encoding="utf-8") == "submitted content"
-    assert list(service.STORAGE_DIR.iterdir()) == [s.source]
+    assert list(s.source.parent.iterdir()) == [s.source]
     stored = json.loads(await s.redis.get(service._analysis_key(123)))
     assert stored["approval_response"]["status"] == "PENDING"
 
@@ -160,8 +162,8 @@ async def test_file_delete_failure_can_be_retried(
     s.document.head_version_id = None if new_document else 50
     with monkeypatch.context() as patch:
         patch.setattr(
-            Path,
-            "unlink",
+            s.storage,
+            "delete",
             lambda *args, **kwargs: (_ for _ in ()).throw(
                 PermissionError("file locked")
             ),
@@ -172,9 +174,9 @@ async def test_file_delete_failure_can_be_retried(
     s.db.rollback.assert_not_awaited()
     assert s.approval.status == ApprovalStatus.CANCELED
     assert s.version.s3_path is None
-    assert len(list(service.STORAGE_DIR.iterdir())) == 1
+    assert len(list(s.source.parent.iterdir())) == 1
     await service.cancel_approval_request(s.db, 123, s.user)
-    assert list(service.STORAGE_DIR.iterdir()) == []
+    assert list(s.source.parent.iterdir()) == []
     stored = json.loads(await s.redis.get(service._analysis_key(123)))
     assert stored["approval_response"]["status"] == "CANCELED"
 

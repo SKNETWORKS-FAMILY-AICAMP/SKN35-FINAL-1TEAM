@@ -98,6 +98,11 @@ def test_symlink_escape_rejected(storage, tmp_path):
     outside.mkdir()
     (outside / "secret.txt").write_text("secret", encoding="utf-8")
     storage.root.mkdir(parents=True, exist_ok=True)
-    (storage.root / "link").symlink_to(outside, target_is_directory=True)
+    try:
+        (storage.root / "link").symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows 실행 계정에 심볼릭 링크 생성 권한이 없음")
+        raise
     with pytest.raises(PermissionError), storage.open("link/secret.txt"):
         pass

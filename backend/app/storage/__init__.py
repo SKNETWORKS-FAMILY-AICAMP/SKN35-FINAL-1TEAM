@@ -1,16 +1,16 @@
 """파일 저장소. .env의 STORAGE_BACKEND로 구현체를 고른다.
 
     STORAGE_BACKEND=local (기본, 비어 있어도 local) → LocalStorage (LOCAL_STORAGE_DIR, 비면 backend/storage)
-    STORAGE_BACKEND=s3                             → app.storage.s3.S3Storage (백엔드 담당)
+    STORAGE_BACKEND=s3                             → S3Storage (S3_BUCKET, AWS_REGION)
 
 서비스 코드와 Celery 작업은 구현체를 직접 만들지 말고 get_storage()만 쓴다.
 """
 
 from functools import lru_cache
 
-from app.storage.base import FileStorage, InvalidStorageKey, validate_key
+from app.storage.base import FileStorage, InvalidStorageKey, StorageError, validate_key
 
-__all__ = ["FileStorage", "InvalidStorageKey", "get_storage", "validate_key"]
+__all__ = ["FileStorage", "InvalidStorageKey", "StorageError", "get_storage", "validate_key"]
 
 
 @lru_cache(maxsize=1)

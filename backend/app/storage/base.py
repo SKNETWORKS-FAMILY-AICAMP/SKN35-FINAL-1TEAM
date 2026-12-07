@@ -27,11 +27,15 @@ class InvalidStorageKey(ValueError):
     """저장소 밖을 가리키거나 형식이 틀린 키"""
 
 
+class StorageError(OSError):
+    """저장소 연결·권한·설정 또는 객체 처리 실패."""
+
+
 def validate_key(key: str) -> str:
     """키 형식을 검사하고 그대로 돌려준다. 틀리면 InvalidStorageKey."""
     if not isinstance(key, str) or not key or key.strip() != key:
         raise InvalidStorageKey(f"저장소 키가 비었거나 앞뒤에 공백이 있습니다: {key!r}")
-    if "\\" in key or "\x00" in key:
+    if "\\" in key or "\x00" in key or ":" in key:
         raise InvalidStorageKey(f"저장소 키에 쓸 수 없는 문자가 있습니다: {key!r}")
     if key.startswith("/") or key.endswith("/"):
         raise InvalidStorageKey(f"저장소 키는 /로 시작하거나 끝날 수 없습니다: {key!r}")

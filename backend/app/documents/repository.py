@@ -1,3 +1,5 @@
+import hashlib
+
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -120,6 +122,18 @@ async def get_document(db: AsyncSession, document_id: int):
     return await db.get(Document, document_id)
 
 
+async def get_download_version(db: AsyncSession, company_id: int, filename: str):
+    match = DocumentVersion.s3_path == filename
+    if "/" not in filename:
+        match = DocumentVersion.s3_path.endswith("/" + filename, autoescape=True)
+    return await db.scalar(
+        select(DocumentVersion)
+        .join(Document, DocumentVersion.document_id == Document.document_id)
+        .join(Project, Document.project_id == Project.project_id)
+        .where(Project.company_id == company_id, match)
+    )
+
+
 async def get_version_by_analysis_id(db: AsyncSession, analysis_id: int):
     return await db.scalar(
         select(DocumentVersion).where(DocumentVersion.analysis_id == analysis_id)
@@ -154,6 +168,23 @@ async def lock_analysis_submission(db: AsyncSession, analysis_id: int):
     # 음수 키를 사용해 일반 DB ID 기반 잠금과 구분한다. commit/rollback 시 자동 해제.
     if db.get_bind().dialect.name == "postgresql":
         await db.execute(select(func.pg_advisory_xact_lock(-analysis_id)))
+
+
+async def lock_upload_submission(db: AsyncSession, upload_id: str):
+    # 같은 원본의 서로 다른 분석 ID에서 발생하는 중복 제출도 직렬화한다.
+    if db.get_bind().dialect.name == "postgresql":
+        identifier = int.from_bytes(hashlib.sha256(upload_id.encode()).digest()[:8], "big") % (2**52)
+        await db.execute(select(func.pg_advisory_xact_lock(-(2**52 + identifier))))
+
+
+async def get_submission_by_upload_id(db: AsyncSession, upload_id: str):
+    return (await db.execute(
+        select(Document, DocumentVersion, DocumentApproval)
+        .select_from(DocumentVersion)
+        .join(Document, Document.document_id == DocumentVersion.document_id)
+        .join(DocumentApproval, DocumentApproval.version_id == DocumentVersion.version_id)
+        .where(DocumentVersion.analysis_metadata["upload_id"].as_string() == upload_id)
+    )).one_or_none()
 
 
 async def get_submission_by_path(

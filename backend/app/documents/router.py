@@ -125,8 +125,13 @@ async def list_documents(
 
 
 @router.get("/download-document", response_class=FileResponse)
-async def download_document(filename: str):
-    return await service.download_document(filename)
+async def download_document(
+    db: SessionDep,
+    current_user: CurrentUser,
+    filename: str | None = None,
+    version_id: Annotated[int | None, Query(gt=0)] = None,
+):
+    return await service.download_document(db, current_user, filename, version_id)
 
 
 @router.post("/approve-document", response_model=DocumentApproveResponse)
