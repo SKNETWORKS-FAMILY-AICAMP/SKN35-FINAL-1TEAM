@@ -2,7 +2,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.core.enums import YN, ApprovalStatus, DocumentGrade
+from app.core.enums import YN, ApprovalMode, ApprovalStatus, DocumentGrade
 from app.documents.models import (
     Document,
     DocumentApproval,
@@ -281,13 +281,13 @@ async def create_document_approval(
     version_id: int,
     to_user_id: int,
     from_user_id: int,
-    approval_mode: str = "NORMAL",
+    approval_mode: ApprovalMode = ApprovalMode.NORMAL,
 ) -> DocumentApproval:
     approval = DocumentApproval(
         version_id=version_id,
         to_user_id=to_user_id,
         from_user_id=from_user_id,
-        is_self_approval=to_user_id == from_user_id,
+        is_self_approval=YN.Y if to_user_id == from_user_id else YN.N,
         approval_mode=approval_mode,
         status=ApprovalStatus.PENDING,
     )
