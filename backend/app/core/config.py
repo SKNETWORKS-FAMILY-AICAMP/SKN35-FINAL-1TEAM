@@ -46,6 +46,11 @@ class Settings(BaseSettings):
     # 한글(HWP·HWPX) 파서 kordoc 수정판의 dist/cli.js 절대 경로 (backend/tools/kordoc 빌드 결과)
     # 없으면 HWP·HWPX 분석만 "파서가 설정되지 않았습니다"로 실패하고 다른 형식은 그대로 동작
     KORDOC_CLI: str | None = None
+    # 문서 분석에 사용하는 고정 마스킹 키. 미설정 시 파이프라인이 분석을 거절한다.
+    PII_MASK_KEY: str | None = None
+    CLAMAV_ENABLED: bool = False
+    CLAMAV_HOST: str = "127.0.0.1"
+    CLAMAV_PORT: int = 3310
 
     # 파일 저장소 (app/storage): local | s3. 비어 있으면 local
     STORAGE_BACKEND: str = "local"
