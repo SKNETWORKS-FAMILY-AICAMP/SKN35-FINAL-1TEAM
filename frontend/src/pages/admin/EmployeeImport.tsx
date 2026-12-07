@@ -3,6 +3,7 @@ import { useRef, useState } from 'react'
 
 import { errorMessage } from '../../api/client'
 import {
+  COMPANY_USERS_KEY,
   downloadUserImportTemplate,
   importUsers,
   organizationQueries,
@@ -56,9 +57,8 @@ function EmployeeImport({ onNotify }: EmployeeImportProps) {
   const importMutation = useMutation({
     mutationFn: importUsers,
     onSuccess: ({ created_count }) => {
-      queryClient.invalidateQueries({
-        queryKey: organizationQueries.users().queryKey,
-      })
+      queryClient.invalidateQueries({ queryKey: COMPANY_USERS_KEY })
+      queryClient.invalidateQueries({ queryKey: organizationQueries.departments().queryKey })
       reset()
       onNotify(`직원 ${created_count}명을 등록하고 비밀번호 설정 메일을 보냈습니다.`)
     },

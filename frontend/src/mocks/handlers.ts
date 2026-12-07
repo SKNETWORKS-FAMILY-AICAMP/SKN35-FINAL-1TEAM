@@ -129,7 +129,16 @@ async function uploadDocumentFile(request: Request) {
 }
 
 // 분석을 시작한 버전별 진행 상황 (version_id → 정보)
-const uploads = new Map<number, { fileName: string; isUpdate: boolean; startedAt: number }>()
+const uploads = new Map<
+  number,
+  {
+    fileName: string
+    isUpdate: boolean
+    startedAt: number
+    mode: 'approver' | 'self' | 'skip'
+    documentId: number | null
+  }
+>()
 async function startDocumentAnalysis(request: Request) {
   const userId = getUserId(request)
   if (!userId) return unauthorized()
@@ -149,17 +158,24 @@ async function startDocumentAnalysis(request: Request) {
   if (!approver) {
     return HttpResponse.json({ detail: '프로젝트 승인자를 찾을 수 없습니다.' }, { status: 404 })
   }
-  if (approver.role === 'MEMBER') {
+  // 승인 방식: 승인 생략 문서는 바로 반영(승인자 = 본인), PM·PL 본인 제출은 자기 승인(승인자 = 본인),
+  // 그 외는 다른 승인권자 지정. 승인권자 후보 API(self_approval)와 같은 규칙
+  const documentId = form.get('document_id') ? Number(form.get('document_id')) : null
+  const skip = documents.find((d) => d.documentId === documentId)?.approvalPolicy === 'SKIP'
+  const isSelf = approver.user_id === userId
+  let mode: 'approver' | 'self' | 'skip' = 'approver'
+  if (isSelf && skip) mode = 'skip'
+  else if (isSelf && approver.role !== 'MEMBER') mode = 'self'
+  else if (approver.role === 'MEMBER') {
     return HttpResponse.json({ detail: '선택한 멤버에게 승인 권한이 없습니다.' }, { status: 403 })
-  }
-  if (approver.user_id === userId) {
+  } else if (isSelf) {
     return HttpResponse.json({ detail: '본인을 승인자로 지정할 수 없습니다.' }, { status: 400 })
   }
-  const isUpdate = form.get('document_id') != null && form.get('base_version_id') != null
+  const isUpdate = documentId != null && form.get('base_version_id') != null
   const storedFilename = `${crypto.randomUUID().replaceAll('-', '')}${file.name.slice(file.name.lastIndexOf('.')).toLowerCase()}`
   await delay(400)
   const versionId = nextVersionId++
-  uploads.set(versionId, { fileName: file.name, isUpdate, startedAt: Date.now() })
+  uploads.set(versionId, { fileName: file.name, isUpdate, startedAt: Date.now(), mode, documentId })
   return HttpResponse.json(
     {
       version_id: versionId,
@@ -262,16 +278,45 @@ export const implementedHandlers = [
   http.post(`${API}/auth/refresh`, unauthorized),
   http.post(`${API}/auth/logout`, noContent),
 
+  // backend GET /companies/users: 이름순 한 페이지 + 부서·이름/이메일·권한 조건
   http.get(`${API}/companies/users`, ({ request }) => {
     if (!getUserId(request)) return unauthorized()
-    const users = accounts.map((a) => ({
+    const params = new URL(request.url).searchParams
+    const page = Number(params.get('page') ?? 1)
+    const size = Number(params.get('size') ?? 20)
+    const dept = params.get('dept_id')
+    const q = params.get('q')?.trim()
+    const types = params.getAll('user_type')
+    const matched = accounts
+      .filter(
+        (a) =>
+          (!dept || (dept === 'none' ? a.dept_id === null : a.dept_id === Number(dept))) &&
+          (!q || a.name.includes(q) || a.email.includes(q)) &&
+          (types.length === 0 || types.includes(a.user_type)),
+      )
+      .sort((a, b) => a.name.localeCompare(b.name) || a.user_id - b.user_id)
+    const users = matched.slice((page - 1) * size, page * size).map((a) => ({
       user_id: a.user_id,
       dept_id: a.dept_id,
       name: a.name,
       email: a.email,
       user_type: a.user_type,
+      status: a.status,
     }))
-    return HttpResponse.json({ users })
+    return HttpResponse.json({ users, total: matched.length, page, size })
+  }),
+  http.get(`${API}/users/me`, ({ request }) => {
+    const account = accounts.find((a) => a.user_id === getUserId(request))
+    if (!account) return unauthorized()
+    return HttpResponse.json({
+      user_id: account.user_id,
+      company_id: 1,
+      dept_id: account.dept_id,
+      name: account.name,
+      email: account.email,
+      user_type: account.user_type,
+      status: account.status,
+    })
   }),
 
   http.get(`${API}/projects`, ({ request }) => {
@@ -381,8 +426,21 @@ export const implementedHandlers = [
         })),
     )
   }),
-  http.get<{ projectId: string }>(`${API}/projects/:projectId/invitations`, ({ params }) =>
-    HttpResponse.json(invitations.filter((i) => i.project_id === Number(params.projectId))),
+  // PM 은 모든 초대, PL 은 자기 팀 멤버 초대만
+  http.get<{ projectId: string }>(
+    `${API}/projects/:projectId/invitations`,
+    ({ params, request }) => {
+      const found = findProjectForUser(Number(params.projectId), getUserId(request))
+      if (!found || found.member.role === 'MEMBER') return forbidden()
+      return HttpResponse.json(
+        invitations.filter(
+          (i) =>
+            i.project_id === found.project.project_id &&
+            (found.member.role === 'PM' ||
+              (i.kind === 'MEMBER' && i.project_team_id === found.member.project_team_id)),
+        ),
+      )
+    },
   ),
   http.post<{ projectId: string }, { user_ids: number[] }>(
     `${API}/projects/:projectId/invitations`,
@@ -479,6 +537,251 @@ export const implementedHandlers = [
       return HttpResponse.json(team, { status: 201 })
     },
   ),
+  // 멤버 추가: PM 은 모든 팀, PL 은 자기 팀
+  http.post<
+    { projectId: string },
+    { members: { user_id: number; project_team_id: number; role: 'PL' | 'MEMBER' }[] }
+  >(`${API}/projects/:projectId/members`, async ({ params, request }) => {
+    const projectId = Number(params.projectId)
+    const found = findProjectForUser(projectId, getUserId(request))
+    if (!found) return notFound()
+    if (found.project.status === 'END') {
+      return HttpResponse.json({ detail: '종료된 프로젝트입니다.' }, { status: 409 })
+    }
+    const { member } = found
+    const { members } = await request.json()
+    if (
+      member.role === 'MEMBER' ||
+      (member.role === 'PL' && members.some((m) => m.project_team_id !== member.project_team_id))
+    ) {
+      return forbidden()
+    }
+    if (members.some((m) => projectMembers.some((x) => x.project_id === projectId && x.user_id === m.user_id))) {
+      return HttpResponse.json({ detail: '이미 프로젝트 멤버인 사용자가 포함되어 있습니다.' }, { status: 409 })
+    }
+    for (const m of members) {
+      projectMembers.push({
+        project_member_id: Math.max(...projectMembers.map((x) => x.project_member_id)) + 1,
+        project_id: projectId,
+        project_team_id: m.project_team_id,
+        user_id: m.user_id,
+        role: m.role,
+      })
+    }
+    const added = new Set(members.map((m) => m.user_id))
+    return HttpResponse.json(
+      { members: membersOf(projectId).filter((m) => added.has(m.user_id)) },
+      { status: 201 },
+    )
+  }),
+  // PL 권한 부여·해제: PM 은 모든 팀, PL 은 자기 팀. 팀의 마지막 PL 은 해제 불가
+  http.patch<{ projectId: string; memberId: string }, { role: 'PL' | 'MEMBER' }>(
+    `${API}/projects/:projectId/members/:memberId`,
+    async ({ params, request }) => {
+      const projectId = Number(params.projectId)
+      const found = findProjectForUser(projectId, getUserId(request))
+      if (!found) return notFound()
+      const target = projectMembers.find(
+        (m) => m.project_id === projectId && m.project_member_id === Number(params.memberId),
+      )
+      if (!target) return notFound()
+      const { member } = found
+      if (
+        member.role === 'MEMBER' ||
+        target.role === 'PM' ||
+        (member.role === 'PL' && target.project_team_id !== member.project_team_id)
+      ) {
+        return forbidden()
+      }
+      const { role } = await request.json()
+      if (
+        target.role === 'PL' &&
+        role === 'MEMBER' &&
+        projectMembers.filter((m) => m.project_team_id === target.project_team_id && m.role === 'PL')
+          .length <= 1
+      ) {
+        return HttpResponse.json({ detail: '팀에는 PL이 1명 이상 있어야 합니다.' }, { status: 400 })
+      }
+      target.role = role
+      return HttpResponse.json(membersOf(projectId).find((m) => m.project_member_id === target.project_member_id))
+    },
+  ),
+  // 프로젝트 수정: PM 만, 보낸 항목만 변경
+  http.patch<{ projectId: string }, { name?: string; status?: 'START' | 'END' }>(
+    `${API}/projects/:projectId`,
+    async ({ params, request }) => {
+      const found = findProjectForUser(Number(params.projectId), getUserId(request))
+      if (!found) return notFound()
+      if (found.member.role !== 'PM') return forbidden()
+      const body = await request.json()
+      if (body.name !== undefined) found.project.name = body.name.trim()
+      if (body.status !== undefined) found.project.status = body.status
+      return HttpResponse.json({
+        ...found.project,
+        updated_at: new Date().toISOString(),
+        my_role: found.member.role,
+        my_project_team_id: found.member.project_team_id,
+      })
+    },
+  ),
+  // PM 재지정: 새 PM 은 팀에서 빠지고 기존 PM 은 프로젝트에서 제외
+  http.put<{ projectId: string }, { user_id: number }>(
+    `${API}/projects/:projectId/pm`,
+    async ({ params, request }) => {
+      const projectId = Number(params.projectId)
+      const found = findProjectForUser(projectId, getUserId(request))
+      if (!found) return notFound()
+      if (found.member.role !== 'PM') return forbidden()
+      const { user_id } = await request.json()
+      const account = accounts.find((a) => a.user_id === user_id)
+      if (!account) return notFound()
+      if (account.user_type === 'LIMITED') {
+        return HttpResponse.json(
+          { detail: 'MANAGER 또는 ADMIN 권한 직원만 PM으로 지정할 수 있습니다.' },
+          { status: 403 },
+        )
+      }
+      if (user_id === found.member.user_id) {
+        return HttpResponse.json({ detail: '이미 프로젝트 PM입니다.' }, { status: 409 })
+      }
+      const target = projectMembers.find((m) => m.project_id === projectId && m.user_id === user_id)
+      if (
+        target?.role === 'PL' &&
+        projectMembers.filter(
+          (m) => m.project_team_id === target.project_team_id && m.role === 'PL',
+        ).length <= 1
+      ) {
+        return HttpResponse.json(
+          { detail: '팀의 마지막 PL은 PM으로 지정할 수 없습니다. 다른 PL을 먼저 지정해주세요.' },
+          { status: 400 },
+        )
+      }
+      projectMembers.splice(projectMembers.indexOf(found.member), 1)
+      let pm = target
+      if (pm) {
+        pm.project_team_id = null
+        pm.role = 'PM'
+      } else {
+        pm = {
+          project_member_id: Math.max(...projectMembers.map((m) => m.project_member_id)) + 1,
+          project_id: projectId,
+          project_team_id: null,
+          user_id,
+          role: 'PM',
+        }
+        projectMembers.push(pm)
+        for (const i of invitations.filter(
+          (x) => x.project_id === projectId && x.invitee_user_id === user_id && x.status === 'PENDING',
+        )) {
+          invitations.splice(invitations.indexOf(i), 1)
+        }
+      }
+      return HttpResponse.json(membersOf(projectId).find((m) => m.user_id === user_id))
+    },
+  ),
+  // 팀 정보 수정: PM 또는 그 팀 PL
+  http.patch<
+    { projectId: string; teamId: string },
+    { name?: string; description?: string | null; keywords?: string[] }
+  >(`${API}/projects/:projectId/teams/:teamId`, async ({ params, request }) => {
+    const projectId = Number(params.projectId)
+    const found = findProjectForUser(projectId, getUserId(request))
+    if (!found) return notFound()
+    const team = projectTeams.find(
+      (t) => t.project_id === projectId && t.project_team_id === Number(params.teamId),
+    )
+    if (!team) return notFound()
+    const { member } = found
+    if (!(member.role === 'PM' || (member.role === 'PL' && member.project_team_id === team.project_team_id))) {
+      return forbidden()
+    }
+    const body = await request.json()
+    if (
+      body.name !== undefined &&
+      projectTeams.some(
+        (t) => t.project_id === projectId && t.name === body.name && t !== team,
+      )
+    ) {
+      return HttpResponse.json({ detail: '이미 존재하는 팀 이름입니다.' }, { status: 409 })
+    }
+    if (body.name !== undefined) team.name = body.name.trim()
+    if (body.description !== undefined) team.description = body.description?.trim() || null
+    if (body.keywords !== undefined) team.keywords = body.keywords
+    return HttpResponse.json(team)
+  }),
+  // 멤버 삭제: PM 은 모든 팀, PL 은 자기 팀. PM 과 팀의 마지막 PL 은 삭제 불가
+  http.delete<{ projectId: string; memberId: string }>(
+    `${API}/projects/:projectId/members/:memberId`,
+    ({ params, request }) => {
+      const projectId = Number(params.projectId)
+      const found = findProjectForUser(projectId, getUserId(request))
+      if (!found) return notFound()
+      const { member: requester } = found
+      const target = projectMembers.find(
+        (m) => m.project_id === projectId && m.project_member_id === Number(params.memberId),
+      )
+      if (!target) return notFound()
+      if (
+        requester.role === 'MEMBER' ||
+        target.role === 'PM' ||
+        (requester.role === 'PL' && target.project_team_id !== requester.project_team_id)
+      ) {
+        return forbidden()
+      }
+      if (
+        target.role === 'PL' &&
+        projectMembers.filter(
+          (m) => m.project_team_id === target.project_team_id && m.role === 'PL',
+        ).length <= 1
+      ) {
+        return HttpResponse.json({ detail: '팀에는 PL이 1명 이상 있어야 합니다.' }, { status: 400 })
+      }
+      projectMembers.splice(projectMembers.indexOf(target), 1)
+      return noContent()
+    },
+  ),
+  // 초대 취소: PM 은 모든 초대, PL 은 자기 팀 멤버 초대만
+  http.delete<{ projectId: string; invitationId: string }>(
+    `${API}/projects/:projectId/invitations/:invitationId`,
+    ({ params, request }) => {
+      const projectId = Number(params.projectId)
+      const found = findProjectForUser(projectId, getUserId(request))
+      if (!found) return notFound()
+      const invitation = invitations.find(
+        (i) => i.project_id === projectId && i.invitation_id === Number(params.invitationId),
+      )
+      if (!invitation) return notFound()
+      const { member } = found
+      if (
+        !(
+          member.role === 'PM' ||
+          (member.role === 'PL' &&
+            invitation.kind === 'MEMBER' &&
+            invitation.project_team_id === member.project_team_id)
+        )
+      ) {
+        return forbidden()
+      }
+      if (invitation.status !== 'PENDING') {
+        return HttpResponse.json({ detail: '이미 수락한 초대입니다.' }, { status: 409 })
+      }
+      invitations.splice(invitations.indexOf(invitation), 1)
+      return noContent()
+    },
+  ),
+  // 초대 거절: 초대받은 본인만
+  http.delete<{ invitationId: string }>(
+    `${API}/invitations/:invitationId`,
+    ({ params, request }) => {
+      const invitation = invitations.find((i) => i.invitation_id === Number(params.invitationId))
+      if (!invitation || invitation.invitee_user_id !== getUserId(request)) return notFound()
+      if (invitation.status !== 'PENDING') {
+        return HttpResponse.json({ detail: '이미 수락한 초대입니다.' }, { status: 409 })
+      }
+      invitations.splice(invitations.indexOf(invitation), 1)
+      return noContent()
+    },
+  ),
 ]
 
 // 백엔드에 아직 없는 API 의 목업
@@ -503,13 +806,18 @@ export const pendingHandlers = [
     `${API}/documents/approval-request/:versionId`,
     async ({ params }) => {
       await delay(300)
+      const versionId = Number(params.versionId)
+      const started = uploads.get(versionId)
+      // 자기 승인·승인 생략은 승인 대기 없이 바로 HEAD 새 버전이 된다
+      const direct = started != null && started.mode !== 'approver'
+      const doc = documents.find((d) => d.documentId === started?.documentId)
       return HttpResponse.json({
-        analysis_version_id: Number(params.versionId),
-        document_id: 1,
-        version_id: Number(params.versionId),
-        approval_id: Number(params.versionId),
-        version_number: null,
-        status: 'PENDING',
+        analysis_version_id: versionId,
+        document_id: started?.documentId ?? 1,
+        version_id: versionId,
+        approval_id: versionId,
+        version_number: direct ? (doc?.version ?? 0) + 1 : null,
+        status: direct ? 'APPROVED' : 'PENDING',
       })
     },
   ),

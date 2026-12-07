@@ -1,6 +1,7 @@
 import enum
 from datetime import datetime
 
+from app.core.enums import YN
 from app.db.base import Base
 from sqlalchemy import (
     ARRAY,
@@ -85,12 +86,12 @@ class ProjectMember(Base):
             "role <> 'PM' OR project_team_id IS NULL",
             name="ck_project_member_pm_no_team",
         ),
-        # 프로젝트당 PM 1명
+        # 프로젝트당 PM 1명 (삭제된 멤버 제외)
         Index(
             "uq_project_member_pm",
             "project_id",
             unique=True,
-            postgresql_where=text("role = 'PM'"),
+            postgresql_where=text("role = 'PM' AND is_deleted = 'N'"),
         ),
     )
 
@@ -104,6 +105,10 @@ class ProjectMember(Base):
         Enum(ProjectMemberRole, name="project_member_role"),
         default=ProjectMemberRole.MEMBER,
         server_default=ProjectMemberRole.MEMBER.value,
+    )
+    # 멤버 삭제는 소프트 삭제 (문서 버전·승인·알림이 멤버를 참조)
+    is_deleted: Mapped[YN] = mapped_column(
+        Enum(YN, name="yn"), default=YN.N, server_default=YN.N.value
     )
 
 

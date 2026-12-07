@@ -16,6 +16,13 @@ class ApprovalStatus(str, enum.Enum):
     REJECTED = "REJECTED"
     CANCELED = "CANCELED"
 
+
+class ApprovalMode(str, enum.Enum):
+    SKIP = "SKIP"
+    SELF = "SELF"
+    NORMAL = "NORMAL"
+
+
 class ProjectMemberRole(str, enum.Enum):
     PM = "PM"
     PL = "PL"

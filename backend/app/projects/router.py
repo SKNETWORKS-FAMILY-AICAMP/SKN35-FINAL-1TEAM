@@ -14,9 +14,12 @@ from app.projects.schemas import (
     ProjectMembersCreateRequest,
     ProjectMembersCreateResponse,
     ProjectMemberUpdateRequest,
+    ProjectPMUpdateRequest,
     ProjectTeamCreateRequest,
     ProjectTeamListResponse,
     ProjectTeamResponse,
+    ProjectTeamUpdateRequest,
+    ProjectUpdateRequest,
 )
 from fastapi import APIRouter, status
 
@@ -67,6 +70,28 @@ async def get_project_detail(
     return await service.get_project_detail(db, current_user, project_id)
 
 
+# 프로젝트 수정: PM만 가능, 이름·진행 상태(START·END) 중 보낸 항목만 변경
+@router.patch("/{project_id}", response_model=ProjectDetailResponse)
+async def update_project(
+    project_id: int,
+    body: ProjectUpdateRequest,
+    db: SessionDep,
+    current_user: CurrentUser,
+):
+    return await service.update_project(db, current_user, project_id, body)
+
+
+# PM 재지정: 현재 PM 또는 회사 ADMIN만 가능, 기존 PM은 프로젝트에서 제외
+@router.put("/{project_id}/pm", response_model=ProjectMemberDetail)
+async def update_project_pm(
+    project_id: int,
+    body: ProjectPMUpdateRequest,
+    db: SessionDep,
+    current_user: CurrentUser,
+):
+    return await service.update_project_pm(db, current_user, project_id, body.user_id)
+
+
 # 프로젝트 멤버 목록 조회: 프로젝트 멤버만 가능
 @router.get("/{project_id}/members", response_model=ProjectMemberListResponse)
 async def get_project_members(
@@ -101,6 +126,38 @@ async def update_project_member(
     )
 
 
+# 프로젝트 멤버 삭제(소프트 삭제): PM(모든 팀), PL(자기 팀)만 가능, PM·팀의 마지막 PL 제외
+@router.delete(
+    "/{project_id}/members/{project_member_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_project_member(
+    project_id: int,
+    project_member_id: int,
+    db: SessionDep,
+    current_user: CurrentUser,
+):
+    await service.delete_project_member(
+        db, current_user, project_id, project_member_id
+    )
+
+
+# 팀 정보 수정: PM(모든 팀), 그 팀 PL만 가능, 이름·설명·키워드 중 보낸 항목만 변경
+@router.patch(
+    "/{project_id}/teams/{project_team_id}", response_model=ProjectTeamResponse
+)
+async def update_project_team(
+    project_id: int,
+    project_team_id: int,
+    body: ProjectTeamUpdateRequest,
+    db: SessionDep,
+    current_user: CurrentUser,
+):
+    return await service.update_project_team(
+        db, current_user, project_id, project_team_id, body
+    )
+
+
 # 프로젝트 팀 목록 조회: 프로젝트 멤버만 가능 (팀별 PL 목록 포함)
 @router.get("/{project_id}/teams", response_model=ProjectTeamListResponse)
 async def get_project_teams(project_id: int, db: SessionDep, current_user: CurrentUser):
@@ -123,12 +180,28 @@ async def invite_pls(
     return await service.invite_pls(db, current_user, project_id, body.user_ids)
 
 
-# 프로젝트 초대 목록 조회 (PL 초대·멤버 초대): PM만 가능
+# 프로젝트 초대 목록 조회: PM은 모든 초대, PL은 자기 팀 멤버 초대만
 @router.get("/{project_id}/invitations", response_model=list[InvitationResponse])
 async def get_project_invitations(
     project_id: int, db: SessionDep, current_user: CurrentUser
 ):
     return await service.get_project_invitations(db, current_user, project_id)
+
+
+# 초대 취소: 대기 중 초대만. PM(모든 초대), PL(자기 팀 멤버 초대)만 가능
+@router.delete(
+    "/{project_id}/invitations/{invitation_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def cancel_project_invitation(
+    project_id: int,
+    invitation_id: int,
+    db: SessionDep,
+    current_user: CurrentUser,
+):
+    await service.cancel_project_invitation(
+        db, current_user, project_id, invitation_id
+    )
 
 
 # 내가 받은 대기 중 초대 목록 조회
@@ -151,3 +224,13 @@ async def accept_invitation(
     body: ProjectTeamCreateRequest | None = None,
 ):
     return await service.accept_invitation(db, current_user, invitation_id, body)
+
+
+# 초대 거절: 초대받은 본인만, 대기 중 초대만 가능
+@invitations_router.delete(
+    "/{invitation_id}", status_code=status.HTTP_204_NO_CONTENT
+)
+async def decline_invitation(
+    invitation_id: int, db: SessionDep, current_user: CurrentUser
+):
+    await service.decline_invitation(db, current_user, invitation_id)

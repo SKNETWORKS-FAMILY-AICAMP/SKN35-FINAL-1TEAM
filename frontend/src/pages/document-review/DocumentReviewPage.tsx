@@ -207,7 +207,7 @@ function DocumentReviewPage() {
             mode={mode}
             oldLabel={`이전 ${review.headVersion}`}
             newLabel={`${review.candidateVersion} · 검토 중`}
-            paragraphs={review.paragraphs}
+            view={review.view}
           />
           <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-background-700/60 pt-3 text-small text-foreground-500">
             <i className="ri-information-line text-body" />

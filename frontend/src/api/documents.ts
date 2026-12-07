@@ -5,25 +5,47 @@ import { request } from './client'
 export type Scope = '사내 공개' | '프로젝트 내부' | '팀 내부' | '외부 공유'
 export type FileExt = 'DOCX' | 'PPTX' | 'XLSX' | 'MD' | 'PDF' | 'HWP' | 'HWPX' | 'TXT'
 
-// backend/app/pipeline/models.py 의 Location 과 같은 모양
-export interface Location {
-  page?: number | null
-  slide?: number | null
-  sheet?: string | null
-  row?: number | null
-  index?: number | null
+// 변경 보기 (CHG-06) = backend/app/pipeline/diff/view.py 의 ChangeView.
+// 문서 전체가 아니라 바뀐 문단 + 앞뒤 1문단(문맥)만 온다. 문서 전체는 원본 다운로드로 본다
+export type DiffType = 'unchanged' | 'added' | 'removed' | 'modified' | 'moved'
+
+// 문단 안 바뀐 구간 (강조용). equal 은 그대로인 부분
+export interface DiffSegment {
+  op: 'equal' | 'insert' | 'delete' | 'replace'
+  old: string
+  new: string
 }
 
-export type DiffType = 'unchanged' | 'added' | 'removed' | 'modified'
+// 표 행이면 바뀐 칸
+export interface CellChange {
+  column: string
+  old: string
+  new: string
+}
 
 export interface ParagraphDiff {
-  id: string
-  type: DiffType
-  before: string | null
-  after: string | null
-  author: string | null
-  version: string | null
-  location: Location
+  id: string // "n12" 새 문서 문단 · "o7" 삭제된 문단 (화면 이동 앵커로도 쓴다)
+  type: DiffType // unchanged 는 앞뒤 문맥 문단
+  before: string | null // 이전 글 (추가·문맥이면 null)
+  after: string | null // 이후 글 (삭제면 null)
+  location: string // "4. 주문·배송 정책 > FR-012 무료배송 기준 > 문단3"
+  moved_from: string | null // 이동이면 이전 위치
+  trivial: boolean // 문장 부호·띄어쓰기만 다름 (표현 수정)
+  segments: DiffSegment[]
+  cells: CellChange[]
+  // 백엔드가 채운다: 그 버전 제출자·버전 (바뀐 문단만)
+  author?: string | null
+  version?: string | null
+}
+
+export interface DiffHunk {
+  skipped: number // 이 묶음 앞에서 생략한 바뀌지 않은 문단 수
+  paragraphs: ParagraphDiff[]
+}
+
+export interface ChangeView {
+  hunks: DiffHunk[]
+  skipped_after: number
 }
 
 // 기획서 5-1: 읽음 표시 용도. 어느 쪽을 눌러도 팀별 읽음 카운트가 올라간다
@@ -52,6 +74,35 @@ export interface ChangeItem {
   paragraphId: string
   type: '추가' | '삭제' | '수정'
   label: string
+}
+
+const CHANGE_ITEM_TYPE: Record<Exclude<DiffType, 'unchanged'>, ChangeItem['type']> = {
+  added: '추가',
+  removed: '삭제',
+  modified: '수정',
+  moved: '수정',
+}
+
+const LABEL_MAX = 48
+
+function clip(text: string) {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length > LABEL_MAX ? `${flat.slice(0, LABEL_MAX)}…` : flat
+}
+
+// 사이드바 "변경 요약"·변경 요청 창의 한 줄: 표 행이면 바뀐 첫 칸, 아니면 문단 앞부분
+export function changeItemsOf(view: ChangeView): ChangeItem[] {
+  return view.hunks.flatMap((hunk) =>
+    hunk.paragraphs.flatMap((p) => {
+      if (p.type === 'unchanged') return []
+      const cell = p.cells.find((c) => c.old !== c.new)
+      const detail = cell
+        ? `${cell.column} ${cell.old || '(없음)'} → ${cell.new || '(없음)'}`
+        : clip((p.type === 'removed' ? p.before : p.after) ?? '')
+      const label = p.type === 'moved' ? `(이동) ${detail}` : detail
+      return [{ paragraphId: p.id, type: CHANGE_ITEM_TYPE[p.type], label: clip(label) }]
+    }),
+  )
 }
 
 // GET /documents?project_id= 한 줄 = backend/app/documents/schemas.py 의 DocumentSummary
@@ -124,9 +175,10 @@ export interface VersionAnalysis {
   changes: ChangeRow[] // 새 문서는 []
   overwrite: { count: number; message: string } | null // 새 문서·덮어쓰기 없음이면 null
   placeholder: boolean // 백엔드가 아직 실제 분석 없이 빈 결과를 줄 때 true
-  // 아래 둘은 백엔드 스키마에 추가 요청 중 (없으면 빈 값으로 본다)
+  // 아래 셋은 백엔드 스키마에 추가 요청 중 (없으면 빈 값으로 본다)
   warnings?: string[] // 파싱 경고 (스캔본 의심 쪽, 병합 셀 등)
   pii?: PiiSummary // 가린 개인정보 (SEC-01·03, APV-07)
+  view?: ChangeView | null // 변경 보기 묶음 (새 문서면 null). 승인 때 버전과 함께 저장돼 변경 보기 화면에 쓰인다
   // AI 지시로 보이는 문장(SUB-03)은 표시하지 않고 분석 실패(FAILED + error)로 온다
 }
 
@@ -163,8 +215,7 @@ export interface DocumentReview {
   overwrite: { count: number; message: string }
   pii?: PiiSummary // 승인 화면 "개인정보 N건 감지" (APV-07)
   parser: { engine: string; paragraphCount: number }
-  paragraphs: ParagraphDiff[]
-  changeItems: ChangeItem[]
+  view: ChangeView // 변경 보기 (CHG-06). 사이드바 변경 목록은 changeItemsOf(view)로 만든다
   teams: ImpactTeamStatus[]
 }
 

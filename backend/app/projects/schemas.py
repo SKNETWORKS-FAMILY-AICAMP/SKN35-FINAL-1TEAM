@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Literal
 
 from app.projects.models import InvitationKind, ProjectMemberRole, ProjectStatus
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 MAX_MEMBERS_PER_REQUEST = 50
 MAX_INVITATIONS_PER_REQUEST = 50
@@ -24,6 +24,36 @@ class ProjectCreateRequest(BaseModel):
         return v
 
 
+# 프로젝트 수정 api request: 보낸 항목만 변경 (이름, 진행 상태 START·END)
+class ProjectUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    status: ProjectStatus | None = None
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+
+        v = v.strip()
+
+        if not v:
+            raise ValueError("프로젝트 이름을 입력해주세요.")
+
+        return v
+
+    @model_validator(mode="after")
+    def not_empty(self):
+        if self.name is None and self.status is None:
+            raise ValueError("변경할 항목을 입력해주세요.")
+        return self
+
+
+# PM 재지정 api request: 새 PM이 될 같은 회사 직원
+class ProjectPMUpdateRequest(BaseModel):
+    user_id: int = Field(gt=0)
+
+
 # 프로젝트 생성 api response
 class ProjectCreateResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -32,6 +62,34 @@ class ProjectCreateResponse(BaseModel):
     name: str
     status: ProjectStatus
     created_at: datetime
+
+
+def _clean_team_name(v: str) -> str:
+    v = v.strip()
+
+    if not v:
+        raise ValueError("팀 이름을 입력해주세요.")
+
+    return v
+
+
+def _clean_team_description(v: str | None) -> str | None:
+    if v is None:
+        return None
+
+    return v.strip() or None
+
+
+# 앞뒤 공백 제거, 빈 값·중복 제거 (입력 순서 유지)
+def _clean_team_keywords(v: list[str]) -> list[str]:
+    keywords = list(dict.fromkeys(k.strip() for k in v if k.strip()))
+
+    if not keywords:
+        raise ValueError("키워드를 하나 이상 입력해주세요.")
+    if any(len(k) > 50 for k in keywords):
+        raise ValueError("키워드는 50자 이하로 입력해주세요.")
+
+    return keywords
 
 
 # PL 초대 수락 api request: 팀 생성 폼 (팀명, 설명, 키워드, 초대할 팀원)
@@ -46,33 +104,17 @@ class ProjectTeamCreateRequest(BaseModel):
     @field_validator("name")
     @classmethod
     def strip_name(cls, v: str) -> str:
-        v = v.strip()
-
-        if not v:
-            raise ValueError("팀 이름을 입력해주세요.")
-
-        return v
+        return _clean_team_name(v)
 
     @field_validator("description")
     @classmethod
     def strip_description(cls, v: str | None) -> str | None:
-        if v is None:
-            return None
+        return _clean_team_description(v)
 
-        return v.strip() or None
-
-    # 앞뒤 공백 제거, 빈 값·중복 제거 (입력 순서 유지)
     @field_validator("keywords")
     @classmethod
     def clean_keywords(cls, v: list[str]) -> list[str]:
-        keywords = list(dict.fromkeys(k.strip() for k in v if k.strip()))
-
-        if not keywords:
-            raise ValueError("키워드를 하나 이상 입력해주세요.")
-        if any(len(k) > 50 for k in keywords):
-            raise ValueError("키워드는 50자 이하로 입력해주세요.")
-
-        return keywords
+        return _clean_team_keywords(v)
 
     @field_validator("member_user_ids")
     @classmethod
@@ -82,6 +124,41 @@ class ProjectTeamCreateRequest(BaseModel):
         if len(v) != len(set(v)):
             raise ValueError("같은 사용자를 중복으로 초대할 수 없습니다.")
         return v
+
+
+# 팀 정보 수정 api request: 보낸 항목만 변경
+# description은 null을 보내면 설명 삭제, 키워드는 보낸 목록으로 통째로 교체
+class ProjectTeamUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=50)
+    description: str | None = Field(default=None, max_length=300)
+    keywords: list[str] | None = Field(
+        default=None, min_length=1, max_length=MAX_TEAM_KEYWORDS
+    )
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, v: str | None) -> str | None:
+        return None if v is None else _clean_team_name(v)
+
+    @field_validator("description")
+    @classmethod
+    def strip_description(cls, v: str | None) -> str | None:
+        return _clean_team_description(v)
+
+    @field_validator("keywords")
+    @classmethod
+    def clean_keywords(cls, v: list[str] | None) -> list[str] | None:
+        return None if v is None else _clean_team_keywords(v)
+
+    @model_validator(mode="after")
+    def not_empty(self):
+        if not self.model_fields_set:
+            raise ValueError("변경할 항목을 입력해주세요.")
+        if "name" in self.model_fields_set and self.name is None:
+            raise ValueError("팀 이름을 입력해주세요.")
+        if "keywords" in self.model_fields_set and self.keywords is None:
+            raise ValueError("키워드를 하나 이상 입력해주세요.")
+        return self
 
 
 # 팀의 PL 1명

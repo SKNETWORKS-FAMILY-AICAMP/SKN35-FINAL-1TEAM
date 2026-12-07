@@ -1,4 +1,4 @@
-from sqlalchemy import exists, select, update
+from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.enums import YN
@@ -112,17 +112,69 @@ async def get_company_by_id(db: AsyncSession, company_id: int) -> Company | None
     return await db.scalar(select(Company).where(Company.company_id == company_id))
 
 
-# 회사의 재직 직원 목록 조회
-async def get_active_company_users(db: AsyncSession, company_id: int) -> list[User]:
+# LIKE 검색어의 %, _, \ 를 글자 그대로 찾도록 이스케이프
+def _like_pattern(keyword: str) -> str:
+    escaped = (
+        keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    )
+    return f"%{escaped}%"
+
+
+# 회사의 재직 직원 한 페이지와 조건에 맞는 전체 수 조회 (이름순)
+# dept_id: 부서 id, None이면 부서 조건 없음 / no_department: 부서 없는 직원만
+async def get_active_company_users_page(
+    db: AsyncSession,
+    company_id: int,
+    *,
+    offset: int,
+    limit: int,
+    dept_id: int | None = None,
+    no_department: bool = False,
+    keyword: str | None = None,
+    user_types: list[UserLevel] | None = None,
+) -> tuple[list[User], int]:
+    conditions = [User.company_id == company_id, User.is_deleted == YN.N]
+
+    if no_department:
+        conditions.append(User.dept_id.is_(None))
+    elif dept_id is not None:
+        conditions.append(User.dept_id == dept_id)
+
+    if keyword:
+        pattern = _like_pattern(keyword)
+        conditions.append(
+            or_(
+                User.name.ilike(pattern, escape="\\"),
+                User.email.ilike(pattern, escape="\\"),
+            )
+        )
+
+    if user_types:
+        conditions.append(User.user_type.in_(user_types))
+
+    total = await db.scalar(select(func.count(User.user_id)).where(*conditions))
     result = await db.scalars(
         select(User)
+        .where(*conditions)
+        .order_by(User.name, User.user_id)
+        .offset(offset)
+        .limit(limit)
+    )
+    return list(result), total
+
+
+# 회사의 부서별 재직 직원 수 조회 (직원이 없는 부서는 빠짐)
+async def count_users_by_department(db: AsyncSession, company_id: int) -> dict[int, int]:
+    result = await db.execute(
+        select(User.dept_id, func.count(User.user_id))
         .where(
             User.company_id == company_id,
             User.is_deleted == YN.N,
+            User.dept_id.is_not(None),
         )
-        .order_by(User.name, User.user_id)
+        .group_by(User.dept_id)
     )
-    return list(result)
+    return {dept_id: count for dept_id, count in result.all()}
 
 
 # 메일 도메인으로 회사 조회

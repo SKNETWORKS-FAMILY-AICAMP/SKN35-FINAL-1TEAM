@@ -3,6 +3,7 @@ import { useState } from 'react'
 
 import { errorMessage } from '../../api/client'
 import {
+  COMPANY_USERS_KEY,
   deleteUser,
   organizationQueries,
   USER_LEVEL_LABEL,
@@ -13,14 +14,23 @@ import {
   type UserLevel,
 } from '../../api/organizations'
 import Modal from '../../components/Modal'
+import Pagination from '../../components/Pagination'
 import SelectBox from '../../components/SelectBox'
+import { useDebouncedValue } from '../../hooks/useDebouncedValue'
 
 type EditableLevel = Exclude<UserLevel, 'ADMIN'>
+
+const PAGE_SIZE = 20
 
 // 저장 전까지 바꾼 값만 들고 있는다
 interface RowChange {
   dept_id?: number
   user_type?: EditableLevel
+}
+
+// 다른 쪽으로 넘겨도 저장할 수 있게 이름을 같이 들고 있는다
+interface PendingChange extends RowChange {
+  name: string
 }
 
 interface EmployeeTableProps {
@@ -29,12 +39,25 @@ interface EmployeeTableProps {
 }
 
 // 부서·권한은 드롭다운으로 바꿔 두고 [수정]으로 바뀐 직원만 한꺼번에 저장한다
+// 직원은 서버에서 한 쪽씩(이름순) 받는다. 바꾼 값은 직원 id 로 들고 있어 쪽을 넘겨도 남는다
 function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
   const queryClient = useQueryClient()
-  const { data: users = [], isPending } = useQuery(organizationQueries.users())
   const { data: departments = [] } = useQuery(organizationQueries.departments())
-  const [changes, setChanges] = useState<Record<number, RowChange>>({})
+  const [changes, setChanges] = useState<Record<number, PendingChange>>({})
   const [deptFilter, setDeptFilter] = useState('')
+  const [keyword, setKeyword] = useState('')
+  const [page, setPage] = useState(1)
+  const q = useDebouncedValue(keyword.trim())
+  const { data, isPending, isPlaceholderData } = useQuery(
+    organizationQueries.users({
+      page,
+      size: PAGE_SIZE,
+      q: q || undefined,
+      dept_id: deptFilter === 'none' ? 'none' : deptFilter ? Number(deptFilter) : undefined,
+    }),
+  )
+  const users = data?.users ?? []
+  const total = data?.total ?? 0
   const [saveError, setSaveError] = useState('')
   const [deleting, setDeleting] = useState<CompanyUser | null>(null)
   const [deleteError, setDeleteError] = useState('')
@@ -45,19 +68,26 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
   // 원래 값으로 되돌리면 변경 목록에서 뺀다
   const setChange = (user: CompanyUser, next: RowChange) => {
     setChanges((prev) => {
-      const merged = { ...prev[user.user_id], ...next }
+      const merged: PendingChange = { ...prev[user.user_id], ...next, name: user.name }
       if (merged.dept_id === user.dept_id) delete merged.dept_id
       if (merged.user_type === user.user_type) delete merged.user_type
       const rest = { ...prev }
       delete rest[user.user_id]
-      return Object.keys(merged).length ? { ...rest, [user.user_id]: merged } : rest
+      const changed = merged.dept_id !== undefined || merged.user_type !== undefined
+      return changed ? { ...rest, [user.user_id]: merged } : rest
     })
+  }
+
+  // 직원 수·부서 인원이 바뀌는 작업 뒤에 둘 다 새로 받는다
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: COMPANY_USERS_KEY })
+    queryClient.invalidateQueries({ queryKey: organizationQueries.departments().queryKey })
   }
 
   const saveMutation = useMutation({
     // 직원별 API 를 차례로 부르고, 실패한 직원은 변경 목록에 남긴다
     mutationFn: async () => {
-      const failed: Record<number, RowChange> = {}
+      const failed: Record<number, PendingChange> = {}
       const messages: string[] = []
       for (const [id, change] of Object.entries(changes)) {
         const userId = Number(id)
@@ -66,14 +96,13 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
           if (change.user_type !== undefined) await updateUserType(userId, change.user_type)
         } catch (err) {
           failed[userId] = change
-          const name = users.find((u) => u.user_id === userId)?.name ?? `#${userId}`
-          messages.push(`${name}: ${errorMessage(err, '저장하지 못했습니다.')}`)
+          messages.push(`${change.name}: ${errorMessage(err, '저장하지 못했습니다.')}`)
         }
       }
       return { total: Object.keys(changes).length, failed, messages }
     },
     onSuccess: ({ total, failed, messages }) => {
-      queryClient.invalidateQueries({ queryKey: organizationQueries.users().queryKey })
+      refresh()
       setChanges(failed)
       setSaveError(messages.join('\n'))
       const saved = total - messages.length
@@ -91,7 +120,7 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
   const deleteMutation = useMutation({
     mutationFn: (user: CompanyUser) => deleteUser(user.user_id),
     onSuccess: (_, user) => {
-      queryClient.invalidateQueries({ queryKey: organizationQueries.users().queryKey })
+      refresh()
       setChanges((prev) => {
         const rest = { ...prev }
         delete rest[user.user_id]
@@ -104,31 +133,44 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
       setDeleteError(errorMessage(err, '직원을 삭제하지 못했습니다. 잠시 후 다시 시도해 주세요.')),
   })
 
-  const visibleUsers = deptFilter
-    ? users.filter((u) =>
-        deptFilter === 'none' ? u.dept_id === null : u.dept_id === Number(deptFilter),
-      )
-    : users
   const changedCount = Object.keys(changes).length
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
+  // 마지막 쪽의 직원을 지워 쪽 수가 줄면 새 마지막 쪽으로 옮긴다
+  if (data && !isPlaceholderData && page > totalPages) setPage(totalPages)
 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <SelectBox
-          compact
-          wrapperClassName="block w-40"
-          value={deptFilter}
-          onChange={(e) => setDeptFilter(e.target.value)}
-          aria-label="부서 필터"
-        >
-          <option value="">전체 부서</option>
-          {departments.map((d) => (
-            <option key={d.dept_id} value={d.dept_id}>
-              {d.name}
-            </option>
-          ))}
-          <option value="none">부서 없음</option>
-        </SelectBox>
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          <SelectBox
+            compact
+            wrapperClassName="block w-40"
+            value={deptFilter}
+            onChange={(e) => {
+              setDeptFilter(e.target.value)
+              setPage(1)
+            }}
+            aria-label="부서 필터"
+          >
+            <option value="">전체 부서</option>
+            {departments.map((d) => (
+              <option key={d.dept_id} value={d.dept_id}>
+                {d.name}
+              </option>
+            ))}
+            <option value="none">부서 없음</option>
+          </SelectBox>
+          <input
+            value={keyword}
+            onChange={(e) => {
+              setKeyword(e.target.value)
+              setPage(1)
+            }}
+            placeholder="이름 또는 이메일 검색"
+            aria-label="직원 검색"
+            className="h-8 w-full min-w-0 rounded-md border border-background-600/70 bg-background-800/50 px-3 text-small text-foreground-100 outline-none transition placeholder:text-foreground-600 focus:border-primary-500/60 sm:w-60"
+          />
+        </div>
         <div className="flex items-center gap-2">
           {changedCount > 0 && (
             <>
@@ -177,7 +219,7 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
             </tr>
           </thead>
           <tbody className="divide-y divide-background-700/60">
-            {visibleUsers.map((user) => {
+            {users.map((user) => {
               const change = changes[user.user_id]
               const deptId = change?.dept_id ?? user.dept_id
               const userType = change?.user_type ?? user.user_type
@@ -266,16 +308,25 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
                 </tr>
               )
             })}
-            {!isPending && visibleUsers.length === 0 && (
+            {!isPending && users.length === 0 && (
               <tr>
                 <td colSpan={5} className="px-4 py-6 text-center text-small text-foreground-500">
-                  직원이 없습니다.
+                  {q || deptFilter ? '조건에 맞는 직원이 없습니다.' : '직원이 없습니다.'}
                 </td>
               </tr>
             )}
           </tbody>
         </table>
       </div>
+
+      {total > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-caption text-foreground-500">
+            {total}명 중 {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, total)}
+          </span>
+          <Pagination page={Math.min(page, totalPages)} totalPages={totalPages} onChange={setPage} />
+        </div>
+      )}
 
       {deleting && (
         <Modal title="직원을 삭제할까요?" onClose={() => setDeleting(null)}>

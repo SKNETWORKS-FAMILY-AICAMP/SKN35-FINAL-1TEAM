@@ -263,7 +263,7 @@ function SubmitPage() {
             <i className="ri-checkbox-circle-line text-xl" />
           </span>
           <h2 className="mt-4 text-heading text-foreground-50">
-            승인 요청을 보냈습니다
+            {approvalMode === 'approver' ? '승인 요청을 보냈습니다' : 'HEAD에 반영했습니다'}
           </h2>
           <p className="mt-1.5 text-body leading-relaxed text-foreground-400">
             {selectedDoc ? `${selectedDoc.name} v${selectedDoc.version + 1}` : file?.name} · 알림

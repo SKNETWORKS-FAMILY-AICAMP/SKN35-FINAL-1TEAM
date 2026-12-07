@@ -2,6 +2,7 @@ import type { AssistantAnswer } from '../api/assistant'
 import type {
   ChangeRequest,
   ChangeRow,
+  ChangeView,
   DocumentReview,
   DocumentSummary,
   ParagraphDiff,
@@ -391,65 +392,112 @@ export const pendingApprovals: PendingApproval[] = [
   },
 ]
 
-function unchanged(id: string, index: number, text: string): ParagraphDiff {
+// 변경 보기 목업 = backend/app/pipeline/diff/view.py change_view() 결과 모양 (바뀐 문단 + 앞뒤 1문단)
+const SECTION = '4. 주문·배송 정책'
+
+function context(id: string, location: string, text: string): ParagraphDiff {
   return {
     id,
     type: 'unchanged',
-    before: text,
+    before: null,
     after: text,
-    author: null,
-    version: null,
-    location: { index },
+    location,
+    moved_from: null,
+    trivial: false,
+    segments: [],
+    cells: [],
   }
 }
 
-export const reviewParagraphs: ParagraphDiff[] = [
-  unchanged('p1', 1, '4. 주문·배송 정책'),
-  unchanged('p2', 2, 'FR-011 주문 취소 — 결제 완료 후 24시간 이내에는 고객이 직접 취소할 수 있다.'),
-  {
-    id: 'p3',
-    type: 'modified',
-    before: 'FR-012 무료배송 기준 금액: 50,000원 이상',
-    after: 'FR-012 무료배송 기준 금액: 70,000원 이상',
-    author: '홍길동',
-    version: 'v2',
-    location: { index: 3 },
-  },
-  {
-    id: 'p4',
-    type: 'modified',
-    before: '상품 상세·장바구니 안내 문구 — “5만 원 이상 무료배송”',
-    after: '상품 상세·장바구니 안내 문구 — “7만 원 이상 무료배송”',
-    author: '홍길동',
-    version: 'v2',
-    location: { index: 4 },
-  },
-  {
-    id: 'p5',
-    type: 'added',
-    before: null,
-    after:
-      '변경된 기준은 12월 1일 주문부터 적용한다. 11월 30일 이전에 생성된 주문에는 기존 5만 원 기준이 유지된다.',
-    author: '홍길동',
-    version: 'v2',
-    location: { index: 5 },
-  },
-  unchanged(
-    'p6',
-    6,
-    'FR-013 도서산간 배송비 — 제주 및 도서산간 지역은 추가 배송비 5,000원을 부과한다.',
-  ),
-  unchanged(
-    'p7',
-    7,
-    'FR-014 배송비 표시 — 결제 화면에서 상품 금액, 배송비, 최종 결제 금액을 분리해 표시한다.',
-  ),
-  unchanged(
-    'p8',
-    8,
-    'FR-015 반품 배송비 — 단순 변심 반품 시 왕복 배송비 6,000원을 고객이 부담한다. (11.21 다른 제출자 반영분)',
-  ),
-]
+const changedBy = { author: '홍길동', version: 'v2' }
+
+export const reviewView: ChangeView = {
+  hunks: [
+    {
+      skipped: 3,
+      paragraphs: [
+        context(
+          'n4',
+          `${SECTION} > FR-011 주문 취소 > 문단1`,
+          'FR-011 주문 취소 — 결제 완료 후 24시간 이내에는 고객이 직접 취소할 수 있다.',
+        ),
+        {
+          id: 'n5',
+          type: 'modified',
+          before: 'FR-012 무료배송 기준 금액: 50,000원 이상',
+          after: 'FR-012 무료배송 기준 금액: 70,000원 이상',
+          location: `${SECTION} > FR-012 무료배송 기준 > 문단1`,
+          moved_from: null,
+          trivial: false,
+          segments: [
+            { op: 'equal', old: 'FR-012 무료배송 기준 금액: ', new: 'FR-012 무료배송 기준 금액: ' },
+            { op: 'replace', old: '5', new: '7' },
+            { op: 'equal', old: '0,000원 이상', new: '0,000원 이상' },
+          ],
+          cells: [],
+          ...changedBy,
+        },
+        {
+          id: 'n6',
+          type: 'modified',
+          before: '상품 상세·장바구니 안내 문구 — “5만 원 이상 무료배송”',
+          after: '상품 상세·장바구니 안내 문구 — “7만 원 이상 무료배송”',
+          location: `${SECTION} > FR-012 무료배송 기준 > 문단2`,
+          moved_from: null,
+          trivial: false,
+          segments: [
+            { op: 'equal', old: '상품 상세·장바구니 안내 문구 — “', new: '상품 상세·장바구니 안내 문구 — “' },
+            { op: 'replace', old: '5', new: '7' },
+            { op: 'equal', old: '만 원 이상 무료배송”', new: '만 원 이상 무료배송”' },
+          ],
+          cells: [],
+          ...changedBy,
+        },
+        {
+          id: 'n7',
+          type: 'added',
+          before: null,
+          after:
+            '변경된 기준은 12월 1일 주문부터 적용한다. 11월 30일 이전에 생성된 주문에는 기존 5만 원 기준이 유지된다.',
+          location: `${SECTION} > FR-012 무료배송 기준 > 문단3`,
+          moved_from: null,
+          trivial: false,
+          segments: [],
+          cells: [],
+          ...changedBy,
+        },
+        context(
+          'n8',
+          `${SECTION} > FR-013 도서산간 배송비 > 문단1`,
+          'FR-013 도서산간 배송비 — 제주 및 도서산간 지역은 추가 배송비 5,000원을 부과한다.',
+        ),
+      ],
+    },
+    {
+      skipped: 6,
+      paragraphs: [
+        context('n15', `${SECTION} > 표 2 배송비 기준`, '구분: 도서  |  기준 금액: 10,000  |  배송비: 2,500'),
+        {
+          id: 'n16',
+          type: 'modified',
+          before: '구분: 일반  |  기준 금액: 50,000  |  배송비: 3,000',
+          after: '구분: 일반  |  기준 금액: 70,000  |  배송비: 3,000',
+          location: `${SECTION} > 표 2 배송비 기준 > 일반`,
+          moved_from: null,
+          trivial: false,
+          segments: [
+            { op: 'equal', old: '구분: 일반  |  기준 금액: ', new: '구분: 일반  |  기준 금액: ' },
+            { op: 'replace', old: '5', new: '7' },
+            { op: 'equal', old: '0,000  |  배송비: 3,000', new: '0,000  |  배송비: 3,000' },
+          ],
+          cells: [{ column: '기준 금액', old: '50,000', new: '70,000' }],
+          ...changedBy,
+        },
+      ],
+    },
+  ],
+  skipped_after: 9,
+}
 
 export const documentReview: DocumentReview = {
   id: '1',
@@ -478,12 +526,7 @@ export const documentReview: DocumentReview = {
   },
   pii: { total: 2, by_type: { PHONE: 1, ACCOUNT: 1 } },
   parser: { engine: 'Docling', paragraphCount: 8 },
-  paragraphs: reviewParagraphs,
-  changeItems: [
-    { paragraphId: 'p3', type: '수정', label: 'FR-012 무료배송 기준 50,000원 → 70,000원' },
-    { paragraphId: 'p4', type: '수정', label: "안내 문구 '7만 원 이상 무료배송'으로 변경" },
-    { paragraphId: 'p5', type: '추가', label: '12월 1일 주문부터 적용 명시' },
-  ],
+  view: reviewView,
   teams: [
     {
       name: '디자인&퍼블리싱',

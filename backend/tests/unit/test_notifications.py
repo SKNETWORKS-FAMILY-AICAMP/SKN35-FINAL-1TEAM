@@ -470,7 +470,6 @@ async def test_approval_request_notification_is_atomic_and_retry_does_not_duplic
         "base_version_id": None,
         "name": "설계서",
         "file_hash": "a" * 64,
-        "change_note": None,
         "document_grade": "PROJECT_PRIVATE",
         "approval_request": body.model_dump(),
     }

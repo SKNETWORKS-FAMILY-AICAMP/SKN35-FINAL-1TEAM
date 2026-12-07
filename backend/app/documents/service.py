@@ -2,18 +2,27 @@ import hashlib
 import json
 import logging
 import secrets
-import shutil
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 import anyio
+from fastapi import UploadFile
 from fastapi.responses import FileResponse
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.background import BackgroundTask
 
 from app.core.config import settings
-from app.core.enums import YN, ApprovalStatus, DocumentGrade, ProjectMemberRole
+from app.core.enums import (
+    YN,
+    ApprovalMode,
+    ApprovalStatus,
+    DocumentGrade,
+    ProjectMemberRole,
+)
 from app.core.exceptions import (
     AppError,
     ConflictError,
@@ -35,29 +44,22 @@ from app.documents.schemas import (
     DocumentImpactResult,
     DocumentRejectResponse,
     DocumentSummary,
+    DocumentUploadResponse,
+    DocumentVersionAnalysisResult,
 )
 from app.organizations.models import User
-from app.pipeline.analyze import (
-    ParseError,
-    analyze,
-    cache_signature,
-    dump_document,
-    load_document,
-)
+from app.projects.service import can_approve, can_upload
+from app.safety.guardrails.doc_guard.file_guard import check_file
+from app.safety.guardrails.virus import make_scanner
+from app.storage import InvalidStorageKey, get_storage
+from app.storage.keys import company_key, document_key
 
 logger = logging.getLogger(__name__)
-BASE_DIR = Path(__file__).resolve().parents[2]
-STORAGE_DIR = BASE_DIR / "storage" / "temp"
-HEAD_DIR = BASE_DIR / "storage" / "head"
 MAX_FILE_SIZE = 50 * 1024 * 1024
 CHUNK_SIZE = 1024 * 1024
-# 같은 파일·같은 기준 버전 분석 결과 재사용 (재시도·중복 클릭 때 다시 파싱하지 않기)
-ANALYSIS_CACHE_TTL = 24 * 60 * 60
-# 승인된 HEAD 파싱 결과 재사용 (HEAD 원본은 바뀌지 않음. 파서·pipeline 코드가 바뀌면 키가 달라짐)
-PARSED_HEAD_TTL = 7 * 24 * 60 * 60
-# 같은 파일 분석이 동시에 들어오면 하나만 파싱하고 나머지는 결과를 기다린다 (kordoc 시간 제한 180초 + 여유)
-ANALYSIS_LOCK_TTL = 240
-ANALYSIS_WAIT_INTERVAL = 0.5
+UPLOAD_TTL = 24 * 60 * 60
+# DB에 저장하는 분석 스냅샷 형식의 버전.
+ANALYSIS_SCHEMA_VERSION = 1
 
 
 def _analysis_key(version_id: int) -> str:
@@ -96,7 +98,7 @@ async def _load_owned_analysis(version_id: int, current_user: User) -> dict:
 async def _validate_submission(
     db: AsyncSession,
     project_id: int,
-    team_id: int,
+    team_id: int | None,
     approver_id: int,
     document_id: int | None,
     base_version_id: int | None,
@@ -107,18 +109,14 @@ async def _validate_submission(
     if project is None or project.company_id != current_user.company_id:
         raise NotFoundError("프로젝트를 찾을 수 없습니다.")
     member = await doc_repo.get_member(db, project_id, current_user.user_id)
-    if member is None or member.project_team_id != team_id:
+    if member is None or not can_upload(project, member, team_id):
         raise ForbiddenError("소속 프로젝트 팀의 문서만 제출할 수 있습니다.")
-    team = await doc_repo.get_team(db, team_id)
-    if team is None or team.project_id != project_id:
-        raise NotFoundError("프로젝트 팀을 찾을 수 없습니다.")
-    approver = await doc_repo.get_approver(db, approver_id)
-    if approver is None or approver.project_id != project_id:
-        raise NotFoundError("프로젝트 승인자를 찾을 수 없습니다.")
-    if approver.is_approval != YN.Y:
-        raise ForbiddenError("선택한 멤버에게 승인 권한이 없습니다.")
-    if approver.user_id == current_user.user_id:
-        raise AppError("본인을 승인자로 지정할 수 없습니다.")
+    if team_id is not None:
+        team = await doc_repo.get_team(db, team_id)
+        if team is None or team.project_id != project_id:
+            raise NotFoundError("프로젝트 팀을 찾을 수 없습니다.")
+    elif document_id is None and member.role != ProjectMemberRole.PM:
+        raise ForbiddenError("PM만 팀 없이 문서를 제출할 수 있습니다.")
     document = None
     if document_id is not None:
         document = await doc_repo.get_document_for_update(db, document_id)
@@ -137,143 +135,119 @@ async def _validate_submission(
             raise ConflictError("현재 승인된 HEAD와 기준 버전이 다릅니다.")
         if await doc_repo.has_pending_approval(db, document_id):
             raise ConflictError("이미 승인 대기 중인 버전이 있습니다.")
+
+    approver = await doc_repo.get_approver(db, approver_id)
+    if approver is None or approver.project_id != project_id:
+        raise NotFoundError("프로젝트 승인자를 찾을 수 없습니다.")
+
+    # 프론트는 SKIP도 본인의 멤버 ID를 보낸다. 클라이언트의 역할/모드를 믿지않고 잠근 문서의 DB 정책으로만 승인 생략 여부를 판정한다.
+    skip = document is not None and document.need_approval == YN.N
+    self_approval = approver.project_member_id == member.project_member_id
+
+    if self_approval and member.role == ProjectMemberRole.MEMBER and not skip:
+        raise ForbiddenError("MEMBER는 본인을 승인자로 지정할 수 없습니다.")
+
+    if not (skip and self_approval) and not can_approve(project, approver, member):
+        raise ForbiddenError("선택한 멤버에게 이 제출의 승인 권한이 없습니다.")
+
     return document, member, approver
 
 
-def _analysis_cache_key(record: dict, signature: str) -> str:
-    # 회사·기준 버전·파일 내용·확장자·파서와 pipeline 코드(cache_signature)가 같으면 파싱·diff 결과도 같다
-    base = record["base_version_id"] or "new"
-    suffix = Path(record["stored_filename"]).suffix
-    return f"documents:analysis-cache:{record['company_id']}:{base}:{record['file_hash']}{suffix}:{signature}"
-
-
-async def _cache_get(key: str) -> str | None:
-    """캐시는 보조 수단이라 Redis 오류가 나도 분석은 그대로 진행한다."""
+def _document_key(key: str, company_id: int, *, area: str | None = None) -> str:
     try:
-        return await redis_client.get(key)
-    except RedisError:
-        logger.warning("분석 캐시 조회 실패: %s", key, exc_info=True)
-        return None
+        return document_key(key, company_id, area=area,
+                            legacy_local=(settings.STORAGE_BACKEND or "local").strip().lower() == "local")
+    except InvalidStorageKey as exc:
+        raise AppError("허용되지 않은 문서 저장 경로입니다.") from exc
 
 
-async def _cache_set(key: str, value: str, ttl: int) -> None:
+async def _storage_call(method: str, *args):
     try:
-        await redis_client.set(key, value, ex=ttl)
-    except RedisError:
-        logger.warning("분석 캐시 저장 실패: %s", key, exc_info=True)
+        return await anyio.to_thread.run_sync(lambda: getattr(get_storage(), method)(*args))
+    except FileNotFoundError as exc:
+        raise NotFoundError("저장된 문서 파일을 찾을 수 없습니다.") from exc
+    except FileExistsError as exc:
+        raise ConflictError("동일한 저장 파일이 이미 존재합니다.") from exc
+    except (OSError, RuntimeError) as exc:
+        logger.exception("파일 저장소 처리 실패: %s", method)
+        raise ServiceUnavailableError("파일 저장소를 사용할 수 없습니다.") from exc
 
 
-async def _load_parsed_head(key: str):
-    raw = await _cache_get(key)
-    if raw is None:
-        return None
+@asynccontextmanager
+async def _open_storage(key: str):
     try:
-        return await anyio.to_thread.run_sync(lambda: load_document(raw))
-    except ValueError:
-        logger.warning("저장된 HEAD 파싱 결과를 읽지 못해 다시 파싱합니다: %s", key)
-        return None
-
-
-async def _head_file_path(db: AsyncSession, base_version_id: int | None) -> Path | None:
-    """기준(HEAD) 버전의 원본 파일. 새 문서면 None."""
-    if base_version_id is None:
-        return None
-    base = await doc_repo.get_version(db, base_version_id)
-    path = (BASE_DIR / base.s3_path).resolve() if base and base.s3_path else None
-    if path is None or not path.is_relative_to(BASE_DIR.resolve()) or not path.is_file():
-        raise NotFoundError("기준 버전 원본 파일을 찾을 수 없습니다.")
-    return path
-
-
-async def _run_document_analysis(
-    version_id: int, record: dict, head_path: Path | None
-) -> DocumentAnalysisResult:
-    """같은 회사·기준 버전에 같은 파일이 다시 오면 저장된 결과를 쓰고 파싱하지 않는다.
-
-    동시에 같은 파일이 두 번 오면(중복 클릭) 먼저 온 요청만 파싱하고, 뒤 요청은 그 결과를 기다린다.
-    COMPLETED 결과만 저장한다 (FAILED는 서버 일시 오류일 수 있어 다시 시도하게 둔다).
-    """
-    new_path = BASE_DIR / record["file_path"]
+        context = await anyio.to_thread.run_sync(lambda: get_storage().open(key))
+        path = await anyio.to_thread.run_sync(context.__enter__)
+    except FileNotFoundError as exc:
+        raise NotFoundError("저장된 문서 파일을 찾을 수 없습니다.") from exc
+    except (OSError, RuntimeError) as exc:
+        raise ServiceUnavailableError("문서 파일을 읽을 수 없습니다.") from exc
     try:
-        signature = await anyio.to_thread.run_sync(
-            lambda: cache_signature(new_path, kordoc_cli=settings.KORDOC_CLI)
-        )
-    except ParseError:
-        # 지원하지 않는 형식·파서 설정 문제 → 캐시 없이 바로 FAILED 결과를 만든다
-        return await _parse_and_diff(version_id, record, head_path)
-    cache_key = _analysis_cache_key(record, signature)
-    lock_key = f"{cache_key}:lock"
-    token = uuid4().hex
-    waited = 0.0
-    while True:
-        if (cached := await _cache_get(cache_key)) is not None:
-            return DocumentAnalysisResult.model_validate_json(cached)
-        try:
-            locked = await redis_client.set(lock_key, token, nx=True, ex=ANALYSIS_LOCK_TTL)
-        except RedisError:
-            logger.warning("분석 잠금 실패, 잠금 없이 분석합니다: %s", lock_key, exc_info=True)
-            locked = None
-        if locked or locked is None or waited >= ANALYSIS_LOCK_TTL:
-            break
-        await anyio.sleep(ANALYSIS_WAIT_INTERVAL)
-        waited += ANALYSIS_WAIT_INTERVAL
-    try:
-        result = await _parse_and_diff(version_id, record, head_path)
-        if result.status == "COMPLETED":
-            await _cache_set(cache_key, result.model_dump_json(by_alias=True), ANALYSIS_CACHE_TTL)
-        return result
+        yield path
     finally:
-        if locked:
-            try:
-                if await redis_client.get(lock_key) == token:
-                    await redis_client.delete(lock_key)
-            except RedisError:
-                logger.warning("분석 잠금 해제 실패 (TTL로 풀림): %s", lock_key, exc_info=True)
+        with anyio.CancelScope(shield=True):
+            await anyio.to_thread.run_sync(lambda: context.__exit__(None, None, None))
 
 
-async def _parse_and_diff(
-    version_id: int, record: dict, head_path: Path | None
-) -> DocumentAnalysisResult:
-    """파싱 → HEAD와 diff (pipeline.analyze). 파일을 읽지 못하면 FAILED + 사용자용 문구.
+async def _save_uploaded_file(file: UploadFile, key: str, filename: str) -> tuple[int, str]:
+    """OS 임시 파일에서 크기·가드레일 검사 후 FileStorage로 영구 저장한다."""
+    await file.seek(0)
 
-    기준 버전 = 현재 HEAD 로 검증된 뒤라(_validate_submission) 덮어쓰기 검사(3자 비교)는
-    여기서는 해당이 없다. 기준 ≠ HEAD 제출을 받게 되면 base_path를 같이 넘기면 된다.
-    """
-    new_path = BASE_DIR / record["file_path"]
-    head_key = head_document = None
+    def save():
+        with TemporaryDirectory(prefix="document-upload-") as directory:
+            path = Path(directory) / f"upload{Path(filename).suffix.lower()}"
+            size = 0
+            digest = hashlib.sha256()
+            with path.open("xb") as output:
+                while chunk := file.file.read(CHUNK_SIZE):
+                    size += len(chunk)
+                    if size > MAX_FILE_SIZE:
+                        raise ContentTooLargeError("파일 크기는 50MB를 초과할 수 없습니다.")
+                    digest.update(chunk)
+                    output.write(chunk)
+            scanner = make_scanner(settings.CLAMAV_ENABLED, settings.CLAMAV_HOST, settings.CLAMAV_PORT)
+            check_file(path, filename, scanner)
+            with path.open("rb") as stream:
+                get_storage().save(key, stream)
+            return size, digest.hexdigest()
+
     try:
-        if head_path is not None:
-            signature = await anyio.to_thread.run_sync(
-                lambda: cache_signature(head_path, kordoc_cli=settings.KORDOC_CLI)
-            )
-            head_key = f"documents:parsed-head:{record['base_version_id']}:{signature}"
-            head_document = await _load_parsed_head(head_key)
-        result = await anyio.to_thread.run_sync(
-            lambda: analyze(
-                new_path,
-                head_path=head_path,
-                kordoc_cli=settings.KORDOC_CLI,
-                head_document=head_document,
-            )
-        )
-    except ParseError as exc:
-        return DocumentAnalysisResult(
-            version_id=version_id, status="FAILED", error=str(exc), placeholder=False
-        )
-    except Exception:
-        logger.exception("문서 분석 실패: %s", record["stored_filename"])
-        return DocumentAnalysisResult(
-            version_id=version_id,
-            status="FAILED",
-            error="문서를 분석하지 못했습니다. 잠시 후 다시 시도해 주세요.",
-            placeholder=False,
-        )
-    if head_key and head_document is None and result.head_document is not None:
-        dumped = await anyio.to_thread.run_sync(lambda: dump_document(result.head_document))
-        await _cache_set(head_key, dumped, PARSED_HEAD_TTL)
-    return DocumentAnalysisResult.model_validate(
-        {"version_id": version_id, "status": "COMPLETED", "placeholder": False, **result.as_dict()}
-    )
+        return await anyio.to_thread.run_sync(save)
+    except FileExistsError as exc:
+        raise ConflictError("동일한 저장 파일이 이미 존재합니다.") from exc
+    except (OSError, RuntimeError) as exc:
+        raise ServiceUnavailableError("문서 파일을 저장할 수 없습니다.") from exc
+
+
+async def _verify_file_hash(path: Path, expected_hash: str) -> None:
+    def digest():
+        value = hashlib.sha256()
+        with path.open("rb") as stream:
+            while chunk := stream.read(CHUNK_SIZE):
+                value.update(chunk)
+        return value.hexdigest()
+
+    try:
+        actual = await anyio.to_thread.run_sync(digest)
+    except FileNotFoundError as exc:
+        raise NotFoundError("분석할 업로드 파일을 찾을 수 없습니다.") from exc
+    except OSError as exc:
+        raise ServiceUnavailableError("업로드 파일을 확인할 수 없습니다.") from exc
+    if actual != expected_hash:
+        raise ConflictError("분석한 파일과 업로드 원본이 다릅니다. 다시 업로드해주세요.")
+
+
+def _submitted_temp_key(record: dict, company_id: int) -> str:
+    return _document_key(record["file_path"], company_id, area="temp")
+
+
+async def _run_document_analysis(record: dict) -> DocumentAnalysisResult:
+    """temp에 저장한 원본의 파이프라인 연결 지점. 현재는 실행하지 않는다."""
+    # TODO: 문서 parser 파이프라인/Celery 연결.
+    # record["file_path"]는 최초 업로드가 완료된 회사별 temp 키다.
+    # 워커는 get_storage().open(key)로 원본을 읽고 base_version_id의 HEAD와 비교한다.
+    # 연결 시 분석 ID 발급·Redis 저장 이후 작업을 등록하고, 같은 ID의 결과를 갱신한다.
+    return DocumentAnalysisResult(version_id=0, status="PENDING", placeholder=True)
 
 
 async def _judge_document_impact(record: dict) -> DocumentImpactResult:
@@ -281,24 +255,83 @@ async def _judge_document_impact(record: dict) -> DocumentImpactResult:
     return DocumentImpactResult(placeholder=True)
 
 
+async def upload_document_file(
+    db: AsyncSession,
+    file: UploadFile,
+    project_id: int,
+    current_user: User,
+) -> DocumentUploadResponse:
+    """파일 검증 후 회사별 temp에 최초 저장하고 upload_id를 발급한다."""
+    saved_key = None
+    try:
+        project = await doc_repo.get_project(db, project_id)
+        if project is None or project.company_id != current_user.company_id:
+            raise NotFoundError("프로젝트를 찾을 수 없습니다.")
+        if await doc_repo.get_member(db, project_id, current_user.user_id) is None:
+            raise ForbiddenError("프로젝트 멤버만 문서를 업로드할 수 있습니다.")
+        filename = file.filename
+        if (
+            not filename
+            or filename in {".", ".."}
+            or Path(filename).name != filename
+            or any(char in filename for char in ("\\", "/", ":", "\x00"))
+        ):
+            raise AppError("올바르지 않은 파일명입니다.")
+        upload_id = uuid4().hex
+        stored_filename = f"{upload_id}{Path(filename).suffix.lower()}"
+        key = company_key(current_user.company_id, "temp", stored_filename)
+        size, file_hash = await _save_uploaded_file(file, key, filename)
+        saved_key = key
+        record = {
+            "user_id": current_user.user_id,
+            "company_id": current_user.company_id,
+            "project_id": project_id,
+            "filename": filename,
+            "stored_filename": stored_filename,
+            "storage_key": key,
+            "file_hash": file_hash,
+            "file_size": size,
+        }
+        try:
+            await redis_client.set(f"documents:upload:{upload_id}", json.dumps(record), ex=UPLOAD_TTL)
+        except RedisError as exc:
+            raise ServiceUnavailableError("업로드 정보를 저장할 수 없습니다.") from exc
+        return DocumentUploadResponse(upload_id=upload_id, original_filename=filename, file_size=size)
+    except Exception:
+        if saved_key is not None:
+            await _storage_call("delete", saved_key)
+        raise
+    finally:
+        await file.close()
+
+
+async def _load_uploaded_file(
+    upload_id: str, project_id: int, current_user: User
+) -> dict:
+    """분석 시 원본을 복제하지 않고 본인 업로드의 저장 키와 메타데이터를 읽는다."""
+    try:
+        raw = await redis_client.get(f"documents:upload:{upload_id}")
+    except RedisError as exc:
+        raise ServiceUnavailableError("업로드 정보를 조회할 수 없습니다.") from exc
+    if raw is None:
+        raise NotFoundError("업로드 파일이 없거나 만료되었습니다. 다시 업로드해주세요.")
+    record = json.loads(raw)
+    if record["company_id"] != current_user.company_id or record["project_id"] != project_id:
+        raise NotFoundError("업로드 파일을 찾을 수 없습니다.")
+    if record["user_id"] != current_user.user_id:
+        raise ForbiddenError("본인이 업로드한 파일만 제출할 수 있습니다.")
+    record["storage_key"] = _document_key(record["storage_key"], current_user.company_id, area="temp")
+    return record
+
+
 async def start_document_analysis(
     db: AsyncSession,
     body: DocumentAnalysisRequest,
     current_user: User,
 ):
-    stored_path = None
-    file_created = False
+    """원본을 temp에 저장한 뒤 분석 정보를 등록한다. 파이프라인 연결은 TODO다."""
     try:
-        original_filename = body.file.filename
-        if (
-            not original_filename
-            or original_filename in {".", ".."}
-            or Path(original_filename).name != original_filename
-            or any(char in original_filename for char in ("\\", "/", ":", "\x00"))
-        ):
-            raise AppError("올바르지 않은 파일명입니다.")
-        name = body.name.strip() if body.name is not None else original_filename
-        if not name or len(name) > 255:
+        if body.name is not None and not body.name.strip():
             raise AppError("문서명은 1자 이상 255자 이하여야 합니다.")
         await _validate_submission(
             db,
@@ -309,23 +342,23 @@ async def start_document_analysis(
             body.base_version_id,
             current_user,
         )
-        head_path = await _head_file_path(db, body.base_version_id)
-        await anyio.to_thread.run_sync(
-            lambda: STORAGE_DIR.mkdir(parents=True, exist_ok=True)
-        )
-        stored_filename = f"{uuid4().hex}{Path(original_filename).suffix.lower()}"
-        stored_path = STORAGE_DIR / stored_filename
-        file_size = 0
-        digest = hashlib.sha256()
-        async with await anyio.open_file(stored_path, "xb") as output:
-            file_created = True
-            while chunk := await body.file.read(CHUNK_SIZE):
-                file_size += len(chunk)
-                if file_size > MAX_FILE_SIZE:
-                    raise ContentTooLargeError("파일 크기는 50MB를 초과할 수 없습니다.")
-                digest.update(chunk)
-                await output.write(chunk)
+        if body.project_team_id is None and body.document_grade == DocumentGrade.TEAM_PRIVATE:
+            raise AppError("팀 없는 PM 문서는 팀 내부 공개 범위를 사용할 수 없습니다.")
+        upload_id = body.upload_id
+        if upload_id is None:
+            uploaded = await upload_document_file(db, body.file, body.project_id, current_user)
+            upload_id = uploaded.upload_id
+        upload = await _load_uploaded_file(upload_id, body.project_id, current_user)
+        if await doc_repo.get_submission_by_upload_id(db, upload_id) is not None:
+            raise ConflictError("이미 승인 요청에 사용한 파일입니다. 새 파일을 업로드해주세요.")
+        original_filename = upload["filename"]
+        name = body.name.strip() if body.name is not None else original_filename
+        if not name or len(name) > 255:
+            raise AppError("문서명은 1자 이상 255자 이하여야 합니다.")
+        stored_filename = upload["stored_filename"]
+        key = upload["storage_key"]
         record = {
+            "upload_id": upload_id,
             "user_id": current_user.user_id,
             "company_id": current_user.company_id,
             "project_id": body.project_id,
@@ -334,19 +367,20 @@ async def start_document_analysis(
             "document_id": body.document_id,
             "base_version_id": body.base_version_id,
             "name": name,
-            "change_note": body.change_note,
             "document_grade": body.document_grade.value,
             "original_filename": original_filename,
             "stored_filename": stored_filename,
-            "file_path": stored_path.relative_to(BASE_DIR).as_posix(),
-            "file_size": file_size,
-            "file_hash": digest.hexdigest(),
+            "file_path": key,
+            "file_size": upload["file_size"],
+            "file_hash": upload["file_hash"],
             "created_at": datetime.now(UTC).isoformat(),
         }
         # JS Number의 정수 정밀도 범위 안에서 발급하는 Redis 전용 ID.
         # DB sequence는 승인 요청 전까지 사용하지 않는다.
-        # 분석은 한 번만 돌리고, ID가 겹쳐 다시 발급할 때는 version_id만 바꾼다.
-        result = await _run_document_analysis(0, record, head_path)
+        # ID가 겹쳐 다시 발급할 때는 동일한 접수 정보의 version_id만 바꾼다.
+        if not await _storage_call("exists", key):
+            raise NotFoundError("분석할 업로드 파일을 찾을 수 없습니다.")
+        result = await _run_document_analysis(record)
         impact = await _judge_document_impact(record)
         for _ in range(5):
             version_id = secrets.randbits(52) or 1
@@ -366,22 +400,91 @@ async def start_document_analysis(
             original_filename=original_filename,
             stored_filename=stored_filename,
             file_path=record["file_path"],
-            file_size=file_size,
+            file_size=record["file_size"],
             user_id=current_user.user_id,
             project_id=body.project_id,
             placeholder=result.placeholder,
         )
-    except Exception:
-        if file_created:
-            await anyio.to_thread.run_sync(lambda: stored_path.unlink(missing_ok=True))
-        raise
     finally:
-        await body.file.close()
+        if body.file is not None:
+            await body.file.close()
 
 
-async def get_document_analysis_result(version_id: int, current_user: User):
+async def get_document_analysis_result(
+    db: AsyncSession, version_id: int, current_user: User
+):
+    # 이 경로의 ID는 Redis 분석 ID다. 제출 이후에는 영속화한 결과를 우선한다.
+    saved = await doc_repo.get_version_by_analysis_id(db, version_id)
+    if saved is not None and saved.analysis_metadata is not None:
+        result = await get_version_analysis(db, saved.version_id, current_user)
+        return result.model_copy(update={"version_id": version_id})
     record = await _load_owned_analysis(version_id, current_user)
     return DocumentAnalysisResult.model_validate(record["result"])
+
+
+async def _readable_version(db: AsyncSession, version_id: int, current_user: User):
+    version = await doc_repo.get_version(db, version_id)
+    if version is None:
+        raise NotFoundError("문서 버전을 찾을 수 없습니다.")
+    document = await doc_repo.get_document(db, version.document_id)
+    if document is None:
+        raise NotFoundError("문서를 찾을 수 없습니다.")
+    project = await doc_repo.get_project(db, document.project_id)
+    if project is None or project.company_id != current_user.company_id:
+        raise NotFoundError("문서를 찾을 수 없습니다.")
+    member = await doc_repo.get_member(db, document.project_id, current_user.user_id)
+    if member is None:
+        raise NotFoundError("문서를 찾을 수 없습니다.")
+    approval = await doc_repo.get_version_approval(db, version.version_id)
+    participant = version.upload_user == member.project_member_id or (
+        approval is not None
+        and member.project_member_id in (approval.from_user_id, approval.to_user_id)
+    )
+    if document.is_deleted == YN.Y and not (
+        approval is not None and approval.status == ApprovalStatus.CANCELED and participant
+    ):
+        raise NotFoundError("문서를 찾을 수 없습니다.")
+    same_team = version.project_team_id is not None and version.project_team_id == member.project_team_id
+    published = approval is not None and approval.status == ApprovalStatus.APPROVED
+    if not participant and not same_team and (
+        not published or version.document_grade == DocumentGrade.TEAM_PRIVATE
+    ):
+        raise ForbiddenError("이 버전의 분석 결과를 열람할 권한이 없습니다.")
+    return document, version, approval
+
+
+async def get_version_analysis(
+    db: AsyncSession, version_id: int, current_user: User
+) -> DocumentVersionAnalysisResult:
+    """실제 DB 버전 ID로 저장 결과를 읽는다. Redis와 원본 파일은 조회하지 않는다."""
+    document, version, approval = await _readable_version(db, version_id, current_user)
+    if version.analysis_metadata is None:
+        raise NotFoundError("이 버전에는 저장된 분석 결과가 없습니다.")
+    metadata = version.analysis_metadata
+    return DocumentVersionAnalysisResult.model_validate({
+        "version_id": version.version_id,
+        "document_id": document.document_id,
+        "analysis_version_id": version.analysis_id,
+        "approval_id": approval.approval_id if approval else None,
+        "approval_status": approval.status if approval else None,
+        "status": "COMPLETED",
+        "changes": version.analysis_changes,
+        "view": version.change_view,
+        "summary": version.summary,
+        "parser": metadata.get("parser"),
+        "overwrite": metadata.get("overwrite"),
+        "warnings": metadata.get("warnings", []),
+        "pii": metadata.get("pii"),
+        "placeholder": metadata.get("placeholder", False),
+    })
+
+
+def _final_summary(record: dict, body: ApprovalRequest) -> list[str]:
+    # 공백뿐인 수정본은 수정하지 않은 것으로 보고 AI 요약을 유지한다.
+    override = [line.strip() for line in body.summaryOverride.splitlines() if line.strip()]
+    if override:
+        return override
+    return [line.strip() for line in record.get("impact", {}).get("summary", []) if line.strip()]
 
 
 async def get_document_impact_result(version_id: int, current_user: User):
@@ -400,6 +503,7 @@ async def request_document_approval(
     record = await _load_owned_analysis(version_id, current_user)
     if record["result"]["status"] != "COMPLETED":
         raise ConflictError("문서 분석이 완료된 후 승인 요청을 보내주세요.")
+    file_moves = []
     try:
         # 같은 Redis ID의 동시 요청을 DB 트랜잭션 잠금으로 직렬화한다.
         # Redis 저장 실패/응답 유실 후 재시도도 DB에서 확인해 중복 INSERT를 막는다.
@@ -407,7 +511,7 @@ async def request_document_approval(
         record = await _load_owned_analysis(version_id, current_user)
         saved_version_id = record.get("approval_response", {}).get("version_id")
         existing = await doc_repo.get_submission_by_path(
-            db, record["file_path"], saved_version_id
+            db, record["file_path"], saved_version_id, analysis_id=version_id
         )
         if existing is not None:
             document, version, approval = existing
@@ -425,8 +529,15 @@ async def request_document_approval(
                 approval_id=approval.approval_id,
                 version_number=version.version_number,
                 status=approval.status,
+                is_self_approval=approval.is_self_approval,
+                approval_mode=approval.approval_mode,
             )
         else:
+            upload_id = record.get("upload_id")
+            if upload_id is not None:
+                await doc_repo.lock_upload_submission(db, upload_id)
+                if await doc_repo.get_submission_by_upload_id(db, upload_id) is not None:
+                    raise ConflictError("이미 다른 분석으로 승인 요청한 업로드 파일입니다.")
             document, member, approver = await _validate_submission(
                 db,
                 record["project_id"],
@@ -447,13 +558,21 @@ async def request_document_approval(
             )
             if excluded and not body.excludeReason.strip():
                 raise AppError("영향 팀을 제외한 사유를 입력해주세요.")
-            source = (BASE_DIR / record["file_path"]).resolve()
-            if not source.is_relative_to(STORAGE_DIR.resolve()) or not source.is_file():
+            source = _document_key(record["file_path"], current_user.company_id)
+            target = _submitted_temp_key(record, current_user.company_id)
+            if not await _storage_call("exists", source):
                 raise NotFoundError("분석한 제출 파일을 찾을 수 없습니다.")
+            async with _open_storage(source) as path:
+                await _verify_file_hash(path, record["file_hash"])
             record["approval_request"] = body.model_dump()
             await _save_analysis(version_id, record)
+            # 최초 업로드 때부터 temp에 있으므로 승인 요청 시 원본을 다시 저장/이동하지 않는다.
             if document is None:
                 document = await doc_repo.create_document(db, record["project_id"])
+            # 스키마를 통과한 마스킹 결과만 보존한다. 영향 팀·제외 사유는 포함하지 않는다.
+            analysis = DocumentAnalysisResult.model_validate(record["result"]).model_dump(
+                mode="json", by_alias=True
+            )
             version = await doc_repo.create_document_version(
                 db,
                 document_id=document.document_id,
@@ -462,28 +581,52 @@ async def request_document_approval(
                 upload_user=member.project_member_id,
                 version_number=None,
                 base_version_id=record["base_version_id"],
-                s3_path=record["file_path"],
+                s3_path=target,
                 file_hash=record["file_hash"],
-                change_note=record["change_note"],
                 document_grade=DocumentGrade(record["document_grade"]),
+                analysis_id=version_id,
+                analysis_changes=analysis["changes"],
+                change_view=analysis["view"],
+                summary=_final_summary(record, body),
+                analysis_metadata={
+                    "schema_version": ANALYSIS_SCHEMA_VERSION,
+                    "upload_id": record.get("upload_id"),
+                    "file_size": record["file_size"],
+                    "original_filename": record["original_filename"],
+                    **{key: analysis[key] for key in ("parser", "overwrite", "warnings", "pii", "placeholder")},
+                },
             )
+            skip = document.need_approval == YN.N
+            self_approval = approver.project_member_id == member.project_member_id
+            mode = ApprovalMode.SKIP if skip else ApprovalMode.SELF if self_approval else ApprovalMode.NORMAL
             approval = await doc_repo.create_document_approval(
                 db,
                 version_id=version.version_id,
-                to_user_id=approver.project_member_id,
+                to_user_id=member.project_member_id if skip else approver.project_member_id,
                 from_user_id=member.project_member_id,
+                approval_mode=mode,
             )
+            if mode != ApprovalMode.NORMAL:
+                moved_from, moved_to = await _move_submission_to_head(document, version, current_user.company_id)
+                file_moves.append((moved_from, moved_to))
+                await _complete_approval(db, document, version, approval)
             response = ApprovalRequestResponse(
                 analysis_version_id=version_id,
                 document_id=document.document_id,
                 version_id=version.version_id,
                 approval_id=approval.approval_id,
-                version_number=None,
+                version_number=version.version_number,
                 status=approval.status,
+                is_self_approval=approval.is_self_approval,
+                approval_mode=approval.approval_mode,
             )
         await db.commit()
     except Exception:
-        await db.rollback()
+        try:
+            await db.rollback()
+        finally:
+            for source, target in reversed(file_moves):
+                await _storage_call("move", target, source)
         raise
     # DB commit 이후 Redis 실패 시 DB를 취소하지 않는다. 재요청은 위 DB 조회로 복구한다.
     record["approval_response"] = response.model_dump(mode="json")
@@ -499,7 +642,8 @@ async def _load_submitted_approval(
 
     record = await _load_owned_analysis(version_id, current_user)
     existing = await doc_repo.get_submission_by_path(
-        db, record["file_path"], record.get("approval_response", {}).get("version_id")
+        db, record["file_path"], record.get("approval_response", {}).get("version_id"),
+        analysis_id=version_id,
     )
 
     if existing is None:
@@ -563,26 +707,21 @@ async def cancel_approval_request(
         record, document, version, approval = await _load_submitted_approval(
             db, version_id, current_user
         )
+        submitted_key = _submitted_temp_key(record, current_user.company_id)
 
         if approval.status == ApprovalStatus.PENDING:
             if document.head_version_id == version.version_id:
                 raise ConflictError("현재 HEAD 버전은 취소할 수 없습니다.")
             
             if version.s3_path:
-                source = (BASE_DIR / version.s3_path).resolve()
-                if (
-                    not source.is_relative_to(STORAGE_DIR.resolve())
-                    or source == STORAGE_DIR.resolve()
-                ):
-                    raise AppError("허용되지 않은 제출 파일 경로입니다.")
-                
-                # DB 실패 시 복구할 수 있도록 먼저 같은 디렉터리에서 이름만 변경한다.
-                staged = source.with_name(f".{source.name}.{version.version_id}.canceled")
-                if staged.exists():
+                source = _document_key(version.s3_path, current_user.company_id, area="temp")
+                staged = company_key(current_user.company_id, "temp",
+                                     f".{PurePosixPath(source).name}.{version.version_id}.canceled")
+                if await _storage_call("exists", staged):
                     raise ConflictError("취소 파일 정리가 진행 중입니다.")
                 
-                if source.is_file():
-                    await anyio.to_thread.run_sync(lambda: source.rename(staged))
+                if await _storage_call("exists", source):
+                    await _storage_call("move", source, staged)
                     original_path, staged_path = source, staged
                     cleanup_path = staged
 
@@ -594,17 +733,9 @@ async def cancel_approval_request(
                 document.is_deleted = YN.Y
         elif approval.status == ApprovalStatus.CANCELED:
             # DB 확정 후 파일 삭제가 실패한 경우, 반복 취소로 잔여 파일을 정리한다.
-            source = (BASE_DIR / record["file_path"]).resolve()
-
-            if (
-                not source.is_relative_to(STORAGE_DIR.resolve())
-                or source == STORAGE_DIR.resolve()
-            ):
-                raise AppError("허용되지 않은 제출 파일 경로입니다.")
-            
-            cleanup_path = source.with_name(
-                f".{source.name}.{version.version_id}.canceled"
-            )
+            source = _submitted_temp_key(record, current_user.company_id)
+            cleanup_path = company_key(current_user.company_id, "temp",
+                                       f".{PurePosixPath(source).name}.{version.version_id}.canceled")
         else:
             raise ConflictError("승인 대기 중인 요청만 취소할 수 있습니다.")
         
@@ -616,17 +747,19 @@ async def cancel_approval_request(
             await db.rollback()
         finally:
             if staged_path is not None:
-                await anyio.to_thread.run_sync(lambda: staged_path.rename(original_path))
+                await _storage_call("move", staged_path, original_path)
         raise
 
-    if cleanup_path is not None:
-        try:
-            await anyio.to_thread.run_sync(lambda: cleanup_path.unlink(missing_ok=True))
-        except OSError as exc:
-            logger.exception("취소된 임시 파일 삭제 실패: %s", cleanup_path)
-            raise ServiceUnavailableError(
-                "승인 요청은 취소되었으나 임시 파일을 삭제하지 못했습니다. 다시 시도해주세요."
-            ) from exc
+    try:
+        if cleanup_path is not None:
+            await _storage_call("delete", cleanup_path)
+        # S3의 현재 객체가 없어도 남아 있는 이전 버전·삭제 마커를 모두 파기한다.
+        await _storage_call("delete", submitted_key)
+    except ServiceUnavailableError as exc:
+        logger.exception("취소된 임시 파일 삭제 실패: %s", cleanup_path)
+        raise ServiceUnavailableError(
+            "승인 요청은 취소되었으나 임시 파일을 삭제하지 못했습니다. 다시 시도해주세요."
+        ) from exc
 
     await _sync_approval_analysis(version_id, record, document, version, approval)
 
@@ -649,8 +782,8 @@ async def update_document_approval_policy(
     if member is None:
         raise NotFoundError("문서를 찾을 수 없습니다.")
     
-    if project.project_owner != current_user.user_id:
-        if member.role != ProjectMemberRole.LEADER or member.project_team_id is None:
+    if member.role != ProjectMemberRole.PM:
+        if member.role != ProjectMemberRole.PL or member.project_team_id is None:
             raise ForbiddenError("PM 또는 문서 소유 팀의 PL만 승인 정책을 변경할 수 있습니다.")
         
         version = (
@@ -692,28 +825,24 @@ async def list_documents(db: AsyncSession, current_user: User, project_id: int):
         owner_name,
         pending,
     ) in await doc_repo.list_head_documents(db, current_user, project_id):
-        path = (BASE_DIR / version.s3_path).resolve() if version.s3_path else None
-        size = 0
-        if (
-            path is not None
-            and path.is_relative_to(HEAD_DIR.resolve())
-            and path.is_file()
-        ):
-            size = (await anyio.to_thread.run_sync(path.stat)).st_size
+        size = (version.analysis_metadata or {}).get("file_size", 0)
 
         documents.append(
             DocumentSummary(
                 id=str(document.document_id),
                 documentId=document.document_id,
                 headVersionId=version.version_id,
+                projectTeamId=version.project_team_id,
                 approvalPolicy="REQUIRED" if document.need_approval == YN.Y else "SKIP",
                 name=version.name,
-                team=team_name,
+                team=team_name or "PM 문서",
                 owner=owner_name,
                 version=version.version_number,
                 scope=scopes[version.document_grade],
                 updatedAt=version.created_at.isoformat(),
                 pending=pending,
+                changes=len(version.analysis_changes),
+                summary="\n".join(version.summary),
                 ext=Path(version.s3_path or version.name).suffix.lstrip(".").upper(),
                 size=f"{size:,} B",
             )
@@ -721,38 +850,38 @@ async def list_documents(db: AsyncSession, current_user: User, project_id: int):
     return documents
 
 
-async def download_document(file_name: str):
-
-    # 1. 프로젝트 및 사용자별 저장 디렉터리
-    download_dir = STORAGE_DIR
-
-    # 2. 파일 경로 검증
-    # ../ 등을 이용한 다른 디렉터리 접근 방지
-    if (
-        file_name in {".", ".."}
-        or Path(file_name).name != file_name
-        or "\\" in file_name
-    ):
-        raise AppError("올바르지 않은 파일명입니다.")
-
-    # 3. 다운로드할 파일 경로
-    file_path = download_dir / file_name
-
-    # 심볼릭 링크를 통한 경로 이탈도 방지
-    if not file_path.resolve().is_relative_to(download_dir.resolve()):
-        raise AppError("허용되지 않은 파일 경로입니다.")
-
-    # 4. 파일 존재 여부 확인
-    if not file_path.is_file():
-        raise NotFoundError("파일을 찾을 수 없습니다.")
-
-    # 5. 파일 다운로드 응답
-    return FileResponse(
-        path=file_path,
-        filename=file_name,
-        media_type="application/octet-stream",
-        content_disposition_type="attachment",
-    )
+async def download_document(
+    db: AsyncSession, current_user: User, filename: str | None = None, version_id: int | None = None
+):
+    if version_id is None:
+        if not filename:
+            raise AppError("version_id 또는 filename을 지정해주세요.")
+        if "/" in filename:
+            filename = _document_key(filename, current_user.company_id)
+        else:
+            # 파일명만 받는 기존 호출도 DB 버전과 회사 권한을 반드시 확인한다.
+            try:
+                company_key(current_user.company_id, "temp", filename)
+            except InvalidStorageKey as exc:
+                raise AppError("올바르지 않은 파일명입니다.") from exc
+            if filename in {".", ".."} or "\\" in filename or ":" in filename:
+                raise AppError("올바르지 않은 파일명입니다.")
+        version = await doc_repo.get_download_version(db, current_user.company_id, filename)
+        if version is None:
+            raise NotFoundError("파일을 찾을 수 없습니다.")
+        version_id = version.version_id
+    _, version, _ = await _readable_version(db, version_id, current_user)
+    if not version.s3_path:
+        raise NotFoundError("제출 파일을 찾을 수 없습니다.")
+    key = _document_key(version.s3_path, current_user.company_id)
+    context = _open_storage(key)
+    path = await context.__aenter__()
+    try:
+        return FileResponse(path=path, filename=version.name, media_type="application/octet-stream",
+                            background=BackgroundTask(context.__aexit__, None, None, None))
+    except Exception:
+        await context.__aexit__(None, None, None)
+        raise
 
 
 async def _get_pending_approval(db: AsyncSession, approval_id: int, current_user: User):
@@ -774,15 +903,15 @@ async def _get_pending_approval(db: AsyncSession, approval_id: int, current_user
         raise NotFoundError("프로젝트를 찾을 수 없습니다.")
 
     approver = await doc_repo.get_member(db, document.project_id, current_user.user_id)
+    submitter = await doc_repo.get_approver(db, version.upload_user)
     approval = await doc_repo.get_approval_for_version(db, version.version_id)
     if approval is None:
         raise NotFoundError("승인 요청을 찾을 수 없습니다.")
     if (
         approver is None
-        or approver.is_approval != YN.Y
+        or submitter is None
+        or not can_approve(project, approver, submitter)
         or approval.to_user_id != approver.project_member_id
-        or approval.from_user_id == approver.project_member_id
-        or version.upload_user == approver.project_member_id
     ):
         raise ForbiddenError("지정된 승인자만 처리할 수 있습니다.")
 
@@ -790,6 +919,26 @@ async def _get_pending_approval(db: AsyncSession, approval_id: int, current_user
         raise ConflictError("이미 처리된 승인 요청입니다.")
 
     return document, version, approval
+
+
+async def _move_submission_to_head(document, version, company_id: int):
+    if document.head_version_id != version.base_version_id:
+        raise ConflictError("현재 HEAD와 기준 버전이 다릅니다.")
+    if not version.s3_path:
+        raise NotFoundError("제출 파일을 찾을 수 없습니다.")
+    source = _document_key(version.s3_path, company_id, area="temp")
+    target = company_key(company_id, "head", PurePosixPath(source).name)
+    await _storage_call("move", source, target)
+    version.s3_path = target
+    return source, target
+
+
+async def _complete_approval(db, document, version, approval):
+    version.version_number = await doc_repo.next_version_number(db, document.document_id)
+    approval.status = ApprovalStatus.APPROVED
+    approval.decided_at = datetime.now(UTC)
+    document.head_version_id = version.version_id
+    await db.flush()
 
 
 async def approve_document(
@@ -804,40 +953,13 @@ async def approve_document(
         document, version, approval = await _get_pending_approval(
             db, approval_id, current_user
         )
-        if document.head_version_id != version.base_version_id:
-            raise ConflictError("현재 HEAD와 기준 버전이 다릅니다.")
-
-        if not version.s3_path:
-            raise NotFoundError("제출 파일을 찾을 수 없습니다.")
-
-        source = (BASE_DIR / version.s3_path).resolve()
-        if not source.is_relative_to(STORAGE_DIR.resolve()) or not source.is_file():
-            raise NotFoundError("제출 파일을 찾을 수 없습니다.")
-
-        number = await doc_repo.next_version_number(db, document.document_id)
-        await anyio.to_thread.run_sync(
-            lambda: HEAD_DIR.mkdir(parents=True, exist_ok=True)
-        )
-
-        target = HEAD_DIR / source.name
-        if target.exists():
-            raise ConflictError("동일한 저장 파일이 이미 존재합니다.")
-
-        await anyio.to_thread.run_sync(lambda: shutil.move(source, target))
-
-        moved_from, moved_to = source, target
-        version.s3_path = target.relative_to(BASE_DIR).as_posix()
-        version.version_number = number
-        approval.status = ApprovalStatus.APPROVED
-        approval.decided_at = datetime.now(UTC)
-        document.head_version_id = version.version_id
-
-        await db.flush()
+        moved_from, moved_to = await _move_submission_to_head(document, version, current_user.company_id)
+        await _complete_approval(db, document, version, approval)
 
         response = DocumentApproveResponse(
             document_id=document.document_id,
             version_id=version.version_id,
-            version_number=number,
+            version_number=version.version_number,
             approval_id=approval.approval_id,
             status=approval.status,
             name=version.name,
@@ -850,9 +972,7 @@ async def approve_document(
             await db.rollback()
         finally:
             if moved_to is not None:
-                await anyio.to_thread.run_sync(
-                    lambda: shutil.move(moved_to, moved_from)
-                )
+                await _storage_call("move", moved_to, moved_from)
         raise
 
 
@@ -876,14 +996,12 @@ async def reject_document(
         )
 
         if version.s3_path:
-            source = (BASE_DIR / version.s3_path).resolve()
-            if not source.is_relative_to(STORAGE_DIR.resolve()):
-                raise AppError("허용되지 않은 제출 파일 경로입니다.")
+            source = _document_key(version.s3_path, current_user.company_id, area="temp")
 
             # commit 전에는 이름만 바꿔두고, 실패하면 복구한다.
-            if source.is_file():
-                staged = STORAGE_DIR / f".{uuid4().hex}.rejected"
-                await anyio.to_thread.run_sync(lambda: source.rename(staged))
+            if await _storage_call("exists", source):
+                staged = company_key(current_user.company_id, "temp", f".{uuid4().hex}.rejected")
+                await _storage_call("move", source, staged)
                 original_path, staged_path = source, staged
 
         version.s3_path = None
@@ -909,17 +1027,15 @@ async def reject_document(
             await db.rollback()
         finally:
             if staged_path is not None:
-                await anyio.to_thread.run_sync(
-                    lambda: staged_path.rename(original_path)
-                )
+                await _storage_call("move", staged_path, original_path)
         raise
 
     # DB에서 반려가 확정된 뒤 실제 파일을 삭제한다.
     # 삭제 실패를 승인 상태 rollback으로 취급하지 않고, 잔여 경로를 로그로 남긴다.
     if staged_path is not None:
         try:
-            await anyio.to_thread.run_sync(lambda: staged_path.unlink(missing_ok=True))
-        except OSError:
+            await _storage_call("delete", staged_path)
+        except ServiceUnavailableError:
             logger.exception("반려된 임시 파일 삭제 실패: %s", staged_path)
 
     return response

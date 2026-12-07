@@ -1,4 +1,4 @@
-import { queryOptions } from '@tanstack/react-query'
+import { keepPreviousData, queryOptions } from '@tanstack/react-query'
 
 import { request, requestBlob } from './client'
 
@@ -32,29 +32,63 @@ export interface Department {
   description: string | null
 }
 
+// 부서 목록에만 재직 직원 수가 붙는다
+export interface DepartmentListItem extends Department {
+  member_count: number
+}
+
+// 직원 목록 조회 조건 (보낸 조건만 적용). dept_id 'none' 은 부서 없는 직원
+export interface CompanyUserFilter {
+  page?: number
+  size?: number
+  dept_id?: number | 'none'
+  q?: string
+  user_type?: UserLevel[]
+}
+
+// 직원 목록 한 페이지 (이름순)
+export interface CompanyUserPage {
+  users: CompanyUser[]
+  total: number
+  page: number
+  size: number
+}
+
 export interface DepartmentCreateRequest {
   name: string
   description: string
 }
 
-export function getCompanyUsers() {
-  return request<{ users: CompanyUser[] }>('/companies/users')
+export function getCompanyUsers(filter: CompanyUserFilter = {}) {
+  const params = new URLSearchParams()
+  if (filter.page) params.set('page', String(filter.page))
+  if (filter.size) params.set('size', String(filter.size))
+  if (filter.dept_id !== undefined) params.set('dept_id', String(filter.dept_id))
+  if (filter.q?.trim()) params.set('q', filter.q.trim())
+  for (const level of filter.user_type ?? []) params.append('user_type', level)
+  const query = params.toString()
+  return request<CompanyUserPage>(`/companies/users${query ? `?${query}` : ''}`)
 }
 
 export const organizationQueries = {
-  users: () =>
+  // 직원 목록은 모두 이 키 아래에 있어 ['companies', 'users'] 로 한 번에 새로고침한다
+  users: (filter: CompanyUserFilter = {}) =>
     queryOptions({
-      queryKey: ['companies', 'users'],
-      queryFn: getCompanyUsers,
-      select: (data) => data.users,
+      queryKey: ['companies', 'users', filter],
+      queryFn: () => getCompanyUsers(filter),
+      // 쪽·검색어를 바꾸는 동안 이전 결과를 그대로 보여 준다
+      placeholderData: keepPreviousData,
     }),
   departments: () =>
     queryOptions({
       queryKey: ['companies', 'departments'],
-      queryFn: () => request<{ departments: Department[] }>('/companies/departments'),
+      queryFn: () => request<{ departments: DepartmentListItem[] }>('/companies/departments'),
       select: (data) => data.departments,
     }),
 }
+
+// 직원 목록 쿼리 전체 (조건과 상관없이 새로고침할 때)
+export const COMPANY_USERS_KEY = ['companies', 'users'] as const
 
 // 부서 생성: ADMIN 만 가능
 export function createDepartment(body: DepartmentCreateRequest) {

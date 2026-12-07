@@ -21,6 +21,11 @@ from app.organizations import repository as org_repo
 from app.organizations import rules
 from app.organizations.models import Company, Department, User, UserLevel, UserStatus
 from app.organizations.schemas import (
+    NO_DEPARTMENT,
+    CompanyUserResponse,
+    CompanyUsersQuery,
+    CompanyUsersResponse,
+    DepartmentListItem,
     UserImportPreviewResponse,
     UserImportResponse,
     UserImportRowResponse,
@@ -91,12 +96,31 @@ async def get_my_company(db: AsyncSession, current_user: User) -> Company:
     return company
 
 
-# 내 회사의 재직 직원 목록 조회
-async def get_company_users(db: AsyncSession, current_user: User) -> list[User]:
+# 내 회사의 재직 직원 목록 조회 (한 페이지, 이름순): 부서·이름/이메일·권한으로 거름
+async def get_company_users(
+    db: AsyncSession, current_user: User, query: CompanyUsersQuery
+) -> CompanyUsersResponse:
     if current_user.company_id is None:
         raise NotFoundError("소속 회사를 찾을 수 없습니다.")
 
-    return await org_repo.get_active_company_users(db, current_user.company_id)
+    no_department = query.dept_id == NO_DEPARTMENT
+    users, total = await org_repo.get_active_company_users_page(
+        db,
+        current_user.company_id,
+        offset=(query.page - 1) * query.size,
+        limit=query.size,
+        dept_id=None if no_department or query.dept_id is None else int(query.dept_id),
+        no_department=no_department,
+        keyword=query.q,
+        user_types=query.user_type,
+    )
+
+    return CompanyUsersResponse(
+        users=[CompanyUserResponse.model_validate(user) for user in users],
+        total=total,
+        page=query.page,
+        size=query.size,
+    )
 
 
 # 직원 권한 변경: ADMIN만 가능. 본인과 다른 ADMIN은 바꿀 수 없음
@@ -162,6 +186,24 @@ async def get_company_departments(
         raise NotFoundError("소속 회사를 찾을 수 없습니다.")
 
     return await org_repo.get_company_departments(db, current_user.company_id)
+
+
+# 내 회사의 부서 목록과 부서별 재직 직원 수 조회
+async def get_company_department_items(
+    db: AsyncSession, current_user: User
+) -> list[DepartmentListItem]:
+    departments = await get_company_departments(db, current_user)
+    counts = await org_repo.count_users_by_department(db, current_user.company_id)
+
+    return [
+        DepartmentListItem(
+            dept_id=department.dept_id,
+            name=department.name,
+            description=department.description,
+            member_count=counts.get(department.dept_id, 0),
+        )
+        for department in departments
+    ]
 
 
 # 회사 정보 수정: ADMIN만 가능. 회사 이름만 바꿀 수 있음

@@ -15,7 +15,8 @@ build/
 .mypy_cache/
 .coverage
 htmlcov/
-storage/
+# 업로드·HEAD 파일 저장 폴더만 제외 (backend/app/storage 코드 폴더는 커밋 대상)
+/backend/storage/
 
 # ---------- Node / frontend ----------
 node_modules/
