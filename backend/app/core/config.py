@@ -56,6 +56,13 @@ class Settings(BaseSettings):
     STORAGE_BACKEND: str = "local"
     # local일 때 루트 폴더. 비어 있으면 backend/storage
     LOCAL_STORAGE_DIR: str = ""
+    AWS_REGION: str = ""
+    AWS_ACCESS_KEY_ID: str = ""
+    AWS_SECRET_ACCESS_KEY: str = ""
+    AWS_SESSION_TOKEN: str = ""
+    S3_BUCKET: str = ""
+    S3_KMS_KEY_ID: str = ""
+    S3_REQUIRE_VERSIONING: bool = True
 
     @property
     def DATABASE_URL(self) -> str:
