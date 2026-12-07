@@ -7,9 +7,11 @@ import { errorMessage } from '../../api/client'
 import {
   acceptMemberInvitation,
   acceptPLInvitation,
+  declineInvitation,
   invitationQueries,
   type TeamCreateFromInvitation,
 } from '../../api/project'
+import ConfirmDialog from '../../components/ConfirmDialog'
 import { useSelectProject } from '../../hooks/useAuth'
 import TeamCreateForm from './TeamCreateForm'
 
@@ -22,6 +24,7 @@ function InvitationPage() {
   const { data: me } = useQuery(authQueries.me())
   const { data: invitations, isLoading } = useQuery(invitationQueries.mine())
   const [joining, setJoining] = useState(false)
+  const [confirmDecline, setConfirmDecline] = useState(false)
 
   const invitation = invitations?.find((i) => i.invitation_id === Number(invitationId))
 
@@ -41,6 +44,14 @@ function InvitationPage() {
   const acceptMember = useMutation({
     mutationFn: () => acceptMemberInvitation(invitation!.invitation_id),
     onSuccess: enterProject,
+  })
+
+  const decline = useMutation({
+    mutationFn: () => declineInvitation(invitation!.invitation_id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: invitationQueries.mine().queryKey })
+      navigate('/dashboard', { replace: true })
+    },
   })
 
   if (isLoading || !me) return null
@@ -109,15 +120,43 @@ function InvitationPage() {
               </p>
             )}
           </div>
-          <button
-            type="button"
-            disabled={acceptMember.isPending}
-            onClick={() => (isPL ? setJoining(true) : acceptMember.mutate())}
-            className="h-10 cursor-pointer whitespace-nowrap rounded-md bg-primary-500 px-5 text-body font-semibold text-background-950 transition hover:bg-primary-400 disabled:cursor-default disabled:opacity-60"
-          >
-            참여하기
-          </button>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                decline.reset()
+                setConfirmDecline(true)
+              }}
+              className="h-10 cursor-pointer whitespace-nowrap rounded-md border border-background-600/70 px-4 text-body text-foreground-300 transition hover:border-red-400/50 hover:text-red-300"
+            >
+              거절
+            </button>
+            <button
+              type="button"
+              disabled={acceptMember.isPending}
+              onClick={() => (isPL ? setJoining(true) : acceptMember.mutate())}
+              className="h-10 cursor-pointer whitespace-nowrap rounded-md bg-primary-500 px-5 text-body font-semibold text-background-950 transition hover:bg-primary-400 disabled:cursor-default disabled:opacity-60"
+            >
+              참여하기
+            </button>
+          </div>
         </section>
+      )}
+
+      {confirmDecline && (
+        <ConfirmDialog
+          title="초대 거절"
+          confirmLabel="거절"
+          danger
+          pending={decline.isPending}
+          error={decline.error ? errorMessage(decline.error, '초대를 거절하지 못했습니다.') : ''}
+          onConfirm={() => decline.mutate()}
+          onClose={() => setConfirmDecline(false)}
+        >
+          {invitation.project_name}
+          {isPL ? ' PL 초대' : ` ${invitation.team_name} 팀 초대`}를 거절합니다. 다시 참여하려면 새
+          초대를 받아야 합니다.
+        </ConfirmDialog>
       )}
     </div>
   )

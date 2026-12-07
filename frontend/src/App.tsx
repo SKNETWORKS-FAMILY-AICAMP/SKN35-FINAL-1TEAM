@@ -37,6 +37,8 @@ const router = createBrowserRouter([
       { path: '/assistant', element: <AssistantPage /> },
       { path: '/settings', element: <SettingsPage /> },
       { path: '/audit', element: <AuditLogPage /> },
+      // 프로젝트가 없는 ADMIN 은 AppLayout 이 사이드바 없는 틀로 보여 준다
+      { path: '/admin', element: <AdminPage /> },
     ],
   },
   // 참여 중인 프로젝트가 없어도 열려야 하는 화면
@@ -45,7 +47,6 @@ const router = createBrowserRouter([
     children: [
       { path: '/projects/new', element: <NewProjectPage /> },
       { path: '/invitations/:invitationId', element: <InvitationPage /> },
-      { path: '/admin', element: <AdminPage /> },
     ],
   },
   { path: '*', element: <NotFoundPage /> },

@@ -9,7 +9,7 @@ import DepartmentManager from './DepartmentManager'
 import EmployeeImport from './EmployeeImport'
 import EmployeeTable from './EmployeeTable'
 
-// 회사 관리: ADMIN 전용. 참여 중인 프로젝트가 없어도 열리도록 StandaloneLayout 아래에 둔다
+// 회사 관리: ADMIN 전용. 다른 화면처럼 사이드바 안에서 열고, 프로젝트가 없으면 AppLayout 이 사이드바 없이 보여 준다
 function AdminPage() {
   const { data: me } = useQuery(authQueries.me())
   const toast = useToast()
@@ -18,8 +18,8 @@ function AdminPage() {
   if (me.user_type !== 'ADMIN') return <Navigate to="/dashboard" replace />
 
   return (
-    <div className="space-y-12">
-      <section>
+    <div className="mx-auto w-full max-w-[1120px] space-y-12 pb-16">
+      <section className="animate-fade-up">
         <p className="overline">회사 관리</p>
         <h1 className="mt-3 text-[28px] font-light leading-tight text-foreground-50 md:text-[34px]">
           회사 · 부서 · 직원

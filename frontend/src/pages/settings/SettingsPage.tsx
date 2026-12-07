@@ -1,26 +1,36 @@
-import { useQuery } from '@tanstack/react-query'
-import { Link } from 'react-router'
+import { useSearchParams } from 'react-router'
 
-import DepartmentsPanel from '../../components/DepartmentsPanel'
-import InvitePLForm from '../../components/InvitePLForm'
-import { formatDate, invitationQueries, PROJECT_STATUS_LABEL } from '../../api/project'
+import { formatDate, PROJECT_STATUS_LABEL } from '../../api/project'
 import { useCurrentUser } from '../../hooks/useAuth'
-import AddMemberForm from './AddMemberForm'
-import TeamList from './TeamList'
+import PLInvitePanel from './PLInvitePanel'
+import ProjectManagePanel from './ProjectManagePanel'
+import ProjectStatusButton from './ProjectStatusButton'
+import TeamsTab from './TeamsTab'
 
+type SettingsTab = 'teams' | 'invite' | 'project'
+
+const TABS: { key: SettingsTab; label: string; pmOnly: boolean }[] = [
+  { key: 'teams', label: '팀 · 멤버', pmOnly: false },
+  { key: 'invite', label: 'PL 초대', pmOnly: true },
+  { key: 'project', label: '프로젝트 설정', pmOnly: true },
+]
+
+// 조직 관리: 탭으로 나눠 팀이 많아져도 한 화면에서 고르고 관리한다. 탭은 주소(?tab=)에 남는다
 function SettingsPage() {
-  const { user, project } = useCurrentUser()
+  const { project } = useCurrentUser()
+  const [params, setParams] = useSearchParams()
   const isPM = project.my_role === 'PM'
-  const { data: invitations = [] } = useQuery({
-    ...invitationQueries.ofProject(project.project_id),
-    enabled: isPM,
-  })
-  const plInvitations = invitations.filter((i) => i.kind === 'PL')
-  // PL 은 자기 팀에만 PL·멤버를 추가할 수 있다
-  const canAddMembers = isPM || project.my_role === 'PL'
+  const isEnded = project.status === 'END'
+
+  const tabs = TABS.filter((t) => isPM || !t.pmOnly)
+  const tab = tabs.find((t) => t.key === params.get('tab'))?.key ?? 'teams'
+
+  // 탭을 바꾸면 팀 선택(?team=)은 지운다
+  const selectTab = (key: SettingsTab) =>
+    setParams(key === 'teams' ? {} : { tab: key }, { replace: true })
 
   return (
-    <div className="mx-auto w-full max-w-[1120px] space-y-12 pb-16">
+    <div className="mx-auto w-full max-w-[1120px] space-y-8 pb-16">
       <section className="animate-fade-up">
         <p className="overline">
           조직 관리 · {PROJECT_STATUS_LABEL[project.status]} · {formatDate(project.created_at)} 시작
@@ -34,72 +44,43 @@ function SettingsPage() {
         </p>
       </section>
 
-      <section className="space-y-4">
-        <h2 className="text-heading text-foreground-50">팀 · 멤버</h2>
-        <TeamList />
-      </section>
-
-      {canAddMembers && (
-        <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {isPM && (
-            <div className="panel p-6">
-              <h3 className="text-subtitle text-foreground-100">PL 초대</h3>
-              <p className="mt-1 text-small text-foreground-500">
-                PL은 초대를 수락하면서 팀 이름·설명·키워드를 입력해 팀을 만듭니다.
-              </p>
-              <div className="mt-4">
-                <InvitePLForm projectId={project.project_id} myUserId={user.user_id} />
-              </div>
-              {plInvitations.length > 0 && (
-                <ul className="mt-4 divide-y divide-background-700/60 border-t border-background-700/60">
-                  {plInvitations.map((i) => (
-                    <li key={i.invitation_id} className="flex items-center justify-between py-2.5">
-                      <span className="text-body text-foreground-200">{i.invitee_name}</span>
-                      <span
-                        className={`text-caption ${i.status === 'ACCEPTED' ? 'text-accent-400' : 'text-amber-300'}`}
-                      >
-                        {i.status === 'ACCEPTED' ? '팀 생성 완료' : '수락 대기'}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
-          {canAddMembers && (
-            <div className="panel p-6">
-              <h3 className="text-subtitle text-foreground-100">멤버 추가</h3>
-              <p className="mt-1 text-small text-foreground-500">
-                {isPM
-                  ? '모든 팀에 PL·멤버를 추가할 수 있습니다. PL은 팀 문서의 승인권자입니다.'
-                  : '내 팀에 PL·팀원을 추가할 수 있습니다. PL은 팀 문서의 승인권자입니다.'}
-              </p>
-              <div className="mt-4">
-                <AddMemberForm />
-              </div>
-            </div>
-          )}
-        </section>
+      {tabs.length > 1 && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div
+            role="tablist"
+            aria-label="조직 관리"
+            className="inline-flex flex-wrap items-center gap-1 rounded-full border border-background-700/70 bg-background-900/60 p-1"
+          >
+            {tabs.map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                role="tab"
+                aria-selected={tab === t.key}
+                onClick={() => selectTab(t.key)}
+                className={`h-8 cursor-pointer whitespace-nowrap rounded-full px-4 text-small transition ${tab === t.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+          {/* 종료는 되돌리기 어려운 동작이라 관리 박스와 떼어 오른쪽 위에 따로 둔다 */}
+          {tab === 'project' && <ProjectStatusButton />}
+        </div>
       )}
 
-      <section className="space-y-4">
-        <h2 className="text-heading text-foreground-50">회사 부서</h2>
-        <p className="text-small text-foreground-500">
-          직원은 가입할 때 이 목록에서 부서를 고릅니다.
-          {user.user_type === 'ADMIN' ? (
-            <>
-              {' '}
-              <Link to="/admin" className="text-primary-300 underline-offset-2 hover:underline">
-                회사 관리
-              </Link>
-              에서 부서와 직원을 관리합니다.
-            </>
-          ) : (
-            ' 부서 등록은 회사 관리자만 할 수 있습니다.'
-          )}
+      {isEnded && tab === 'teams' && (
+        <p className="rounded-md border border-amber-400/25 bg-amber-400/10 px-4 py-3 text-small text-amber-200">
+          종료된 프로젝트입니다. 멤버 추가와 PL 초대는 프로젝트를 재개한 뒤에 할 수 있습니다.
         </p>
-        <DepartmentsPanel canCreate={false} />
+      )}
+
+      <section role="tabpanel">
+        {tab === 'teams' && <TeamsTab />}
+        {tab === 'invite' && <PLInvitePanel />}
+        {tab === 'project' && <ProjectManagePanel />}
       </section>
+
     </div>
   )
 }

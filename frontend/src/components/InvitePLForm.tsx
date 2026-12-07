@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { errorMessage } from '../api/client'
 import { organizationQueries } from '../api/organizations'
 import { invitationQueries, invitePLs, projectQueries } from '../api/project'
+import { useUserSearch } from '../hooks/useUserSearch'
 import SelectBox from './SelectBox'
 import UserMetaBadges from './UserMetaBadges'
 
@@ -17,7 +18,6 @@ interface InvitePLFormProps {
 // PM 은 PL 만 초대한다. PL 은 초대를 수락하면서 자기 팀을 만들고 팀원을 초대한다 (기획서 4-1)
 function InvitePLForm({ projectId, myUserId, submitLabel = 'PL 초대 보내기', onInvited }: InvitePLFormProps) {
   const queryClient = useQueryClient()
-  const { data: users = [] } = useQuery(organizationQueries.users())
   const { data: departments = [] } = useQuery(organizationQueries.departments())
   const { data: members = [] } = useQuery(projectQueries.members(projectId))
   const { data: invitations = [] } = useQuery(invitationQueries.ofProject(projectId))
@@ -25,23 +25,15 @@ function InvitePLForm({ projectId, myUserId, submitLabel = 'PL 초대 보내기'
   const [deptFilter, setDeptFilter] = useState('')
   const [selected, setSelected] = useState<number[]>([])
   const [error, setError] = useState('')
+  // 이름·이메일·부서 조건으로 서버에서 찾는다
+  const { users, isPending: searching, truncated } = useUserSearch({ keyword, deptFilter })
 
   // 이미 프로젝트에 있거나 초대 대기 중인 사람은 고를 수 없다
   const memberIds = new Set(members.map((m) => m.user_id))
   const invitedIds = new Set(
     invitations.filter((i) => i.status === 'PENDING').map((i) => i.invitee_user_id),
   )
-  const deptName = (deptId: number | null) =>
-    departments.find((d) => d.dept_id === deptId)?.name ?? '부서 없음'
-  const q = keyword.trim()
-  const candidates = users.filter(
-    (u) =>
-      u.user_id !== myUserId &&
-      !memberIds.has(u.user_id) &&
-      (!deptFilter ||
-        (deptFilter === 'none' ? u.dept_id === null : u.dept_id === Number(deptFilter))) &&
-      (!q || u.name.includes(q) || u.email.includes(q) || deptName(u.dept_id).includes(q)),
-  )
+  const candidates = users.filter((u) => u.user_id !== myUserId && !memberIds.has(u.user_id))
 
   const invite = useMutation({
     mutationFn: () => invitePLs(projectId, selected),
@@ -79,14 +71,14 @@ function InvitePLForm({ projectId, myUserId, submitLabel = 'PL 초대 보내기'
         <input
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
-          placeholder="이름, 이메일 또는 부서 검색"
+          placeholder="이름 또는 이메일 검색"
           className="h-10 min-w-0 flex-1 rounded-md border border-background-600/70 bg-background-800/50 px-3 text-body text-foreground-100 outline-none transition placeholder:text-foreground-600 focus:border-primary-500/60"
         />
       </div>
       <ul className="max-h-[260px] divide-y divide-background-700/60 overflow-y-auto rounded-md border border-background-700/70">
         {candidates.length === 0 && (
           <li className="px-3 py-4 text-center text-small text-foreground-500">
-            초대할 수 있는 직원이 없습니다.
+            {searching ? '직원을 찾는 중…' : '초대할 수 있는 직원이 없습니다.'}
           </li>
         )}
         {candidates.map((u) => {
@@ -114,6 +106,11 @@ function InvitePLForm({ projectId, myUserId, submitLabel = 'PL 초대 보내기'
           )
         })}
       </ul>
+      {truncated && (
+        <p className="text-caption text-foreground-500">
+          결과가 많아 일부만 보입니다. 이름이나 이메일을 더 입력해 주세요.
+        </p>
+      )}
       {error && <p className="text-small text-red-300">{error}</p>}
       <button
         type="button"

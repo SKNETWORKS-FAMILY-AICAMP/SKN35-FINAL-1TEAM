@@ -1,6 +1,7 @@
+from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import APIRouter, BackgroundTasks, Response, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Query, Response, UploadFile, status
 
 from app.auth.dependencies import CurrentUser
 from app.db.session import SessionDep
@@ -9,6 +10,7 @@ from app.organizations.schemas import (
     CompanyResponse,
     CompanyUpdateRequest,
     CompanyUserResponse,
+    CompanyUsersQuery,
     CompanyUsersResponse,
     DepartmentCreateRequest,
     DepartmentListResponse,
@@ -40,11 +42,15 @@ async def get_my_company(db: SessionDep, current_user: CurrentUser):
     return await service.get_my_company(db, current_user)
 
 
-# 내 회사 직원 목록 조회: 프로젝트 멤버 추가 시 대상 선택에 사용
+# 내 회사 직원 목록 조회 (페이지): 회사 관리 직원 표, 초대·멤버 추가·PM 지정 대상 검색에 사용
+# ?page=1&size=20&dept_id=3|none&q=이름·이메일&user_type=MANAGER&user_type=ADMIN
 @router.get("/users", response_model=CompanyUsersResponse)
-async def get_company_users(db: SessionDep, current_user: CurrentUser):
-    users = await service.get_company_users(db, current_user)
-    return {"users": users}
+async def get_company_users(
+    query: Annotated[CompanyUsersQuery, Query()],
+    db: SessionDep,
+    current_user: CurrentUser,
+):
+    return await service.get_company_users(db, current_user, query)
 
 
 # 직원 엑셀 일괄 등록 샘플 양식 다운로드: ADMIN만 가능
@@ -153,7 +159,7 @@ async def create_department(
 # 내 회사 부서 목록 조회
 @router.get("/departments", response_model=DepartmentListResponse)
 async def get_departments(db: SessionDep, current_user: CurrentUser):
-    departments = await service.get_company_departments(db, current_user)
+    departments = await service.get_company_department_items(db, current_user)
     return {"departments": departments}
 
 
