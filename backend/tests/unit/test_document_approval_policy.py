@@ -126,7 +126,7 @@ def test_pm_and_owning_team_pl_can_set_policy(policy_api, user_id):
     client, engine, actor, _ = policy_api
     actor["user_id"] = user_id
     for policy, expected in (("SKIP", YN.N), ("SKIP", YN.N), ("REQUIRED", YN.Y)):
-        response = client.patch("/api/v1/documents/approval_policy/1", json={"policy": policy})
+        response = client.patch("/api/v1/documents/approval-policy/1", json={"policy": policy})
         assert response.status_code == 204, response.text
         assert response.content == b""
         with Session(engine) as session:
@@ -141,7 +141,7 @@ def test_pm_and_owning_team_pl_can_set_policy(policy_api, user_id):
 def test_unauthorized_users_cannot_change_policy(policy_api, user_id, company_id, expected):
     client, engine, actor, _ = policy_api
     actor.update(user_id=user_id, company_id=company_id)
-    response = client.patch("/api/v1/documents/approval_policy/1", json={"policy": "SKIP"})
+    response = client.patch("/api/v1/documents/approval-policy/1", json={"policy": "SKIP"})
     assert response.status_code == expected
     with Session(engine) as session:
         assert session.get(Document, 1).need_approval == YN.Y
@@ -150,7 +150,7 @@ def test_unauthorized_users_cannot_change_policy(policy_api, user_id, company_id
 @pytest.mark.parametrize("doc_id", [2, 999])
 def test_missing_or_deleted_document_is_not_found(policy_api, doc_id):
     client, _, _, _ = policy_api
-    response = client.patch(f"/api/v1/documents/approval_policy/{doc_id}", json={"policy": "SKIP"})
+    response = client.patch(f"/api/v1/documents/approval-policy/{doc_id}", json={"policy": "SKIP"})
     assert response.status_code == 404
 
 
@@ -158,27 +158,27 @@ def test_missing_or_deleted_document_is_not_found(policy_api, doc_id):
 def test_document_without_head(policy_api, doc_id, user_id, expected):
     client, _, actor, _ = policy_api
     actor["user_id"] = user_id
-    response = client.patch(f"/api/v1/documents/approval_policy/{doc_id}", json={"policy": "SKIP"})
+    response = client.patch(f"/api/v1/documents/approval-policy/{doc_id}", json={"policy": "SKIP"})
     assert response.status_code == expected
 
 
 @pytest.mark.parametrize("body", [{}, {"policy": "Y"}, {"policy": "skip"}, {"policy": None}])
 def test_invalid_policy_is_rejected(policy_api, body):
     client, _, _, _ = policy_api
-    assert client.patch("/api/v1/documents/approval_policy/1", json=body).status_code == 422
+    assert client.patch("/api/v1/documents/approval-policy/1", json=body).status_code == 422
 
 
 @pytest.mark.parametrize("document_id", ["0", "-1", "abc"])
 def test_invalid_document_id_is_rejected(policy_api, document_id):
     client, _, _, _ = policy_api
-    response = client.patch(f"/api/v1/documents/approval_policy/{document_id}", json={"policy": "SKIP"})
+    response = client.patch(f"/api/v1/documents/approval-policy/{document_id}", json={"policy": "SKIP"})
     assert response.status_code == 422
 
 
 def test_api_requires_authentication(policy_api):
     client, _, _, app = policy_api
     del app.dependency_overrides[get_current_user]
-    assert client.patch("/api/v1/documents/approval_policy/1", json={"policy": "SKIP"}).status_code == 401
+    assert client.patch("/api/v1/documents/approval-policy/1", json={"policy": "SKIP"}).status_code == 401
 
 
 def test_new_documents_default_to_required(policy_api):
