@@ -1,6 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
 import { Link } from 'react-router'
 
+import { documentQueries } from '../api/documents'
 import { notificationQueries } from '../api/notifications'
 import {
   formatDate,
@@ -8,6 +10,7 @@ import {
   projectQueries,
   type ProjectMetric,
 } from '../api/project'
+import RecentUpdates from '../components/RecentUpdates'
 import { useCurrentUser } from '../hooks/useAuth'
 
 const METRIC_LINKS: Partial<Record<ProjectMetric['key'], string>> = {
@@ -16,13 +19,41 @@ const METRIC_LINKS: Partial<Record<ProjectMetric['key'], string>> = {
   confirmRate: '/notifications',
 }
 
+const RECENT_DAYS = 7
+const DAY_MS = 24 * 60 * 60 * 1000
+
 function DashboardPage() {
   const { project } = useCurrentUser()
+  const { data: documents = [] } = useQuery(documentQueries.list(project.project_id))
+  // 팀 확인률은 백엔드 API가 없어 아직 목업 지표(/projects/{id}/metrics)에서 받는다
   const { data: metrics = [] } = useQuery(projectQueries.metrics(project.project_id))
   const { data: approvals = [] } = useQuery(projectQueries.pendingApprovals(project.project_id))
   const { data: changes = [] } = useQuery(notificationQueries.confirmedChanges())
 
-  const visibleMetrics = metrics.filter((m) => m.key in METRIC_LINKS)
+  // HEAD 문서 수·승인 대기 문서 수는 GET /documents 로 계산한다
+  const [since] = useState(() => Date.now() - RECENT_DAYS * DAY_MS)
+  const recentCount = documents.filter((d) => d.updatedAtTime >= since).length
+  const pendingCount = documents.filter((d) => d.pending).length
+  const computedMetrics: ProjectMetric[] = [
+    {
+      key: 'headDocuments',
+      label: '승인된 HEAD 문서',
+      value: String(documents.length),
+      unit: '건',
+      hint: `최근 ${RECENT_DAYS}일 ${recentCount}건 반영`,
+    },
+    {
+      key: 'pendingApprovals',
+      label: '승인 대기',
+      value: String(pendingCount),
+      unit: '건',
+      hint: '승인 요청이 걸린 문서',
+    },
+  ]
+  const visibleMetrics = [
+    ...computedMetrics,
+    ...metrics.filter((m) => m.key === 'confirmRate'),
+  ]
   const unreadCount = changes.filter((c) => c.unread).length
 
   return (
@@ -152,6 +183,8 @@ function DashboardPage() {
         </div>
       </section>
 
+      <RecentUpdates projectId={project.project_id} className="max-w-3xl" />
+
       <section className="max-w-3xl">
         <div className="flex items-baseline justify-between gap-3">
           <h2 className="text-title font-normal tracking-[-0.02em] text-foreground-50">
@@ -163,7 +196,7 @@ function DashboardPage() {
           {approvals.map((approval) => (
             <li key={approval.id} className="border-b border-background-800/70 last:border-0">
               <Link
-                to={`/documents/${approval.docId}`}
+                to={approval.docId ? `/documents/${approval.docId}` : '/documents'}
                 className="flex cursor-pointer items-center justify-between gap-4 py-4 transition hover:text-primary-200"
               >
                 <span className="min-w-0">

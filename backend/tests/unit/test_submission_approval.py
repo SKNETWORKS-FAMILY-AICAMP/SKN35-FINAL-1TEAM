@@ -2,8 +2,9 @@
 
 import io
 import json
+from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -41,9 +42,14 @@ from app.documents.models import (
     DocumentVersion,
 )
 from app.documents.router import router
-from app.documents.schemas import ApprovalRequest, DocumentAnalysisRequest
+from app.documents.schemas import (
+    ApprovalRequest,
+    DocumentAnalysisRequest,
+    DocumentAnalysisResult,
+)
 from app.organizations.models import Company, User
 from app.projects.models import Project, ProjectMember, ProjectTeam
+from app.storage.local import LocalStorage
 
 
 class AsyncSessionAdapter:
@@ -78,8 +84,8 @@ class AsyncSessionAdapter:
         self.session.rollback()
 
 
-@pytest_asyncio.fixture
-async def env(sqlite_schema, monkeypatch, tmp_path):
+@pytest_asyncio.fixture(params=["local", "s3"])
+async def env(sqlite_schema, monkeypatch, tmp_path, request):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     with engine.connect() as connection:
         connection.exec_driver_sql("PRAGMA foreign_keys=ON")
@@ -106,15 +112,50 @@ async def env(sqlite_schema, monkeypatch, tmp_path):
             session.add(ProjectMember(project_member_id=100 + user_id, user_id=user_id,
                                       project_id=project_id, project_team_id=team_id, role=role))
         session.commit()
-        monkeypatch.setattr(service, "BASE_DIR", tmp_path)
-        monkeypatch.setattr(service, "STORAGE_DIR", tmp_path / "temp")
-        monkeypatch.setattr(service, "HEAD_DIR", tmp_path / "head")
+        storage = LocalStorage(tmp_path)
+        if request.param == "s3":
+            from storage_fakes import FakeS3Client
+
+            from app.storage.s3 import S3Storage
+
+            storage = S3Storage("test-bucket", client=FakeS3Client(), kms_key_id="", require_versioning=True)
+        monkeypatch.setattr(service, "get_storage", lambda: storage)
+        monkeypatch.setattr(service.settings, "STORAGE_BACKEND", request.param)
         monkeypatch.setattr(service.settings, "PII_MASK_KEY", "test-only-fixed-key")
-        service.STORAGE_DIR.mkdir()
         redis = FakeRedis(decode_responses=True)
         monkeypatch.setattr(service, "redis_client", redis)
+        sent = []
+
+        async def fake_send_task(name, *args):
+            """테스트에서는 Celery 브로커에 보내지 않고 등록만 기록한다."""
+            sent.append((name, args))
+            return True
+
+        monkeypatch.setattr(service, "_send_task", fake_send_task)
+        unconnected_analysis = service._run_document_analysis
+
+        async def completed_analysis(record):
+            """승인 흐름 테스트에서만 향후 연결될 파이프라인의 완료 결과를 주입한다."""
+            assert record["file_path"].startswith("company_1/temp/")
+            assert storage.exists(record["file_path"])
+            changed = record["base_version_id"] is not None
+            return DocumentAnalysisResult.model_validate({
+                "version_id": 0, "status": "COMPLETED", "placeholder": False,
+                "parser": {"name": "test-parser", "version": "1"},
+                "pii": {"total": 0, "by_type": {}},
+                "changes": [{"유형": "수정", "위치": "1", "항목": "본문",
+                             "이전 값": "Original document", "이후 값": "Updated document content"}]
+                if changed else [],
+                "view": {"hunks": [{"skipped": 0, "paragraphs": [{
+                    "id": "p1", "type": "modified", "before": "Original document",
+                    "after": "Updated document content", "location": "1",
+                }]}], "skipped_after": 0} if changed else None,
+            })
+
+        monkeypatch.setattr(service, "_run_document_analysis", completed_analysis)
         yield SimpleNamespace(session=session, db=AsyncSessionAdapter(session), redis=redis,
-                              user=lambda i: session.get(User, i), root=tmp_path)
+                              user=lambda i: session.get(User, i), root=tmp_path, storage=storage,
+                              unconnected_analysis=unconnected_analysis, sent=sent)
         await redis.aclose()
     engine.dispose()
 
@@ -136,12 +177,10 @@ def existing_document(env, *, team_id=10, skip=False):
     document = Document(project_id=1, need_approval=YN.N if skip else YN.Y)
     env.session.add(document)
     env.session.flush()
-    path = service.HEAD_DIR / "original.txt"
-    path.parent.mkdir(exist_ok=True)
-    path.write_text("Original document\n", encoding="utf-8")
+    env.storage.save("company_1/head/original.txt", io.BytesIO(b"Original document\n"))
     version = DocumentVersion(document_id=document.document_id, project_team_id=team_id,
                               upload_user=101 if team_id is None else 102, version_number=1,
-                              s3_path="head/original.txt", name="original.txt")
+                              s3_path="company_1/head/original.txt", name="original.txt")
     env.session.add(version)
     env.session.flush()
     env.session.add(DocumentApproval(version_id=version.version_id, to_user_id=101,
@@ -169,7 +208,8 @@ async def test_pm_pl_self_approval_is_immediate(env, user_id, team_id):
     assert approval.approval_mode is ApprovalMode.SELF
     assert approval.to_user_id == approval.from_user_id == 100 + user_id
     assert approval.decided_at is not None
-    assert (env.root / version.s3_path).is_file()
+    assert env.storage.exists(version.s3_path)
+    assert version.s3_path.startswith("company_1/head/")
     # Redis 응답 유실 후에도 HEAD 경로와 무관하게 analysis_id로 같은 제출을 찾는다.
     record = json.loads(await env.redis.get(service._analysis_key(started.version_id)))
     record.pop("approval_response")
@@ -255,7 +295,7 @@ async def test_direct_approval_failure_rolls_back_db_and_restores_file(env, monk
     original_flush = env.db.flush
 
     async def fail_after_file_move():
-        if service.HEAD_DIR.exists() and any(service.HEAD_DIR.iterdir()):
+        if env.storage.exists(record["file_path"].replace("/temp/", "/head/", 1)):
             raise RuntimeError("save failed")
         await original_flush()
 
@@ -265,7 +305,7 @@ async def test_direct_approval_failure_rolls_back_db_and_restores_file(env, monk
         )))
         with pytest.raises(RuntimeError, match="save failed"):
             await service.request_document_approval(env.db, started.version_id, BODY, env.user(1))
-    assert (env.root / record["file_path"]).is_file()
+    assert env.storage.exists(record["file_path"])
     assert env.session.scalar(select(func.count()).select_from(DocumentApproval)) == 0
     response = await service.request_document_approval(env.db, started.version_id, BODY, env.user(1))
     assert response.status == ApprovalStatus.APPROVED
@@ -339,7 +379,7 @@ async def test_upload_document_contract(env):
         assert result.json()["is_self_approval"] == "Y"
         assert result.json()["approval_mode"] == "SELF"
         assert client.get("/api/v1/documents?project_id=1").json()[0]["projectTeamId"] is None
-        policy = client.patch(f'/api/v1/documents/approval_policy/{result.json()["document_id"]}',
+        policy = client.patch(f'/api/v1/documents/approval-policy/{result.json()["document_id"]}',
                               json={"policy": "SKIP"})
         assert policy.status_code == 204
 
@@ -370,7 +410,11 @@ async def test_analysis_snapshot_is_saved_with_submission(env, mode, override):
     assert version.summary == expected_summary
     assert version.analysis_metadata == {
         "schema_version": service.ANALYSIS_SCHEMA_VERSION,
+        "upload_id": record["upload_id"],
+        "file_size": record["file_size"],
+        "original_filename": record["original_filename"],
         **{key: record["result"][key] for key in ("parser", "overwrite", "warnings", "pii", "placeholder")},
+        "content": None,
     }
     # Redis 유실/만료 후에도 제출자와 승인자는 동일한 DB 결과를 읽는다.
     await env.redis.flushall()
@@ -406,12 +450,12 @@ async def test_analysis_snapshot_survives_decisions_and_file_removal(env, decisi
     elif decision == "reject":
         await service.reject_document(env.db, response.approval_id, "수정 필요", env.user(2))
     else:
-        await service.cancel_approval_request(env.db, started.version_id, env.user(3))
+        await service.cancel_approval_request(env.db, response.approval_id, env.user(3))
     await env.redis.flushall()
     # 승인 파일마저 없어도 원본을 다시 파싱하지 않고 저장된 비교를 반환한다.
     version = env.session.get(DocumentVersion, response.version_id)
     if version.s3_path:
-        (env.root / version.s3_path).unlink()
+        env.storage.delete(version.s3_path)
     saved = await service.get_version_analysis(env.db, response.version_id, env.user(3))
     assert saved.changes == snapshot.changes and saved.view == snapshot.view
     assert saved.summary == ["보관할 요약"]
@@ -496,7 +540,7 @@ async def test_version_analysis_api_reads_db_without_redis(env, monkeypatch):
     app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[get_current_user] = lambda: env.user(2)
     with TestClient(app) as client:
-        saved = client.get(f"/api/v1/documents/versions/{response.version_id}/analysis")
+        saved = client.get(f"/api/v1/documents/document-version/{response.version_id}")
         assert saved.status_code == 200, saved.text
         payload = saved.json()
         assert payload["version_id"] == response.version_id and payload["view"]["hunks"]
@@ -505,7 +549,237 @@ async def test_version_analysis_api_reads_db_without_redis(env, monkeypatch):
         original = client.get(f"/api/v1/documents/document-analysis/result/{started.version_id}")
         assert original.status_code == 200 and original.json()["view"] == payload["view"]
         assert original.json()["version_id"] == started.version_id
-        assert client.get("/api/v1/documents/versions/0/analysis").status_code == 422
-        assert client.get("/api/v1/documents/versions/9999/analysis").status_code == 404
+        assert client.get("/api/v1/documents/document-version/0").status_code == 422
+        assert client.get("/api/v1/documents/document-version/9999").status_code == 404
         del app.dependency_overrides[get_current_user]
-        assert client.get(f"/api/v1/documents/versions/{response.version_id}/analysis").status_code == 401
+        assert client.get(f"/api/v1/documents/document-version/{response.version_id}").status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_download_uses_storage_permissions_and_keeps_temp_file_until_sent(env, monkeypatch):
+    started = await analyzed(env, 3, 102, 10)
+    response = await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
+    version = env.session.get(DocumentVersion, response.version_id)
+    assert version.s3_path.startswith("company_1/temp/")
+    opened_paths = []
+    original_open = env.storage.open
+
+    @contextmanager
+    def tracked_open(key):
+        with original_open(key) as path:
+            opened_paths.append(path)
+            yield path
+
+    monkeypatch.setattr(env.storage, "open", tracked_open)
+    app = FastAPI()
+    app.add_exception_handler(AppError, app_error_handler)
+    app.include_router(router, prefix="/api/v1")
+
+    async def override_db():
+        yield env.db
+
+    actor = {"user_id": 3}
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_current_user] = lambda: env.user(actor["user_id"])
+    with TestClient(app) as client:
+        downloaded = client.get("/api/v1/documents/download-document", params={"version_id": response.version_id})
+        assert downloaded.status_code == 200
+        assert downloaded.content == b"Updated document content\n"
+        assert "plan.txt" in downloaded.headers["content-disposition"]
+        if env.storage.name == "s3":
+            assert opened_paths and not opened_paths[-1].exists()
+        actor["user_id"] = 4
+        assert client.get("/api/v1/documents/download-document", params={"version_id": response.version_id}).status_code == 403
+        actor["user_id"] = 7
+        assert client.get("/api/v1/documents/download-document", params={"filename": version.s3_path}).status_code == 400
+        assert client.get("/api/v1/documents/download-document", params={"filename": version.s3_path.rsplit("/", 1)[-1]}).status_code == 404
+        actor["user_id"] = 3
+        assert client.get("/api/v1/documents/download-document", params={"filename": "../outside.txt"}).status_code == 400
+        assert client.get("/api/v1/documents/download-document", params={"filename": "C:/outside.txt"}).status_code == 400
+        del app.dependency_overrides[get_current_user]
+        assert client.get("/api/v1/documents/download-document", params={"version_id": response.version_id}).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_legacy_keys_are_supported_only_by_local_storage(env):
+    if env.storage.name != "local":
+        with pytest.raises(AppError):
+            service._document_key("storage/head/original.txt", 1, area="head")
+        return
+    document = existing_document(env)
+    version = env.session.get(DocumentVersion, document.head_version_id)
+    env.storage.move(version.s3_path, "head/original.txt")
+    version.s3_path = "storage/head/original.txt"
+    env.session.commit()
+    started = await analyzed(env, 2, 102, 10, document)
+    response = await service.request_document_approval(env.db, started.version_id, BODY, env.user(2))
+    assert response.status == ApprovalStatus.APPROVED
+    assert env.session.get(DocumentVersion, response.version_id).s3_path.startswith("company_1/head/")
+
+
+@pytest.mark.asyncio
+async def test_original_is_saved_in_temp_once_before_analysis_and_stays_until_approval(env):
+    uploaded = await service.upload_document_file(env.db,
+        UploadFile(file=io.BytesIO(b"One original document\n"), filename="one.txt"), 1, env.user(3))
+    upload_record = json.loads(await env.redis.get(f"documents:upload:{uploaded.upload_id}"))
+    source = upload_record["storage_key"]
+    assert source.startswith("company_1/temp/") and env.storage.exists(source)
+    head = source.replace("/temp/", "/head/", 1)
+    body = DocumentAnalysisRequest(upload_id=uploaded.upload_id, project_id=1, project_team_id=10, to_user_id=102)
+    first = await service.start_document_analysis(env.db, body, env.user(3))
+    second = await service.start_document_analysis(env.db, body, env.user(3))
+    assert first.status == second.status == "COMPLETED"
+    assert first.file_path == second.file_path == source
+    assert env.storage.exists(source)
+    assert not env.storage.exists(head)
+    assert env.session.scalar(select(func.count()).select_from(DocumentVersion)) == 0
+    if env.storage.name == "s3":
+        assert len([call for call in env.storage.client.calls if call[0] == "put_object"]) == 1
+        assert not [call for call in env.storage.client.calls if call[0] == "copy_object"]
+    response = await service.request_document_approval(env.db, first.version_id, BODY, env.user(3))
+    assert response.status == ApprovalStatus.PENDING
+    assert env.storage.exists(source)
+    assert env.session.get(DocumentVersion, response.version_id).s3_path == source
+    if env.storage.name == "s3":
+        assert not [call for call in env.storage.client.calls if call[0] == "copy_object"]
+    assert (await service.request_document_approval(env.db, first.version_id, BODY, env.user(3))) == response
+    with pytest.raises(ConflictError, match="이미"):
+        await service.request_document_approval(env.db, second.version_id, BODY, env.user(3))
+    with pytest.raises(ConflictError):
+        await service.start_document_analysis(env.db, body, env.user(3))
+    assert env.session.scalar(select(func.count()).select_from(DocumentApproval)) == 1
+    await service.approve_document(env.db, response.approval_id, env.user(2))
+    assert env.storage.exists(head)
+    assert not env.storage.exists(source)
+    if env.storage.name == "s3":
+        assert len([call for call in env.storage.client.calls if call[0] == "put_object"]) == 1
+        assert env.storage.client.objects[source] == []
+
+
+@pytest.mark.asyncio
+async def test_changed_original_is_rejected_before_approval_request(env):
+    started = await analyzed(env, 3, 102, 10)
+    source = started.file_path
+    env.storage.delete(source)
+    env.storage.save(source, io.BytesIO(b"Replaced after analysis\n"))
+    with pytest.raises(ConflictError, match="원본이 다릅니다"):
+        await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
+    assert env.storage.exists(source)
+    assert not env.storage.exists(source.replace("/temp/", "/head/", 1))
+    assert env.session.scalar(select(func.count()).select_from(DocumentVersion)) == 0
+
+
+@pytest.mark.asyncio
+async def test_request_commit_failure_keeps_unapproved_original_in_temp(env, monkeypatch):
+    started = await analyzed(env, 3, 102, 10)
+    source = started.file_path
+    with monkeypatch.context() as patch:
+        patch.setattr(env.db, "commit", AsyncMock(side_effect=RuntimeError("commit failed")))
+        with pytest.raises(RuntimeError, match="commit failed"):
+            await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
+    assert env.storage.exists(source)
+    assert env.session.scalar(select(func.count()).select_from(DocumentVersion)) == 0
+    response = await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
+    assert response.status == ApprovalStatus.PENDING
+    assert env.storage.exists(source)
+
+
+@pytest.mark.asyncio
+async def test_failed_move_does_not_create_submission_or_remove_original(env, monkeypatch):
+    started = await analyzed(env, 1, 101, None)
+    source = started.file_path
+    with monkeypatch.context() as patch:
+        patch.setattr(env.storage, "move", lambda *args: (_ for _ in ()).throw(OSError("storage failed")))
+        with pytest.raises(ServiceUnavailableError):
+            await service.request_document_approval(env.db, started.version_id, BODY, env.user(1))
+    assert env.storage.exists(source)
+    assert env.session.scalar(select(func.count()).select_from(DocumentApproval)) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preuploaded", [False, True])
+async def test_unconnected_pipeline_keeps_analysis_pending_after_first_temp_upload(env, monkeypatch, preuploaded):
+    content = b"Original uploaded before parser\n"
+    file = UploadFile(file=io.BytesIO(content), filename="before-parser.txt")
+    payload = {"file": file}
+    if preuploaded:
+        uploaded = await service.upload_document_file(env.db, file, 1, env.user(3))
+        payload = {"upload_id": uploaded.upload_id}
+    observed = []
+
+    async def unconnected_analysis(record):
+        key = record["file_path"]
+        assert key.startswith("company_1/temp/")
+        with env.storage.open(key) as path:
+            assert path.read_bytes() == content
+        observed.append(key)
+        return await env.unconnected_analysis(record)
+
+    monkeypatch.setattr(service, "_run_document_analysis", unconnected_analysis)
+    started = await service.start_document_analysis(env.db, DocumentAnalysisRequest(
+        project_id=1, project_team_id=10, to_user_id=102, **payload,
+    ), env.user(3))
+    assert observed == [started.file_path]
+    assert started.status == "PENDING" and not started.placeholder
+    # 업로드 직후 미리 파싱, 분석 기록 저장 뒤 분석 작업이 등록된다 (워커가 result를 갱신)
+    assert (service.PREPARE_TASK, (started.file_path, ANY)) in env.sent
+    assert env.sent[-1] == (service.ANALYZE_TASK, (started.version_id,))
+    record = json.loads(await env.redis.get(service._analysis_key(started.version_id)))
+    assert 0 < await env.redis.ttl(service._analysis_key(started.version_id)) <= service.ANALYSIS_TTL
+    assert "head" in record and record["base"] is None
+    result = await service.get_document_analysis_result(env.db, started.version_id, env.user(3))
+    assert result.status == "PENDING" and not result.placeholder
+    assert result.parser is None and result.changes == [] and result.view is None
+    with pytest.raises(ConflictError, match="분석이 완료"):
+        await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
+    assert env.session.scalar(select(func.count()).select_from(DocumentVersion)) == 0
+    assert env.storage.exists(started.file_path)
+    if env.storage.name == "s3":
+        writes = [kwargs["Key"] for operation, kwargs in env.storage.client.calls if operation == "put_object"]
+        assert writes == [started.file_path]
+        assert not [call for call in env.storage.client.calls if call[0] == "copy_object"]
+
+
+@pytest.mark.asyncio
+async def test_missing_temp_upload_cannot_start_pipeline(env, monkeypatch):
+    uploaded = await service.upload_document_file(env.db,
+        UploadFile(file=io.BytesIO(b"Uploaded file\n"), filename="missing.txt"), 1, env.user(3))
+    upload = json.loads(await env.redis.get(f"documents:upload:{uploaded.upload_id}"))
+    env.storage.delete(upload["storage_key"])
+    runner = AsyncMock(side_effect=AssertionError("pipeline called without uploaded file"))
+    monkeypatch.setattr(service, "_run_document_analysis", runner)
+    with pytest.raises(NotFoundError):
+        await service.start_document_analysis(env.db, DocumentAnalysisRequest(
+            upload_id=uploaded.upload_id, project_id=1, project_team_id=10, to_user_id=102,
+        ), env.user(3))
+    runner.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_analysis_records_head_and_fails_when_task_cannot_be_queued(env, monkeypatch):
+    """수정본은 HEAD 파일 정보를 기록에 넣고, 분석 작업 등록에 실패하면 결과를 FAILED로 둔다."""
+    monkeypatch.setattr(service, "_run_document_analysis", env.unconnected_analysis)
+
+    async def broker_down(name, *args):
+        return name != service.ANALYZE_TASK
+
+    monkeypatch.setattr(service, "_send_task", broker_down)
+    document = existing_document(env)
+    started = await analyzed(env, 3, 102, 10, document)
+    assert started.status == "FAILED"
+
+    record = json.loads(await env.redis.get(service._analysis_key(started.version_id)))
+    head = env.session.get(DocumentVersion, record["base_version_id"])
+    assert record["head"] == {
+        "storage_key": head.s3_path, "file_hash": head.file_hash, "label": f"v{head.version_number}",
+    }
+    result = await service.get_document_analysis_result(env.db, started.version_id, env.user(3))
+    assert result.status == "FAILED" and result.error == service.ENQUEUE_FAILED_MESSAGE
+
+    # 영향 팀 판정 재료: 프로젝트 팀 전부, 팀 소유 HEAD 문서 (바뀌는 문서 자신은 뺀다)
+    impact_input = record["impact_input"]
+    assert impact_input["owner_team_id"] == 10
+    assert impact_input["document_team_private"] is False
+    team_ids = {team.project_team_id for team in env.session.scalars(select(ProjectTeam).where(ProjectTeam.project_id == 1))}
+    assert {team["team_id"] for team in impact_input["teams"]} == team_ids
+    assert all(doc["name"] != head.name for doc in impact_input["team_documents"])

@@ -4,6 +4,7 @@
 읽지 않는 것: 숨긴 슬라이드·도형, 발표자 노트, 바닥글·날짜·번호, 그림, 차트.
 """
 
+import itertools
 import re
 from collections import defaultdict
 from dataclasses import replace
@@ -17,8 +18,9 @@ from pptx.oxml.ns import qn
 from pptx.util import Pt
 
 from app.pipeline.models import Block, BlockKind, Location
+
 from .base import FormatParser
-from .pptx_tables import nest_overlapping, read_slide_table, slide_text, _theme
+from .pptx_tables import _theme, nest_overlapping, read_slide_table, slide_text
 from .table_grid import Grid, GridCell, _paged_table_blocks, is_caption
 
 _TITLES = {PP_PLACEHOLDER.TITLE, PP_PLACEHOLDER.CENTER_TITLE, PP_PLACEHOLDER.VERTICAL_TITLE}
@@ -199,10 +201,10 @@ def _group_table(items):
     if any(abs(box[0] - rows[0][col][1][0]) > _ALIGNMENT_TOLERANCE
            for row in rows for col, (_, box) in enumerate(row)):
         return None
-    if any(left[2] > right[0] for row in rows for (_, left), (_, right) in zip(row, row[1:])):
+    if any(left[2] > right[0] for row in rows for (_, left), (_, right) in itertools.pairwise(row)):
         return None
     if any(max(box[3] for _, box in upper) > min(box[1] for _, box in lower)
-           for upper, lower in zip(rows, rows[1:])):
+           for upper, lower in itertools.pairwise(rows)):
         return None
     cells = [
         GridCell(r, c, r + 1, c + 1, _text(shape))

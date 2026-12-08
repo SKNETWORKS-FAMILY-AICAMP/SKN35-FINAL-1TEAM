@@ -167,3 +167,9 @@ def test_과거_기록은_유사도와_최신성을_함께_보고_상위_k개만
 
     # 0.9×0.5^3≈0.11 < 0.8×0.5^0.1≈0.75 → 오래된 기록은 비슷해도 밀린다. 관련 없는 기록(≈0.098)은 잘린다
     assert picked == (new_similar, old_similar)
+
+
+def test_column_name_mismatch_raises():
+    import pytest
+    with pytest.raises(ValueError, match="열 이름"):
+        build(rows=[{"구분": "수정", "Location": "SFR-012", "Before": "3,000원"}])

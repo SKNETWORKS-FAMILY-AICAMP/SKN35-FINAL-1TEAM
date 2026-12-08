@@ -8,6 +8,7 @@ from dataclasses import replace
 from itertools import count
 
 from app.pipeline.models import Block, BlockKind, Location
+
 from .base import FormatParser
 from .table_grid import structured_blocks
 from .xlsx_tables import read_workbook

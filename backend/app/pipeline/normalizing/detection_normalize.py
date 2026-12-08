@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from app.pipeline.normalizing.normalize import content_key, normalize_text
 
 # 글 방향을 뒤집는 문자(U+202A~202E, U+2066~2069)와 눈에 안 보이는 태그 문자(U+E0000~E007F)
-_SUSPICIOUS = re.compile("[‪-‮⁦-⁩\U000e0000-\U000e007f]")
+_SUSPICIOUS = re.compile("[\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]")
 # 눈에 안 보이는 한글 채움 문자 (NFKD를 거치면 U+3164·U+FFA0도 U+1160이 된다)
 _FILLERS = "\u115f\u1160"
 # 태그 문자로 만들어지는 정상 깃발 이모지(잉글랜드·스코틀랜드·웨일스). 이 셋만 예외로 둔다.

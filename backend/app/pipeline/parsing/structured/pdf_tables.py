@@ -1,5 +1,6 @@
 """Docling PDF 표 변환과 원본 PDF 좌표 기반 보완."""
 
+import itertools
 from collections import Counter
 from collections.abc import Callable, Sequence
 from contextlib import closing
@@ -227,7 +228,7 @@ def mark_text(text: str, chars: list[dict]) -> str:
             char = source[start + offset]
             flags[places[target + offset]] = (char.get("strike", False), char.get("red", False))
     # 낱말 사이 공백은 앞뒤 서식이 같을 때만 같은 표시에 넣는다.
-    for before, after in zip(places, places[1:]):
+    for before, after in itertools.pairwise(places):
         if flags.get(before) == flags.get(after):
             flags.update(dict.fromkeys(range(before + 1, after), flags.get(before, (False, False))))
     return rich_text((*flags.get(i, (False, False)), value) for i, value in enumerate(text))
@@ -426,7 +427,7 @@ def join_lines(chars, box: Box) -> str:
         return ""
     right_edge = max((c["x1"] for c in chars), default=box[2])
     value = lines[0].strip()
-    for previous, line in zip(lines, lines[1:]):
+    for previous, line in itertools.pairwise(lines):
         current = line.strip()
         symbol = current.startswith(("-", ")", ".", ",")) or value.endswith(("-", "(", "_", "/"))
         size = max((c["size"] for c in chars), default=10)
@@ -613,6 +614,20 @@ def find_missing_pdf_tables(
     return sorted(found, key=lambda table: (table.box[1], table.box[0]))
 
 
+def _docling_spacing(text: str, own: list[dict]) -> str:
+    """좁은 칸에서 한 글자씩 줄이 바뀐 낱말('인/수')을 PDF 좌표로 다시 만든 칸(join_lines)처럼 붙인다.
+
+    Docling은 칸 안 줄바꿈을 늘 띄어 써서('인 수') 같은 표가 쪽을 넘어 좌표로 다시 만든
+    조각('인수')과 글자가 달라진다. 모든 줄이 한글 한 글자이고 Docling 글자가 그 줄들을
+    공백으로 이은 것과 똑같을 때만 바꾼다. (줄 안 띄어쓰기는 Docling 쪽이 더 정확해서 건드리지 않는다)
+    """
+    if not text or not own:
+        return text
+    lines = [line.strip() for line in cell_lines(own)]
+    single = len(lines) >= 2 and all(len(line) == 1 and "가" <= line <= "힣" for line in lines)
+    return "".join(lines) if single and text == " ".join(lines) else text
+
+
 def grid_from_docling(table, page, chars: list[dict]) -> Grid:
     """Docling이 인식한 표를 Grid로. 굵기는 원본 PDF에서 읽는다."""
     cells, header_rows = [], set()
@@ -623,16 +638,19 @@ def grid_from_docling(table, page, chars: list[dict]) -> Grid:
         ):
             continue
         bold = box = None
+        text = source.text.strip()
         if source.bbox is not None:
             area = source.bbox.to_top_left_origin(page.get_height())
             box = (area.l, area.t, area.r, area.b)
-            bold = _is_bold([c for c in chars if contains(box, center(c))])
+            own = [c for c in chars if contains(box, center(c))]
+            bold = _is_bold(own)
+            text = _docling_spacing(text, own)
         if source.column_header:
             header_rows.update(range(source.start_row_offset_idx, source.end_row_offset_idx))
         cells.append(GridCell(
             source.start_row_offset_idx, source.start_col_offset_idx,
             source.end_row_offset_idx, source.end_col_offset_idx,
-            source.text.strip(), bold, box=box,
+            text, bold, box=box,
         ))
     hint = 0
     while hint in header_rows:

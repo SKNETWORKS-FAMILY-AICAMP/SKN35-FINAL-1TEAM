@@ -23,9 +23,9 @@
 - 새 문서: head_path 없이 부른다 → 파싱만 하고 비교하지 않는다 (changes = [])
 - 수정본: head_path(현재 HEAD 원본)를 준다 → HEAD 대비 변경
 - 덮어쓰기 검사: base_path(제출자가 받아서 고친 기준 버전 원본)가 HEAD와 다를 때만
-- HEAD 파싱 재사용: 승인된 HEAD는 바뀌지 않으므로 result.head_document를 dump_document()로 저장해 두고
-  다음 분석에 head_document=load_document(...)로 넘기면 HEAD를 다시 파싱하지 않는다.
-  저장 키에는 cache_signature(head_path)를 넣어 파서·pipeline 코드가 바뀌면 다시 파싱되게 한다.
+- HEAD 파싱 재사용: 승인된 HEAD·기준 버전은 바뀌지 않으므로 파싱 결과를 저장해 두고
+  head_document=·base_document=로 넘기면 다시 파싱하지 않는다 (Celery는 app/worker/parsed_cache.py).
+  저장된 것이 없으면 prepare_stored(원본)로 만든다. 저장 키에는 cache_signature를 넣어 코드가 바뀌면 다시 파싱되게 한다.
 - 개인정보: 파싱 직후 모든 문서(새 파일·HEAD·기준 버전)를 마스킹한 뒤 비교한다 → 결과·캐시에 원문이 남지 않는다.
   mask_key(서버 비밀 키)가 없으면 원문을 내보내지 않도록 ParseError (SEC-03)
 - 인젝션: 새 파일만 검사한다. 한 곳이라도 걸리면 InjectionBlocked(ParseError의 하위)로 멈춘다 →
@@ -74,6 +74,7 @@ __all__ = [
     "load_document",
     "parser_for_file",
     "prepare",
+    "prepare_stored",
 ]
 
 _PIPELINE_DIR = Path(__file__).resolve().parent
@@ -211,6 +212,27 @@ def prepare(
     return PreparedDocument(parser.name, parser.version, masked, pii)
 
 
+def prepare_stored(
+    path: str | Path,
+    *,
+    label: str,
+    kordoc_cli: str | None = None,
+    mask_key: str | None = None,
+) -> PreparedDocument:
+    """이미 승인된 원본(HEAD·기준 버전)을 파싱 → 마스킹. 인젝션 검사는 하지 않는다 (제출 때 이미 했다).
+
+    label: 읽지 못했을 때 문구에 넣을 이름 (예: "현재 HEAD"). 제출자 잘못이 아님을 구분한다.
+    """
+    if not mask_key:
+        raise ParseError(_NO_KEY_MESSAGE)
+    try:
+        parser, raw = _parse(Path(path).resolve(), kordoc_cli)
+    except ParseError as exc:
+        raise ParseError(f"{label} 원본을 읽지 못했습니다: {exc}") from exc
+    masked, pii = mask_document(raw, mask_key)
+    return PreparedDocument(parser.name, parser.version, masked, pii)
+
+
 def analyze(
     new_path: str | Path | None = None,
     *,
@@ -220,6 +242,7 @@ def analyze(
     head_label: str = "",
     kordoc_cli: str | None = None,
     head_document: ParsedDocument | None = None,
+    base_document: ParsedDocument | None = None,
     mask_key: str | None = None,
 ) -> AnalysisResult:
     """제출 파일 하나를 HEAD와 비교한다. 어느 파일이든 읽지 못하면 ParseError (문구는 사용자용).
@@ -228,7 +251,8 @@ def analyze(
     new_path:  prepared가 없을 때 제출한 파일 → 안에서 prepare()부터 한다 (InjectionBlocked 가능)
     head_path: 현재 HEAD 원본 (새 문서면 None)
     base_path: 제출자가 받아서 고친 기준 버전 원본 (None이거나 HEAD와 같으면 덮어쓰기 검사 생략)
-    head_document: 저장해 둔 HEAD 파싱 결과(이 함수가 돌려준 마스킹본). 주면 head_path를 다시 파싱하지 않는다
+    head_document: 저장해 둔 HEAD 파싱 결과(마스킹본). 주면 head_path 없이도 HEAD와 비교한다
+    base_document: 저장해 둔 기준 버전 파싱 결과. 기준이 HEAD와 같으면 넘기지 않는다 (덮어쓰기 검사 생략)
     mask_key: HEAD·기준 버전도 같은 키로 마스킹해야 토큰이 맞는다 (prepared를 줘도 필요)
     """
     if not mask_key:
@@ -245,12 +269,16 @@ def analyze(
         return mask_document(raw, mask_key)[0]
 
     diff = overwrite = head = None
-    if head_path is not None:
+    if head_document is not None or head_path is not None:
         head = head_document or _parse_stored(parse_masked, head_path, "현재 HEAD")
         diff = diff_documents(head, mine)
         warnings.extend(diff.warnings)
-        if base_path is not None and Path(base_path).resolve() != Path(head_path).resolve():
+        base = base_document
+        if base is None and base_path is not None and (
+            head_path is None or Path(base_path).resolve() != Path(head_path).resolve()
+        ):
             base = _parse_stored(parse_masked, base_path, "기준 버전")
+        if base is not None:
             overwrite = check_overwrite(base, head, mine)
 
     return AnalysisResult(

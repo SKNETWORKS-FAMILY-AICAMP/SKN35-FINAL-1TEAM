@@ -782,13 +782,9 @@ export const implementedHandlers = [
       return noContent()
     },
   ),
-]
 
-// 백엔드에 아직 없는 API 의 목업
-export const pendingHandlers = [
-  // 제출 흐름: 업로드 분리(파일 먼저 올리기)를 백엔드가 반영할 때까지 partial 모드에서도 목업으로 돈다.
-  // 반영되면 uploads 를 뺀 나머지를 implementedHandlers 로 되돌린다
-  http.post(`${API}/documents/uploads`, ({ request }) => uploadDocumentFile(request)),
+  // 제출 흐름 (백엔드 documents 라우터와 같은 경로)
+  http.post(`${API}/documents/upload-document`, ({ request }) => uploadDocumentFile(request)),
   http.post(`${API}/documents/document-analysis`, ({ request }) => startDocumentAnalysis(request)),
   http.get<{ versionId: string }>(
     `${API}/documents/document-analysis/result/:versionId`,
@@ -821,12 +817,7 @@ export const pendingHandlers = [
       })
     },
   ),
-  http.get(`${API}/projects/:projectId/metrics`, () => HttpResponse.json(metrics)),
-  http.get(`${API}/projects/:projectId/approvals`, () => HttpResponse.json(pendingApprovals)),
-
-  // 상세 목업은 요구사항정의서 한 건만 있어 모든 문서에 같은 검토 데이터를 돌려준다
-  http.get(`${API}/documents/:docId/review`, () => HttpResponse.json(documentReview)),
-  http.post(`${API}/documents/:docId/approve`, async ({ request }) => {
+  http.post(`${API}/documents/approve-document`, async ({ request }) => {
     const member = getMockMember(request)
     // 승인권자만. 본인 제출 건은 PM·PL 자기 승인만 가능
     if (member && !canApproveAsMock(member)) return forbidden()
@@ -834,16 +825,68 @@ export const pendingHandlers = [
     documentReview.status = 'APPROVED'
     return noContent()
   }),
-  http.post<never, { reason: string }>(`${API}/documents/:docId/reject`, async ({ request }) => {
+  http.post<never, { approval_id: number; reject_reason: string }>(
+    `${API}/documents/reject-document`,
+    async ({ request }) => {
+      const member = getMockMember(request)
+      if (member && !canApproveAsMock(member)) return forbidden()
+      const { reject_reason: reason } = await request.json()
+      if (!reason?.trim()) {
+        return HttpResponse.json({ detail: '반려 사유를 입력해 주세요.' }, { status: 400 })
+      }
+      documentReview.status = 'REJECTED'
+      return noContent()
+    },
+  ),
+  http.patch<{ docId: string }, { policy: ApprovalPolicy }>(
+    `${API}/documents/approval-policy/:docId`,
+    async ({ params, request }) => {
+      const { policy } = await request.json()
+      const doc = documents.find((d) => d.id === params.docId)
+      if (!doc) return notFound()
+      doc.approvalPolicy = policy
+      if (documentReview.id === params.docId) documentReview.approvalPolicy = policy
+      const row = projectOverview.documents.find((d) => d.id === params.docId)
+      if (row) row.approval_policy = policy
+      return noContent()
+    },
+  ),
+  http.delete(`${API}/documents/approval-request/:approvalId`, ({ request }) => {
     const member = getMockMember(request)
-    if (member && !canApproveAsMock(member)) return forbidden()
-    const { reason } = await request.json()
-    if (!reason?.trim()) {
-      return HttpResponse.json({ detail: '반려 사유를 입력해 주세요.' }, { status: 400 })
-    }
-    documentReview.status = 'REJECTED'
+    if (member && member.name !== documentReview.submitter) return forbidden()
+    documentReview.status = 'CANCELLED'
     return noContent()
   }),
+  http.get(`${API}/documents/approval-request/:projectId`, () => HttpResponse.json(pendingApprovals)),
+  http.patch<{ approvalId: string }, { user_id: number }>(
+    `${API}/documents/approval-request/:approvalId`,
+    async ({ params, request }) => {
+      const member = getMockMember(request)
+      if (member && member.name !== documentReview.submitter) return forbidden()
+      const { user_id } = await request.json()
+      const approver = projectMembers.find((m) => m.user_id === user_id)
+      if (!approver) return notFound()
+      documentReview.approver = nameOf(approver.user_id)
+      return HttpResponse.json({
+        approval_id: Number(params.approvalId),
+        version_id: Number(params.approvalId),
+        user_id: member?.user_id ?? 0,
+        to_user_id: approver.project_member_id,
+        status: 'PENDING',
+        is_self_approval: 'N',
+        approval_mode: 'NORMAL',
+        version_number: null,
+      })
+    },
+  ),
+]
+
+// 백엔드에 아직 없는 API 의 목업
+export const pendingHandlers = [
+  http.get(`${API}/projects/:projectId/metrics`, () => HttpResponse.json(metrics)),
+
+  // 상세 목업은 요구사항정의서 한 건만 있어 모든 문서에 같은 검토 데이터를 돌려준다
+  http.get(`${API}/documents/:docId/review`, () => HttpResponse.json(documentReview)),
   http.post<never, { team: string; response: TeamResponse }>(
     `${API}/documents/:docId/responses`,
     async ({ request }) => {
@@ -892,37 +935,6 @@ export const pendingHandlers = [
   http.get(`${API}/projects/:projectId/overview`, () => HttpResponse.json(projectOverview)),
   http.get(`${API}/projects/:projectId/audit-logs`, () => HttpResponse.json(auditLogs)),
 
-  http.patch<{ docId: string }, { policy: ApprovalPolicy }>(
-    `${API}/documents/:docId/approval-policy`,
-    async ({ params, request }) => {
-      const { policy } = await request.json()
-      const doc = documents.find((d) => d.id === params.docId)
-      if (!doc) return notFound()
-      doc.approvalPolicy = policy
-      if (documentReview.id === params.docId) documentReview.approvalPolicy = policy
-      const row = projectOverview.documents.find((d) => d.id === params.docId)
-      if (row) row.approval_policy = policy
-      return noContent()
-    },
-  ),
-  http.patch<{ docId: string }, { approver_member_id: number }>(
-    `${API}/documents/:docId/submission`,
-    async ({ request }) => {
-      const member = getMockMember(request)
-      if (member && member.name !== documentReview.submitter) return forbidden()
-      const { approver_member_id } = await request.json()
-      const approver = projectMembers.find((m) => m.project_member_id === approver_member_id)
-      if (!approver) return notFound()
-      documentReview.approver = nameOf(approver.user_id)
-      return noContent()
-    },
-  ),
-  http.delete(`${API}/documents/:docId/submission`, ({ request }) => {
-    const member = getMockMember(request)
-    if (member && member.name !== documentReview.submitter) return forbidden()
-    documentReview.status = 'CANCELLED'
-    return noContent()
-  }),
   http.put<{ docId: string }, { teams: string[]; reason: string }>(
     `${API}/documents/:docId/impact-teams`,
     async ({ request }) => {

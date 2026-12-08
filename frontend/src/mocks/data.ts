@@ -5,6 +5,7 @@ import type {
   ChangeView,
   DocumentReview,
   DocumentSummary,
+  DocumentSummaryResponse,
   ParagraphDiff,
   Scope,
 } from '../api/documents'
@@ -13,7 +14,7 @@ import type { ConfirmedChange, ReceivedNotification, SentChange } from '../api/n
 import type { CompanyUser } from '../api/organizations'
 import type {
   Invitation,
-  PendingApproval,
+  PendingApprovalResponse,
   Project,
   ProjectMember,
   ProjectMetric,
@@ -272,7 +273,7 @@ const mockDocuments: MockDocument[] = [
 ]
 
 // GET /documents?project_id= 목업 = backend DocumentSummary 목록 (승인된 HEAD 가 있는 문서만)
-export const documents: DocumentSummary[] = mockDocuments
+export const documents: DocumentSummaryResponse[] = mockDocuments
   .filter((d) => d.head_version_id != null)
   .map((d) => ({
     id: String(d.document_id),
@@ -371,24 +372,29 @@ export const confirmedChanges: ConfirmedChange[] = [
   },
 ]
 
-export const pendingApprovals: PendingApproval[] = [
+// GET /documents/approval-request/{project_id} 응답 모양 (backend PendingApprovalRequest)
+export const pendingApprovals: PendingApprovalResponse[] = [
   {
-    id: 'ap-1',
-    docId: '2',
-    doc: 'UI 가이드',
-    version: 'v5',
+    approval_id: 11,
+    version_id: 21,
+    document_id: 2,
+    name: 'UI 가이드',
+    version_number: null,
     submitter: '홍길동',
     team: '디자인&퍼블리싱',
-    time: '2시간 전',
+    requested_at: '2026-11-24T07:10:00+09:00',
+    is_self_approval: 'N',
   },
   {
-    id: 'ap-2',
-    docId: '4',
-    doc: '주문 테이블 정의서',
-    version: 'v2',
+    approval_id: 12,
+    version_id: 22,
+    document_id: 4,
+    name: '주문 테이블 정의서',
+    version_number: null,
     submitter: '홍길동',
     team: '공통기술·데이터',
-    time: '어제 20:15',
+    requested_at: '2026-11-23T20:15:00+09:00',
+    is_self_approval: 'N',
   },
 ]
 
@@ -507,6 +513,8 @@ export const documentReview: DocumentReview = {
   submitter: '홍길동',
   status: 'PENDING',
   approver: '최유진',
+  approvalId: 1,
+  analysisId: 1,
   approvalPolicy: 'REQUIRED',
   fileName: '요구사항정의서_v2.docx',
   headVersion: 'v1',
@@ -600,32 +608,6 @@ export const receivedNotifications: (ReceivedNotification & { toUserId?: number 
     overdue: false,
     summary: ['FR-012 적용 시점에 예약 주문 기준이 빠져 있어요. 결제 시점 기준인지 확인 부탁드립니다.'],
     targetTeams: [],
-  },
-  {
-    id: 'ntf-upd-1',
-    kind: 'UPDATE',
-    docId: '2',
-    doc: 'UI 가이드',
-    version: 'v4',
-    time: '어제 16:40',
-    from: '홍길동 · 디자인&퍼블리싱',
-    unread: true,
-    overdue: false,
-    summary: ['장바구니 무료배송 배지 위치가 결제 버튼 위로 이동했습니다.'],
-    targetTeams: ['PMO'],
-  },
-  {
-    id: 'ntf-upd-2',
-    kind: 'UPDATE',
-    docId: '5',
-    doc: 'QA 테스트 케이스',
-    version: 'v5',
-    time: '3일 전',
-    from: '최유진 · QA',
-    unread: false,
-    overdue: false,
-    summary: ['승인 생략 문서 · 무료배송 경계값 케이스 4건이 바로 반영되었습니다.'],
-    targetTeams: ['PMO'],
   },
   {
     id: 'ntf-1',
@@ -926,12 +908,6 @@ export const projectOverview: ProjectOverview = {
     { id: '3', name: '배송비 계산 API 명세서', team: '주문·결제 개발', head_version: 2, approval_policy: 'REQUIRED', state: 'HEAD', approver: null, updated_at: '2026-11-22T14:05:00+09:00', read_counts: [{ team: '주문·결제 개발', read: 2, total: 4 }, { team: '공통기술·데이터', read: 2, total: 2 }] },
     { id: '4', name: '주문 테이블 정의서', team: '공통기술·데이터', head_version: 1, approval_policy: 'REQUIRED', state: 'PENDING_APPROVAL', approver: '김민준', updated_at: '2026-11-20T11:12:00+09:00', read_counts: [] },
     { id: '5', name: 'QA 테스트 케이스', team: 'QA', head_version: 5, approval_policy: 'SKIP', state: 'HEAD', approver: null, updated_at: '2026-11-24T08:55:00+09:00', read_counts: [{ team: 'QA', read: 4, total: 4 }, { team: '주문·결제 개발', read: 1, total: 4 }] },
-  ],
-  updates: [
-    { id: 'u1', doc_id: '1', doc: '요구사항정의서', version: 'v2', time: '30분 전', kind: 'CHANGE_REQUEST', message: '박서연(주문·결제 개발)이 FR-012 적용 시점 확인을 요청했습니다.' },
-    { id: 'u2', doc_id: '2', doc: 'UI 가이드', version: 'v4', time: '어제 16:40', kind: 'APPROVED', message: '장바구니 무료배송 배지 위치가 결제 버튼 위로 이동했습니다.' },
-    { id: 'u3', doc_id: '5', doc: 'QA 테스트 케이스', version: 'v5', time: '3일 전', kind: 'AUTO_MINOR', message: '오타 2곳이 경미한 변경으로 자동 반영되었습니다.' },
-    { id: 'u4', doc_id: '3', doc: '배송비 계산 API 명세서', version: 'v2', time: '11.22', kind: 'APPROVED', message: '도서산간 추가 배송비가 3,000원에서 5,000원으로 바뀌었습니다.' },
   ],
 }
 
