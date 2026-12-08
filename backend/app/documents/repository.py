@@ -198,6 +198,40 @@ async def get_version_approval(db: AsyncSession, version_id: int):
     )
 
 
+async def get_version_detail(db: AsyncSession, version_id: int):
+    """열람 권한 확인 후 문서 상세 화면에 필요한 이름과 버전 번호를 조회한다."""
+    submitter = aliased(ProjectMember)
+    submitter_user = aliased(User)
+    approver = aliased(ProjectMember)
+    approver_user = aliased(User)
+    head = aliased(DocumentVersion)
+    base = aliased(DocumentVersion)
+    return (
+        await db.execute(
+            select(
+                ProjectTeam.name.label("team"),
+                submitter_user.name.label("submitter"),
+                approver_user.name.label("approver"),
+                head.version_number.label("head_version_number"),
+                base.version_number.label("base_version_number"),
+            )
+            .select_from(DocumentVersion)
+            .join(Document, DocumentVersion.document_id == Document.document_id)
+            .outerjoin(DocumentApproval, DocumentApproval.version_id == DocumentVersion.version_id)
+            .outerjoin(ProjectTeam, ProjectTeam.project_team_id == DocumentVersion.project_team_id)
+            .join(submitter, submitter.project_member_id == func.coalesce(
+                DocumentApproval.from_user_id, DocumentVersion.upload_user,
+            ))
+            .join(submitter_user, submitter_user.user_id == submitter.user_id)
+            .outerjoin(approver, approver.project_member_id == DocumentApproval.to_user_id)
+            .outerjoin(approver_user, approver_user.user_id == approver.user_id)
+            .outerjoin(head, head.version_id == Document.head_version_id)
+            .outerjoin(base, base.version_id == DocumentVersion.base_version_id)
+            .where(DocumentVersion.version_id == version_id)
+        )
+    ).one_or_none()
+
+
 async def get_latest_document_version(db: AsyncSession, document_id: int):
     # 첫 승인 전에는 HEAD가 없어 가장 최근 제출 버전으로 문서 소유 팀을 판단한다.
     return await db.scalar(

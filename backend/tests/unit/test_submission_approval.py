@@ -379,7 +379,7 @@ async def test_upload_document_contract(env):
         assert result.json()["is_self_approval"] == "Y"
         assert result.json()["approval_mode"] == "SELF"
         assert client.get("/api/v1/documents?project_id=1").json()[0]["projectTeamId"] is None
-        policy = client.patch(f'/api/v1/documents/approval_policy/{result.json()["document_id"]}',
+        policy = client.patch(f'/api/v1/documents/approval-policy/{result.json()["document_id"]}',
                               json={"policy": "SKIP"})
         assert policy.status_code == 204
 
@@ -450,7 +450,7 @@ async def test_analysis_snapshot_survives_decisions_and_file_removal(env, decisi
     elif decision == "reject":
         await service.reject_document(env.db, response.approval_id, "수정 필요", env.user(2))
     else:
-        await service.cancel_approval_request(env.db, started.version_id, env.user(3))
+        await service.cancel_approval_request(env.db, response.approval_id, env.user(3))
     await env.redis.flushall()
     # 승인 파일마저 없어도 원본을 다시 파싱하지 않고 저장된 비교를 반환한다.
     version = env.session.get(DocumentVersion, response.version_id)
@@ -540,7 +540,7 @@ async def test_version_analysis_api_reads_db_without_redis(env, monkeypatch):
     app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[get_current_user] = lambda: env.user(2)
     with TestClient(app) as client:
-        saved = client.get(f"/api/v1/documents/versions/{response.version_id}/analysis")
+        saved = client.get(f"/api/v1/documents/document-version/{response.version_id}")
         assert saved.status_code == 200, saved.text
         payload = saved.json()
         assert payload["version_id"] == response.version_id and payload["view"]["hunks"]
@@ -549,10 +549,10 @@ async def test_version_analysis_api_reads_db_without_redis(env, monkeypatch):
         original = client.get(f"/api/v1/documents/document-analysis/result/{started.version_id}")
         assert original.status_code == 200 and original.json()["view"] == payload["view"]
         assert original.json()["version_id"] == started.version_id
-        assert client.get("/api/v1/documents/versions/0/analysis").status_code == 422
-        assert client.get("/api/v1/documents/versions/9999/analysis").status_code == 404
+        assert client.get("/api/v1/documents/document-version/0").status_code == 422
+        assert client.get("/api/v1/documents/document-version/9999").status_code == 404
         del app.dependency_overrides[get_current_user]
-        assert client.get(f"/api/v1/documents/versions/{response.version_id}/analysis").status_code == 401
+        assert client.get(f"/api/v1/documents/document-version/{response.version_id}").status_code == 401
 
 
 @pytest.mark.asyncio
