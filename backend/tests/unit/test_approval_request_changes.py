@@ -52,6 +52,8 @@ async def submission(monkeypatch, tmp_path):
     )
     version = SimpleNamespace(
         version_id=100,
+        document_id=10,
+        analysis_metadata={"parser": None},
         upload_user=10,
         project_team_id=3,
         version_number=None,
@@ -60,20 +62,27 @@ async def submission(monkeypatch, tmp_path):
     )
     approval = SimpleNamespace(
         approval_id=200,
+        version_id=100,
         from_user_id=10,
         to_user_id=20,
         status=ApprovalStatus.PENDING,
         decided_at=None,
     )
     for name, value in {
-        "lock_analysis_submission": None,
-        "get_submission_by_path": (document, version, approval),
+        "get_approval": approval,
+        "get_version": version,
+        "get_version_for_update": version,
         "get_document_for_update": document,
         "get_project": SimpleNamespace(company_id=1),
-        "get_member": SimpleNamespace(project_member_id=10),
+        "get_member": SimpleNamespace(project_member_id=10, is_deleted=YN.N),
         "get_approval_for_version": approval,
     }.items():
         monkeypatch.setattr(service.doc_repo, name, AsyncMock(return_value=value))
+
+    async def member_for_user(db, project_id, user_id):
+        return SimpleNamespace(project_member_id=10 if user_id == 1 else 99, is_deleted=YN.N)
+
+    monkeypatch.setattr(service.doc_repo, "get_member", member_for_user)
     db = SimpleNamespace(flush=AsyncMock(), commit=AsyncMock(), rollback=AsyncMock())
     yield SimpleNamespace(
         redis=redis,
@@ -92,15 +101,16 @@ async def submission(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 async def test_cancel_is_idempotent_and_preserves_head_and_analysis(submission):
     s = submission
-    await service.cancel_approval_request(s.db, 123, s.user)
+    await service.cancel_approval_request(s.db, s.approval.approval_id, s.user)
     decided_at = s.approval.decided_at
-    await service.cancel_approval_request(s.db, 123, s.user)
+    await service.cancel_approval_request(s.db, s.approval.approval_id, s.user)
     assert s.approval.status == ApprovalStatus.CANCELED
     assert s.approval.decided_at == decided_at
     assert decided_at is not None
     assert s.document.head_version_id == 50
     stored = json.loads(await s.redis.get(service._analysis_key(123)))
-    assert stored["approval_response"]["status"] == "CANCELED"
+    # 상태의 원본은 DB이고 분석 캐시는 변경하지 않는다.
+    assert stored["approval_response"]["status"] == "PENDING"
     assert stored["result"] == s.record["result"]
     assert s.version.s3_path is None
     assert not s.source.exists()
@@ -116,7 +126,7 @@ async def test_cancel_new_and_updated_document(submission, new_document):
     head = s.storage.root / "company_1/head/head.txt"
     head.parent.mkdir()
     head.write_text("approved content", encoding="utf-8")
-    await service.cancel_approval_request(s.db, 123, s.user)
+    await service.cancel_approval_request(s.db, s.approval.approval_id, s.user)
     assert s.approval.status == ApprovalStatus.CANCELED
     assert s.version.s3_path is None
     assert s.document.is_deleted == (YN.Y if new_document else YN.N)
@@ -124,8 +134,8 @@ async def test_cancel_new_and_updated_document(submission, new_document):
     assert head.read_text(encoding="utf-8") == "approved content"
     assert list(s.source.parent.iterdir()) == []
 
-    # 새 문서는 삭제 표시 이후에도 반복 취소로 파일·Redis 정리를 재시도할 수 있다.
-    await service.cancel_approval_request(s.db, 123, s.user)
+    # 새 문서는 삭제 표시 이후에도 반복 취소로 파일 정리를 재시도할 수 있다.
+    await service.cancel_approval_request(s.db, s.approval.approval_id, s.user)
     assert s.document.is_deleted == (YN.Y if new_document else YN.N)
 
 
@@ -135,7 +145,7 @@ async def test_db_failure_restores_temp_file(submission, failure):
     s = submission
     getattr(s.db, failure).side_effect = RuntimeError("database failure")
     with pytest.raises(RuntimeError, match="database failure"):
-        await service.cancel_approval_request(s.db, 123, s.user)
+        await service.cancel_approval_request(s.db, s.approval.approval_id, s.user)
     s.db.rollback.assert_awaited_once()
     assert s.source.read_text(encoding="utf-8") == "submitted content"
     assert list(s.source.parent.iterdir()) == [s.source]
@@ -147,7 +157,7 @@ async def test_db_failure_restores_temp_file(submission, failure):
 async def test_missing_temp_file_does_not_block_cancellation(submission):
     s = submission
     s.source.unlink()
-    await service.cancel_approval_request(s.db, 123, s.user)
+    await service.cancel_approval_request(s.db, s.approval.approval_id, s.user)
     assert s.approval.status == ApprovalStatus.CANCELED
     assert s.version.s3_path is None
 
@@ -169,16 +179,16 @@ async def test_file_delete_failure_can_be_retried(
             ),
         )
         with pytest.raises(ServiceUnavailableError):
-            await service.cancel_approval_request(s.db, 123, s.user)
+            await service.cancel_approval_request(s.db, s.approval.approval_id, s.user)
     s.db.commit.assert_awaited_once()
     s.db.rollback.assert_not_awaited()
     assert s.approval.status == ApprovalStatus.CANCELED
     assert s.version.s3_path is None
     assert len(list(s.source.parent.iterdir())) == 1
-    await service.cancel_approval_request(s.db, 123, s.user)
+    await service.cancel_approval_request(s.db, s.approval.approval_id, s.user)
     assert list(s.source.parent.iterdir()) == []
     stored = json.loads(await s.redis.get(service._analysis_key(123)))
-    assert stored["approval_response"]["status"] == "CANCELED"
+    assert stored["result"] == s.record["result"]
 
 
 @pytest.mark.asyncio
@@ -189,7 +199,7 @@ async def test_cannot_delete_outside_temp(submission, path):
     s = submission
     s.version.s3_path = path
     with pytest.raises(AppError):
-        await service.cancel_approval_request(s.db, 123, s.user)
+        await service.cancel_approval_request(s.db, s.approval.approval_id, s.user)
     s.db.commit.assert_not_awaited()
     assert s.source.exists()
 
@@ -199,7 +209,7 @@ async def test_pending_head_cannot_be_cancelled(submission):
     s = submission
     s.document.head_version_id = s.version.version_id
     with pytest.raises(ConflictError):
-        await service.cancel_approval_request(s.db, 123, s.user)
+        await service.cancel_approval_request(s.db, s.approval.approval_id, s.user)
     assert s.source.exists()
     s.db.commit.assert_not_awaited()
 
@@ -210,7 +220,7 @@ async def test_decided_requests_cannot_be_cancelled(submission, status):
     s = submission
     s.approval.status = status
     with pytest.raises(ConflictError):
-        await service.cancel_approval_request(s.db, 123, s.user)
+        await service.cancel_approval_request(s.db, s.approval.approval_id, s.user)
     s.db.commit.assert_not_awaited()
     s.db.rollback.assert_awaited_once()
     assert s.approval.status == status
@@ -224,44 +234,44 @@ async def test_decided_requests_cannot_be_cancelled(submission, status):
         (1, 2, NotFoundError),
     ],
 )
-async def test_redis_ownership_is_enforced(submission, user_id, company_id, error):
+async def test_db_ownership_is_enforced(submission, user_id, company_id, error):
     s = submission
     s.user.user_id, s.user.company_id = user_id, company_id
     with pytest.raises(error):
-        await service.cancel_approval_request(s.db, 123, s.user)
+        await service.cancel_approval_request(s.db, s.approval.approval_id, s.user)
     s.db.commit.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_db_submitter_is_checked_even_with_owned_analysis(submission):
+async def test_db_submitter_is_checked(submission):
     s = submission
     s.approval.from_user_id = 99
     with pytest.raises(ForbiddenError):
-        await service.cancel_approval_request(s.db, 123, s.user)
+        await service.cancel_approval_request(s.db, s.approval.approval_id, s.user)
     s.db.commit.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_unsubmitted_analysis_cannot_be_cancelled(submission, monkeypatch):
+async def test_unknown_approval_cannot_be_cancelled(submission, monkeypatch):
     monkeypatch.setattr(
-        service.doc_repo, "get_submission_by_path", AsyncMock(return_value=None)
+        service.doc_repo, "get_approval", AsyncMock(return_value=None)
     )
     with pytest.raises(NotFoundError):
-        await service.cancel_approval_request(submission.db, 123, submission.user)
+        await service.cancel_approval_request(submission.db, submission.approval.approval_id, submission.user)
 
 
 @pytest.mark.asyncio
-async def test_redis_write_failure_can_be_repaired_by_retry(submission, monkeypatch):
+async def test_cancellation_does_not_require_redis(submission, monkeypatch):
     s = submission
-    with monkeypatch.context() as patch:
-        patch.setattr(s.redis, "set", AsyncMock(side_effect=RedisError("unavailable")))
-        with pytest.raises(ServiceUnavailableError):
-            await service.cancel_approval_request(s.db, 123, s.user)
+    monkeypatch.setattr(s.redis, "get", AsyncMock(side_effect=RedisError("unavailable")))
+    monkeypatch.setattr(s.redis, "set", AsyncMock(side_effect=RedisError("unavailable")))
+    await service.cancel_approval_request(s.db, s.approval.approval_id, s.user)
     assert s.approval.status == ApprovalStatus.CANCELED
     s.db.rollback.assert_not_awaited()
-    await service.cancel_approval_request(s.db, 123, s.user)
-    stored = json.loads(await s.redis.get(service._analysis_key(123)))
-    assert stored["approval_response"]["status"] == "CANCELED"
+    await service.cancel_approval_request(s.db, s.approval.approval_id, s.user)
+    assert list(s.source.parent.iterdir()) == []
+    s.redis.get.assert_not_awaited()
+    s.redis.set.assert_not_awaited()
 
 
 @pytest.fixture
@@ -285,18 +295,18 @@ def test_api_contract(api):
     assert cancel.await_args.args[1] == 123
 
 
-def test_update_api_is_not_available(api):
+def test_update_api_is_available(api):
     client, cancel, app = api
-    path = "/documents/approval-request/{version_id}"
-    assert "patch" not in app.openapi()["paths"][path]
-    assert client.patch("/documents/approval-request/123").status_code == 405
+    path = "/documents/approval-request/{approval_id}"
+    assert "patch" in app.openapi()["paths"][path]
+    assert client.patch("/documents/approval-request/123").status_code == 422
     cancel.assert_not_awaited()
 
 
-@pytest.mark.parametrize("version_id", ["0", "-1", "abc", str(2**52)])
-def test_invalid_analysis_id(api, version_id):
+@pytest.mark.parametrize("approval_id", ["0", "-1", "abc"])
+def test_invalid_approval_id(api, approval_id):
     client, cancel, _ = api
-    assert client.delete(f"/documents/approval-request/{version_id}").status_code == 422
+    assert client.delete(f"/documents/approval-request/{approval_id}").status_code == 422
     cancel.assert_not_awaited()
 
 

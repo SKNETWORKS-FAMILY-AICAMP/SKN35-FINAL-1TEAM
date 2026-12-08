@@ -2,19 +2,17 @@ import hashlib
 import json
 import logging
 import secrets
+import anyio
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from uuid import uuid4
-
-import anyio
 from fastapi import UploadFile
 from fastapi.responses import FileResponse
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
-
 from app.core.config import settings
 from app.core.enums import (
     YN,
@@ -34,6 +32,8 @@ from app.core.exceptions import (
 from app.db.redis import redis_client
 from app.documents import repository as doc_repo
 from app.documents.schemas import (
+    ApprovalApproverUpdateRequest,
+    ApprovalApproverUpdateResponse,
     ApprovalRequest,
     ApprovalRequestResponse,
     DocumentAnalysisRequest,
@@ -46,6 +46,7 @@ from app.documents.schemas import (
     DocumentSummary,
     DocumentUploadResponse,
     DocumentVersionAnalysisResult,
+    PendingApprovalRequest,
 )
 from app.organizations.models import User
 from app.projects.service import can_approve, can_upload
@@ -463,12 +464,17 @@ async def start_document_analysis(
             await body.file.close()
 
 
+def _has_analysis_snapshot(metadata: dict | None) -> bool:
+    # 레거시 버전의 취소 파일 정리 정보만 저장된 경우에는 분석 결과가 없다.
+    return metadata is not None and set(metadata) != {"canceled_storage_key"}
+
+
 async def get_document_analysis_result(
     db: AsyncSession, version_id: int, current_user: User
 ):
     # 이 경로의 ID는 Redis 분석 ID다. 제출 이후에는 영속화한 결과를 우선한다.
     saved = await doc_repo.get_version_by_analysis_id(db, version_id)
-    if saved is not None and saved.analysis_metadata is not None:
+    if saved is not None and _has_analysis_snapshot(saved.analysis_metadata):
         result = await get_version_analysis(db, saved.version_id, current_user)
         return result.model_copy(update={"version_id": version_id})
     record = await _load_owned_analysis(version_id, current_user)
@@ -511,7 +517,7 @@ async def get_version_analysis(
 ) -> DocumentVersionAnalysisResult:
     """실제 DB 버전 ID로 저장 결과를 읽는다. Redis와 원본 파일은 조회하지 않는다."""
     document, version, approval = await _readable_version(db, version_id, current_user)
-    if version.analysis_metadata is None:
+    if not _has_analysis_snapshot(version.analysis_metadata):
         raise NotFoundError("이 버전에는 저장된 분석 결과가 없습니다.")
     metadata = version.analysis_metadata
     return DocumentVersionAnalysisResult.model_validate({
@@ -690,22 +696,17 @@ async def request_document_approval(
 
 
 async def _load_submitted_approval(
-    db: AsyncSession, version_id: int, current_user: User
+    db: AsyncSession, approval_id: int, current_user: User
 ):
-    """Redis 분석 ID로 제출을 찾고 승인·반려와 같은 순서로 DB 행을 잠근다."""
-    await doc_repo.lock_analysis_submission(db, version_id)
-
-    record = await _load_owned_analysis(version_id, current_user)
-    existing = await doc_repo.get_submission_by_path(
-        db, record["file_path"], record.get("approval_response", {}).get("version_id"),
-        analysis_id=version_id,
-    )
-
-    if existing is None:
+    """DB 승인 ID로 제출을 찾고 문서를 먼저 잠가 승인·반려와 직렬화한다."""
+    approval = await doc_repo.get_approval(db, approval_id)
+    if approval is None:
         raise NotFoundError("승인 요청을 찾을 수 없습니다.")
-    
-    document, version, _ = existing
-    document = await doc_repo.get_document_for_update(db, document.document_id)
+
+    version = await doc_repo.get_version(db, approval.version_id)
+    if version is None:
+        raise NotFoundError("제출 버전을 찾을 수 없습니다.")
+    document = await doc_repo.get_document_for_update(db, version.document_id)
     if document is None:
         raise NotFoundError("문서를 찾을 수 없습니다.")
     
@@ -714,6 +715,10 @@ async def _load_submitted_approval(
         raise NotFoundError("프로젝트를 찾을 수 없습니다.")
     
     member = await doc_repo.get_member(db, document.project_id, current_user.user_id)
+    # 문서 잠금을 기다리는 동안 변경된 파일 경로·분석 메타데이터를 다시 읽는다.
+    version = await doc_repo.get_version_for_update(db, version.version_id)
+    if version is None:
+        raise NotFoundError("제출 버전을 찾을 수 없습니다.")
     approval = await doc_repo.get_approval_for_version(db, version.version_id)
 
     if approval is None:
@@ -728,41 +733,107 @@ async def _load_submitted_approval(
     
     if (
         member is None
+        or member.is_deleted == YN.Y
         or version.upload_user != member.project_member_id
         or approval.from_user_id != member.project_member_id
     ):
-        raise ForbiddenError("제출자만 승인 요청을 취소할 수 있습니다.")
+        raise ForbiddenError("제출자만 승인 요청을 변경하거나 취소할 수 있습니다.")
     
-    return record, document, version, approval
+    return document, version, approval
 
 
-async def _sync_approval_analysis(version_id, record, document, version, approval):
-    # DB가 승인 상태의 원본이다. Redis 쓰기 실패 시 같은 요청을 재시도해 복구한다.
-    record["to_user_id"] = approval.to_user_id
-    record["approval_response"] = ApprovalRequestResponse(
-        analysis_version_id=version_id,
-        document_id=document.document_id,
-        version_id=version.version_id,
-        approval_id=approval.approval_id,
-        version_number=version.version_number,
-        status=approval.status,
-    ).model_dump(mode="json")
+async def list_pending_approval_requests(
+    db: AsyncSession, project_id: int, current_user: User
+) -> list[PendingApprovalRequest]:
+    project = await doc_repo.get_project(db, project_id)
+    if project is None or project.company_id != current_user.company_id:
+        raise NotFoundError("프로젝트를 찾을 수 없습니다.")
+    member = await doc_repo.get_member(db, project_id, current_user.user_id)
+    if member is None or member.is_deleted == YN.Y:
+        raise NotFoundError("프로젝트를 찾을 수 없습니다.")
+    return [
+        PendingApprovalRequest(
+            approval_id=approval.approval_id,
+            version_id=version.version_id,
+            name=version.name,
+            version_number=version.version_number,
+            submitter=submitter_name,
+            team=team_name or "PM 문서",
+            requested_at=approval.created_at,
+            is_self_approval=approval.is_self_approval,
+        )
+        for approval, version, submitter_name, team_name
+        in await doc_repo.list_pending_approval_requests(db, project_id, current_user)
+    ]
 
-    await _save_analysis(version_id, record)
+
+async def update_approval_request_approver(
+    db: AsyncSession,
+    approval_id: int,
+    body: ApprovalApproverUpdateRequest,
+    current_user: User,
+) -> ApprovalApproverUpdateResponse:
+    moved_from = None
+    moved_to = None
+    try:
+        document, version, approval = await _load_submitted_approval(db, approval_id, current_user)
+        if approval.status != ApprovalStatus.PENDING:
+            raise ConflictError("승인 대기 중인 요청만 승인권자를 변경할 수 있습니다.")
+        project = await doc_repo.get_project(db, document.project_id)
+        submitter = await doc_repo.get_member(db, document.project_id, current_user.user_id)
+        approver = await doc_repo.get_member(db, document.project_id, body.user_id)
+        if approver is None or approver.is_deleted == YN.Y:
+            raise NotFoundError("프로젝트 승인자를 찾을 수 없습니다.")
+        if not can_approve(project, approver, submitter):
+            raise ForbiddenError("선택한 멤버에게 이 제출의 승인 권한이 없습니다.")
+
+        self_approval = approver.project_member_id == submitter.project_member_id
+        approval.to_user_id = approver.project_member_id
+        approval.is_self_approval = YN.Y if self_approval else YN.N
+        approval.approval_mode = ApprovalMode.SELF if self_approval else ApprovalMode.NORMAL
+        # 최초 요청과 동일하게 PM·PL의 자기 승인은 즉시 확정한다.
+        if self_approval:
+            moved_from, moved_to = await _move_submission_to_head(document, version, current_user.company_id)
+            await _complete_approval(db, document, version, approval)
+        await db.flush()
+        response = ApprovalApproverUpdateResponse(
+            approval_id=approval.approval_id,
+            version_id=version.version_id,
+            user_id=body.user_id,
+            to_user_id=approval.to_user_id,
+            status=approval.status,
+            is_self_approval=approval.is_self_approval,
+            approval_mode=approval.approval_mode,
+            version_number=version.version_number,
+        )
+        await db.commit()
+        return response
+    except Exception:
+        try:
+            await db.rollback()
+        finally:
+            if moved_to is not None:
+                await _storage_call("move", moved_to, moved_from)
+        raise
 
 
 async def cancel_approval_request(
-    db: AsyncSession, version_id: int, current_user: User
+    db: AsyncSession, approval_id: int, current_user: User
 ) -> None:
     original_path = None
     staged_path = None
     cleanup_path = None
 
     try:
-        record, document, version, approval = await _load_submitted_approval(
-            db, version_id, current_user
+        document, version, approval = await _load_submitted_approval(
+            db, approval_id, current_user
         )
-        submitted_key = _submitted_temp_key(record, current_user.company_id)
+        if approval.status not in (ApprovalStatus.PENDING, ApprovalStatus.CANCELED):
+            raise ConflictError("승인 대기 중인 요청만 취소할 수 있습니다.")
+        metadata = version.analysis_metadata or {}
+        submitted_key = version.s3_path or metadata.get("canceled_storage_key")
+        if submitted_key is not None:
+            submitted_key = _document_key(submitted_key, current_user.company_id, area="temp")
 
         if approval.status == ApprovalStatus.PENDING:
             if document.head_version_id == version.version_id:
@@ -782,15 +853,18 @@ async def cancel_approval_request(
 
             approval.status = ApprovalStatus.CANCELED
             approval.decided_at = datetime.now(UTC)
+            # Redis 없이도 파일 삭제 실패 후 같은 승인 ID로 정리를 재시도한다.
+            if submitted_key is not None:
+                version.analysis_metadata = {**metadata, "canceled_storage_key": submitted_key}
             version.s3_path = None
 
             if version.base_version_id is None:
                 document.is_deleted = YN.Y
         elif approval.status == ApprovalStatus.CANCELED:
             # DB 확정 후 파일 삭제가 실패한 경우, 반복 취소로 잔여 파일을 정리한다.
-            source = _submitted_temp_key(record, current_user.company_id)
-            cleanup_path = company_key(current_user.company_id, "temp",
-                                       f".{PurePosixPath(source).name}.{version.version_id}.canceled")
+            if submitted_key is not None:
+                cleanup_path = company_key(current_user.company_id, "temp",
+                                           f".{PurePosixPath(submitted_key).name}.{version.version_id}.canceled")
         else:
             raise ConflictError("승인 대기 중인 요청만 취소할 수 있습니다.")
         
@@ -809,14 +883,13 @@ async def cancel_approval_request(
         if cleanup_path is not None:
             await _storage_call("delete", cleanup_path)
         # S3의 현재 객체가 없어도 남아 있는 이전 버전·삭제 마커를 모두 파기한다.
-        await _storage_call("delete", submitted_key)
+        if submitted_key is not None:
+            await _storage_call("delete", submitted_key)
     except ServiceUnavailableError as exc:
         logger.exception("취소된 임시 파일 삭제 실패: %s", cleanup_path)
         raise ServiceUnavailableError(
             "승인 요청은 취소되었으나 임시 파일을 삭제하지 못했습니다. 다시 시도해주세요."
         ) from exc
-
-    await _sync_approval_analysis(version_id, record, document, version, approval)
 
 
 async def update_document_approval_policy(

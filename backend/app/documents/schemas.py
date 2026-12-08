@@ -198,6 +198,32 @@ class ApprovalRequestResponse(BaseModel):
     approval_mode: ApprovalMode = ApprovalMode.NORMAL
 
 
+class PendingApprovalRequest(BaseModel):
+    approval_id: int
+    version_id: int
+    name: str
+    version_number: int | None = Field(description="승인 시 확정되며 대기 중에는 null")
+    submitter: str
+    team: str
+    requested_at: datetime
+    is_self_approval: YN
+
+
+class ApprovalApproverUpdateRequest(BaseModel):
+    user_id: int = Field(gt=0, description="새 승인권자의 사용자 ID (project_member_id가 아님)")
+
+
+class ApprovalApproverUpdateResponse(BaseModel):
+    approval_id: int
+    version_id: int
+    user_id: int
+    to_user_id: int = Field(description="새 승인권자의 project_member_id")
+    status: ApprovalStatus
+    is_self_approval: YN
+    approval_mode: ApprovalMode
+    version_number: int | None
+
+
 ApprovalPolicy = Literal["REQUIRED", "SKIP"]
 
 
