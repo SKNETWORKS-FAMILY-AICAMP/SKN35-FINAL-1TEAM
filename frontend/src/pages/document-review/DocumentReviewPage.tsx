@@ -5,6 +5,7 @@ import { Link, useParams } from 'react-router'
 import {
   APPROVAL_POLICY_LABEL,
   documentQueries,
+  reviewFromVersion,
   setApprovalPolicy,
   type ApprovalPolicy,
   type SubmissionStatus,
@@ -26,7 +27,7 @@ const STATUS_TO_APPROVAL: Record<SubmissionStatus, ApprovalStatus> = {
   PENDING: 'pending',
   APPROVED: 'approved',
   REJECTED: 'rejected',
-  CANCELLED: 'pending',
+  CANCELED: 'pending',
 }
 
 const DIFF_MODES: { key: DiffMode; label: string }[] = [
@@ -39,7 +40,9 @@ function Divider({ height = 'h-2.5' }: { height?: string }) {
 }
 
 function DocumentReviewPage() {
-  const { docId = '' } = useParams()
+  // /documents/:docId (문서 기준, 목업 검토 데이터) 또는 /versions/:versionId (승인 대기 목록 등, 백엔드 버전 상세)
+  const params = useParams()
+  const versionId = Number(params.versionId ?? 0)
   const queryClient = useQueryClient()
   const { user, teamName, isPM, isPL, can } = useCurrentUser()
   const toast = useToast()
@@ -49,7 +52,17 @@ function DocumentReviewPage() {
   // 승인·반려 직후 화면에 바로 보이도록 서버 상태 위에 덮어쓴다 ("되돌리기"는 데모용)
   const [statusOverride, setStatusOverride] = useState<ApprovalStatus | null>(null)
 
-  const { data: review } = useQuery(documentQueries.review(docId))
+  const { data: detail, error: detailError } = useQuery(documentQueries.version(versionId))
+  const docId = versionId ? (detail ? String(detail.document_id) : '') : (params.docId ?? '')
+  // 버전 API에 없는 팀별 확인·요약 검증 등은 아직 목업(/documents/{id}/review)에만 있다. 없으면 빈 값으로 둔다
+  const { data: mockReview, isPending: mockPending } = useQuery({
+    ...documentQueries.review(docId),
+    enabled: docId !== '',
+    retry: versionId ? false : 3,
+  })
+  const review = versionId
+    ? detail && !(mockPending && docId) ? reviewFromVersion(detail, mockReview) : undefined
+    : mockReview
 
   const policyMutation = useMutation({
     mutationFn: (policy: ApprovalPolicy) => setApprovalPolicy(docId, policy),
@@ -63,6 +76,13 @@ function DocumentReviewPage() {
     },
   })
 
+  if (versionId && detailError) {
+    return (
+      <p className="py-16 text-center text-body text-foreground-500">
+        이 버전을 열 수 없습니다. 권한이 없거나 저장된 분석 결과가 없는 버전입니다.
+      </p>
+    )
+  }
   if (!review) return null
 
   const approvalStatus = statusOverride ?? STATUS_TO_APPROVAL[review.status]
@@ -231,7 +251,7 @@ function DocumentReviewPage() {
 
       {isSubmitter && <SubmitterPanel review={review} onNotify={toast.show} />}
 
-      {isMyApproval && review.status !== 'CANCELLED' && (
+      {isMyApproval && review.status !== 'CANCELED' && (
         <ApprovalPanel
           review={review}
           status={approvalStatus}

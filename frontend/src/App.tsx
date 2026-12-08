@@ -32,6 +32,7 @@ const router = createBrowserRouter([
       { path: '/overview', element: <OverviewPage /> },
       { path: '/documents', element: <DocumentsPage /> },
       { path: '/documents/:docId', element: <DocumentReviewPage /> },
+      { path: '/versions/:versionId', element: <DocumentReviewPage /> },
       { path: '/submit', element: <SubmitPage /> },
       { path: '/notifications', element: <NotificationsPage /> },
       { path: '/assistant', element: <AssistantPage /> },

@@ -377,7 +377,6 @@ export const pendingApprovals: PendingApprovalResponse[] = [
   {
     approval_id: 11,
     version_id: 21,
-    document_id: 2,
     name: 'UI 가이드',
     version_number: null,
     submitter: '홍길동',
@@ -388,7 +387,6 @@ export const pendingApprovals: PendingApprovalResponse[] = [
   {
     approval_id: 12,
     version_id: 22,
-    document_id: 4,
     name: '주문 테이블 정의서',
     version_number: null,
     submitter: '홍길동',
