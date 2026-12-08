@@ -134,7 +134,7 @@ function ReviewStep({
   const [scenario, setScenario] = useState<SummaryScenario>('verified')
   const [summaryOverride, setSummaryOverride] = useState('')
 
-  // 백엔드가 영향 팀 판정·요약을 아직 연결하지 않아 빈 결과를 줄 때 (데모 시나리오 대신 안내를 보여 준다)
+  // 워커가 영향 팀 판정·요약을 아직 채우지 않았을 때 (분석 직후 몇 초~수십 초, 조회는 자동으로 반복)
   const notReady = impact?.placeholder === true
   const teams = editedTeams ?? impact?.impactTeams ?? []
   const rows = analysis.changes
@@ -234,8 +234,8 @@ function ReviewStep({
               제외하세요.
             </p>
             {notReady && teams.length === 0 && (
-              <p className="mt-3 rounded-md border border-background-700/70 bg-background-800/30 px-3 py-2.5 text-small text-foreground-400">
-                AI 영향 팀 판정이 아직 연결되지 않아 제안된 팀이 없습니다.
+              <p className="mt-3 flex items-center gap-1.5 text-small text-foreground-500">
+                <i className="ri-loader-4-line animate-spin text-body" /> 영향 팀을 판정하고 있어요
               </p>
             )}
             {!impact && (
@@ -341,7 +341,7 @@ function ReviewStep({
                 <Badge icon="ri-time-line">준비 중</Badge>
               </div>
               <p className="mt-3 rounded-md border border-background-700/70 bg-background-800/30 px-3 py-2.5 text-small leading-relaxed text-foreground-400">
-                AI 요약이 아직 연결되지 않았습니다. 바뀐 내용은 왼쪽 변경 목록을 확인하세요.
+                AI가 요약을 만들고 있어요. 그동안 바뀐 내용은 왼쪽 변경 목록을 확인하세요.
               </p>
               <label className="mt-3 block">
                 <span className="mb-1 block text-caption text-foreground-500">요약 직접 작성</span>

@@ -16,12 +16,14 @@ analyze_version(analysis_id)
     워커가 기록에 더하는 값:
         result   DocumentAnalysisResult 형식 (app/documents/schemas.py)
         content  {"hash", "version", "paragraph_count"}  본문 해시 → 승인 요청 때 analysis_metadata에 저장
+    COMPLETED면 영향 팀 판정·요약 작업(impact.judge, default 큐)을 이어서 등록한다.
 
 Redis는 동기 클라이언트를 쓴다 (app.db.redis의 비동기 클라이언트는 FastAPI 이벤트 루프 전용).
 """
 
 import json
 import logging
+import time
 from functools import lru_cache
 
 from celery.exceptions import SoftTimeLimitExceeded
@@ -46,6 +48,9 @@ STORAGE_RETRIES = 3
 # app/documents/service.py의 _analysis_key와 같은 형식 (백엔드가 만들고 워커는 result만 바꾼다)
 ANALYSIS_PREFIX = "documents:analysis"
 FINISHED = {"COMPLETED", "FAILED"}
+IMPACT_TASK = "impact.judge"
+# 업로드 원본 정리 목록 (sorted set: 저장 키 → 업로드 시각). Beat가 오래된 것 중 제출되지 않은 원본을 지운다
+UPLOAD_REGISTRY = "documents:temp_uploads"
 
 
 def analysis_key(analysis_id: int) -> str:
@@ -65,7 +70,13 @@ def get_sync_redis() -> Redis:
     max_retries=STORAGE_RETRIES,
 )
 def prepare_upload(storage_key: str, file_hash: str | None = None) -> str:
-    """미리 파싱해 캐시에 둔다. 이미 있으면 바로 끝난다. 실패해도 분석 작업이 다시 해서 사용자에게 알린다."""
+    """미리 파싱해 캐시에 둔다. 이미 있으면 바로 끝난다. 실패해도 분석 작업이 다시 해서 사용자에게 알린다.
+    업로드 원본은 버려진 업로드 정리 목록(UPLOAD_REGISTRY)에 올린다 (app/worker/tasks/maintenance.py)."""
+    try:
+        # 처음 올린 시각만 남긴다 (재시도해도 시각이 늦춰지지 않게 nx)
+        get_sync_redis().zadd(UPLOAD_REGISTRY, {storage_key: time.time()}, nx=True)
+    except RedisError:
+        logger.warning("업로드 정리 목록에 올리지 못했습니다: %s", storage_key)
     try:
         get_prepared(get_storage(), SourceFile(storage_key, file_hash), submitted=True)
         return "COMPLETED"
@@ -82,7 +93,7 @@ def prepare_upload(storage_key: str, file_hash: str | None = None) -> str:
     return "FAILED"
 
 
-def _update(redis: Redis, key: str, change) -> dict | None:
+def update_record(redis: Redis, key: str, change) -> dict | None:
     """기록을 읽어 change(record)로 고쳐 쓴다. 그사이 다른 곳이 고치면 다시 읽는다 (WATCH).
     change가 None을 돌려주면 쓰지 않는다. 남은 만료 시간은 그대로 둔다."""
     with redis.pipeline() as pipe:
@@ -111,7 +122,7 @@ def _set_result(redis: Redis, key: str, result: dict, **extra) -> bool:
         record.update(extra)
         return record
 
-    return _update(redis, key, change) is not None
+    return update_record(redis, key, change) is not None
 
 
 def _failed(analysis_id: int, message: str) -> dict:
@@ -176,7 +187,7 @@ def analyze_version(self, analysis_id: int) -> str:
         record["result"] = {**result, "version_id": analysis_id, "status": "RUNNING"}
         return record
 
-    record = _update(redis, key, start)
+    record = update_record(redis, key, start)
     if record is None:
         exists = redis.exists(key)
         return "SKIPPED" if exists else "MISSING"  # 끝난 분석이거나 기록이 만료·취소됨
@@ -200,5 +211,11 @@ def analyze_version(self, analysis_id: int) -> str:
         payload, content = _failed(analysis_id, UNKNOWN_ERROR_MESSAGE), None
 
     extra = {"content": content} if content else {}
-    _set_result(redis, key, payload, **extra)
+    written = _set_result(redis, key, payload, **extra)
+    if written and payload["status"] == "COMPLETED":
+        # 영향 팀 판정·요약 (app/worker/tasks/impact.py). 이름으로 보내 순환 import를 피한다
+        try:
+            celery_app.send_task(IMPACT_TASK, args=[analysis_id])
+        except Exception:
+            logger.exception("영향 팀 판정 작업 등록 실패: analysis_id=%s", analysis_id)
     return payload["status"]

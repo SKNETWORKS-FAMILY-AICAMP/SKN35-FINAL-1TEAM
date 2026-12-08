@@ -67,6 +67,14 @@ class Settings(BaseSettings):
     # Celery 브로커 (app/worker). 비어 있으면 REDIS_URL을 같이 쓴다
     CELERY_BROKER_URL: str = ""
 
+    # LLM (영향 팀 판정·요약, app/intelligence). 이름은 .env.example의 LLM 구간과 같다.
+    # 키가 없으면 판정은 "모든 팀 영향 있음·확신도 낮음", 요약은 빈칸으로 둔다 (app/worker/tasks/impact.py)
+    OPENAI_API_KEY: str = ""
+    # 모델은 비교 실험(EXP-01) 후 확정. 비어 있으면 app/worker/tasks/impact.py의 DEFAULT_MODEL
+    LLM_FLAGSHIP_MODEL: str = ""
+    LLM_SUMMARY_MODEL: str = ""
+    LLM_TIMEOUT_SECONDS: str = ""  # 초. .env.example처럼 빈 값이어도 서버가 뜨도록 문자열로 받는다 (비면 60)
+
     @property
     def DATABASE_URL(self) -> str:
         password = quote_plus(self.POSTGRES_PASSWORD)

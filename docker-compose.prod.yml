@@ -59,6 +59,8 @@ services:
     command: ["celery", "-A", "app.worker.celery_app", "worker", "-Q", "parse,default", "-c", "1", "-l", "info"]
     env_file: .env
     environment:
+      POSTGRES_HOST: postgres           # 버려진 업로드 정리가 지우기 전에 DB를 확인한다
+      POSTGRES_PORT: "5432"
       REDIS_URL: redis://redis:6379/0
       KORDOC_CLI: /opt/kordoc/dist/cli.js
     volumes:
@@ -66,6 +68,24 @@ services:
       - model_cache:/root/.cache
     # 진행 중인 작업이 끝날 시간을 준다. 그래도 끊기면 acks_late라 큐로 돌아가 다시 실행된다
     stop_grace_period: 60s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
+
+  # Celery Beat: 정해진 시각에 정리 작업을 큐에 넣는 시계 (멈춘 분석 정리 5분마다, 버려진 업로드 정리 매일 04:00).
+  # 작업은 worker가 실행한다 (DB 확인도 worker). 같은 작업이 두 번 들어가지 않도록 반드시 하나만 띄운다 (스케일 금지).
+  # -s: 마지막 실행 시각 기록 파일. 컨테이너가 새로 뜨면 사라지지만, 일정이 짧거나 매일이라 문제없다.
+  beat:
+    image: company-brain-backend
+    restart: unless-stopped
+    command: ["celery", "-A", "app.worker.celery_app", "beat", "-l", "info", "-s", "/tmp/celerybeat-schedule"]
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
     depends_on:
       redis:
         condition: service_healthy

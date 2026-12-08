@@ -2,17 +2,19 @@ import hashlib
 import json
 import logging
 import secrets
-import anyio
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from uuid import uuid4
+
+import anyio
 from fastapi import UploadFile
 from fastapi.responses import FileResponse
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
+
 from app.core.config import settings
 from app.core.enums import (
     YN,
@@ -286,6 +288,46 @@ async def _head_source(db: AsyncSession, base_version_id: int | None, company_id
     }
 
 
+async def _impact_input(
+    db: AsyncSession,
+    *,
+    project_id: int,
+    owner_team_id: int | None,
+    document_id: int | None,
+    document_name: str,
+    team_private: bool,
+    company_id: int,
+) -> dict:
+    """영향 팀 판정 재료 (워커 app/worker/tasks/impact.py가 DB 없이 쓴다). 팀 정보와 팀 소유 HEAD 문서."""
+    teams = await doc_repo.get_project_teams(db, project_id)
+    versions = await doc_repo.list_team_head_versions(db, project_id)
+    return {
+        "document_name": document_name,
+        "owner_team_id": owner_team_id,
+        "document_team_private": team_private,
+        "teams": [
+            {
+                "team_id": team.project_team_id,
+                "name": team.name,
+                "description": team.description or "",
+                "keywords": list(team.keywords or []),
+            }
+            for team in teams
+        ],
+        "team_documents": [
+            {
+                "team_id": version.project_team_id,
+                "name": version.name,
+                "storage_key": _document_key(version.s3_path, company_id),
+                "file_hash": version.file_hash,
+                "team_private": version.document_grade == DocumentGrade.TEAM_PRIVATE,
+            }
+            for version in versions
+            if version.document_id != document_id  # 바뀌는 문서 자신은 뺀다
+        ],
+    }
+
+
 async def _start_analysis_task(version_id: int, record: dict) -> DocumentAnalysisResult:
     """분석 기록을 저장한 "뒤에" 등록한다 (워커가 기록을 읽으므로). 등록하지 못하면 FAILED로 바꿔 둔다."""
     if await _send_task(ANALYZE_TASK, version_id):
@@ -299,7 +341,8 @@ async def _start_analysis_task(version_id: int, record: dict) -> DocumentAnalysi
 
 
 async def _judge_document_impact(record: dict) -> DocumentImpactResult:
-    # TODO: 영향 팀 판정 및 요약 모듈 → impactTeams/summary 연결.
+    """대기 상태만 만든다. 분석이 끝나면 워커(impact.judge)가 판정·요약해 record["impact"]를 채운다
+    (placeholder=False). 판정 재료는 record["impact_input"]."""
     return DocumentImpactResult(placeholder=True)
 
 
@@ -426,6 +469,15 @@ async def start_document_analysis(
             # 워커가 DB 없이 비교하도록 HEAD 파일을 같이 넣는다. 기준 버전은 HEAD와 같아야 하므로 base는 비운다
             "head": await _head_source(db, body.base_version_id, current_user.company_id),
             "base": None,
+            "impact_input": await _impact_input(
+                db,
+                project_id=body.project_id,
+                owner_team_id=body.project_team_id,
+                document_id=body.document_id,
+                document_name=name,
+                team_private=body.document_grade == DocumentGrade.TEAM_PRIVATE,
+                company_id=current_user.company_id,
+            ),
             "created_at": datetime.now(UTC).isoformat(),
         }
         # JS Number의 정수 정밀도 범위 안에서 발급하는 Redis 전용 ID.

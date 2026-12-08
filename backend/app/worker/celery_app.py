@@ -12,6 +12,7 @@
 """
 
 from celery import Celery
+from celery.schedules import crontab
 from kombu import Queue
 
 from app.core.config import settings
@@ -26,7 +27,7 @@ MAX_MEMORY_PER_CHILD_KB = 3 * 1024 * 1024
 celery_app = Celery(
     "heady",
     broker=settings.CELERY_BROKER_URL or settings.REDIS_URL,
-    include=["app.worker.tasks.documents"],
+    include=["app.worker.tasks.documents", "app.worker.tasks.impact", "app.worker.tasks.maintenance"],
 )
 
 celery_app.conf.update(
@@ -53,6 +54,15 @@ celery_app.conf.update(
     enable_utc=True,
 )
 
-# Celery Beat 예약 작업. 리마인드(1시간마다, 48시간 지난 미응답 알림)는
-# 알림 쪽 send_due_reminders가 준비되면 여기에 등록한다.
-celery_app.conf.beat_schedule = {}
+# Celery Beat 예약 작업 (app/worker/tasks/maintenance.py). Beat 프로세스는 하나만 띄운다 (docker-compose.prod.yml의 beat).
+# 리마인드(1시간마다, 48시간 지난 미응답 알림)는 알림 쪽 send_due_reminders가 준비되면 여기에 더한다.
+celery_app.conf.beat_schedule = {
+    "expire-stuck-analyses": {
+        "task": "maintenance.expire_stuck_analyses",
+        "schedule": 5 * 60,
+    },
+    "cleanup-abandoned-uploads": {
+        "task": "maintenance.cleanup_abandoned_uploads",
+        "schedule": crontab(hour=4, minute=0),  # timezone(Asia/Seoul) 기준 새벽 4시
+    },
+}

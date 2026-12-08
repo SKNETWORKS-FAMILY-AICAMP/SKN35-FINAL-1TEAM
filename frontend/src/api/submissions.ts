@@ -21,7 +21,7 @@ export interface ImpactCandidate {
 export interface ImpactSuggestion {
   summary: string[]
   impactTeams: ImpactCandidate[]
-  placeholder: boolean // 판정 모듈 연결 전에는 true (빈 목록)
+  placeholder: boolean // 워커가 판정·요약을 채우기 전에는 true (빈 목록)
 }
 
 export interface ApprovalRequestBody {
@@ -47,10 +47,14 @@ export function requestApproval(versionId: number, body: ApprovalRequestBody) {
   })
 }
 
+const IMPACT_POLL_MS = 2000
+
 export const submissionQueries = {
   impact: (versionId: number) =>
     queryOptions({
       queryKey: ['documents', 'versions', versionId, 'impact'],
       queryFn: () => request<ImpactSuggestion>(`/documents/document-analysis/impact/${versionId}`),
+      // 워커가 분석 뒤에 판정·요약을 채운다. 채우기 전(placeholder)에는 다시 조회한다
+      refetchInterval: (query) => (query.state.data?.placeholder === false ? false : IMPACT_POLL_MS),
     }),
 }

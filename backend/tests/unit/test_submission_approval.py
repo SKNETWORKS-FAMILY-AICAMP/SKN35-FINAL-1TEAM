@@ -775,3 +775,11 @@ async def test_analysis_records_head_and_fails_when_task_cannot_be_queued(env, m
     }
     result = await service.get_document_analysis_result(env.db, started.version_id, env.user(3))
     assert result.status == "FAILED" and result.error == service.ENQUEUE_FAILED_MESSAGE
+
+    # 영향 팀 판정 재료: 프로젝트 팀 전부, 팀 소유 HEAD 문서 (바뀌는 문서 자신은 뺀다)
+    impact_input = record["impact_input"]
+    assert impact_input["owner_team_id"] == 10
+    assert impact_input["document_team_private"] is False
+    team_ids = {team.project_team_id for team in env.session.scalars(select(ProjectTeam).where(ProjectTeam.project_id == 1))}
+    assert {team["team_id"] for team in impact_input["teams"]} == team_ids
+    assert all(doc["name"] != head.name for doc in impact_input["team_documents"])

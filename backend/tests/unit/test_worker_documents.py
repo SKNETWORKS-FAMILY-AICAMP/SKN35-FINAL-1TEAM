@@ -27,6 +27,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(tasks, "get_storage", lambda: storage)
     monkeypatch.setattr(tasks, "get_sync_redis", lambda: redis)
     monkeypatch.setattr(tasks.settings, "PII_MASK_KEY", "test-only-fixed-key")
+    # 분석이 끝나면 판정 작업을 등록한다. 테스트에서는 브로커에 보내지 않는다
+    monkeypatch.setattr(tasks.celery_app, "send_task", lambda *args, **kwargs: None)
     return storage, redis
 
 

@@ -87,6 +87,23 @@ async def list_pending_approval_requests(db: AsyncSession, project_id: int, user
     ).all()
 
 
+async def list_team_head_versions(db: AsyncSession, project_id: int):
+    """영향 팀 판정 재료: 프로젝트에서 팀이 소유한 HEAD 버전 (삭제된 문서·팀 없는 문서 제외)."""
+    return (
+        await db.scalars(
+            select(DocumentVersion)
+            .join(Document, Document.head_version_id == DocumentVersion.version_id)
+            .where(
+                Document.project_id == project_id,
+                Document.is_deleted == YN.N,
+                DocumentVersion.project_team_id.is_not(None),
+                DocumentVersion.s3_path.is_not(None),
+            )
+            .order_by(DocumentVersion.version_id)
+        )
+    ).all()
+
+
 async def list_head_documents(db: AsyncSession, user: User, project_id: int):
     uploader = aliased(ProjectMember)
     pending = (
