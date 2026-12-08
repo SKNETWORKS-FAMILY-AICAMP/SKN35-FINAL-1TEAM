@@ -69,9 +69,24 @@ def test_stuck_impact_is_filled_with_fallback(env):
 
     assert counts == {"analysis_failed": 0, "impact_filled": 1}
     impact = load(redis, 4)["impact"]
-    assert impact["placeholder"] is False
+    assert impact["placeholder"] is False and impact["summaryReady"] and impact["teamsReady"]
     assert [(t["name"], t["checked"], t["confidence"]) for t in impact["impactTeams"]] == [("주문", True, "낮음")]
     assert load(redis, 5)["impact"]["placeholder"] is True  # 승인 요청이 끝난 기록은 건드리지 않는다
+
+
+def test_stuck_judgment_keeps_finished_summary(env):
+    _, redis, _ = env
+    analysis(redis, 6, minutes_ago=45, status="COMPLETED")
+    record = load(redis, 6)
+    record["impact"] = {"summary": ["요약"], "summaryReady": True, "impactTeams": [], "teamsReady": False,
+                        "placeholder": True}
+    redis.set(doc_tasks.analysis_key(6), json.dumps(record), ex=3600)
+
+    tasks.expire_stuck_analyses.apply().get()
+
+    impact = load(redis, 6)["impact"]
+    assert impact["summary"] == ["요약"] and impact["placeholder"] is False
+    assert [t["name"] for t in impact["impactTeams"]] == ["주문"]
 
 
 # ---- 버려진 업로드 ----

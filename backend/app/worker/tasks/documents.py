@@ -16,7 +16,8 @@ analyze_version(analysis_id)
     워커가 기록에 더하는 값:
         result   DocumentAnalysisResult 형식 (app/documents/schemas.py)
         content  {"hash", "version", "paragraph_count"}  본문 해시 → 승인 요청 때 analysis_metadata에 저장
-    COMPLETED면 영향 팀 판정·요약 작업(impact.judge, default 큐)을 이어서 등록한다.
+    COMPLETED면 3줄 요약(impact.summarize)과 영향 팀 판정(impact.judge)을 이 순서로 default 큐에 등록한다.
+    요약이 몇 초면 끝나서 판정(~30초)보다 먼저 화면에 뜬다.
 
 Redis는 동기 클라이언트를 쓴다 (app.db.redis의 비동기 클라이언트는 FastAPI 이벤트 루프 전용).
 """
@@ -48,6 +49,7 @@ STORAGE_RETRIES = 3
 # app/documents/service.py의 _analysis_key와 같은 형식 (백엔드가 만들고 워커는 result만 바꾼다)
 ANALYSIS_PREFIX = "documents:analysis"
 FINISHED = {"COMPLETED", "FAILED"}
+SUMMARY_TASK = "impact.summarize"
 IMPACT_TASK = "impact.judge"
 # 업로드 원본 정리 목록 (sorted set: 저장 키 → 업로드 시각). Beat가 오래된 것 중 제출되지 않은 원본을 지운다
 UPLOAD_REGISTRY = "documents:temp_uploads"
@@ -213,9 +215,11 @@ def analyze_version(self, analysis_id: int) -> str:
     extra = {"content": content} if content else {}
     written = _set_result(redis, key, payload, **extra)
     if written and payload["status"] == "COMPLETED":
-        # 영향 팀 판정·요약 (app/worker/tasks/impact.py). 이름으로 보내 순환 import를 피한다
-        try:
-            celery_app.send_task(IMPACT_TASK, args=[analysis_id])
-        except Exception:
-            logger.exception("영향 팀 판정 작업 등록 실패: analysis_id=%s", analysis_id)
+        # 3줄 요약 → 영향 팀 판정 (app/worker/tasks/impact.py). 이름으로 보내 순환 import를 피한다
+        # 하나를 못 올려도 다른 하나는 올린다. 못 올린 칸은 Beat(expire_stuck_analyses)가 대체 결과로 채운다
+        for task in (SUMMARY_TASK, IMPACT_TASK):
+            try:
+                celery_app.send_task(task, args=[analysis_id])
+            except Exception:
+                logger.exception("작업 등록 실패 (%s): analysis_id=%s", task, analysis_id)
     return payload["status"]

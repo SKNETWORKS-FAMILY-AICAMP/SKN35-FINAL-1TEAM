@@ -11,7 +11,12 @@ import pytest
 
 from app.documents.schemas import DocumentImpactResult
 from app.intelligence.judge.schemas import Evidence, JudgeOutput, TeamJudgment
-from app.intelligence.summary.llm import SummaryOutput, build_summary_input, summarize
+from app.intelligence.summary.llm import (
+    SummaryOutput,
+    build_summary_input,
+    clean_line,
+    summarize,
+)
 from app.storage.local import LocalStorage
 from app.worker import parsed_cache
 from app.worker.tasks import documents as doc_tasks
@@ -110,12 +115,37 @@ def impact_of(env, analysis_id):
 
 
 def run(analysis_id):
+    """분석 뒤 워커가 등록하는 두 작업을 같은 순서(요약 → 판정)로 돌린다. 판정 결과 상태를 돌려준다."""
+    tasks.summarize_impact.apply(args=[analysis_id]).get()
     return tasks.judge_impact.apply(args=[analysis_id]).get()
 
 
-def test_completed_analysis_queues_impact_task(env):
+def test_completed_analysis_queues_summary_then_judgment(env):
     analyzed(env, 1)
-    assert env.sent == [(doc_tasks.IMPACT_TASK, [1])]
+    assert env.sent == [(doc_tasks.SUMMARY_TASK, [1]), (doc_tasks.IMPACT_TASK, [1])]
+
+
+def test_summary_shows_before_judgment_finishes(env):
+    use_llm(env, FakeLLM(judge=JudgeOutput(teams=[judgment(4, True), judgment(6, False)]),
+                         summary=SummaryOutput(lines=["무료배송 기준 50,000원 → 70,000원"])))
+    analyzed(env, 11)
+
+    assert tasks.summarize_impact.apply(args=[11]).get() == "COMPLETED"
+    impact, _ = impact_of(env, 11)
+    assert impact.summaryReady and not impact.teamsReady and impact.placeholder  # 프론트는 판정만 계속 기다린다
+    assert impact.summary == ["무료배송 기준 50,000원 → 70,000원"]
+
+    assert tasks.judge_impact.apply(args=[11]).get() == "COMPLETED"
+    impact, record = impact_of(env, 11)
+    assert impact.summaryReady and impact.teamsReady and not impact.placeholder
+    assert impact.summary == ["무료배송 기준 50,000원 → 70,000원"]  # 판정이 요약을 덮어쓰지 않는다
+    assert set(record["impact_log"]) == {"summary", "judge"}
+    assert tasks.summarize_impact.apply(args=[11]).get() == "SKIPPED"  # 다시 돌려도 그대로
+
+
+def test_old_record_without_ready_flags_reads_as_done():
+    impact = DocumentImpactResult.model_validate({"summary": ["a"], "impactTeams": [], "placeholder": False})
+    assert impact.summaryReady and impact.teamsReady
 
 
 def test_judgment_is_converted_to_api_format(env):
@@ -222,6 +252,13 @@ def test_failed_analysis_is_not_judged(env):
     }))
     assert run(9) == "SKIPPED"
     assert run(999) == "MISSING"
+
+
+def test_summary_drops_cjk_full_stops():
+    assert clean_line("변경 후: '70,000원 이상입니다.'。") == "변경 후: '70,000원 이상입니다.'"
+    assert clean_line("기준 변경。 위치는 SFR-012 ｡ ") == "기준 변경. 위치는 SFR-012"
+    assert clean_line("。") == ""  # 마침표뿐인 줄은 빼진다
+    assert clean_line("무료배송 기준 50,000원 → 70,000원") == "무료배송 기준 50,000원 → 70,000원"
 
 
 def test_summary_skips_llm_when_nothing_changed():

@@ -2,7 +2,8 @@
 
 expire_stuck_analyses (5분마다)
     워커가 죽었거나 작업 등록이 유실돼 분석이 PENDING·RUNNING에 오래 머물면 프론트가 끝없이 기다린다.
-    STUCK_MINUTES가 지난 분석은 FAILED("다시 시도")로, 판정·요약이 안 채워졌으면 대체 결과로 바꾼다.
+    STUCK_MINUTES가 지난 분석은 FAILED("다시 시도")로, 판정·요약 중 안 채워진 칸은 대체 결과로 바꾼다
+    (판정 → 모든 후보 팀 영향 있음·낮음, 요약 → 빈 요약).
 
 cleanup_abandoned_uploads (매일 04:00)
     업로드만 하고 승인 요청하지 않은 원본은 Redis 기록(24시간)이 사라져도 저장소 temp/에 남는다.
@@ -35,7 +36,7 @@ from app.worker.tasks.documents import (
     get_sync_redis,
     update_record,
 )
-from app.worker.tasks.impact import fallback_teams
+from app.worker.tasks.impact import fallback_teams, fill_impact, ready_flags
 
 logger = logging.getLogger(__name__)
 
@@ -77,11 +78,12 @@ def expire_stuck_analyses(stuck_minutes: int = STUCK_MINUTES) -> dict:
             return record
         impact = record.get("impact", {})
         if result.get("status") == "COMPLETED" and impact.get("placeholder", False) and "approval_request" not in record:
-            record["impact"] = {
-                "summary": [],
-                "impactTeams": fallback_teams(record.get("impact_input") or {}, STUCK_IMPACT_REASON),
-                "placeholder": False,
-            }
+            summary_ready, teams_ready = ready_flags(impact)
+            record["impact"] = fill_impact(
+                impact,
+                summary=None if summary_ready else [],
+                teams=None if teams_ready else fallback_teams(record.get("impact_input") or {}, STUCK_IMPACT_REASON),
+            )
             outcome.append("impact_filled")
             return record
         return None

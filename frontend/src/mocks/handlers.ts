@@ -794,7 +794,9 @@ export const implementedHandlers = [
     await delay(600)
     return HttpResponse.json({
       summary: documentReview.summary,
+      summaryReady: true,
       impactTeams: impactCandidates,
+      teamsReady: true,
       placeholder: false,
     })
   }),

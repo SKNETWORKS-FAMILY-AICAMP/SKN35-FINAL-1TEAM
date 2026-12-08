@@ -192,9 +192,21 @@ class ImpactCandidate(BaseModel):
 
 
 class DocumentImpactResult(BaseModel):
+    """워커가 3줄 요약(impact.summarize)과 영향 팀 판정(impact.judge)을 따로 채운다. 요약이 보통 먼저 끝난다."""
+
     summary: list[str] = Field(default_factory=list)
+    summaryReady: bool = False
     impactTeams: list[ImpactCandidate] = Field(default_factory=list)
-    placeholder: bool = True
+    teamsReady: bool = False
+    placeholder: bool = Field(default=True, description="요약·판정 중 하나라도 안 끝났으면 true")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _ready_from_placeholder(cls, data):
+        # 나누기 전 기록(summaryReady·teamsReady 없음): 다 끝났으면 둘 다 끝난 것으로 본다
+        if isinstance(data, dict) and data.get("placeholder") is False:
+            data = {"summaryReady": True, "teamsReady": True, **data}
+        return data
 
 
 class ApprovalRequest(BaseModel):
