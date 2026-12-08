@@ -65,6 +65,7 @@ class Block:
     table_number: int | None = None     # 표 번호
     table_column_spans: tuple[tuple[int, int], ...] = ()  # 원본 격자의 [시작, 끝) 열
     table_cells: tuple[TableCell, ...] = ()     # 개별 셀의 원본 주소와 값
+    list_id: str | None = None  # 문서 내 목록 식별자
 
 
 @dataclass(frozen=True)

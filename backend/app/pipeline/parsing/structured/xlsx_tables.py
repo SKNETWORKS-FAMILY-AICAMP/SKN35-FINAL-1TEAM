@@ -327,7 +327,9 @@ def _check_ranges(path: str) -> None:
                     if ref := node.get("ref"):
                         left, top, right, bottom = range_boundaries(ref)
                         # 행·열 전체 참조(A:A, 1:1)는 한쪽 경계가 없으므로 시트 끝까지로 본다.
-                        total += ((right or 16_384) - (left or 1) + 1) * ((bottom or 1_048_576) - (top or 1) + 1)
+                        # 거꾸로 적은 범위(XFD1:A9)가 음수가 되면 합계가 줄어 제한이 뚫리므로 절댓값으로 센다.
+                        width = abs((right or 16_384) - (left or 1)) + 1
+                        total += width * (abs((bottom or 1_048_576) - (top or 1)) + 1)
                     node.clear()
                     if total > _MAX_RANGE_CELLS:
                         raise ParseError(f"시트 '{sheet.title}': 병합·링크 범위가 너무 큽니다.")

@@ -72,6 +72,19 @@ def _split_textboxes(paragraph) -> tuple[object, list]:
     return clone, boxes
 
 
+def _list_numbering_id(paragraph, styles: _Styles) -> str | None:
+    path = f"{qn('w:pPr')}/{qn('w:numPr')}/{qn('w:numId')}"
+    numbering = paragraph.find(path)
+    if numbering is None:
+        style = styles.get(_style_id(paragraph, f"{qn('w:pPr')}/{qn('w:pStyle')}"))
+        for ancestor in _style_chain(style):
+            numbering = ancestor.element.find(path)
+            if numbering is not None:
+                break
+    value = numbering.get(qn("w:val")) if numbering is not None else None
+    return value if value != "0" else None
+
+
 class DocxParser(FormatParser):
     """Read Word's recursive table XML, including borderless tables."""
 
@@ -84,6 +97,7 @@ class DocxParser(FormatParser):
         document = Document(path)
         styles = _Styles(document)
         sequence = count()
+        list_ids = count()
         blocks: list[Block] = []
         headings: list[tuple[int, str]] = []    # (단계, 글자)
 
@@ -92,15 +106,19 @@ class DocxParser(FormatParser):
             return tuple(text for _level, text in headings)
 
         # 현재 제목 경로와 위치 번호를 붙여 문단 블록을 등록한다.
-        def add(kind: BlockKind, text: str) -> None:
-            blocks.append(Block(kind, Location(index=next(sequence)), text, heading_path=path_now()))
+        def add(kind: BlockKind, text: str, *, list_id: str | None = None) -> None:
+            blocks.append(Block(kind, Location(index=next(sequence)), text,
+                                heading_path=path_now(), list_id=list_id))
 
         # 컨테이너 안의 문단·표·글상자를 순서대로 읽고 제목 경로를 갱신한다.
         def walk(container) -> None:
             elements = list(_blocks(container))
             caption = ""
+            previous_numbering_id = None
+            list_id = None
             for position, element in enumerate(elements):
                 if element.tag == qn("w:tbl"):
+                    previous_numbering_id = None
                     grid = read_word_table(element, styles)
                     grid.title = _caption_before(element, styles) or caption or grid.title
                     caption = ""
@@ -110,6 +128,7 @@ class DocxParser(FormatParser):
                 paragraph, boxes = _split_textboxes(element)
                 text = _paragraph(paragraph, styles)[0]
                 following = elements[position + 1] if position + 1 < len(elements) else None
+                numbering_id = None
                 if text and following is not None and following.tag == qn("w:tbl") and (
                     is_caption(text) or text == _caption_before(following, styles)
                 ):
@@ -124,7 +143,14 @@ class DocxParser(FormatParser):
                         while headings and headings[-1][0] >= level:
                             headings.pop()
                         headings.append((level, text))
-                    add(kind, text)
+                    if kind is BlockKind.LIST_ITEM:
+                        numbering_id = _list_numbering_id(element, styles)
+                    if numbering_id is None:
+                        list_id = None
+                    elif numbering_id != previous_numbering_id:
+                        list_id = str(next(list_ids))
+                    add(kind, text, list_id=list_id)
+                previous_numbering_id = numbering_id if not boxes else None
                 for box in boxes:
                     walk(box)
 

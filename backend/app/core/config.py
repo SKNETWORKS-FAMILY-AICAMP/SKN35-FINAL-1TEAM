@@ -57,6 +57,12 @@ class Settings(BaseSettings):
     # local일 때 루트 폴더. 비어 있으면 backend/storage
     LOCAL_STORAGE_DIR: str = ""
 
+    # 임베딩 모델
+    EMBEDDING_MODEL: str = "bge-m3"
+    EMBEDDING_DEVICE: str = "cpu"  # cpu | cuda
+
+
+
     @property
     def DATABASE_URL(self) -> str:
         password = quote_plus(self.POSTGRES_PASSWORD)
