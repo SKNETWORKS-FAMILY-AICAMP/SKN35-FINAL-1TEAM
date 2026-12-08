@@ -4,16 +4,19 @@
 """
 
 
-from __future__ import annotations  # 최신 타입 표기를 옛 파이썬 버전에서도 쓸 수 있게 해줌
+from __future__ import (
+    annotations,  # 최신 타입 표기를 옛 파이썬 버전에서도 쓸 수 있게 해줌
+)
 
-import logging                      # 경고 남기기 (파일 하나 때문에 전체가 멈추지 않게)
-import re                           # 정규식
-from collections import Counter     # 본문 글자 크기(가장 많이 쓴 크기)
-import zipfile                      # HWPX(zip) 열기
-from pathlib import Path            # 파일 경로를 운영체제와 상관없이 다루기 (Mac·Windows 공통)
-from typing import Any, Callable    # 타입 힌트 (아무값, 함수)
+import logging  # 경고 남기기 (파일 하나 때문에 전체가 멈추지 않게)
+import re  # 정규식
+import zipfile  # HWPX(zip) 열기
+from collections import Counter  # 본문 글자 크기(가장 많이 쓴 크기)
+from collections.abc import Callable  # 타입 힌트 (아무값, 함수)
+from pathlib import Path  # 파일 경로를 운영체제와 상관없이 다루기 (Mac·Windows 공통)
+from typing import Any
 
-from lxml import etree              # XML 읽기
+from lxml import etree  # XML 읽기
 
 from app.pipeline.parsing.hwp.hwp_headings import apply_headings
 
@@ -182,8 +185,8 @@ def _sublist_text(sub: etree._Element) -> str:
         texts: list[str] = []
         walk_own(
             p, texts.append,
-            lambda t: texts.append("\n" + _table_text(parse_table(t))),
-            lambda _k, s: texts.append("\n" + _sublist_text(s)),
+            lambda t: texts.append("\n" + _table_text(parse_table(t))),  # noqa: B023 (같은 반복 안에서 바로 호출된다)
+            lambda _k, s: texts.append("\n" + _sublist_text(s)),  # noqa: B023 (같은 반복 안에서 바로 호출된다)
         )
         paras.append("".join(texts))
     return "\n".join(paras).strip()
@@ -226,8 +229,8 @@ def parse_table(tbl: etree._Element) -> list[dict[str, Any]]:
                     texts: list[str] = []
                     walk_own(
                         p, texts.append,
-                        lambda t: inner_tables.append(parse_table(t)),
-                        lambda k, s: embedded.append({"kind": k, "text": _sublist_text(s)}),
+                        lambda t: inner_tables.append(parse_table(t)),  # noqa: B023 (같은 반복 안에서 바로 호출된다)
+                        lambda k, s: embedded.append({"kind": k, "text": _sublist_text(s)}),  # noqa: B023 (같은 반복 안에서 바로 호출된다)
                     )
                     paras.append("".join(texts))
 
@@ -274,7 +277,7 @@ def parse_hwpx(path: str | Path) -> list[Block]:
             texts: list[str] = []
             tables: list[etree._Element] = []
             subs: list[tuple[str, etree._Element]] = []
-            walk_own(p, texts.append, tables.append, lambda k, s: subs.append((k, s)))
+            walk_own(p, texts.append, tables.append, lambda k, s: subs.append((k, s)))  # noqa: B023 (같은 반복 안에서 바로 호출된다)
             text = "".join(texts).strip()
             if text:
                 add({"type": "paragraph", "text": text, "locator": dict(locator)})
@@ -301,7 +304,7 @@ def parse_hwpx(path: str | Path) -> list[Block]:
                 texts: list[str] = []
                 tables: list[etree._Element] = []
                 subs: list[tuple[str, etree._Element]] = []
-                walk_own(p, texts.append, tables.append, lambda k, s: subs.append((k, s)))
+                walk_own(p, texts.append, tables.append, lambda k, s: subs.append((k, s)))  # noqa: B023 (같은 반복 안에서 바로 호출된다)
                 text = "".join(texts).strip()
                 level = style_levels.get(p.get("styleIDRef")) or parapr_levels.get(p.get("paraPrIDRef"))
 

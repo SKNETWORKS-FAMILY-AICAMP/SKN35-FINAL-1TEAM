@@ -13,8 +13,11 @@ from docx import Document
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml import parse_xml
 from docx.oxml.ns import qn
+from docx.text.paragraph import Paragraph
 
 from app.pipeline.models import Block, BlockKind, Location
+
+from .base import FormatParser
 from .docx_tables import (
     _FALLBACK,
     _blocks,
@@ -26,9 +29,7 @@ from .docx_tables import (
     read_word_table,
     visually_prominent_title,
 )
-from .base import FormatParser
 from .table_grid import is_caption, structured_blocks
-from docx.text.paragraph import Paragraph
 
 _HEADING = re.compile(r"^(?:heading|제목)\s*(\d)$", re.IGNORECASE)
 
@@ -38,8 +39,8 @@ def _kind(paragraph, styles: _Styles) -> tuple[BlockKind, int]:
     properties = paragraph.find(qn("w:pPr"))
     outline = None if properties is None else properties.find(qn("w:outlineLvl"))
     numbered = properties is not None and properties.find(qn("w:numPr")) is not None
-    style = styles.get(_style_id(paragraph, f"{qn('w:pPr')}/{qn('w:pStyle')}"))
-    for style in _style_chain(style):    # 사용자 스타일은 바탕 스타일을 따라 올라간다.
+    own_style = styles.get(_style_id(paragraph, f"{qn('w:pPr')}/{qn('w:pStyle')}"))
+    for style in _style_chain(own_style):    # 사용자 스타일은 바탕 스타일을 따라 올라간다.
         name = style.name or ""
         if name.lower() == "title":
             return BlockKind.HEADING, 0

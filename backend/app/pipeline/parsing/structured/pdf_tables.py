@@ -1,5 +1,6 @@
 """Docling PDF 표 변환과 원본 PDF 좌표 기반 보완."""
 
+import itertools
 from collections import Counter
 from collections.abc import Callable, Sequence
 from contextlib import closing
@@ -226,7 +227,7 @@ def mark_text(text: str, chars: list[dict]) -> str:
             char = source[start + offset]
             flags[places[target + offset]] = (char.get("strike", False), char.get("red", False))
     # 낱말 사이 공백은 앞뒤 서식이 같을 때만 같은 표시에 넣는다.
-    for before, after in zip(places, places[1:]):
+    for before, after in itertools.pairwise(places):
         if flags.get(before) == flags.get(after):
             flags.update(dict.fromkeys(range(before + 1, after), flags.get(before, (False, False))))
     return rich_text((*flags.get(i, (False, False)), value) for i, value in enumerate(text))
@@ -328,7 +329,7 @@ def join_lines(chars, box: Box) -> str:
         return ""
     right_edge = max((c["x1"] for c in chars), default=box[2])
     value = lines[0].strip()
-    for previous, line in zip(lines, lines[1:]):
+    for previous, line in itertools.pairwise(lines):
         current = line.strip()
         symbol = current.startswith(("-", ")", ".", ",")) or value.endswith(("-", "(", "_", "/"))
         size = max((c["size"] for c in chars), default=10)

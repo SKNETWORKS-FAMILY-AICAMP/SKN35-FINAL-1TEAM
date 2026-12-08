@@ -11,7 +11,7 @@ import re
 from collections import Counter, defaultdict, deque
 from contextlib import closing
 from functools import lru_cache
-from itertools import count
+from itertools import count, pairwise
 from pathlib import Path
 from statistics import median
 from tempfile import TemporaryDirectory
@@ -21,17 +21,18 @@ from docling.datamodel.base_models import ConversionStatus, InputFormat
 from docling.datamodel.pipeline_options import PdfPipelineOptions
 from docling.document_converter import DocumentConverter, PdfFormatOption
 from docling_core.types.doc import (
-    DocItemLabel,       # 문서 항목의 종류를 나타내는 라벨
-    ListItem,           # 목록 항목
+    DocItemLabel,  # 문서 항목의 종류를 나타내는 라벨
+    ListItem,  # 목록 항목
     SectionHeaderItem,  # 섹션 제목 항목
-    TableItem,          # 표 항목
-    TextItem,           # 일반 텍스트 항목
-    TitleItem,          # 제목 항목
+    TableItem,  # 표 항목
+    TextItem,  # 일반 텍스트 항목
+    TitleItem,  # 제목 항목
 )
 from docling_core.types.doc.common.content_layer import ContentLayer
 from pypdfium2 import PdfDocument, raw
 
 from app.pipeline.models import Block, BlockKind, Location
+
 from .base import FormatParser, ParseError
 from .pdf_tables import (
     PdfTable,
@@ -61,8 +62,8 @@ from .pdf_tables import (
 )
 from .table_grid import (
     Grid,
-    _Previous,
     _paged_table_blocks,
+    _Previous,
     data_pattern,
     grid_texts,
     is_caption,
@@ -141,7 +142,7 @@ def _pdf_visual_headings(items, placed, chars, claimed):
         if not sizes:
             continue
         baseline = median(sizes)
-        for (item, box, size), (_, below, _) in zip(entries, entries[1:]):
+        for (item, box, size), (_, below, _) in pairwise(entries):
             if not isinstance(item, TextItem) or isinstance(item, (ListItem, TitleItem, SectionHeaderItem)):
                 continue
             text = item.text.strip()
@@ -389,7 +390,7 @@ class PdfParser(FormatParser):
         skipped: set[str] = {
             ref.cref for table in doc.tables if table.content_layer in _BODY_ONLY for ref in table.captions
         }
-        for previous, item in zip(items, items[1:]):
+        for previous, item in pairwise(items):
             if not isinstance(item, TableItem) or not isinstance(previous, TextItem):
                 continue
             if not isinstance(previous, ListItem) and is_caption(previous.text) and not item.captions:
@@ -468,7 +469,7 @@ class PdfParser(FormatParser):
                 number, box = placed
                 if isinstance(item, TextItem) and is_caption(item.text) and pending:
                     target_page, target = pending[0]
-                    if target_page == number and 0 <= target.box[1] - box[3] <= 24:
+                    if target_page == number and 0 <= target.box[1] - box[3] <= 24:  # noqa: SIM102 (조건 단계를 나눠 두는 편이 읽기 쉽다)
                         if min(box[2], target.box[2]) > max(box[0], target.box[0]):
                             target.grid.title = item.text.strip()     # 표시는 표를 낼 때 단다
                             continue
@@ -492,7 +493,7 @@ class PdfParser(FormatParser):
                     with closing(pdf[number - 1]) as pdf_page:
                         grid = grid_from_docling(item, pdf_page, chars)
                         try:
-                            grid = repair_grid(grid, pdf_page, box, chars, lambda: model_tables(number))
+                            grid = repair_grid(grid, pdf_page, box, chars, lambda: model_tables(number))  # noqa: B023 (같은 반복 안에서 바로 호출된다)
                         except Exception:
                             logger.exception("PDF 표 구조 보완 실패 (page=%s)", number)
                             warnings.append(f"PDF 표 구조 보완 실패 (page={number})")

@@ -5,7 +5,6 @@ from pathlib import Path
 
 from .base import DocumentParser, ParseError
 
-
 _PARSERS = {"docx": "DocxParser", "pptx": "PptxParser", "pdf": "PdfParser", "xlsx": "XlsxParser"}
 
 

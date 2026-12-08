@@ -7,11 +7,11 @@
 from __future__ import annotations
 
 import re
-from colorsys import hls_to_rgb, rgb_to_hls
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Mapping
+from colorsys import hls_to_rgb, rgb_to_hls
 from dataclasses import dataclass, field, replace
-from itertools import groupby
+from itertools import groupby, pairwise
 
 from lxml import etree
 from openpyxl.utils.cell import get_column_letter
@@ -28,7 +28,7 @@ class GridCell:
     text: str = ""
     bold: bool | None = None    # 글자가 없으면 None
     shaded: bool = False
-    children: list["Grid"] = field(default_factory=list)    # 칸 안의 표
+    children: list[Grid] = field(default_factory=list)    # 칸 안의 표
     box: tuple[float, float, float, float] | None = None    # PDF 원본 좌표
 
 
@@ -327,9 +327,9 @@ def _xlsx_headers(grid: Grid, first: int) -> tuple[int, bool, tuple[int, ...]] |
             values = [row[col] for row in body if col in row]
             if values and len(values) * 2 >= len(body):
                 kind = data_pattern(values[0].text)
-                if kind is not None and all(data_pattern(c.text) == kind for c in values):
-                    top_score += 1
-                elif name(heading) in {"이메일", "email"} and all("@" in plain(c.text) for c in values):
+                if (kind is not None and all(data_pattern(c.text) == kind for c in values)) or (
+                    name(heading) in {"이메일", "email"} and all("@" in plain(c.text) for c in values)
+                ):
                     top_score += 1
 
     row_labels = [row[0] for row in body if 0 in row]
@@ -349,7 +349,7 @@ def _xlsx_headers(grid: Grid, first: int) -> tuple[int, bool, tuple[int, ...]] |
         return 1, False, tuple(matrix_columns)
 
     left_score = 0
-    if grid.columns == 2 and len(left) == len(body) + 1 and all(label(c) for c in left):
+    if grid.columns == 2 and len(left) == len(body) + 1 and all(label(c) for c in left):  # noqa: SIM102 (조건 단계를 나눠 두는 편이 읽기 쉽다)
         if len({name(c) for c in left}) == len(left):
             right = [row[1] for row in rows.values() if 1 in row]
             if len(right) * 2 >= len(left):
@@ -423,7 +423,7 @@ def _split_row_line(
         return None
 
     marker = "[분리 셀]"
-    if all(upper.end_row < lower.row for upper, lower in zip(split_cells, split_cells[1:])):
+    if all(upper.end_row < lower.row for upper, lower in pairwise(split_cells)):
         marker = "[행 방향 분할·위→아래]"
     pairs = []
     for cell in sorted(group_cells, key=lambda cell: (min(cell.column_indexes, default=0), cell.row)):
@@ -676,9 +676,9 @@ def structured_blocks(
         return [projected_cell(cell) for cell in sorted(cells, key=lambda cell: (cell.row, cell.column))]
 
     blocks: list[Block] = []
-    shared = dict(
-        heading_path=heading_path, table_columns=columns, table_column_spans=column_spans,
-    )
+    shared = {
+        "heading_path": heading_path, "table_columns": columns, "table_column_spans": column_spans,
+    }
     if grid.title:
         blocks.append(Block(BlockKind.TABLE_TITLE, at(0), grid.title, **shared))
     for row in range(titles):
@@ -687,10 +687,10 @@ def structured_blocks(
         if not sheet:
             title_location = replace(title_location, table_row=row + 1)
         title_cell = projected_cell(cell)
-        details = dict(
-            table_rows=logical_rows([title_cell], [row_numbers[row]], len(columns)),
-            table_cells=(title_cell,),
-        )
+        details = {
+            "table_rows": logical_rows([title_cell], [row_numbers[row]], len(columns)),
+            "table_cells": (title_cell,),
+        }
         blocks.append(Block(BlockKind.TABLE_TITLE, title_location, cell.text, **shared, **details))
 
     if count:

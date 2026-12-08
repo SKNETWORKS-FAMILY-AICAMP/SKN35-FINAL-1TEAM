@@ -7,7 +7,14 @@ from lxml import etree
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.oxml.ns import qn
 
-from .table_grid import Grid, GridCell, adjust_lightness, is_red, rich_text, theme_colors
+from .table_grid import (
+    Grid,
+    GridCell,
+    adjust_lightness,
+    is_red,
+    rich_text,
+    theme_colors,
+)
 
 
 @lru_cache(maxsize=8)

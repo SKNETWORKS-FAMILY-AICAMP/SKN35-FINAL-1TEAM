@@ -15,11 +15,25 @@ from lxml import etree
 from openpyxl import load_workbook
 from openpyxl.cell.rich_text import CellRichText, TextBlock
 from openpyxl.styles.colors import COLOR_INDEX
-from openpyxl.utils.cell import column_index_from_string, get_column_letter, range_boundaries
+from openpyxl.utils.cell import (
+    column_index_from_string,
+    get_column_letter,
+    range_boundaries,
+)
 
 from .base import ParseError
+from .table_grid import (
+    Grid,
+    GridCell,
+    adjust_lightness,
+    data_pattern,
+    is_caption,
+    is_red,
+    plain,
+    rich_text,
+    theme_colors,
+)
 from .xlsx_formula import Unsupported, compare, evaluate, scalar, truth
-from .table_grid import Grid, GridCell, adjust_lightness, data_pattern, is_caption, is_red, plain, rich_text, theme_colors
 
 _MAX_GAP = 2    # 이 줄 수까지의 빈 행은 표 안의 빈 행일 수 있다
 # Excel의 소수 자릿수는 30까지다. 더 긴 서식은 따르지 않는다.
@@ -77,7 +91,7 @@ def _marks(font, palette: dict[str, str]) -> tuple[bool, bool]:
         value = color.rgb
     elif color is not None and color.type == "indexed" and color.indexed < len(COLOR_INDEX):
         value = COLOR_INDEX[color.indexed]
-    elif color is not None and color.type == "theme" and 0 <= color.theme < len(_THEME_ORDER):
+    elif color is not None and color.type == "theme" and 0 <= color.theme < len(_THEME_ORDER):  # noqa: SIM102 (조건 단계를 나눠 두는 편이 읽기 쉽다)
         if base := palette.get(_THEME_ORDER[color.theme]):
             tint = color.tint or 0
             value = adjust_lightness(base, 1 + tint) if tint < 0 else adjust_lightness(base, 1 - tint, tint)
@@ -180,7 +194,7 @@ def _conditional_marks(sheet, stored: dict, palette, workbook) -> tuple[dict, bo
             try:
                 matched = _rule_matches(
                     rule, value, values,
-                    lambda formula: evaluate(formula, origin, target, lookup, (row, column), cache),
+                    lambda formula: evaluate(formula, origin, target, lookup, (row, column), cache),  # noqa: B023 (같은 반복 안에서 바로 호출된다)
                     stats,
                 )
             except (Unsupported, TypeError):
@@ -288,7 +302,7 @@ def _within(points: list[tuple[int, int]], box) -> list[tuple[int, int]]:
 def _continues(upper, lower, cells) -> bool:
     """빈 행 아래 영역이 위 표의 이어지는 데이터인지."""
     top, left, bottom, right = upper
-    next_top, next_left, next_bottom, next_right = lower
+    next_top, next_left, _next_bottom, next_right = lower
     if not (0 < next_top - bottom - 1 <= _MAX_GAP and next_left == left and next_right <= right):
         return False
     if bottom == top or right == left:
@@ -470,16 +484,16 @@ def read_workbook(path: str) -> tuple[list[SheetPart], list[str]]:
 
         # 셀의 텍스트와 서식을 보고 시트의 제목인지 판단한다.
         def is_heading(row, column):
-            cell = sheet.cell(row_numbers[row], column_numbers[column])
-            text = cells[row, column][0]
+            cell = sheet.cell(row_numbers[row], column_numbers[column])  # noqa: B023 (같은 반복 안에서 바로 호출된다)
+            text = cells[row, column][0]  # noqa: B023 (같은 반복 안에서 바로 호출된다)
             if not text or len(plain(text)) > 100 or is_caption(text):
                 return False
             if cell.style in {"Title", "Heading 1", "Heading 2", "Heading 3", "Heading 4"}:
                 return True
-            span = spans.get((row, column))
+            span = spans.get((row, column))  # noqa: B023 (같은 반복 안에서 바로 호출된다)
             return bool(
                 span and span[1] > column + 1 and cell.alignment.horizontal in {"center", "centerContinuous"}
-                and cell.font.sz and float(cell.font.sz) >= max(16, 1.35 * baseline)
+                and cell.font.sz and float(cell.font.sz) >= max(16, 1.35 * baseline)  # noqa: B023 (같은 반복 안에서 바로 호출된다)
                 and not plain(text).endswith(".")
             )
 
