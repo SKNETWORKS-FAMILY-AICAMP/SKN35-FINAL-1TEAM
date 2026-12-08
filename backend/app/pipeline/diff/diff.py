@@ -340,7 +340,9 @@ def cell_changes(old: ParagraphRef | None, new: ParagraphRef | None) -> tuple[Ce
     b = _column_values(new) if new else {}
     names = list(dict.fromkeys([*(old.table_columns if old else ()), *(new.table_columns if new else ())]))
     # 행 키(첫 열)가 바뀌면 다른 행이 된 것 → 값이 같은 칸도 모두 낸다 (예: '5,000만원 이상' 구간 → '1억원 이상')
-    key_changed = bool(old and new and names and normalize_text(a.get(names[0], "")) != normalize_text(b.get(names[0], "")))
+    # 띄어쓰기·문장 부호만 다르면('인 수' → '인수') 같은 행이다. 그 칸만 표현 수정으로 낸다.
+    key_changed = bool(old and new and names and content_key(normalize_text(a.get(names[0], "")))
+                       != content_key(normalize_text(b.get(names[0], ""))))
     any_ref = new or old
     return tuple(
         CellChange(_column_name(any_ref, name), a.get(name, ""), b.get(name, ""))

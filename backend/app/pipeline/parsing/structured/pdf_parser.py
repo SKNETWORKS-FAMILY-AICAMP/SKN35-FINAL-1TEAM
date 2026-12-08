@@ -418,6 +418,7 @@ class PdfParser(FormatParser):
 
         known = defaultdict(list)
         caption_boxes = defaultdict(list)
+        emitted_tables: defaultdict[int, list] = defaultdict(list)    # 쪽 → [(상자, 표 글자)] 이미 낸 Docling 표
         placed_items = {item.self_ref: _item_box(item, doc) for item in items}
         for item in items:
             placed = placed_items[item.self_ref]
@@ -477,11 +478,14 @@ class PdfParser(FormatParser):
                     recovered_page, table = pending.popleft()
                     emit_pdf_grid(table.grid, recovered_page, table.box, path_now)
                 if isinstance(item, TextItem) and (content := _squash(item.text)) and any(
-                    box_contains(table.box, box)
-                    and content in _squash(plain(" ".join(grid_texts(table.grid))))
-                    for table in recovered.get(number, ())
+                    box_contains(table_box, box) and content in table_text()
+                    for table_box, table_text in (
+                        *((table.box, lambda table=table: _squash(plain(" ".join(grid_texts(table.grid)))))
+                          for table in recovered.get(number, ())),
+                        *emitted_tables.get(number, ()),
+                    )
                 ):
-                    continue
+                    continue    # 표로 이미 낸 글자 (Docling이 표 안 글자를 따로 한 번 더 주는 경우)
 
             location = Location(page=page)
 
@@ -499,6 +503,8 @@ class PdfParser(FormatParser):
                             warnings.append(f"PDF 표 구조 보완 실패 (page={number})")
                     grid.title = _caption_text(item, doc) or captions.get(item.self_ref, "")
                     emit_pdf_grid(grid, number, box, path_now)
+                    table_text = _squash(plain(" ".join(grid_texts(grid))))
+                    emitted_tables[number].append((box, lambda text=table_text: text))
                     # 표 인식이 빠뜨린 글자는 버리지 않고 따로 남긴다.
                     kept = _squash(plain("".join(grid_texts(grid))))
                     lost = [
