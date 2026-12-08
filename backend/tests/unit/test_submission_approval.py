@@ -4,7 +4,7 @@ import io
 import json
 from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -124,6 +124,14 @@ async def env(sqlite_schema, monkeypatch, tmp_path, request):
         monkeypatch.setattr(service.settings, "PII_MASK_KEY", "test-only-fixed-key")
         redis = FakeRedis(decode_responses=True)
         monkeypatch.setattr(service, "redis_client", redis)
+        sent = []
+
+        async def fake_send_task(name, *args):
+            """테스트에서는 Celery 브로커에 보내지 않고 등록만 기록한다."""
+            sent.append((name, args))
+            return True
+
+        monkeypatch.setattr(service, "_send_task", fake_send_task)
         unconnected_analysis = service._run_document_analysis
 
         async def completed_analysis(record):
@@ -147,7 +155,7 @@ async def env(sqlite_schema, monkeypatch, tmp_path, request):
         monkeypatch.setattr(service, "_run_document_analysis", completed_analysis)
         yield SimpleNamespace(session=session, db=AsyncSessionAdapter(session), redis=redis,
                               user=lambda i: session.get(User, i), root=tmp_path, storage=storage,
-                              unconnected_analysis=unconnected_analysis)
+                              unconnected_analysis=unconnected_analysis, sent=sent)
         await redis.aclose()
     engine.dispose()
 
@@ -406,6 +414,7 @@ async def test_analysis_snapshot_is_saved_with_submission(env, mode, override):
         "file_size": record["file_size"],
         "original_filename": record["original_filename"],
         **{key: record["result"][key] for key in ("parser", "overwrite", "warnings", "pii", "placeholder")},
+        "content": None,
     }
     # Redis 유실/만료 후에도 제출자와 승인자는 동일한 DB 결과를 읽는다.
     await env.redis.flushall()
@@ -711,9 +720,15 @@ async def test_unconnected_pipeline_keeps_analysis_pending_after_first_temp_uplo
         project_id=1, project_team_id=10, to_user_id=102, **payload,
     ), env.user(3))
     assert observed == [started.file_path]
-    assert started.status == "PENDING" and started.placeholder
+    assert started.status == "PENDING" and not started.placeholder
+    # 업로드 직후 미리 파싱, 분석 기록 저장 뒤 분석 작업이 등록된다 (워커가 result를 갱신)
+    assert (service.PREPARE_TASK, (started.file_path, ANY)) in env.sent
+    assert env.sent[-1] == (service.ANALYZE_TASK, (started.version_id,))
+    record = json.loads(await env.redis.get(service._analysis_key(started.version_id)))
+    assert 0 < await env.redis.ttl(service._analysis_key(started.version_id)) <= service.ANALYSIS_TTL
+    assert "head" in record and record["base"] is None
     result = await service.get_document_analysis_result(env.db, started.version_id, env.user(3))
-    assert result.status == "PENDING" and result.placeholder
+    assert result.status == "PENDING" and not result.placeholder
     assert result.parser is None and result.changes == [] and result.view is None
     with pytest.raises(ConflictError, match="분석이 완료"):
         await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
@@ -738,3 +753,25 @@ async def test_missing_temp_upload_cannot_start_pipeline(env, monkeypatch):
             upload_id=uploaded.upload_id, project_id=1, project_team_id=10, to_user_id=102,
         ), env.user(3))
     runner.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_analysis_records_head_and_fails_when_task_cannot_be_queued(env, monkeypatch):
+    """수정본은 HEAD 파일 정보를 기록에 넣고, 분석 작업 등록에 실패하면 결과를 FAILED로 둔다."""
+    monkeypatch.setattr(service, "_run_document_analysis", env.unconnected_analysis)
+
+    async def broker_down(name, *args):
+        return name != service.ANALYZE_TASK
+
+    monkeypatch.setattr(service, "_send_task", broker_down)
+    document = existing_document(env)
+    started = await analyzed(env, 3, 102, 10, document)
+    assert started.status == "FAILED"
+
+    record = json.loads(await env.redis.get(service._analysis_key(started.version_id)))
+    head = env.session.get(DocumentVersion, record["base_version_id"])
+    assert record["head"] == {
+        "storage_key": head.s3_path, "file_hash": head.file_hash, "label": f"v{head.version_number}",
+    }
+    result = await service.get_document_analysis_result(env.db, started.version_id, env.user(3))
+    assert result.status == "FAILED" and result.error == service.ENQUEUE_FAILED_MESSAGE

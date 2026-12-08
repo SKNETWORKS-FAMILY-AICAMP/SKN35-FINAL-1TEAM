@@ -6,7 +6,8 @@
 - prefetch_multiplier=1: 워커가 작업을 미리 여러 개 가져가 쌓아 두지 않는다 (긴 작업 뒤에 짧은 작업이 묶여 기다리지 않게).
 - visibility_timeout: Redis 브로커는 이 시간 안에 완료 신호가 없으면 다른 워커에 다시 준다. 가장 긴 작업(time_limit)보다 길게.
 - 큐 분리: parse(무거운 파싱, 동시 실행 1~2개)와 default(알림·정리 같은 가벼운 작업)를 따로 둔다.
-- max_tasks_per_child: Docling·torch가 쥔 메모리를 주기적으로 돌려받으려고 프로세스를 새로 띄운다.
+- max_memory_per_child: 작업이 끝난 뒤 자식 프로세스 메모리가 이 값을 넘으면 새로 띄운다 (Docling·torch가 쥔 메모리 회수).
+  건수 기준(max_tasks_per_child)은 쓰지 않는다. 메모리가 괜찮아도 모델을 다시 올리느라 다음 작업이 느려진다.
 - 결과 저장(result backend)은 쓰지 않는다. 작업 결과는 우리가 정한 형식으로 Redis·DB에 직접 저장한다.
 """
 
@@ -19,6 +20,8 @@ PARSE_QUEUE = "parse"
 DEFAULT_QUEUE = "default"
 # 파싱 한 건의 최대 시간 (kordoc 시간 제한 180초 + Docling 여유)
 TASK_TIME_LIMIT = 10 * 60
+# 자식 프로세스 메모리 상한 (KB). 실측 전 추정값 3GB → 운영에서 파싱 한 건 뒤 메모리를 보고 EC2 사양에 맞춰 조정
+MAX_MEMORY_PER_CHILD_KB = 3 * 1024 * 1024
 
 celery_app = Celery(
     "heady",
@@ -33,7 +36,7 @@ celery_app.conf.update(
     task_acks_late=True,
     task_reject_on_worker_lost=True,
     worker_prefetch_multiplier=1,
-    worker_max_tasks_per_child=50,
+    worker_max_memory_per_child=MAX_MEMORY_PER_CHILD_KB,
     task_time_limit=TASK_TIME_LIMIT,
     task_soft_time_limit=TASK_TIME_LIMIT - 60,
     broker_transport_options={"visibility_timeout": TASK_TIME_LIMIT * 2},

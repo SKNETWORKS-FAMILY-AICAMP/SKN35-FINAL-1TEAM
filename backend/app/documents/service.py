@@ -53,11 +53,14 @@ from app.safety.guardrails.doc_guard.file_guard import check_file
 from app.safety.guardrails.virus import make_scanner
 from app.storage import InvalidStorageKey, get_storage
 from app.storage.keys import company_key, document_key
+from app.worker.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
 MAX_FILE_SIZE = 50 * 1024 * 1024
 CHUNK_SIZE = 1024 * 1024
 UPLOAD_TTL = 24 * 60 * 60
+# 승인 요청 전 분석 기록. 승인 요청하면 DB(document_version)에 옮겨지므로 업로드와 같은 수명
+ANALYSIS_TTL = 24 * 60 * 60
 # DB에 저장하는 분석 스냅샷 형식의 버전.
 ANALYSIS_SCHEMA_VERSION = 1
 
@@ -67,13 +70,17 @@ def _analysis_key(version_id: int) -> str:
 
 
 async def _save_analysis(
-    version_id: int, record: dict, *, create: bool = False
+    version_id: int, record: dict, *, create: bool = False, persist: bool = False
 ) -> bool:
+    """create: 새 기록 (만료 ANALYSIS_TTL). persist: 만료를 없앤다 (승인 요청 뒤에는 취소·조회가 이 기록을 쓴다).
+    둘 다 아니면 남은 만료 시간을 유지한다."""
     try:
         saved = await redis_client.set(
             _analysis_key(version_id),
             json.dumps(record, ensure_ascii=False),
             nx=create,
+            ex=ANALYSIS_TTL if create else None,
+            keepttl=not (create or persist),
         )
     except RedisError as exc:
         raise ServiceUnavailableError("문서 분석 저장소에 연결할 수 없습니다.") from exc
@@ -241,13 +248,53 @@ def _submitted_temp_key(record: dict, company_id: int) -> str:
     return _document_key(record["file_path"], company_id, area="temp")
 
 
+# 문서 파이프라인 Celery 작업 (app/worker/tasks/documents.py). 이름으로 보내서 API 프로세스는 파서·모델을 불러오지 않는다.
+PREPARE_TASK = "documents.prepare_upload"
+ANALYZE_TASK = "documents.analyze_version"
+ENQUEUE_FAILED_MESSAGE = "분석을 시작하지 못했습니다. 잠시 후 다시 시도해주세요."
+
+
+async def _send_task(name: str, *args) -> bool:
+    """작업을 큐에 넣는다. 브로커(Redis) 호출이 동기라 스레드에서 보낸다. 실패하면 False."""
+    try:
+        await anyio.to_thread.run_sync(lambda: celery_app.send_task(name, args=list(args)))
+        return True
+    except Exception:
+        logger.exception("작업 등록 실패: %s", name)
+        return False
+
+
 async def _run_document_analysis(record: dict) -> DocumentAnalysisResult:
-    """temp에 저장한 원본의 파이프라인 연결 지점. 현재는 실행하지 않는다."""
-    # TODO: 문서 parser 파이프라인/Celery 연결.
-    # record["file_path"]는 최초 업로드가 완료된 회사별 temp 키다.
-    # 워커는 get_storage().open(key)로 원본을 읽고 base_version_id의 HEAD와 비교한다.
-    # 연결 시 분석 ID 발급·Redis 저장 이후 작업을 등록하고, 같은 ID의 결과를 갱신한다.
-    return DocumentAnalysisResult(version_id=0, status="PENDING", placeholder=True)
+    """분석은 워커가 한다. 여기서는 대기 상태만 만들고, 분석 ID로 기록을 저장한 뒤 _start_analysis_task로 등록한다.
+    워커는 기록의 file_path·file_hash(제출 파일)와 head(현재 HEAD)를 읽어 비교하고, 같은 기록의 result를 갱신한다
+    (PENDING → RUNNING → COMPLETED/FAILED). 본문 해시는 record["content"]에 넣는다."""
+    return DocumentAnalysisResult(version_id=0, status="PENDING", placeholder=False)
+
+
+async def _head_source(db: AsyncSession, base_version_id: int | None, company_id: int) -> dict | None:
+    """워커가 비교할 HEAD 파일. _validate_submission이 기준 버전 = HEAD를 이미 확인했다. 새 문서면 None."""
+    if base_version_id is None:
+        return None
+    head = await doc_repo.get_version(db, base_version_id)
+    if head is None or not head.s3_path:
+        raise NotFoundError("기준 버전 원본을 찾을 수 없습니다.")
+    return {
+        "storage_key": _document_key(head.s3_path, company_id),
+        "file_hash": head.file_hash,
+        "label": f"v{head.version_number}",
+    }
+
+
+async def _start_analysis_task(version_id: int, record: dict) -> DocumentAnalysisResult:
+    """분석 기록을 저장한 "뒤에" 등록한다 (워커가 기록을 읽으므로). 등록하지 못하면 FAILED로 바꿔 둔다."""
+    if await _send_task(ANALYZE_TASK, version_id):
+        return DocumentAnalysisResult.model_validate(record["result"])
+    failed = DocumentAnalysisResult(
+        version_id=version_id, status="FAILED", error=ENQUEUE_FAILED_MESSAGE, placeholder=False
+    )
+    record["result"] = failed.model_dump(by_alias=True)
+    await _save_analysis(version_id, record)
+    return failed
 
 
 async def _judge_document_impact(record: dict) -> DocumentImpactResult:
@@ -296,6 +343,8 @@ async def upload_document_file(
             await redis_client.set(f"documents:upload:{upload_id}", json.dumps(record), ex=UPLOAD_TTL)
         except RedisError as exc:
             raise ServiceUnavailableError("업로드 정보를 저장할 수 없습니다.") from exc
+        # 사용자가 문서·승인자를 고르는 동안 미리 파싱한다. 최적화라 등록에 실패해도 분석 때 워커가 다시 한다
+        await _send_task(PREPARE_TASK, key, file_hash)
         return DocumentUploadResponse(upload_id=upload_id, original_filename=filename, file_size=size)
     except Exception:
         if saved_key is not None:
@@ -373,6 +422,9 @@ async def start_document_analysis(
             "file_path": key,
             "file_size": upload["file_size"],
             "file_hash": upload["file_hash"],
+            # 워커가 DB 없이 비교하도록 HEAD 파일을 같이 넣는다. 기준 버전은 HEAD와 같아야 하므로 base는 비운다
+            "head": await _head_source(db, body.base_version_id, current_user.company_id),
+            "base": None,
             "created_at": datetime.now(UTC).isoformat(),
         }
         # JS Number의 정수 정밀도 범위 안에서 발급하는 Redis 전용 ID.
@@ -393,6 +445,7 @@ async def start_document_analysis(
             raise ServiceUnavailableError(
                 "분석 ID를 발급하지 못했습니다. 다시 시도해주세요."
             )
+        result = await _start_analysis_task(version_id, record)
         return DocumentAnalysisStartResponse(
             version_id=version_id,
             document_id=body.document_id,
@@ -565,7 +618,7 @@ async def request_document_approval(
             async with _open_storage(source) as path:
                 await _verify_file_hash(path, record["file_hash"])
             record["approval_request"] = body.model_dump()
-            await _save_analysis(version_id, record)
+            await _save_analysis(version_id, record, persist=True)
             # 최초 업로드 때부터 temp에 있으므로 승인 요청 시 원본을 다시 저장/이동하지 않는다.
             if document is None:
                 document = await doc_repo.create_document(db, record["project_id"])
@@ -594,6 +647,8 @@ async def request_document_approval(
                     "file_size": record["file_size"],
                     "original_filename": record["original_filename"],
                     **{key: analysis[key] for key in ("parser", "overwrite", "warnings", "pii", "placeholder")},
+                    # 워커가 넣은 본문 해시 {hash, version, paragraph_count}. file_hash(파일 바이트)와 별개로 같은 내용 감지용
+                    "content": record.get("content"),
                 },
             )
             skip = document.need_approval == YN.N
