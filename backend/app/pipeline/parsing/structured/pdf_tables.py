@@ -1,16 +1,18 @@
 """Docling PDF 표 변환과 원본 PDF 좌표 기반 보완."""
 
+import itertools
 from collections import Counter
 from collections.abc import Callable, Sequence
 from contextlib import closing
 from ctypes import addressof, byref, c_uint
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
+from itertools import groupby
 from statistics import median
 
 from pypdfium2 import PdfDocument, raw
 
-from .table_grid import Grid, GridCell, grid_texts, is_red, rich_text
+from .table_grid import Grid, GridCell, grid_texts, is_red, plain, rich_text
 
 # 글자 사이 간격이 이보다 넓을 때만 띄어 쓴다. 보통의 띄어쓰기는 PDF의 공백 문자로 읽는다.
 _X_TOLERANCE = 3.0
@@ -226,7 +228,7 @@ def mark_text(text: str, chars: list[dict]) -> str:
             char = source[start + offset]
             flags[places[target + offset]] = (char.get("strike", False), char.get("red", False))
     # 낱말 사이 공백은 앞뒤 서식이 같을 때만 같은 표시에 넣는다.
-    for before, after in zip(places, places[1:]):
+    for before, after in itertools.pairwise(places):
         if flags.get(before) == flags.get(after):
             flags.update(dict.fromkeys(range(before + 1, after), flags.get(before, (False, False))))
     return rich_text((*flags.get(i, (False, False)), value) for i, value in enumerate(text))
@@ -235,6 +237,92 @@ def mark_text(text: str, chars: list[dict]) -> str:
 # 가운데 점이 사각형 안에 있는 글자만 고른다.
 def chars_in(box: Box, chars: list[dict]) -> list[dict]:
     return [c for c in chars if contains(box, center(c))]
+
+
+_PDF_PUNCTUATION = str.maketrans("‘’“”–—", "''\"\"--")
+
+
+def _comparison_text(text: str) -> str:
+    return "".join(text.translate(_PDF_PUNCTUATION).split())
+
+
+def restore_cell_text(grid: Grid, box: Box, chars: list[dict]) -> list[dict]:
+    """Restore text with an unambiguous cell location and return unresolved PDF words."""
+    owners: dict[int, int] = {}
+    cell_texts: dict[int, str] = {}
+
+    def restore(table: Grid, inside: list[dict]) -> list[dict]:
+        located = [cell for cell in table.cells if cell.box is not None]
+        assigned: list[list[dict]] = [[] for cell in located]
+        unresolved = []
+        for char in inside:
+            point = center(char)
+            matches = [i for i, cell in enumerate(located) if contains(cell.box, point)]
+            if len(matches) == 1:
+                assigned[matches[0]].append(char)
+            else:
+                unresolved.append(char)
+
+        for cell, cell_chars in zip(located, assigned):
+            # Child tables claim their own area before the parent text is reconstructed.
+            child_boxes = [
+                [child_cell.box for child_cell in child.cells if child_cell.box is not None]
+                for child in cell.children
+            ]
+            child_regions = [
+                (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                 max(b[2] for b in boxes), max(b[3] for b in boxes))
+                if boxes else None
+                for boxes in child_boxes
+            ]
+            child_chars: list[list[dict]] = [[] for child in cell.children]
+            own_chars = []
+            for char in cell_chars:
+                point = center(char)
+                matches = [
+                    i for i, region in enumerate(child_regions)
+                    if region is not None and contains(region, point)
+                ]
+                if len(matches) == 1:
+                    child_chars[matches[0]].append(char)
+                elif matches:
+                    unresolved.append(char)
+                else:
+                    own_chars.append(char)
+            for child, source_chars in zip(cell.children, child_chars):
+                unresolved.extend(restore(child, source_chars))
+
+            source = join_lines(own_chars, cell.box)
+            original = _comparison_text(source)
+            extracted = _comparison_text(plain(cell.text))
+            if original and original != extracted:
+                remaining = iter(original)
+                if all(value in remaining for value in extracted):
+                    cell.text = source
+                else:
+                    unresolved.extend(own_chars)
+            owners.update((id(char), id(cell)) for char in own_chars)
+            cell_texts[id(cell)] = _comparison_text(plain(cell.text))
+        return unresolved
+
+    inside = chars_in(box, chars)
+    unresolved = restore(grid, inside)
+    if not unresolved:
+        return []
+    represented = _comparison_text(plain("".join(grid_texts(grid))))
+    unresolved_ids = {id(char) for char in unresolved}
+    fallback = []
+    for line in _lines(inside):
+        for run in _line_word_runs(line):
+            # A short visual gap can join text from neighboring cells into one PDF word.
+            for owner, glyphs in groupby(run, key=lambda char: owners.get(id(char))):
+                segment = list(glyphs)
+                if unresolved_ids.isdisjoint(id(char) for char in segment):
+                    continue
+                word = _word_from_run(segment)
+                if _comparison_text(word["text"]) not in cell_texts.get(owner, represented):
+                    fallback.append(word)
+    return fallback
 
 
 def mark_grid(grid: Grid, box: Box, chars: list[dict]) -> None:
@@ -289,22 +377,33 @@ def _lines(chars):
 
 
 # 공백과 글자 사이 간격을 기준으로 한 줄을 단어로 나눈다.
-def _line_words(line) -> list[dict]:
-    found = []
+def _line_word_runs(line):
     word = None
     for char in line:
         if char["text"].isspace():
+            if word:
+                yield word
             word = None
             continue
-        if word is None or char["x0"] - word["x1"] > _X_TOLERANCE:
-            word = dict(char)
-            found.append(word)
+        if word is None or char["x0"] - right > _X_TOLERANCE:
+            if word:
+                yield word
+            word = [char]
+            right = char["x1"]
         else:
-            word["text"] += char["text"]
-            word["x1"] = max(word["x1"], char["x1"])
-            word["top"] = min(word["top"], char["top"])
-            word["bottom"] = max(word["bottom"], char["bottom"])
-    return found
+            word.append(char)
+            right = max(right, char["x1"])
+    if word:
+        yield word
+
+
+def _word_from_run(run: list[dict]) -> dict:
+    x0, top, x1, bottom = bounds(run)
+    return dict(run[0], text="".join(char["text"] for char in run), x0=x0, top=top, x1=x1, bottom=bottom)
+
+
+def _line_words(line) -> list[dict]:
+    return [_word_from_run(run) for run in _line_word_runs(line)]
 
 
 # 글자를 줄과 단어로 나눠 읽는 순서대로 반환한다.
@@ -328,7 +427,7 @@ def join_lines(chars, box: Box) -> str:
         return ""
     right_edge = max((c["x1"] for c in chars), default=box[2])
     value = lines[0].strip()
-    for previous, line in zip(lines, lines[1:]):
+    for previous, line in itertools.pairwise(lines):
         current = line.strip()
         symbol = current.startswith(("-", ")", ".", ",")) or value.endswith(("-", "(", "_", "/"))
         size = max((c["size"] for c in chars), default=10)
@@ -451,9 +550,9 @@ def boxes_overlap(a: Box, b: Box) -> bool:
 
 def find_missing_pdf_tables(
     page, chars: list[dict], known: list[Box], captions: Sequence[Box] = (),
-    *, include_header_only: bool = False,
+    *, include_header_only: bool = False, previous: Sequence[Box] = (),
 ) -> list[PdfTable]:
-    """Docling이 놓친 선 표와 캡션이 있는 정렬 표를 찾는다."""
+    """Docling이 놓친 선 표와 캡션이 있는 정렬 표를 찾는다. previous는 앞 페이지의 표 위치다."""
     if not chars:
         return []
     height = page.get_height()
@@ -477,9 +576,22 @@ def find_missing_pdf_tables(
                         and len(table.grid.cells) >= 2
                         and all(cell.text and cell.bold for cell in table.grid.cells)
                     )
+                    # 앞 페이지 표가 넘어와 페이지 맨 위에 한 줄만 남은 경우 (Docling은 머리글로 보고 버린다)
+                    or (
+                        table.grid.rows == 1 and table.box[1] <= height * 0.12
+                        and all(cell.text for cell in table.grid.cells)
+                        and any(
+                            abs(table.box[0] - x0) <= 8 and table.box[2] <= x1 + 8
+                            and table.box[2] - table.box[0] >= 0.85 * (x1 - x0)
+                            for x0, _, x1, _ in previous
+                        )
+                    )
                 )
             ]
             break
+    for table in ruled:
+        if table.grid.rows == 1 and not all(cell.bold for cell in table.grid.cells):
+            table.grid.header_hint = 0      # 굵지 않은 한 줄은 헤더가 아니라 넘어온 데이터 행이다.
     found = list(ruled)
     for caption in captions:
         region = []
@@ -502,6 +614,20 @@ def find_missing_pdf_tables(
     return sorted(found, key=lambda table: (table.box[1], table.box[0]))
 
 
+def _docling_spacing(text: str, own: list[dict]) -> str:
+    """좁은 칸에서 한 글자씩 줄이 바뀐 낱말('인/수')을 PDF 좌표로 다시 만든 칸(join_lines)처럼 붙인다.
+
+    Docling은 칸 안 줄바꿈을 늘 띄어 써서('인 수') 같은 표가 쪽을 넘어 좌표로 다시 만든
+    조각('인수')과 글자가 달라진다. 모든 줄이 한글 한 글자이고 Docling 글자가 그 줄들을
+    공백으로 이은 것과 똑같을 때만 바꾼다. (줄 안 띄어쓰기는 Docling 쪽이 더 정확해서 건드리지 않는다)
+    """
+    if not text or not own:
+        return text
+    lines = [line.strip() for line in cell_lines(own)]
+    single = len(lines) >= 2 and all(len(line) == 1 and "가" <= line <= "힣" for line in lines)
+    return "".join(lines) if single and text == " ".join(lines) else text
+
+
 def grid_from_docling(table, page, chars: list[dict]) -> Grid:
     """Docling이 인식한 표를 Grid로. 굵기는 원본 PDF에서 읽는다."""
     cells, header_rows = [], set()
@@ -512,16 +638,19 @@ def grid_from_docling(table, page, chars: list[dict]) -> Grid:
         ):
             continue
         bold = box = None
+        text = source.text.strip()
         if source.bbox is not None:
             area = source.bbox.to_top_left_origin(page.get_height())
             box = (area.l, area.t, area.r, area.b)
-            bold = _is_bold([c for c in chars if contains(box, center(c))])
+            own = [c for c in chars if contains(box, center(c))]
+            bold = _is_bold(own)
+            text = _docling_spacing(text, own)
         if source.column_header:
             header_rows.update(range(source.start_row_offset_idx, source.end_row_offset_idx))
         cells.append(GridCell(
             source.start_row_offset_idx, source.start_col_offset_idx,
             source.end_row_offset_idx, source.end_col_offset_idx,
-            source.text.strip(), bold, box=box,
+            text, bold, box=box,
         ))
     hint = 0
     while hint in header_rows:
@@ -647,6 +776,45 @@ def _spans(grid: Grid) -> set[tuple[int, int, int, int]]:
     return {(c.row, c.column, c.end_row, c.end_column) for c in grid.cells}
 
 
+def _rebuild_matching_grid(grid: Grid, candidate: Grid, box: Box, chars: list[dict]) -> Grid | None:
+    """Use matching model cell boundaries without clipping text at the model's outer edges."""
+    if (
+        (grid.rows, grid.columns) != (candidate.rows, candidate.columns)
+        or _spans(grid) != _spans(candidate)
+        or len(grid.cells) != len(candidate.cells)
+        or any(cell.children for cell in grid.cells)
+        or any(cell.children or cell.box is None for cell in candidate.cells)
+    ):
+        return None
+
+    cells = []
+    existing = {(cell.row, cell.column): cell for cell in grid.cells}
+    if len(existing) != len(grid.cells):
+        return None
+    for cell in candidate.cells:
+        left, top, right, bottom = cell.box
+        area = (
+            box[0] if cell.column == 0 else left,
+            box[1] if cell.row == 0 else top,
+            box[2] if cell.end_column == grid.columns else right,
+            box[3] if cell.end_row == grid.rows else bottom,
+        )
+        if area[0] >= area[2] or area[1] >= area[3]:
+            return None
+        cells.append(replace(existing[cell.row, cell.column], box=area))
+
+    assigned: list[list[dict]] = [[] for cell in cells]
+    for char in chars:
+        point = center(char)
+        owners = [i for i, cell in enumerate(cells) if contains(cell.box, point)]
+        if len(owners) == 1:
+            assigned[owners[0]].append(char)
+    for cell, own in zip(cells, assigned):
+        cell.text = join_lines(own, cell.box)
+        cell.bold = _is_bold(own)
+    return replace(grid, cells=cells)
+
+
 def repair_pdf_grid(
     grid: Grid, page, box: Box, chars: list[dict],
     model_tables: Callable[[], list[PdfTable]] | None = None,
@@ -693,6 +861,11 @@ def repair_pdf_grid(
             if not mostly_same(box, table.box):
                 continue
             candidate = table.grid
+            rebuilt = _rebuild_matching_grid(grid, candidate, box, inside)
+            if rebuilt is not None:
+                missing, extra = _coverage(rebuilt, original)
+                if missing <= current[0] and extra <= current[1] and (missing, extra) != current:
+                    return rebuilt
             score = _coverage(candidate, original)
             structural_loss = (
                 grid.rows <= 1 or grid.columns <= 1 or len(spans) != len(grid.cells)

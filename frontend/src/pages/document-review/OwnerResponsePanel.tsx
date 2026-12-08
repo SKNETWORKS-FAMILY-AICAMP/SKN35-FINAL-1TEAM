@@ -63,11 +63,11 @@ function OwnerResponsePanel({ review, team, onNotify }: OwnerResponsePanelProps)
           </button>
           <button
             type="button"
-            onClick={() => respond.mutate('작업 없음')}
+            onClick={() => respond.mutate('작업 불필요')}
             disabled={respond.isPending}
             className="flex h-10 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-600/80 px-5 text-body text-foreground-200 transition hover:border-background-500 hover:text-foreground-50"
           >
-            <i className="ri-check-double-line text-subtitle" /> 작업 없음
+            <i className="ri-check-double-line text-subtitle" /> 작업 불필요
           </button>
         </div>
       )}

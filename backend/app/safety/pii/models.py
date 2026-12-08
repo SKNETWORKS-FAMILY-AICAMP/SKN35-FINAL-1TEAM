@@ -9,6 +9,7 @@ class PiiType(str, Enum):
     PHONE = "PHONE"
     ACCOUNT = "ACCOUNT"
     ADDRESS = "ADDRESS"    # 도로명·지번 주소
+    NAME = "NAME"          # 명시적인 이름 필드에서 확인한 개인 이름
 
 
 @dataclass(frozen=True)

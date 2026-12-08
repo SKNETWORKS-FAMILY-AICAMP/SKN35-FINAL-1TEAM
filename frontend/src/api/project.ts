@@ -1,6 +1,7 @@
 import { queryOptions } from '@tanstack/react-query'
 
 import { request } from './client'
+import { formatDateTime } from './documents'
 
 export type ProjectStatus = 'START' | 'END'
 export type ProjectMemberRole = 'PM' | 'PL' | 'MEMBER'
@@ -85,7 +86,7 @@ export interface ProjectMemberCreateItem {
   role: AssignableRole
 }
 
-// 아래 두 타입은 백엔드 미구현 (MSW 목업)
+// 백엔드 미구현 (MSW 목업)
 export interface ProjectMetric {
   key: 'headDocuments' | 'pendingApprovals' | 'unreadAlerts' | 'confirmRate'
   label: string
@@ -94,14 +95,41 @@ export interface ProjectMetric {
   hint: string
 }
 
+// GET /documents/approval-request/{project_id} 한 줄 = backend PendingApprovalRequest
+// (내가 승인권자로 지정된 승인 대기 건)
+export interface PendingApprovalResponse {
+  approval_id: number
+  version_id: number
+  document_id?: number // 백엔드에 추가 요청 중. 있으면 문서 화면으로 바로 간다
+  name: string
+  version_number: number | null // 승인 때 정해져 대기 중에는 null
+  submitter: string
+  team: string
+  requested_at: string
+  is_self_approval: YN
+}
+
+// 화면용
 export interface PendingApproval {
   id: string
-  docId: string
+  docId: string | null
   doc: string
   version: string
   submitter: string
   team: string
   time: string
+}
+
+function toPendingApproval(row: PendingApprovalResponse): PendingApproval {
+  return {
+    id: String(row.approval_id),
+    docId: row.document_id != null ? String(row.document_id) : null,
+    doc: row.name,
+    version: row.version_number != null ? `v${row.version_number}` : '',
+    submitter: row.submitter,
+    team: row.team,
+    time: formatDateTime(row.requested_at),
+  }
 }
 
 // 프로젝트·팀 정보는 자주 바뀌지 않아 화면 이동마다 다시 받지 않는다
@@ -147,7 +175,11 @@ export const projectQueries = {
   pendingApprovals: (projectId: number) =>
     queryOptions({
       queryKey: ['projects', projectId, 'approvals', 'pending'],
-      queryFn: () => request<PendingApproval[]>(`/projects/${projectId}/approvals?status=pending`),
+      queryFn: async () => {
+        const rows = await request<PendingApprovalResponse[]>(`/documents/approval-request/${projectId}`)
+        return rows.map(toPendingApproval)
+      },
+      enabled: projectId > 0,
     }),
 }
 

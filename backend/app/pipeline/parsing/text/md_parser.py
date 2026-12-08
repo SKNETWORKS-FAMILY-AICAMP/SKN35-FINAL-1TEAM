@@ -74,18 +74,27 @@ def parse_md(text: str) -> list[Block]:
     blocks: list[Block] = []
     para: list[str] = []
     item: list[str] = []
+    list_ids = count()
+    list_id: str | None = None
+    root_indent = 0
+    root_marker = ""
+    root_number: int | None = None
 
-    def add(kind: BlockKind, body: str) -> None:
+    def add(kind: BlockKind, body: str, *, list_id: str | None = None) -> None:
         if body.strip():
-            blocks.append(Block(kind, Location(index=next(sequence)), body.strip(), heading_path=headings.path))
+            blocks.append(Block(kind, Location(index=next(sequence)), body.strip(), heading_path=headings.path,
+                                list_id=list_id))
 
-    def flush() -> None:
+    def flush(*, end_list: bool = True) -> None:
+        nonlocal list_id
         if para:
             add(BlockKind.PARAGRAPH, inline_text(" ".join(s.strip() for s in para)))
             para.clear()
         if item:
-            add(BlockKind.LIST_ITEM, inline_text(" ".join(s.strip() for s in item)))
+            add(BlockKind.LIST_ITEM, inline_text(" ".join(s.strip() for s in item)), list_id=list_id)
             item.clear()
+        if end_list:
+            list_id = None
 
     def heading(level: int, raw: str) -> None:
         flush()
@@ -146,7 +155,18 @@ def parse_md(text: str) -> list[Block]:
             continue
         listed = _LIST.match(line)
         if listed:
-            flush()
+            flush(end_list=False)
+            indent = len(listed.group(1).expandtabs(4))
+            marker = listed.group(2)
+            number = int(marker[:-1]) if marker[:-1].isdigit() else None
+            if (list_id is None or indent < root_indent
+                    or (indent == root_indent and (marker[-1] != root_marker
+                        or (number == 1 and root_number is not None and root_number > 1)))):
+                list_id = str(next(list_ids))
+                root_indent = indent
+                root_marker = marker[-1]
+            if indent == root_indent:
+                root_number = number
             item.append(listed.group(3))
             i += 1
             continue
@@ -166,7 +186,7 @@ class MarkdownParser(FormatParser):
     """MD: 외부 패키지 없이 직접 읽는다."""
 
     name = "md-plain"
-    version = "1.1"     # 분할 규칙이 바뀌면 올린다 (문서 버전 기록에 남음)
+    version = "1.2"     # 분할 규칙이 바뀌면 올린다 (문서 버전 기록에 남음)
     extensions = ("md", "markdown")
 
     def _read(self, path: str, warnings: list[str]) -> list[Block]:

@@ -1,0 +1,241 @@
+"""영향 팀 판정·요약 작업 (app/worker/tasks/impact.py). LLM은 정해 둔 답을 돌려주는 가짜 클라이언트로 대신한다."""
+
+import hashlib
+import json
+from types import SimpleNamespace
+
+import fakeredis
+import httpx
+import openai
+import pytest
+
+from app.documents.schemas import DocumentImpactResult
+from app.intelligence.judge.schemas import Evidence, JudgeOutput, TeamJudgment
+from app.intelligence.summary.llm import SummaryOutput, build_summary_input, summarize
+from app.storage.local import LocalStorage
+from app.worker import parsed_cache
+from app.worker.tasks import documents as doc_tasks
+from app.worker.tasks import impact as tasks
+
+COMPANY = "company_7"
+HEAD = "요구사항\n====\n\n## SFR-012 무료배송\n\n무료배송 기준은 50,000원입니다.\n"
+MINE = "요구사항\n====\n\n## SFR-012 무료배송\n\n무료배송 기준은 70,000원입니다.\n"
+ORDER_DOC = "인터페이스정의서\n====\n\n## IF-008 주문 생성\n\n관련 요구사항: SFR-012 무료배송 금액 계산\n"
+
+
+class FakeLLM:
+    """client.responses.parse(...)를 흉내 낸다. 판정·요약 양식에 따라 정해 둔 답을 돌려준다."""
+
+    def __init__(self, *, judge=None, summary=None, judge_error=None):
+        self.judge_reply, self.summary_reply, self.judge_error = judge, summary, judge_error
+        self.inputs: dict[str, dict] = {}
+        self.responses = self
+
+    def parse(self, *, model, instructions, input, text_format):
+        name = text_format.__name__
+        self.inputs[name] = json.loads(input)
+        if name == "JudgeOutput" and self.judge_error:
+            raise self.judge_error
+        reply = self.judge_reply if name == "JudgeOutput" else self.summary_reply
+        return SimpleNamespace(output_parsed=reply, usage=SimpleNamespace(input_tokens=10, output_tokens=5))
+
+
+def judgment(team_id, affected, confidence="중간"):
+    evidence = Evidence(change_nos=[1], shared_entities=[], reference_path=[], fix_locations=[])
+    return TeamJudgment(team_id=team_id, evidence=evidence, reason=f"팀 {team_id} 이유",
+                        affected=affected, confidence=confidence)
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    storage = LocalStorage(tmp_path)
+    redis = fakeredis.FakeRedis(decode_responses=True)
+    for module in (doc_tasks, tasks):
+        monkeypatch.setattr(module, "get_storage", lambda: storage)
+        monkeypatch.setattr(module, "get_sync_redis", lambda: redis)
+    monkeypatch.setattr(doc_tasks.settings, "PII_MASK_KEY", "test-only-fixed-key")
+    sent = []
+    monkeypatch.setattr(doc_tasks.celery_app, "send_task", lambda name, args: sent.append((name, args)))
+    return SimpleNamespace(storage=storage, redis=redis, sent=sent, monkeypatch=monkeypatch)
+
+
+def use_llm(env, client):
+    env.monkeypatch.setattr(tasks, "get_llm_client", lambda: client)
+
+
+def put(storage, key, text):
+    path = storage.root / key
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def analyzed(env, analysis_id, *, new=MINE, head=HEAD, team_private=False):
+    """백엔드가 만든 기록 → 분석 작업까지 끝낸 상태."""
+    new_key = f"{COMPANY}/temp/new{analysis_id}.md"
+    record = {
+        "company_id": 7, "user_id": 1,
+        "file_path": new_key, "file_hash": put(env.storage, new_key, new),
+        "result": {"version_id": analysis_id, "status": "PENDING", "placeholder": True},
+        "impact": {"summary": [], "impactTeams": [], "placeholder": True},
+        "head": None, "base": None,
+        "impact_input": {
+            "document_name": "요구사항정의서",
+            "owner_team_id": 1,
+            "document_team_private": team_private,
+            "teams": [
+                {"team_id": 1, "name": "기획", "description": "요구사항", "keywords": ["요구사항"]},
+                {"team_id": 4, "name": "주문·결제", "description": "주문 API", "keywords": ["주문"]},
+                {"team_id": 6, "name": "QA", "description": "테스트", "keywords": []},
+            ],
+            "team_documents": [{
+                "team_id": 4, "name": "인터페이스정의서_주문결제",
+                "storage_key": f"{COMPANY}/head/if.md",
+                "file_hash": put(env.storage, f"{COMPANY}/head/if.md", ORDER_DOC),
+                "team_private": False,
+            }],
+        },
+    }
+    if head is not None:
+        head_key = f"{COMPANY}/head/req{analysis_id}.md"
+        record["head"] = {"storage_key": head_key, "file_hash": put(env.storage, head_key, head), "label": "v1"}
+    env.redis.set(doc_tasks.analysis_key(analysis_id), json.dumps(record), ex=3600)
+    assert doc_tasks.analyze_version.apply(args=[analysis_id]).get() == "COMPLETED"
+    return record
+
+
+def impact_of(env, analysis_id):
+    record = json.loads(env.redis.get(doc_tasks.analysis_key(analysis_id)))
+    return DocumentImpactResult.model_validate(record["impact"]), record
+
+
+def run(analysis_id):
+    return tasks.judge_impact.apply(args=[analysis_id]).get()
+
+
+def test_completed_analysis_queues_impact_task(env):
+    analyzed(env, 1)
+    assert env.sent == [(doc_tasks.IMPACT_TASK, [1])]
+
+
+def test_judgment_is_converted_to_api_format(env):
+    client = FakeLLM(
+        judge=JudgeOutput(teams=[judgment(4, True, "높음"), judgment(6, False, "중간")]),
+        summary=SummaryOutput(lines=["무료배송 기준 50,000원 → 70,000원", "SFR-012 수정", "그 외 변경 없음", "넷째 줄"]),
+    )
+    use_llm(env, client)
+    analyzed(env, 2)
+
+    assert run(2) == "COMPLETED"
+    impact, record = impact_of(env, 2)
+    assert impact.placeholder is False
+    assert [(t.name, t.checked, t.confidence) for t in impact.impactTeams] == [
+        ("주문·결제", True, "높음"), ("QA", False, "보통"),  # '중간' → '보통', team_id → 이름
+    ]
+    assert len(impact.summary) == 3  # 넷째 줄은 자른다
+    assert record["impact_log"]["judge"]["calls"] == 1
+
+    # 문제지: 소유 팀(기획)은 판정 대상이 아니고, 팀 문서 구조·공유 엔티티가 들어간다
+    problem = client.inputs["JudgeOutput"]
+    assert [t["team_id"] for t in problem["teams"]] == [4, 6]
+    order = problem["teams"][0]
+    assert order["documents"][0]["name"] == "인터페이스정의서_주문결제"
+    assert "IF-008 주문 생성" in order["documents"][0]["outline"]
+    assert [e["id"] for e in order["shared_entities"]] == ["SFR-012"]
+    assert run(2) == "SKIPPED"  # 두 번 돌려도 결과가 같다
+
+
+def test_new_document_uses_its_content_as_added_rows(env):
+    client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, True), judgment(6, True)]),
+                     summary=SummaryOutput(lines=["무료배송 요구사항을 정의하는 문서"]))
+    use_llm(env, client)
+    analyzed(env, 3, head=None)
+
+    assert run(3) == "COMPLETED"
+    changes = client.inputs["JudgeOutput"]["changes"]
+    assert changes and {c["type"] for c in changes} == {"추가"}
+    assert client.inputs["SummaryOutput"]["document"]["is_new"] is True
+
+
+def test_llm_failure_falls_back_to_all_teams_affected(env):
+    use_llm(env, FakeLLM(judge_error=ValueError("bad"), summary=SummaryOutput(lines=["요약"])))
+    analyzed(env, 4)
+
+    assert run(4) == "COMPLETED"
+    impact, record = impact_of(env, 4)
+    assert [(t.name, t.checked, t.confidence) for t in impact.impactTeams] == [
+        ("주문·결제", True, "낮음"), ("QA", True, "낮음"),
+    ]
+    assert impact.impactTeams[0].reason == tasks.FAILED_REASON
+    assert impact.summary == ["요약"]
+    assert record["impact_log"]["judge_error"] == "ValueError"
+
+
+def test_transient_llm_error_is_retried_then_falls_back(env):
+    error = openai.APIConnectionError(request=httpx.Request("POST", "https://api.openai.com/v1/responses"))
+    use_llm(env, FakeLLM(judge_error=error, summary=SummaryOutput(lines=["요약"])))
+    analyzed(env, 5)
+
+    # apply()에서는 retry가 같은 프로세스에서 바로 다시 실행된다 → 두 번 다시 시도한 뒤 대체 결과
+    assert run(5) == "COMPLETED"
+    impact, _ = impact_of(env, 5)
+    assert all(t.checked and t.confidence == "낮음" for t in impact.impactTeams)
+
+
+def test_without_api_key_all_teams_are_flagged_and_summary_is_empty(env):
+    use_llm(env, None)
+    analyzed(env, 6)
+
+    assert run(6) == "COMPLETED"
+    impact, _ = impact_of(env, 6)
+    assert impact.summary == []
+    assert {t.reason for t in impact.impactTeams} == {tasks.NO_KEY_REASON}
+
+
+def test_team_private_document_has_no_candidate_teams(env):
+    client = FakeLLM(judge=JudgeOutput(teams=[]), summary=SummaryOutput(lines=["요약"]))
+    use_llm(env, client)
+    analyzed(env, 7, team_private=True)
+
+    assert run(7) == "COMPLETED"
+    impact, _ = impact_of(env, 7)
+    assert impact.impactTeams == []
+
+
+def test_unreadable_team_document_is_skipped(env):
+    client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, True), judgment(6, False)]),
+                     summary=SummaryOutput(lines=["요약"]))
+    use_llm(env, client)
+    analyzed(env, 8)
+    (env.storage.root / f"{COMPANY}/head/if.md").unlink()
+    for cached in env.storage.root.glob(f"{COMPANY}/parsed/*/*.json"):
+        cached.unlink()
+
+    assert run(8) == "COMPLETED"
+    assert client.inputs["JudgeOutput"]["teams"][0]["documents"] == []
+
+
+def test_failed_analysis_is_not_judged(env):
+    use_llm(env, FakeLLM())
+    env.redis.set(doc_tasks.analysis_key(9), json.dumps({
+        "result": {"status": "FAILED"}, "impact": {"placeholder": True},
+    }))
+    assert run(9) == "SKIPPED"
+    assert run(999) == "MISSING"
+
+
+def test_summary_skips_llm_when_nothing_changed():
+    problem = build_summary_input(document_name="문서", is_new=False, rows=[])
+    assert summarize(problem, client=None, model="m").lines == []
+
+
+def test_impact_task_goes_to_default_queue():
+    route = tasks.celery_app.amqp.router.route({}, "impact.judge")
+    assert route["queue"].name == "default"
+    assert parsed_cache  # 같은 캐시를 쓴다 (import 확인)
+
+
+def test_api_key_in_model_setting_is_not_used_as_model_name():
+    assert tasks.model_name("sk-proj-abc") == tasks.DEFAULT_MODEL
+    assert tasks.model_name("") == tasks.DEFAULT_MODEL
+    assert tasks.model_name(" gpt-5-mini ") == "gpt-5-mini"

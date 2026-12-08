@@ -4,7 +4,10 @@
 읽지 않는 것: 숨긴 슬라이드·도형, 발표자 노트, 바닥글·날짜·번호, 그림, 차트.
 """
 
+import itertools
+import re
 from collections import defaultdict
+from dataclasses import replace
 from statistics import median
 from types import SimpleNamespace
 
@@ -15,8 +18,9 @@ from pptx.oxml.ns import qn
 from pptx.util import Pt
 
 from app.pipeline.models import Block, BlockKind, Location
+
 from .base import FormatParser
-from .pptx_tables import nest_overlapping, read_slide_table, slide_text, _theme
+from .pptx_tables import _theme, nest_overlapping, read_slide_table, slide_text
 from .table_grid import Grid, GridCell, _paged_table_blocks, is_caption
 
 _TITLES = {PP_PLACEHOLDER.TITLE, PP_PLACEHOLDER.CENTER_TITLE, PP_PLACEHOLDER.VERTICAL_TITLE}
@@ -96,18 +100,27 @@ def _smartart_texts(shape, slide) -> list[str]:
 
 
 # 도형의 텍스트를 문단별로 읽어 블록 종류와 함께 반환한다.
-def _paragraphs(shape) -> list[tuple[BlockKind, str]]:
+def _paragraphs(shape) -> list[tuple[BlockKind, str, str | None]]:
     found = []
-    for paragraph in shape.text_frame.paragraphs:
+    list_id = None
+    previous_marker = None
+    for index, paragraph in enumerate(shape.text_frame.paragraphs):
         text = slide_text(paragraph).strip()
         if not text:
+            list_id = previous_marker = None
             continue
         properties = paragraph._p.pPr
-        bullet = properties is not None and any(
-            properties.find(qn(tag)) is not None for tag in ("a:buChar", "a:buAutoNum")
-        )
-        listed = bullet or paragraph.level > 0
-        found.append((BlockKind.LIST_ITEM if listed else BlockKind.PARAGRAPH, text))
+        bullet = next((child for child in properties if child.tag in (qn("a:buChar"), qn("a:buAutoNum"))),
+                      None) if properties is not None else None
+        if bullet is None:
+            list_id = previous_marker = None
+        else:
+            marker = (paragraph.level, bullet.tag, bullet.get("char"), bullet.get("type"))
+            if marker != previous_marker or bullet.get("startAt") is not None:
+                list_id = f"{shape.shape_id}:{index}"
+            previous_marker = marker
+        listed = bullet is not None or paragraph.level > 0
+        found.append((BlockKind.LIST_ITEM if listed else BlockKind.PARAGRAPH, text, list_id))
     return found
 
 
@@ -137,6 +150,31 @@ def _title(items):
 
 
 _ALIGNMENT_TOLERANCE = Pt(3)
+_TEXT_LIST_NUMBER = re.compile(r"^\(([1-9][0-9]{0,2})\)\s+\S")
+
+
+def _mark_text_lists(blocks: list[Block], candidates: list[tuple]) -> None:
+    """붙어 있는 문단의 연속 번호와 위치가 일치할 때만 목록으로 표시한다."""
+    run_start = None
+    previous = None
+    for index, number, box, shape_id in candidates:
+        if previous is None:
+            previous = index, number, box, shape_id
+            continue
+        prior_index, prior_number, prior_box, prior_shape = previous
+        previous = index, number, box, shape_id
+        aligned = shape_id == prior_shape or (
+            abs(box[0] - prior_box[0]) <= _ALIGNMENT_TOLERANCE
+            and 0 < box[1] - prior_box[1] <= 2 * max(box[3] - box[1], prior_box[3] - prior_box[1])
+        )
+        if index != prior_index + 1 or number != prior_number + 1 or not aligned:
+            run_start = None
+            continue
+        if run_start is None:
+            run_start = prior_index
+            blocks[prior_index] = replace(blocks[prior_index], kind=BlockKind.LIST_ITEM,
+                                          list_id=f"text:{run_start}")
+        blocks[index] = replace(blocks[index], kind=BlockKind.LIST_ITEM, list_id=f"text:{run_start}")
 
 
 # 도형에서 텍스트를 읽고 줄바꿈과 앞뒤 공백을 정리한다.
@@ -163,10 +201,10 @@ def _group_table(items):
     if any(abs(box[0] - rows[0][col][1][0]) > _ALIGNMENT_TOLERANCE
            for row in rows for col, (_, box) in enumerate(row)):
         return None
-    if any(left[2] > right[0] for row in rows for (_, left), (_, right) in zip(row, row[1:])):
+    if any(left[2] > right[0] for row in rows for (_, left), (_, right) in itertools.pairwise(row)):
         return None
     if any(max(box[3] for _, box in upper) > min(box[1] for _, box in lower)
-           for upper, lower in zip(rows, rows[1:])):
+           for upper, lower in itertools.pairwise(rows)):
         return None
     cells = [
         GridCell(r, c, r + 1, c + 1, _text(shape))
@@ -238,6 +276,7 @@ class PptxParser(FormatParser):
                     warnings.append(f"차트 안의 글자는 읽지 않음 (slide={number})")
 
             ordered = _reading_order([pair for pair in content if pair[0] is not None])
+            text_list_candidates = []
             for _box_, shape in [*ordered, *(pair for pair in content if pair[0] is None)]:
                 location = Location(slide=number)
                 if shape.shape_id in tables:
@@ -249,9 +288,14 @@ class PptxParser(FormatParser):
                     blocks.extend(table)
                     continue
                 found = _paragraphs(shape) if shape.has_text_frame else [
-                    (BlockKind.PARAGRAPH, text) for text in _smartart_texts(shape, slide)
+                    (BlockKind.PARAGRAPH, text, None) for text in _smartart_texts(shape, slide)
                 ]
-                blocks.extend(Block(kind, location, text, heading_path=heading) for kind, text in found)
+                for kind, text, list_id in found:
+                    if kind is BlockKind.PARAGRAPH and _box_ is not None and shape.has_text_frame:
+                        if match := _TEXT_LIST_NUMBER.match(text):
+                            text_list_candidates.append((len(blocks), int(match[1]), _box_, shape.shape_id))
+                    blocks.append(Block(kind, location, text, heading_path=heading, list_id=list_id))
+            _mark_text_lists(blocks, text_list_candidates)
         return blocks
 
     # 실제 표와 표처럼 배열된 그룹 도형을 찾고 캡션과 중첩 관계를 연결한다.

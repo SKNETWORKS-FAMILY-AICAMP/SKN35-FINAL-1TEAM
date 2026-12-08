@@ -49,7 +49,7 @@ export interface ChangeView {
 }
 
 // 기획서 5-1: 읽음 표시 용도. 어느 쪽을 눌러도 팀별 읽음 카운트가 올라간다
-export type TeamResponse = '작업 필요' | '작업 없음'
+export type TeamResponse = '작업 필요' | '작업 불필요'
 
 // 문서별 승인 설정. 생략 문서는 제출하면 바로 HEAD 에 반영된다 (PM·PL 이 지정)
 export type ApprovalPolicy = 'REQUIRED' | 'SKIP'
@@ -116,7 +116,8 @@ export interface DocumentSummary {
   owner: string
   version: number
   scope: Scope
-  updatedAt: string
+  updatedAt: string // 화면 표시용 "MM.DD HH:mm"
+  updatedAtTime: number // 정렬·기간 계산용 (ms). 백엔드 updatedAt 을 그대로 읽은 값
   changes: number
   pending: boolean
   summary: string
@@ -125,9 +126,12 @@ export interface DocumentSummary {
   approvalPolicy?: ApprovalPolicy // 백엔드 응답에 아직 없음. 없으면 승인 필수로 본다
 }
 
+// GET /documents 응답 그대로 (updatedAtTime 은 화면용으로 프론트에서 붙인다)
+export type DocumentSummaryResponse = Omit<DocumentSummary, 'updatedAtTime'>
+
 const pad = (n: number) => String(n).padStart(2, '0')
 
-function formatDateTime(iso: string) {
+export function formatDateTime(iso: string) {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
   return `${pad(d.getMonth() + 1)}.${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
@@ -145,11 +149,12 @@ function readableSize(size: string) {
   return size && Number.isFinite(bytes) ? formatFileSize(bytes) : size
 }
 
-function toDisplay(doc: DocumentSummary): DocumentSummary {
+function toDisplay(doc: DocumentSummaryResponse): DocumentSummary {
   return {
     ...doc,
     ext: doc.ext.toUpperCase() as FileExt,
     updatedAt: formatDateTime(doc.updatedAt),
+    updatedAtTime: new Date(doc.updatedAt).getTime() || 0,
     size: readableSize(doc.size),
   }
 }
@@ -200,6 +205,8 @@ export interface DocumentReview {
   submitter: string
   status: SubmissionStatus
   approver: string // 현재 승인권자 (자기 승인이면 제출자와 같다)
+  approvalId: number // document_approval.approval_id. 승인·반려 요청에 쓴다
+  analysisId: number // 제출 때 쓴 분석 임시 ID (analysis_version_id). 제출 취소·승인권자 변경은 approvalId를 쓴다
   approvalPolicy: ApprovalPolicy
   fileName: string
   headVersion: string
@@ -226,7 +233,9 @@ export const documentQueries = {
     queryOptions({
       queryKey: ['documents', { projectId }],
       queryFn: async () => {
-        const documents = await request<DocumentSummary[]>(`/documents?project_id=${projectId}`)
+        const documents = await request<DocumentSummaryResponse[]>(
+          `/documents?project_id=${projectId}`,
+        )
         return documents.map(toDisplay)
       },
       enabled: projectId > 0,
@@ -248,14 +257,17 @@ export const documentQueries = {
     }),
 }
 
-export function approveDocument(docId: string) {
-  return request<void>(`/documents/${docId}/approve`, { method: 'POST' })
+export function approveDocument(approvalId: number) {
+  return request<void>('/documents/approve-document', {
+    method: 'POST',
+    body: JSON.stringify({ approval_id: approvalId }),
+  })
 }
 
-export function rejectDocument(docId: string, reason: string) {
-  return request<void>(`/documents/${docId}/reject`, {
+export function rejectDocument(approvalId: number, reason: string) {
+  return request<void>('/documents/reject-document', {
     method: 'POST',
-    body: JSON.stringify({ reason }),
+    body: JSON.stringify({ approval_id: approvalId, reject_reason: reason }),
   })
 }
 
@@ -308,9 +320,7 @@ export function startDocumentAnalysis(body: StartAnalysisBody) {
   })
 }
 
-// ---- 아래는 백엔드 미구현 (MSW 목업)
-
-// POST /documents/uploads 응답. 가드레일(형식·크기·매크로·악성 파일)을 통과하면 바로 돌아오고,
+// POST /documents/upload-document 응답. 가드레일(형식·크기·매크로·악성 파일)을 통과하면 바로 돌아오고,
 // 파싱·개인정보 마스킹·인젝션 검사는 뒤에서(Celery) 이어서 한다. 걸리면 400 + detail
 export interface UploadResponse {
   upload_id: string
@@ -323,28 +333,44 @@ export function uploadDocumentFile(file: File, projectId: number) {
   const form = new FormData()
   form.append('file', file)
   form.append('project_id', String(projectId))
-  return request<UploadResponse>('/documents/uploads', { method: 'POST', body: form })
+  return request<UploadResponse>('/documents/upload-document', { method: 'POST', body: form })
 }
 
 // 문서별 "승인 필수 / 승인 생략" 지정: PM, 그 문서 소유 팀 PL
 export function setApprovalPolicy(docId: string, policy: ApprovalPolicy) {
-  return request<void>(`/documents/${docId}/approval-policy`, {
+  return request<void>(`/documents/approval-policy/${docId}`, {
     method: 'PATCH',
     body: JSON.stringify({ policy }),
   })
 }
 
-// 제출 뒤에도 승인권자 변경·취소 가능 (승인 대기 중 부재 대응, 기획서 4-1)
-export function changeApprover(docId: string, approverMemberId: number) {
-  return request<void>(`/documents/${docId}/submission`, {
+// 승인 대기 중인 제출 취소. 경로의 ID는 승인 요청 ID (document_approval.approval_id)
+export function cancelSubmission(approvalId: number) {
+  return request<void>(`/documents/approval-request/${approvalId}`, { method: 'DELETE' })
+}
+
+// PATCH /documents/approval-request/{approval_id} 응답 = backend ApprovalApproverUpdateResponse
+export interface ApproverChangeResponse {
+  approval_id: number
+  version_id: number
+  user_id: number // 제출자
+  to_user_id: number // 새 승인권자의 project_member_id
+  status: 'APPROVED' | 'PENDING' | 'REJECTED' | 'CANCELED' // 백엔드 ApprovalStatus (CANCELED 철자 주의)
+  is_self_approval: 'Y' | 'N'
+  approval_mode: 'SKIP' | 'SELF' | 'NORMAL'
+  version_number: number | null
+}
+
+// 제출 뒤에도 승인권자 변경 가능 (승인 대기 중 부재 대응, 기획서 4-1). 제출 내용 수정은 없다: 취소 후 다시 제출
+// 새 승인권자는 user_id로 보낸다 (project_member_id가 아니다)
+export function changeApprover(approvalId: number, approverUserId: number) {
+  return request<ApproverChangeResponse>(`/documents/approval-request/${approvalId}`, {
     method: 'PATCH',
-    body: JSON.stringify({ approver_member_id: approverMemberId }),
+    body: JSON.stringify({ user_id: approverUserId }),
   })
 }
 
-export function cancelSubmission(docId: string) {
-  return request<void>(`/documents/${docId}/submission`, { method: 'DELETE' })
-}
+// ---- 아래는 백엔드 미구현 (MSW 목업)
 
 // 승인권자도 영향 팀을 추가·제외할 수 있다. 바꾼 기록은 추론 로그에 남아 다음 판정에 쓰인다
 export function updateImpactTeams(docId: string, teams: string[], reason: string) {

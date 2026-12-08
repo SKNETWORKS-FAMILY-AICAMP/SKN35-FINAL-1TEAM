@@ -1,10 +1,16 @@
 import hashlib
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.core.enums import YN, ApprovalMode, ApprovalStatus, DocumentGrade
+from app.core.enums import (
+    YN,
+    ApprovalMode,
+    ApprovalStatus,
+    DocumentGrade,
+    ProjectMemberRole,
+)
 from app.documents.models import (
     Document,
     DocumentApproval,
@@ -41,6 +47,59 @@ async def get_project_teams(db: AsyncSession, project_id: int):
             select(ProjectTeam).where(
                 ProjectTeam.project_id == project_id,
             )
+        )
+    ).all()
+
+
+async def list_pending_approval_requests(db: AsyncSession, project_id: int, user: User):
+    approver = aliased(ProjectMember)
+    submitter = aliased(ProjectMember)
+    return (
+        await db.execute(
+            select(DocumentApproval, DocumentVersion, User.name, ProjectTeam.name)
+            .select_from(DocumentApproval)
+            .join(DocumentVersion, DocumentApproval.version_id == DocumentVersion.version_id)
+            .join(Document, DocumentVersion.document_id == Document.document_id)
+            .join(Project, Document.project_id == Project.project_id)
+            .join(approver, DocumentApproval.to_user_id == approver.project_member_id)
+            .join(submitter, DocumentApproval.from_user_id == submitter.project_member_id)
+            .join(User, submitter.user_id == User.user_id)
+            .outerjoin(ProjectTeam, DocumentVersion.project_team_id == ProjectTeam.project_team_id)
+            .where(
+                Document.project_id == project_id,
+                Project.company_id == user.company_id,
+                approver.project_id == project_id,
+                approver.user_id == user.user_id,
+                approver.is_deleted == YN.N,
+                Document.is_deleted == YN.N,
+                DocumentApproval.status == ApprovalStatus.PENDING,
+                or_(
+                    approver.role == ProjectMemberRole.PM,
+                    and_(
+                        approver.role == ProjectMemberRole.PL,
+                        submitter.project_team_id.is_not(None),
+                        approver.project_team_id == submitter.project_team_id,
+                    ),
+                ),
+            )
+            .order_by(DocumentApproval.created_at.desc(), DocumentApproval.approval_id.desc())
+        )
+    ).all()
+
+
+async def list_team_head_versions(db: AsyncSession, project_id: int):
+    """영향 팀 판정 재료: 프로젝트에서 팀이 소유한 HEAD 버전 (삭제된 문서·팀 없는 문서 제외)."""
+    return (
+        await db.scalars(
+            select(DocumentVersion)
+            .join(Document, Document.head_version_id == DocumentVersion.version_id)
+            .where(
+                Document.project_id == project_id,
+                Document.is_deleted == YN.N,
+                DocumentVersion.project_team_id.is_not(None),
+                DocumentVersion.s3_path.is_not(None),
+            )
+            .order_by(DocumentVersion.version_id)
         )
     ).all()
 
@@ -111,11 +170,21 @@ async def get_document_for_update(db: AsyncSession, document_id: int):
             Document.document_id == document_id,
         )
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
 
 
 async def get_version(db: AsyncSession, version_id: int):
     return await db.get(DocumentVersion, version_id)
+
+
+async def get_version_for_update(db: AsyncSession, version_id: int):
+    return await db.scalar(
+        select(DocumentVersion)
+        .where(DocumentVersion.version_id == version_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
 
 
 async def get_document(db: AsyncSession, document_id: int):
@@ -144,6 +213,40 @@ async def get_version_approval(db: AsyncSession, version_id: int):
     return await db.scalar(
         select(DocumentApproval).where(DocumentApproval.version_id == version_id)
     )
+
+
+async def get_version_detail(db: AsyncSession, version_id: int):
+    """열람 권한 확인 후 문서 상세 화면에 필요한 이름과 버전 번호를 조회한다."""
+    submitter = aliased(ProjectMember)
+    submitter_user = aliased(User)
+    approver = aliased(ProjectMember)
+    approver_user = aliased(User)
+    head = aliased(DocumentVersion)
+    base = aliased(DocumentVersion)
+    return (
+        await db.execute(
+            select(
+                ProjectTeam.name.label("team"),
+                submitter_user.name.label("submitter"),
+                approver_user.name.label("approver"),
+                head.version_number.label("head_version_number"),
+                base.version_number.label("base_version_number"),
+            )
+            .select_from(DocumentVersion)
+            .join(Document, DocumentVersion.document_id == Document.document_id)
+            .outerjoin(DocumentApproval, DocumentApproval.version_id == DocumentVersion.version_id)
+            .outerjoin(ProjectTeam, ProjectTeam.project_team_id == DocumentVersion.project_team_id)
+            .join(submitter, submitter.project_member_id == func.coalesce(
+                DocumentApproval.from_user_id, DocumentVersion.upload_user,
+            ))
+            .join(submitter_user, submitter_user.user_id == submitter.user_id)
+            .outerjoin(approver, approver.project_member_id == DocumentApproval.to_user_id)
+            .outerjoin(approver_user, approver_user.user_id == approver.user_id)
+            .outerjoin(head, head.version_id == Document.head_version_id)
+            .outerjoin(base, base.version_id == DocumentVersion.base_version_id)
+            .where(DocumentVersion.version_id == version_id)
+        )
+    ).one_or_none()
 
 
 async def get_latest_document_version(db: AsyncSession, document_id: int):

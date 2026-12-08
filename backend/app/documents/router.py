@@ -17,6 +17,8 @@ from app.auth.dependencies import CurrentUser
 from app.db.session import SessionDep
 from app.documents import service
 from app.documents.schemas import (
+    ApprovalApproverUpdateRequest,
+    ApprovalApproverUpdateResponse,
     ApprovalRequest,
     ApprovalRequestResponse,
     DocumentAnalysisRequest,
@@ -31,12 +33,24 @@ from app.documents.schemas import (
     DocumentSummary,
     DocumentUploadResponse,
     DocumentVersionAnalysisResult,
+    PendingApprovalRequest,
 )
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 AnalysisId = Annotated[int, Path(gt=0, le=2**52 - 1)]
 
 
+# 프로젝트 멤버가 열람할 수 있는 승인된 HEAD 문서 목록 조회 api
+@router.get("", response_model=list[DocumentSummary])
+async def list_documents(
+    project_id: Annotated[int, Query(gt=0)],
+    db: SessionDep,
+    current_user: CurrentUser,
+):
+    return await service.list_documents(db, current_user, project_id)
+
+
+# 사용자 문서 업로드 api
 @router.post("/upload-document", response_model=DocumentUploadResponse, status_code=status.HTTP_201_CREATED)
 async def upload_document_file(
     db: SessionDep,
@@ -47,7 +61,8 @@ async def upload_document_file(
     return await service.upload_document_file(db, file, project_id, current_user)
 
 
-@router.patch("/approval_policy/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+# 문서 승인 필수/생략 선택 api
+@router.patch("/approval-policy/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def update_document_approval_policy(
     document_id: Annotated[int, Path(gt=0)],
     db: SessionDep,
@@ -58,6 +73,7 @@ async def update_document_approval_policy(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+# 문서 분석 실행 api
 @router.post(
     "/document-analysis",
     response_model=DocumentAnalysisStartResponse,
@@ -71,6 +87,7 @@ async def start_document_analysis(
     return await service.start_document_analysis(db, body, current_user)
 
 
+# 실시간 분석 상태 결과 조회 api (DB + redis)
 @router.get(
     "/document-analysis/result/{version_id}", response_model=DocumentAnalysisResult
 )
@@ -80,13 +97,15 @@ async def get_document_analysis_result(
     return await service.get_document_analysis_result(db, version_id, current_user)
 
 
-@router.get("/versions/{version_id}/analysis", response_model=DocumentVersionAnalysisResult)
+# 특정 문서 버전의 상세 정보 및 저장된 분석 결과 조회 API
+@router.get("/document-version/{version_id}", response_model=DocumentVersionAnalysisResult)
 async def get_version_analysis(
     version_id: Annotated[int, Path(gt=0)], db: SessionDep, current_user: CurrentUser
 ):
     return await service.get_version_analysis(db, version_id, current_user)
 
 
+# 영향 팀 판정 조회 api (LLM 파이프라인 개발 후 구현 예정)
 @router.get(
     "/document-analysis/impact/{version_id}", response_model=DocumentImpactResult
 )
@@ -94,6 +113,7 @@ async def get_document_impact_result(version_id: AnalysisId, current_user: Curre
     return await service.get_document_impact_result(version_id, current_user)
 
 
+# 문서 승인 요청 전송 api
 @router.post("/approval-request/{version_id}", response_model=ApprovalRequestResponse)
 async def request_document_approval(
     version_id: AnalysisId,
@@ -104,26 +124,39 @@ async def request_document_approval(
     return await service.request_document_approval(db, version_id, body, current_user)
 
 
-@router.delete("/approval-request/{version_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def cancel_approval_request(
-    version_id: AnalysisId,
+# 지정된 승인권자의 승인 대기 목록 조회 api
+@router.get("/approval-request/{project_id}", response_model=list[PendingApprovalRequest])
+async def list_pending_approval_requests(
+    project_id: Annotated[int, Path(gt=0)],
     db: SessionDep,
     current_user: CurrentUser,
 ):
-    await service.cancel_approval_request(db, version_id, current_user)
+    return await service.list_pending_approval_requests(db, project_id, current_user)
+
+
+# 제출자의 승인권자 변경 api
+@router.patch("/approval-request/{approval_id}", response_model=ApprovalApproverUpdateResponse)
+async def update_approval_request_approver(
+    approval_id: Annotated[int, Path(gt=0)],
+    db: SessionDep,
+    current_user: CurrentUser,
+    body: ApprovalApproverUpdateRequest,
+):
+    return await service.update_approval_request_approver(db, approval_id, body, current_user)
+
+
+# 문서 승인 요청 취소 api (DB approval_id 기준)
+@router.delete("/approval-request/{approval_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def cancel_approval_request(
+    approval_id: Annotated[int, Path(gt=0)],
+    db: SessionDep,
+    current_user: CurrentUser,
+):
+    await service.cancel_approval_request(db, approval_id, current_user)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-# 프로젝트 멤버가 열람할 수 있는 승인된 HEAD 문서 목록
-@router.get("", response_model=list[DocumentSummary])
-async def list_documents(
-    project_id: Annotated[int, Query(gt=0)],
-    db: SessionDep,
-    current_user: CurrentUser,
-):
-    return await service.list_documents(db, current_user, project_id)
-
-
+# 문서 다운로드 api
 @router.get("/download-document", response_class=FileResponse)
 async def download_document(
     db: SessionDep,
@@ -134,6 +167,7 @@ async def download_document(
     return await service.download_document(db, current_user, filename, version_id)
 
 
+# 승인권자의 문서 승인 api
 @router.post("/approve-document", response_model=DocumentApproveResponse)
 async def approve_document(
     db: SessionDep, current_user: CurrentUser, body: DocumentApproveRequest
@@ -141,6 +175,7 @@ async def approve_document(
     return await service.approve_document(db, body.approval_id, current_user)
 
 
+# 승인권자의 문서 반려 api
 @router.post("/reject-document", response_model=DocumentRejectResponse)
 async def reject_document(
     db: SessionDep, current_user: CurrentUser, body: DocumentRejectRequest

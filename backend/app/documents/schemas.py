@@ -159,13 +159,29 @@ class DocumentAnalysisResult(BaseModel):
 
 
 class DocumentVersionAnalysisResult(DocumentAnalysisResult):
-    """DB version_id 기준. 승인·반려·취소 이후에도 저장된 결과를 반환한다."""
+    """DB version_id 기준 문서 상세 및 저장된 분석 결과."""
 
     document_id: int
     analysis_version_id: int | None = None
     approval_id: int | None = None
     approval_status: ApprovalStatus | None = None
     summary: list[str] = Field(default_factory=list)
+    name: str
+    team: str = Field(description="문서 소유 팀 이름. 팀 없는 문서는 'PM 문서'")
+    submitter: str
+    approver: str | None
+    requested_at: datetime | None = Field(description="승인 요청 생성 시각 (approval.created_at)")
+    head_version_number: int | None = Field(description="현재 HEAD의 확정 버전 번호")
+    base_version_number: int | None = Field(description="조회한 버전의 기준 버전 번호")
+    version_number: int | None = Field(description="조회한 버전의 확정 번호. 승인 전에는 null")
+    document_grade: DocumentGrade
+    original_filename: str | None = Field(description="원본 파일명. 저장 정보가 없으면 저장 경로의 파일명으로 대체")
+    file_ext: str | None = Field(description="점 없는 대문자 확장자. 확장자가 없으면 빈 문자열")
+    file_size: int | None = Field(ge=0, description="파일 크기 (바이트). 저장 정보가 없으면 null")
+    need_approval: YN
+    is_self_approval: YN | None
+    approval_mode: ApprovalMode | None
+    reject_reason: str | None
 
 
 class ImpactCandidate(BaseModel):
@@ -196,6 +212,32 @@ class ApprovalRequestResponse(BaseModel):
     status: ApprovalStatus
     is_self_approval: YN = YN.N
     approval_mode: ApprovalMode = ApprovalMode.NORMAL
+
+
+class PendingApprovalRequest(BaseModel):
+    approval_id: int
+    version_id: int
+    name: str
+    version_number: int | None = Field(description="승인 시 확정되며 대기 중에는 null")
+    submitter: str
+    team: str
+    requested_at: datetime
+    is_self_approval: YN
+
+
+class ApprovalApproverUpdateRequest(BaseModel):
+    user_id: int = Field(gt=0, description="새 승인권자의 사용자 ID (project_member_id가 아님)")
+
+
+class ApprovalApproverUpdateResponse(BaseModel):
+    approval_id: int
+    version_id: int
+    user_id: int
+    to_user_id: int = Field(description="새 승인권자의 project_member_id")
+    status: ApprovalStatus
+    is_self_approval: YN
+    approval_mode: ApprovalMode
+    version_number: int | None
 
 
 ApprovalPolicy = Literal["REQUIRED", "SKIP"]

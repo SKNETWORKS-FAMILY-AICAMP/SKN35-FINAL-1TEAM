@@ -43,22 +43,10 @@ export interface DocumentOverview {
   read_counts: TeamReadCount[] // 마지막 변경 알림의 팀별 읽음 (예: A팀 1/4)
 }
 
-// PM·PMO 가 받는 업데이트 알림 (확인 응답 필요 없음)
-export interface UpdateItem {
-  id: string
-  doc_id: string
-  doc: string
-  version: string
-  time: string
-  kind: 'APPROVED' | 'AUTO_MINOR' | 'NEW_DOCUMENT' | 'ROLLBACK' | 'CHANGE_REQUEST'
-  message: string
-}
-
 export interface ProjectOverview {
   stats: OverviewStats
   teams: TeamOverview[]
   documents: DocumentOverview[]
-  updates: UpdateItem[]
 }
 
 export type AuditCategory = 'SUBMISSION' | 'ACCESS' | 'RESPONSE' | 'SPECIAL' | 'AI'

@@ -1,0 +1,221 @@
+"""문서 작업. 둘 다 parse 큐에서 돈다 (워커 한 개면 들어온 순서대로 처리 → 미리 파싱이 분석보다 먼저 끝난다).
+
+prepare_upload(storage_key, file_hash=None)
+    업로드 직후. 새 파일을 파싱 → 마스킹 → 인젝션 검사해 파싱 캐시(app/worker/parsed_cache.py)에 저장한다.
+    사용자가 문서·승인자를 고르는 동안 미리 끝내 두는 최적화라, 실패해도 분석 때 다시 하면 된다.
+
+analyze_version(analysis_id)
+    "분석 시작" 뒤. 백엔드가 만든 Redis 분석 기록(documents:analysis:{id})을 읽고
+    새 파일·HEAD·기준 버전을 캐시에서 꺼내(없으면 파싱해 저장) 비교한 뒤, 같은 기록의 result만 바꾼다.
+    PENDING → RUNNING → COMPLETED 또는 FAILED(error = 사용자에게 보여 줄 문구).
+
+    백엔드가 분석 기록에 넣어 주는 값 (DB는 워커가 읽지 않는다):
+        file_path, file_hash                                  제출 파일 (이미 있음)
+        head: {"storage_key", "file_hash", "label"} | null    현재 HEAD (새 문서면 null)
+        base: {"storage_key", "file_hash"} | null             제출자가 받아서 고친 기준 버전 (HEAD와 같으면 null이어도 됨)
+    워커가 기록에 더하는 값:
+        result   DocumentAnalysisResult 형식 (app/documents/schemas.py)
+        content  {"hash", "version", "paragraph_count"}  본문 해시 → 승인 요청 때 analysis_metadata에 저장
+    COMPLETED면 영향 팀 판정·요약 작업(impact.judge, default 큐)을 이어서 등록한다.
+
+Redis는 동기 클라이언트를 쓴다 (app.db.redis의 비동기 클라이언트는 FastAPI 이벤트 루프 전용).
+"""
+
+import json
+import logging
+import time
+from functools import lru_cache
+
+from celery.exceptions import SoftTimeLimitExceeded
+from redis import Redis
+from redis.exceptions import RedisError, WatchError
+
+from app.core.config import settings
+from app.pipeline.analyze import ParseError, analyze
+from app.pipeline.chunking.hashing import CONTENT_HASH_VERSION, content_hash
+from app.pipeline.normalizing.normalize import finalize_blocks
+from app.storage import StorageError, get_storage
+from app.worker.celery_app import celery_app
+from app.worker.parsed_cache import SourceFile, get_prepared
+
+logger = logging.getLogger(__name__)
+
+UNKNOWN_ERROR_MESSAGE = "문서를 분석하지 못했습니다. 잠시 후 다시 시도해 주세요."
+TIMEOUT_MESSAGE = "문서가 커서 분석 시간이 초과되었습니다. 문서를 나눠 다시 올려 주세요."
+MISSING_FILE_MESSAGE = "분석할 파일을 찾을 수 없습니다. 다시 업로드해 주세요."
+STORAGE_RETRIES = 3
+
+# app/documents/service.py의 _analysis_key와 같은 형식 (백엔드가 만들고 워커는 result만 바꾼다)
+ANALYSIS_PREFIX = "documents:analysis"
+FINISHED = {"COMPLETED", "FAILED"}
+IMPACT_TASK = "impact.judge"
+# 업로드 원본 정리 목록 (sorted set: 저장 키 → 업로드 시각). Beat가 오래된 것 중 제출되지 않은 원본을 지운다
+UPLOAD_REGISTRY = "documents:temp_uploads"
+
+
+def analysis_key(analysis_id: int) -> str:
+    return f"{ANALYSIS_PREFIX}:{analysis_id}"
+
+
+@lru_cache(maxsize=1)
+def get_sync_redis() -> Redis:
+    # redis-py 연결 풀은 fork된 자식 프로세스에서 알아서 새로 연결한다
+    return Redis.from_url(settings.REDIS_URL, decode_responses=True)
+
+
+@celery_app.task(
+    name="documents.prepare_upload",
+    autoretry_for=(StorageError,),
+    retry_backoff=True,
+    max_retries=STORAGE_RETRIES,
+)
+def prepare_upload(storage_key: str, file_hash: str | None = None) -> str:
+    """미리 파싱해 캐시에 둔다. 이미 있으면 바로 끝난다. 실패해도 분석 작업이 다시 해서 사용자에게 알린다.
+    업로드 원본은 버려진 업로드 정리 목록(UPLOAD_REGISTRY)에 올린다 (app/worker/tasks/maintenance.py)."""
+    try:
+        # 처음 올린 시각만 남긴다 (재시도해도 시각이 늦춰지지 않게 nx)
+        get_sync_redis().zadd(UPLOAD_REGISTRY, {storage_key: time.time()}, nx=True)
+    except RedisError:
+        logger.warning("업로드 정리 목록에 올리지 못했습니다: %s", storage_key)
+    try:
+        get_prepared(get_storage(), SourceFile(storage_key, file_hash), submitted=True)
+        return "COMPLETED"
+    except FileNotFoundError:
+        logger.warning("미리 파싱할 파일이 없습니다: %s", storage_key)
+    except ParseError as exc:  # 읽을 수 없는 파일, 인젝션 의심, 지원하지 않는 형식
+        logger.info("미리 파싱 불가: %s (%s)", storage_key, exc)
+    except SoftTimeLimitExceeded:
+        logger.warning("미리 파싱 시간 초과: %s", storage_key)
+    except StorageError:
+        raise  # 저장소 일시 오류 → 다시 시도
+    except Exception:
+        logger.exception("미리 파싱 실패: %s", storage_key)
+    return "FAILED"
+
+
+def update_record(redis: Redis, key: str, change) -> dict | None:
+    """기록을 읽어 change(record)로 고쳐 쓴다. 그사이 다른 곳이 고치면 다시 읽는다 (WATCH).
+    change가 None을 돌려주면 쓰지 않는다. 남은 만료 시간은 그대로 둔다."""
+    with redis.pipeline() as pipe:
+        while True:
+            try:
+                pipe.watch(key)
+                raw = pipe.get(key)
+                record = json.loads(raw) if raw is not None else None
+                updated = change(record) if record is not None else None
+                if updated is None:
+                    pipe.unwatch()
+                    return None
+                pipe.multi()
+                pipe.set(key, json.dumps(updated, ensure_ascii=False), keepttl=True)
+                pipe.execute()
+                return updated
+            except WatchError:
+                continue
+
+
+def _set_result(redis: Redis, key: str, result: dict, **extra) -> bool:
+    def change(record):
+        if record.get("result", {}).get("status") in FINISHED:
+            return None  # 이미 끝난 분석 (중복 실행)
+        record["result"] = result
+        record.update(extra)
+        return record
+
+    return update_record(redis, key, change) is not None
+
+
+def _failed(analysis_id: int, message: str) -> dict:
+    return {"version_id": analysis_id, "status": "FAILED", "error": message, "placeholder": False}
+
+
+def _run_analysis(analysis_id: int, record: dict) -> tuple[dict, dict]:
+    storage = get_storage()
+    new = get_prepared(storage, SourceFile(record["file_path"], record.get("file_hash")), submitted=True)
+    head = base = None
+    head_info, base_info = record.get("head"), record.get("base")
+    if head_info:
+        head = get_prepared(
+            storage, SourceFile(head_info["storage_key"], head_info.get("file_hash")),
+            submitted=False, label="현재 HEAD",
+        )
+        same_as_head = base_info and base_info.get("file_hash") == head_info.get("file_hash")
+        if base_info and not same_as_head:
+            base = get_prepared(
+                storage, SourceFile(base_info["storage_key"], base_info.get("file_hash")),
+                submitted=False, label="기준 버전",
+            )
+    result = analyze(
+        prepared=new,
+        head_document=head.document if head else None,
+        base_document=base.document if base else None,
+        head_label=(head_info or {}).get("label", ""),
+        mask_key=settings.PII_MASK_KEY,
+    )
+    paragraphs = finalize_blocks(new.document)
+    content = {
+        "hash": content_hash(paragraphs),
+        "version": CONTENT_HASH_VERSION,
+        "paragraph_count": sum(1 for p in paragraphs if not p.is_noise),
+    }
+    payload = {
+        "version_id": analysis_id,
+        "status": "COMPLETED",
+        "error": None,
+        **result.as_dict(),
+        "placeholder": False,
+    }
+    return payload, content
+
+
+@celery_app.task(
+    bind=True,
+    name="documents.analyze_version",
+    autoretry_for=(RedisError,),
+    retry_backoff=True,
+    max_retries=STORAGE_RETRIES,
+)
+def analyze_version(self, analysis_id: int) -> str:
+    """분석하고 결과 상태(COMPLETED·FAILED·SKIPPED·MISSING)를 돌려준다. 몇 번 실행해도 결과가 같다."""
+    redis = get_sync_redis()
+    key = analysis_key(analysis_id)
+
+    def start(record):
+        result = record.get("result", {})
+        if result.get("status") in FINISHED:
+            return None
+        record["result"] = {**result, "version_id": analysis_id, "status": "RUNNING"}
+        return record
+
+    record = update_record(redis, key, start)
+    if record is None:
+        exists = redis.exists(key)
+        return "SKIPPED" if exists else "MISSING"  # 끝난 분석이거나 기록이 만료·취소됨
+
+    try:
+        payload, content = _run_analysis(analysis_id, record)
+    except FileNotFoundError:
+        logger.warning("분석할 파일이 없습니다: analysis_id=%s", analysis_id)
+        payload, content = _failed(analysis_id, MISSING_FILE_MESSAGE), None
+    except ParseError as exc:  # 사용자용 문구 그대로 (InjectionBlocked 포함)
+        payload, content = _failed(analysis_id, str(exc)), None
+    except SoftTimeLimitExceeded:
+        payload, content = _failed(analysis_id, TIMEOUT_MESSAGE), None
+    except StorageError as exc:
+        if self.request.retries < STORAGE_RETRIES:
+            raise self.retry(exc=exc, countdown=2 ** (self.request.retries + 1)) from exc
+        logger.exception("저장소 오류로 분석 실패: analysis_id=%s", analysis_id)
+        payload, content = _failed(analysis_id, UNKNOWN_ERROR_MESSAGE), None
+    except Exception:
+        logger.exception("분석 실패: analysis_id=%s", analysis_id)
+        payload, content = _failed(analysis_id, UNKNOWN_ERROR_MESSAGE), None
+
+    extra = {"content": content} if content else {}
+    written = _set_result(redis, key, payload, **extra)
+    if written and payload["status"] == "COMPLETED":
+        # 영향 팀 판정·요약 (app/worker/tasks/impact.py). 이름으로 보내 순환 import를 피한다
+        try:
+            celery_app.send_task(IMPACT_TASK, args=[analysis_id])
+        except Exception:
+            logger.exception("영향 팀 판정 작업 등록 실패: analysis_id=%s", analysis_id)
+    return payload["status"]
