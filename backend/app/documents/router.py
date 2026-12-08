@@ -97,7 +97,7 @@ async def get_document_analysis_result(
     return await service.get_document_analysis_result(db, version_id, current_user)
 
 
-# version_id를 통한 DB 문서 정보 조회 (?)
+# 특정 문서 버전의 상세 정보 및 저장된 분석 결과 조회 API
 @router.get("/document-version/{version_id}", response_model=DocumentVersionAnalysisResult)
 async def get_version_analysis(
     version_id: Annotated[int, Path(gt=0)], db: SessionDep, current_user: CurrentUser
