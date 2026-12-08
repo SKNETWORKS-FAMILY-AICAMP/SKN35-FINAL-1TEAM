@@ -23,6 +23,8 @@ SUMMARY_LINES = 3
 # 입력이 너무 길면 비용·시간이 늘고 요약 품질도 떨어진다. 앞쪽(문서 순서) 변경부터 넣는다
 MAX_CHANGES = 60
 MAX_VALUE_CHARS = 300
+# 한국어 요약인데 모델이 가끔 일본·중국식 마침표(。, 반각 ｡)를 붙인다
+_CJK_STOPS = "。｡"
 
 
 class SummaryOutput(BaseModel):
@@ -68,6 +70,14 @@ def build_summary_input(*, document_name: str, is_new: bool, rows: Iterable[Mapp
     }
 
 
+def clean_line(line: str) -> str:
+    """요약 한 줄 정리. 줄 끝의 。는 지우고, 줄 안의 。는 '.'로 바꾼다."""
+    text = line.strip().rstrip(_CJK_STOPS + " ").strip()
+    for stop in _CJK_STOPS:
+        text = text.replace(stop, ".")
+    return text
+
+
 def summarize(problem: dict, *, client: OpenAI, model: str) -> SummaryResult:
     """요약 3줄. 변경이 하나도 없으면 LLM을 부르지 않고 빈 목록을 돌려준다."""
     if not problem["changes"]:
@@ -80,7 +90,7 @@ def summarize(problem: dict, *, client: OpenAI, model: str) -> SummaryResult:
         text_format=SummaryOutput,
     )
     output = response.output_parsed
-    lines = [line.strip() for line in (output.lines if output else []) if line and line.strip()]
+    lines = [text for line in (output.lines if output else []) if line and (text := clean_line(line))]
     usage = response.usage
     return SummaryResult(
         lines=lines[:SUMMARY_LINES],
