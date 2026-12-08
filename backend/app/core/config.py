@@ -75,6 +75,12 @@ class Settings(BaseSettings):
     LLM_SUMMARY_MODEL: str = ""
     LLM_TIMEOUT_SECONDS: str = ""  # 초. .env.example처럼 빈 값이어도 서버가 뜨도록 문자열로 받는다 (비면 60)
 
+    # 임베딩 모델
+    EMBEDDING_MODEL: str = "bge-m3"
+    EMBEDDING_DEVICE: str = "cpu"  # cpu | cuda
+
+
+
     @property
     def DATABASE_URL(self) -> str:
         password = quote_plus(self.POSTGRES_PASSWORD)
