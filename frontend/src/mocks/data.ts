@@ -14,7 +14,7 @@ import type { ConfirmedChange, ReceivedNotification, SentChange } from '../api/n
 import type { CompanyUser } from '../api/organizations'
 import type {
   Invitation,
-  PendingApproval,
+  PendingApprovalResponse,
   Project,
   ProjectMember,
   ProjectMetric,
@@ -372,24 +372,29 @@ export const confirmedChanges: ConfirmedChange[] = [
   },
 ]
 
-export const pendingApprovals: PendingApproval[] = [
+// GET /documents/approval-request/{project_id} 응답 모양 (backend PendingApprovalRequest)
+export const pendingApprovals: PendingApprovalResponse[] = [
   {
-    id: 'ap-1',
-    docId: '2',
-    doc: 'UI 가이드',
-    version: 'v5',
+    approval_id: 11,
+    version_id: 21,
+    document_id: 2,
+    name: 'UI 가이드',
+    version_number: null,
     submitter: '홍길동',
     team: '디자인&퍼블리싱',
-    time: '2시간 전',
+    requested_at: '2026-11-24T07:10:00+09:00',
+    is_self_approval: 'N',
   },
   {
-    id: 'ap-2',
-    docId: '4',
-    doc: '주문 테이블 정의서',
-    version: 'v2',
+    approval_id: 12,
+    version_id: 22,
+    document_id: 4,
+    name: '주문 테이블 정의서',
+    version_number: null,
     submitter: '홍길동',
     team: '공통기술·데이터',
-    time: '어제 20:15',
+    requested_at: '2026-11-23T20:15:00+09:00',
+    is_self_approval: 'N',
   },
 ]
 

@@ -32,7 +32,7 @@ function SubmitterPanel({ review, onNotify }: SubmitterPanelProps) {
     queryClient.invalidateQueries({ queryKey: documentQueries.review(review.id).queryKey })
 
   const changeMutation = useMutation({
-    mutationFn: () => changeApprover(review.id, Number(approverId)),
+    mutationFn: () => changeApprover(review.approvalId, Number(approverId)),
     onSuccess: () => {
       refresh()
       setApproverId('')
@@ -42,7 +42,7 @@ function SubmitterPanel({ review, onNotify }: SubmitterPanelProps) {
   })
 
   const cancelMutation = useMutation({
-    mutationFn: () => cancelSubmission(review.analysisId),
+    mutationFn: () => cancelSubmission(review.approvalId),
     onSuccess: () => {
       refresh()
       setCancelOpen(false)
@@ -97,7 +97,7 @@ function SubmitterPanel({ review, onNotify }: SubmitterPanelProps) {
               >
                 <option value="">다른 승인권자 선택</option>
                 {approvers.map((a) => (
-                  <option key={a.project_member_id} value={a.project_member_id}>
+                  <option key={a.project_member_id} value={a.user_id}>
                     {a.name} · {a.is_pm ? 'PM' : 'PL'}
                   </option>
                 ))}

@@ -839,7 +839,7 @@ export const implementedHandlers = [
     },
   ),
   http.patch<{ docId: string }, { policy: ApprovalPolicy }>(
-    `${API}/documents/approval_policy/:docId`,
+    `${API}/documents/approval-policy/:docId`,
     async ({ params, request }) => {
       const { policy } = await request.json()
       const doc = documents.find((d) => d.id === params.docId)
@@ -851,18 +851,39 @@ export const implementedHandlers = [
       return noContent()
     },
   ),
-  http.delete(`${API}/documents/approval-request/:versionId`, ({ request }) => {
+  http.delete(`${API}/documents/approval-request/:approvalId`, ({ request }) => {
     const member = getMockMember(request)
     if (member && member.name !== documentReview.submitter) return forbidden()
     documentReview.status = 'CANCELLED'
     return noContent()
   }),
+  http.get(`${API}/documents/approval-request/:projectId`, () => HttpResponse.json(pendingApprovals)),
+  http.patch<{ approvalId: string }, { user_id: number }>(
+    `${API}/documents/approval-request/:approvalId`,
+    async ({ params, request }) => {
+      const member = getMockMember(request)
+      if (member && member.name !== documentReview.submitter) return forbidden()
+      const { user_id } = await request.json()
+      const approver = projectMembers.find((m) => m.user_id === user_id)
+      if (!approver) return notFound()
+      documentReview.approver = nameOf(approver.user_id)
+      return HttpResponse.json({
+        approval_id: Number(params.approvalId),
+        version_id: Number(params.approvalId),
+        user_id: member?.user_id ?? 0,
+        to_user_id: approver.project_member_id,
+        status: 'PENDING',
+        is_self_approval: 'N',
+        approval_mode: 'NORMAL',
+        version_number: null,
+      })
+    },
+  ),
 ]
 
 // 백엔드에 아직 없는 API 의 목업
 export const pendingHandlers = [
   http.get(`${API}/projects/:projectId/metrics`, () => HttpResponse.json(metrics)),
-  http.get(`${API}/projects/:projectId/approvals`, () => HttpResponse.json(pendingApprovals)),
 
   // 상세 목업은 요구사항정의서 한 건만 있어 모든 문서에 같은 검토 데이터를 돌려준다
   http.get(`${API}/documents/:docId/review`, () => HttpResponse.json(documentReview)),
@@ -914,18 +935,6 @@ export const pendingHandlers = [
   http.get(`${API}/projects/:projectId/overview`, () => HttpResponse.json(projectOverview)),
   http.get(`${API}/projects/:projectId/audit-logs`, () => HttpResponse.json(auditLogs)),
 
-  http.patch<{ docId: string }, { approver_member_id: number }>(
-    `${API}/documents/:docId/submission`,
-    async ({ request }) => {
-      const member = getMockMember(request)
-      if (member && member.name !== documentReview.submitter) return forbidden()
-      const { approver_member_id } = await request.json()
-      const approver = projectMembers.find((m) => m.project_member_id === approver_member_id)
-      if (!approver) return notFound()
-      documentReview.approver = nameOf(approver.user_id)
-      return noContent()
-    },
-  ),
   http.put<{ docId: string }, { teams: string[]; reason: string }>(
     `${API}/documents/:docId/impact-teams`,
     async ({ request }) => {

@@ -131,7 +131,7 @@ export type DocumentSummaryResponse = Omit<DocumentSummary, 'updatedAtTime'>
 
 const pad = (n: number) => String(n).padStart(2, '0')
 
-function formatDateTime(iso: string) {
+export function formatDateTime(iso: string) {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
   return `${pad(d.getMonth() + 1)}.${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
@@ -206,7 +206,7 @@ export interface DocumentReview {
   status: SubmissionStatus
   approver: string // 현재 승인권자 (자기 승인이면 제출자와 같다)
   approvalId: number // document_approval.approval_id. 승인·반려 요청에 쓴다
-  analysisId: number // 제출 때 쓴 분석 임시 ID (analysis_version_id). 제출 취소 요청에 쓴다
+  analysisId: number // 제출 때 쓴 분석 임시 ID (analysis_version_id). 제출 취소·승인권자 변경은 approvalId를 쓴다
   approvalPolicy: ApprovalPolicy
   fileName: string
   headVersion: string
@@ -338,26 +338,39 @@ export function uploadDocumentFile(file: File, projectId: number) {
 
 // 문서별 "승인 필수 / 승인 생략" 지정: PM, 그 문서 소유 팀 PL
 export function setApprovalPolicy(docId: string, policy: ApprovalPolicy) {
-  return request<void>(`/documents/approval_policy/${docId}`, {
+  return request<void>(`/documents/approval-policy/${docId}`, {
     method: 'PATCH',
     body: JSON.stringify({ policy }),
   })
 }
 
-// 승인 대기 중인 제출 취소. 경로의 ID는 DB version_id가 아니라 제출 때 쓴 분석 임시 ID
-export function cancelSubmission(analysisId: number) {
-  return request<void>(`/documents/approval-request/${analysisId}`, { method: 'DELETE' })
+// 승인 대기 중인 제출 취소. 경로의 ID는 승인 요청 ID (document_approval.approval_id)
+export function cancelSubmission(approvalId: number) {
+  return request<void>(`/documents/approval-request/${approvalId}`, { method: 'DELETE' })
+}
+
+// PATCH /documents/approval-request/{approval_id} 응답 = backend ApprovalApproverUpdateResponse
+export interface ApproverChangeResponse {
+  approval_id: number
+  version_id: number
+  user_id: number // 제출자
+  to_user_id: number // 새 승인권자의 project_member_id
+  status: 'APPROVED' | 'PENDING' | 'REJECTED' | 'CANCELED' // 백엔드 ApprovalStatus (CANCELED 철자 주의)
+  is_self_approval: 'Y' | 'N'
+  approval_mode: 'SKIP' | 'SELF' | 'NORMAL'
+  version_number: number | null
+}
+
+// 제출 뒤에도 승인권자 변경 가능 (승인 대기 중 부재 대응, 기획서 4-1). 제출 내용 수정은 없다: 취소 후 다시 제출
+// 새 승인권자는 user_id로 보낸다 (project_member_id가 아니다)
+export function changeApprover(approvalId: number, approverUserId: number) {
+  return request<ApproverChangeResponse>(`/documents/approval-request/${approvalId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ user_id: approverUserId }),
+  })
 }
 
 // ---- 아래는 백엔드 미구현 (MSW 목업)
-
-// 제출 뒤에도 승인권자 변경 가능 (승인 대기 중 부재 대응, 기획서 4-1). 제출 내용 수정은 없다: 취소 후 다시 제출
-export function changeApprover(docId: string, approverMemberId: number) {
-  return request<void>(`/documents/${docId}/submission`, {
-    method: 'PATCH',
-    body: JSON.stringify({ approver_member_id: approverMemberId }),
-  })
-}
 
 // 승인권자도 영향 팀을 추가·제외할 수 있다. 바꾼 기록은 추론 로그에 남아 다음 판정에 쓰인다
 export function updateImpactTeams(docId: string, teams: string[], reason: string) {
