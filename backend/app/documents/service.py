@@ -567,11 +567,20 @@ async def _readable_version(db: AsyncSession, version_id: int, current_user: Use
 async def get_version_analysis(
     db: AsyncSession, version_id: int, current_user: User
 ) -> DocumentVersionAnalysisResult:
-    """실제 DB 버전 ID로 저장 결과를 읽는다. Redis와 원본 파일은 조회하지 않는다."""
+    """DB 버전 ID로 상세 정보와 저장 분석을 읽는다. Redis와 원본 파일은 조회하지 않는다."""
     document, version, approval = await _readable_version(db, version_id, current_user)
     if not _has_analysis_snapshot(version.analysis_metadata):
         raise NotFoundError("이 버전에는 저장된 분석 결과가 없습니다.")
+    
     metadata = version.analysis_metadata
+    detail = await doc_repo.get_version_detail(db, version_id)
+    if detail is None:
+        raise NotFoundError("문서 버전을 찾을 수 없습니다.")
+    
+    original_filename = metadata.get("original_filename")
+    if original_filename is None and version.s3_path:
+        original_filename = PurePosixPath(version.s3_path).name
+        
     return DocumentVersionAnalysisResult.model_validate({
         "version_id": version.version_id,
         "document_id": document.document_id,
@@ -582,6 +591,22 @@ async def get_version_analysis(
         "changes": version.analysis_changes,
         "view": version.change_view,
         "summary": version.summary,
+        "name": version.name,
+        "team": detail.team or "PM 문서",
+        "submitter": detail.submitter,
+        "approver": detail.approver,
+        "requested_at": approval.created_at if approval else None,
+        "head_version_number": detail.head_version_number,
+        "base_version_number": detail.base_version_number,
+        "version_number": version.version_number,
+        "document_grade": version.document_grade,
+        "original_filename": original_filename,
+        "file_ext": Path(original_filename).suffix.lstrip(".").upper() if original_filename is not None else None,
+        "file_size": metadata.get("file_size"),
+        "need_approval": document.need_approval,
+        "is_self_approval": approval.is_self_approval if approval else None,
+        "approval_mode": approval.approval_mode if approval else None,
+        "reject_reason": approval.reject_reason if approval else None,
         "parser": metadata.get("parser"),
         "overwrite": metadata.get("overwrite"),
         "warnings": metadata.get("warnings", []),
