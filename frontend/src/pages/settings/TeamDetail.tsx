@@ -5,6 +5,7 @@ import { errorMessage } from '../../api/client'
 import {
   cancelInvitation,
   deleteProjectMember,
+  deleteProjectTeam,
   invitationQueries,
   PROJECT_ROLE_LABEL,
   updateProjectMember,
@@ -31,16 +32,19 @@ interface TeamDetailProps {
   invites: Invitation[]
   // PM 은 모든 팀, PL 은 자기 팀을 관리한다 (팀의 마지막 PL 해제·삭제는 백엔드가 막는다)
   canManage: boolean
+  // 팀 삭제는 PM 만
+  canDelete: boolean
   // 종료된 프로젝트는 멤버 추가 불가
   canAdd: boolean
 }
 
 // 고른 팀의 설명·키워드·멤버. 멤버 추가는 이 팀으로 고정된 모달에서 한다
-function TeamDetail({ team, members, invites, canManage, canAdd }: TeamDetailProps) {
+function TeamDetail({ team, members, invites, canManage, canDelete, canAdd }: TeamDetailProps) {
   const queryClient = useQueryClient()
   const [editing, setEditing] = useState(false)
   const [adding, setAdding] = useState(false)
   const [deleting, setDeleting] = useState<ProjectMember | null>(null)
+  const [deletingTeam, setDeletingTeam] = useState(false)
   const [keyword, setKeyword] = useState('')
   const [error, setError] = useState('')
   const projectId = team.project_id
@@ -62,6 +66,16 @@ function TeamDetail({ team, members, invites, canManage, canAdd }: TeamDetailPro
     onSuccess: () => {
       setDeleting(null)
       refresh()
+    },
+  })
+
+  // 삭제된 팀은 목록에서 빠지므로 TeamsTab 이 다른 팀을 고른다
+  const deleteTeamMutation = useMutation({
+    mutationFn: () => deleteProjectTeam(projectId, team.project_team_id),
+    onSuccess: () => {
+      setDeletingTeam(false)
+      refresh()
+      queryClient.invalidateQueries({ queryKey: invitationQueries.ofProject(projectId).queryKey })
     },
   })
 
@@ -98,7 +112,7 @@ function TeamDetail({ team, members, invites, canManage, canAdd }: TeamDetailPro
             PL {team.pls.map((pl) => pl.name).join(', ') || '-'} · {team.member_count}명
           </p>
         </div>
-        {canManage && (
+        {(canManage || canDelete) && (
           <div className="flex shrink-0 gap-2">
             <button
               type="button"
@@ -116,6 +130,19 @@ function TeamDetail({ team, members, invites, canManage, canAdd }: TeamDetailPro
               >
                 <i className="ri-user-add-line mr-1" />
                 멤버 추가
+              </button>
+            )}
+            {canDelete && (
+              <button
+                type="button"
+                onClick={() => {
+                  deleteTeamMutation.reset()
+                  setDeletingTeam(true)
+                }}
+                className="h-9 cursor-pointer whitespace-nowrap rounded-md border border-background-600/70 px-3 text-small text-foreground-300 transition hover:border-red-400/50 hover:text-red-300"
+              >
+                <i className="ri-delete-bin-line mr-1" />
+                팀 삭제
               </button>
             )}
           </div>
@@ -245,6 +272,26 @@ function TeamDetail({ team, members, invites, canManage, canAdd }: TeamDetailPro
         >
           <span className="text-foreground-100">{deleting.name}</span>님을 프로젝트에서 뺍니다. 제출·승인
           기록은 그대로 남고, 다시 추가하거나 초대하면 참여할 수 있습니다.
+        </ConfirmDialog>
+      )}
+
+      {deletingTeam && (
+        <ConfirmDialog
+          title="팀 삭제"
+          confirmLabel="삭제"
+          danger
+          pending={deleteTeamMutation.isPending}
+          error={
+            deleteTeamMutation.error
+              ? errorMessage(deleteTeamMutation.error, '팀을 삭제하지 못했습니다.')
+              : ''
+          }
+          onConfirm={() => deleteTeamMutation.mutate()}
+          onClose={() => setDeletingTeam(false)}
+        >
+          <span className="text-foreground-100">{team.name}</span> 팀을 삭제합니다. PL·멤버{' '}
+          {team.member_count}명이 프로젝트에서 빠지고 대기 중 초대는 취소됩니다. 팀 문서와 제출·승인
+          기록은 그대로 남습니다.
         </ConfirmDialog>
       )}
     </div>
