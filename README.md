@@ -360,24 +360,32 @@ copy .env.example .env
 | `JWT_SECRET_KEY`                                      | `openssl rand -hex 32`로 생성                                      |
 | `MAIL_ENABLED`                                        | `false`면 인증번호를 메일 대신 서버 콘솔에 출력 (로컬 개발 기본값) |
 
-### 2. DB (PostgreSQL + pgvector)
+### 2. 백엔드 (DB·Redis·API·워커 한 번에)
 
-```bash
-docker compose up -d        # 프로젝트 루트에서 실행, 첫 실행 시 pgvector 확장 자동 생성
-```
-
-### 3. 백엔드
+macOS·Windows 모두 같은 명령입니다. Docker Desktop을 켠 뒤 실행하세요.
 
 ```bash
 cd backend
-uv sync
-uv run uvicorn app.main:app --reload
+uv sync                     # 처음 한 번, 그리고 의존성이 바뀌었을 때
+uv run python dev.py
 ```
 
+`dev.py`가 차례로 띄우는 것:
+
+1. DB(PostgreSQL + pgvector)·Redis: `docker compose up -d`. 준비될 때까지 기다리고, 이미 떠 있으면 그대로 씁니다.
+2. API: `uvicorn --reload` (코드가 바뀌면 자동으로 다시 뜸)
+3. 워커: Celery (문서 파싱·변경 분석·3줄 요약·영향 팀 판정)
+
+- 끄기: `Ctrl+C` 한 번으로 API·워커가 함께 꺼집니다. DB·Redis는 켜진 채로 두며, 끄려면 프로젝트 루트에서 `docker compose stop`을 실행합니다.
+- **워커는 코드가 바뀌어도 자동으로 다시 뜨지 않습니다.** 파서·분석·판정 코드(`app/pipeline`, `app/worker`, `app/intelligence`)를 고쳤으면 `Ctrl+C` 후 다시 실행하세요.
+- 워커가 없으면 문서 제출 화면이 오류 없이 "분석 중"에서 멈춥니다. 따로 띄울 때는 `backend/`에서 아래 명령을 실행합니다.
+  `uv run celery -A app.worker.celery_app worker -Q parse,default --pool=threads -c 4 -l info`
+- 8000 포트를 이미 쓰고 있으면 실행을 멈추고 알려 줍니다. 포트를 바꾸려면 `uv run python dev.py --port 8001`
 - API 문서(Swagger): http://localhost:8000/docs
+- DB를 처음 만들 때 `docker/postgres/init/`의 확장·스키마·시드가 자동으로 들어갑니다.
 - DB 마이그레이션(Alembic)은 설정 추가 예정입니다.
 
-### 4. 프론트엔드
+### 3. 프론트엔드
 
 ```bash
 cd frontend

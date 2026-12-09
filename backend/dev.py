@@ -1,0 +1,138 @@
+"""로컬 개발 서버를 한 번에 띄운다 (macOS·Windows 공용). backend/에서:
+
+    uv run python dev.py              # DB·Redis(docker compose) → API(uvicorn --reload) + 워커(Celery)
+    uv run python dev.py --port 8001  # API 포트만 바꿀 때
+
+- DB·Redis는 docker compose로 띄우고 건강 검사(healthcheck)가 통과할 때까지 기다린다. 이미 떠 있으면 그대로 쓴다.
+  Ctrl+C로 끌 때 DB·Redis는 끄지 않는다 (다음 실행이 빠르고 데이터가 남는다). 끄려면 루트에서 docker compose stop
+- 워커는 parse·default 큐를 스레드 4개로 처리한다 (Windows는 Celery 기본 방식(prefork)이 안 돼서 threads로 통일).
+- uvicorn은 코드가 바뀌면 다시 뜨지만 워커는 아니다. 파서·워커 코드를 고쳤으면 Ctrl+C 후 다시 실행한다.
+- 둘 중 하나가 죽으면 나머지도 끄고 끝낸다 (한쪽만 살아 있으면 "분석 중"에서 멈춘 것처럼 보인다).
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+BACKEND_DIR = Path(__file__).resolve().parent
+ROOT_DIR = BACKEND_DIR.parent
+IS_WINDOWS = os.name == "nt"
+STOP_TIMEOUT_SECONDS = 10
+
+
+def log(message: str) -> None:
+    print(f"[dev] {message}", flush=True)
+
+
+def start_infra() -> None:
+    """docker compose up -d --wait: 컨테이너를 띄우고 healthy가 될 때까지 기다린다."""
+    if shutil.which("docker") is None:
+        sys.exit("[dev] docker 명령을 찾을 수 없습니다. Docker Desktop을 설치·실행한 뒤 다시 시도하세요.")
+    if not (ROOT_DIR / ".env").exists():
+        sys.exit("[dev] 프로젝트 루트에 .env가 없습니다. .env.example을 복사해 값을 채운 뒤 다시 실행하세요.")
+    log("DB·Redis 시작 (docker compose up -d --wait)")
+    result = subprocess.run(["docker", "compose", "up", "-d", "--wait"], check=False, cwd=ROOT_DIR)
+    if result.returncode != 0:
+        sys.exit("[dev] DB·Redis를 띄우지 못했습니다. Docker Desktop이 켜져 있는지 확인하세요.")
+
+
+def port_in_use(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
+def spawn(name: str, args: list[str]) -> subprocess.Popen:
+    """자식 프로세스를 띄우고 출력 줄마다 [이름]을 붙여 보여 준다."""
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+    # macOS·Linux: 따로 프로세스 그룹을 만들어 uvicorn 리로더의 자식까지 한 번에 끈다
+    # Windows: 같은 콘솔에 두면 Ctrl+C가 자식에게도 그대로 간다
+    extra = {} if IS_WINDOWS else {"start_new_session": True}
+    proc = subprocess.Popen(
+        [sys.executable, *args],
+        cwd=BACKEND_DIR,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        **extra,
+    )
+
+    def pump() -> None:
+        assert proc.stdout is not None
+        for raw in iter(proc.stdout.readline, b""):
+            line = raw.decode("utf-8", errors="replace").rstrip()
+            print(f"[{name}] {line}", flush=True)
+
+    threading.Thread(target=pump, daemon=True).start()
+    return proc
+
+
+def stop(procs: dict[str, subprocess.Popen]) -> None:
+    """부드럽게 끄고(SIGINT), 시간 안에 안 꺼지면 강제로 끈다. 자식의 자식(uvicorn 리로더)까지."""
+    for proc in procs.values():
+        if proc.poll() is None and not IS_WINDOWS:
+            try:
+                os.killpg(proc.pid, signal.SIGINT)
+            except ProcessLookupError:
+                pass
+    deadline = time.monotonic() + STOP_TIMEOUT_SECONDS
+    for name, proc in procs.items():
+        try:
+            proc.wait(timeout=max(0.1, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            log(f"{name}이(가) 꺼지지 않아 강제로 끕니다")
+            if IS_WINDOWS:
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], check=False, capture_output=True)
+            else:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            proc.wait()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="로컬 DB·Redis·API·워커를 한 번에 띄운다")
+    parser.add_argument("--port", type=int, default=8000, help="API 포트 (기본 8000)")
+    args = parser.parse_args()
+
+    if port_in_use(args.port):
+        sys.exit(f"[dev] {args.port} 포트를 이미 쓰고 있습니다. 따로 띄운 uvicorn을 끄거나 --port로 바꾸세요.")
+    start_infra()
+
+    procs = {
+        "api": spawn("api", ["-m", "uvicorn", "app.main:app", "--reload", "--port", str(args.port)]),
+        "worker": spawn("worker", [
+            "-m", "celery", "-A", "app.worker.celery_app", "worker",
+            "-Q", "parse,default", "--pool=threads", "-c", "4", "-l", "info",
+        ]),
+    }
+    log(f"API http://localhost:{args.port}/docs · 워커 실행 중 · 끄려면 Ctrl+C")
+
+    exit_code = 0
+    try:
+        while True:
+            dead = [name for name, proc in procs.items() if proc.poll() is not None]
+            if dead:
+                log(f"{', '.join(dead)}이(가) 멈췄습니다. 나머지도 끕니다 (위 [{dead[0]}] 로그를 확인하세요)")
+                exit_code = 1
+                break
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        log("끄는 중…")
+    finally:
+        stop(procs)
+    log("API·워커를 껐습니다 (DB·Redis는 그대로, 끄려면 프로젝트 루트에서 docker compose stop)")
+    return exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
