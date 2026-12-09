@@ -691,11 +691,7 @@ async def request_document_approval(
                 name not in allowed_names for name in body.teams
             ):
                 raise AppError("프로젝트의 영향 팀을 중복 없이 선택해주세요.")
-            excluded = {team["name"] for team in record["impact"]["impactTeams"]} - set(
-                body.teams
-            )
-            if excluded and not body.excludeReason.strip():
-                raise AppError("영향 팀을 제외한 사유를 입력해주세요.")
+            # 제외 사유(excludeReason)는 선택 입력이다 (판정 개선용). 없어도 승인 요청을 막지 않는다
             source = _document_key(record["file_path"], current_user.company_id)
             target = _submitted_temp_key(record, current_user.company_id)
             if not await _storage_call("exists", source):

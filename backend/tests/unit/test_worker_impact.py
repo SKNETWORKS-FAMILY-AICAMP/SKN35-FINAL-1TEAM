@@ -310,3 +310,40 @@ def test_api_key_in_model_setting_is_not_used_as_model_name():
     assert tasks.model_name("sk-proj-abc") == tasks.DEFAULT_MODEL
     assert tasks.model_name("") == tasks.DEFAULT_MODEL
     assert tasks.model_name(" gpt-5-mini ") == "gpt-5-mini"
+
+
+def test_unchanged_document_skips_llm_and_marks_teams_unaffected(env):
+    client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, True), judgment(6, True)]),
+                     summary=SummaryOutput(lines=["요약"]))
+    use_llm(env, client)
+    analyzed(env, 21, new=HEAD)  # HEAD와 내용이 같다 → 변경 0건
+
+    assert run(21) == "COMPLETED"
+    impact, record = impact_of(env, 21)
+    assert "JudgeOutput" not in client.calls and "SummaryOutput" not in client.calls
+    assert [(t.name, t.checked, t.confidence) for t in impact.impactTeams] == [
+        ("주문·결제", False, "높음"), ("QA", False, "높음"),
+    ]
+    assert impact.impactTeams[0].reason == tasks.NO_CHANGE_REASON
+    assert record["impact_log"]["judge"]["skipped"] == "no_changes"
+
+
+def test_rows_failure_falls_back_to_all_teams_affected_not_unaffected(env):
+    client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, False), judgment(6, False)]),
+                     summary=SummaryOutput(lines=["요약"]))
+    use_llm(env, client)
+    analyzed(env, 22)
+
+    def broken(record):
+        raise RuntimeError("rows")
+
+    env.monkeypatch.setattr(tasks, "_rows", broken)
+    assert run(22) == "COMPLETED"
+    impact, record = impact_of(env, 22)
+    assert client.calls == {}  # 빈 변경으로 LLM에 묻지 않는다
+    assert [(t.name, t.checked, t.confidence) for t in impact.impactTeams] == [
+        ("주문·결제", True, "낮음"), ("QA", True, "낮음"),
+    ]
+    assert record["impact_log"]["judge_error"] == "rows_failed"
+    assert record["impact_log"]["summary_error"] == "rows_failed"
+    assert impact.summaryReady and impact.summary == []

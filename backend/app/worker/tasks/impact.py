@@ -19,7 +19,8 @@ judge_impact(analysis_id)      "impact.judge"       ~40초 (팀 문서 읽기 + 
 그때 쓰는 것은 다른 팀 HEAD 문서(승인 때 저장)의 임베딩이라, 이번 제출의 임베딩을 기다릴 필요는 없다.
 
 실패 처리 (놓치는 것보다 괜한 알림이 낫다, 기획서 6-5):
-    판정 실패·키 없음 → 판정할 팀 모두 '영향 있음·확신도 낮음' + 직접 확인 문구
+    판정 실패·키 없음·변경 행을 못 만듦 → 판정할 팀 모두 '영향 있음·확신도 낮음' + 직접 확인 문구
+    바뀐 내용이 정말 없음(변경 행 0건) → LLM을 부르지 않고 모든 팀 '영향 없음'
     요약 실패·키 없음 → 빈 요약 (승인 화면에서 제출자가 직접 쓸 수 있다)
     LLM 일시 오류(연결·속도 제한·서버 오류)는 두 번까지 다시 시도한 뒤 위처럼 둔다.
     응답 시간 초과는 다시 시도하지 않는다. 같은 입력이면 다시 보내도 또 넘겨서 시간만 세 배로 든다.
@@ -71,6 +72,7 @@ REASONING_MODEL = re.compile(r"^(gpt-5|o\d)")
 CONFIDENCE_TO_API = {"높음": "높음", "중간": "보통", "낮음": "낮음"}
 FAILED_REASON = "자동 판정을 하지 못해 놓치지 않도록 영향 있음으로 두었습니다. 직접 확인해 주세요."
 NO_KEY_REASON = "자동 판정이 설정되지 않아 놓치지 않도록 영향 있음으로 두었습니다. 직접 확인해 주세요."
+NO_CHANGE_REASON = "바뀐 내용이 없어 영향이 없습니다."
 # 팀 문서 구조(outline): 제목 몇 개를 이은 글. 길면 문제지가 커지므로 자른다
 OUTLINE_HEADINGS = 15
 OUTLINE_CHARS = 300
@@ -284,12 +286,22 @@ def _load(analysis_id: int, part: dict) -> dict | str:
     return record
 
 
-def _changed_rows(record: dict, analysis_id: int) -> list[dict]:
+def _changed_rows(record: dict, analysis_id: int) -> list[dict] | None:
+    """변경 행. 만들지 못하면 None — 빈 목록([], 정말 바뀐 게 없음)과 구분해야
+    판정이 '변경 없음 → 모든 팀 영향 없음'으로 새지 않는다."""
     try:
         return _rows(record)
     except Exception:
         logger.exception("판정·요약용 변경 행을 만들지 못했습니다: analysis_id=%s", analysis_id)
-        return []
+        return None
+
+
+def unchanged_teams(info: dict) -> list[dict]:
+    """바뀐 내용이 없을 때: LLM을 부르지 않고 모든 후보 팀을 영향 없음으로 둔다 (제출자가 직접 추가할 수 있게 목록은 남긴다)."""
+    return [
+        {"name": team["name"], "checked": False, "confidence": "높음", "reason": NO_CHANGE_REASON}
+        for team in _candidates(info)
+    ]
 
 
 @celery_app.task(bind=True, name="impact.summarize", queue=DEFAULT_QUEUE)
@@ -306,9 +318,11 @@ def summarize_impact(self, analysis_id: int) -> str:
     else:
         info = record.get("impact_input") or {}
         try:
-            summary, log["summary"] = _summarize(
-                info, _changed_rows(record, analysis_id), not record.get("head"), client,
-            )
+            rows = _changed_rows(record, analysis_id)
+            if rows is None:
+                summary, log["summary_error"] = [], "rows_failed"
+            else:
+                summary, log["summary"] = _summarize(info, rows, not record.get("head"), client)
         except openai.APITimeoutError as exc:
             logger.warning("요약 응답 시간 초과: analysis_id=%s", analysis_id)
             summary, log["summary_error"] = [], type(exc).__name__
@@ -330,14 +344,20 @@ def judge_impact(self, analysis_id: int) -> str:
     if isinstance(record, str):
         return record
     info = record.get("impact_input") or {}
+    rows = _changed_rows(record, analysis_id)
     client = get_llm_client()
     log: dict = {}
-    if client is None:
+    if rows is None:
+        # 변경 행을 못 만들면 '변경 없음'이 아니다 → 놓치지 않도록 영향 있음 (기획서 6-5)
+        impact_teams, log["judge_error"] = fallback_teams(info, FAILED_REASON), "rows_failed"
+    elif not rows:
+        impact_teams, log["judge"] = unchanged_teams(info), {"calls": 0, "skipped": "no_changes"}
+    elif client is None:
         logger.warning("OPENAI_API_KEY가 없어 판정을 건너뜁니다: analysis_id=%s", analysis_id)
         impact_teams, log["judge_error"] = fallback_teams(info, NO_KEY_REASON), "no_api_key"
     else:
         try:
-            impact_teams, log["judge"] = _judge(info, _changed_rows(record, analysis_id), client)
+            impact_teams, log["judge"] = _judge(info, rows, client)
         except openai.APITimeoutError as exc:
             logger.warning("영향 팀 판정 응답 시간 초과: analysis_id=%s", analysis_id)
             impact_teams, log["judge_error"] = fallback_teams(info, FAILED_REASON), type(exc).__name__

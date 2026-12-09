@@ -889,3 +889,23 @@ async def test_analysis_records_head_and_fails_when_task_cannot_be_queued(env, m
     team_ids = {team.project_team_id for team in env.session.scalars(select(ProjectTeam).where(ProjectTeam.project_id == 1))}
     assert {team["team_id"] for team in impact_input["teams"]} == team_ids
     assert all(doc["name"] != head.name for doc in impact_input["team_documents"])
+
+
+@pytest.mark.asyncio
+async def test_exclude_reason_is_optional_even_when_ai_checked_team_is_dropped(env):
+    started = await analyzed(env, 3, 102, 10)
+    key = service._analysis_key(started.version_id)
+    record = json.loads(await env.redis.get(key))
+    record["impact"] = {
+        "summary": [], "summaryReady": True, "teamsReady": True, "placeholder": False,
+        "impactTeams": [
+            {"name": "team 20", "checked": True, "confidence": "높음", "reason": "영향"},
+        ],
+    }
+    await env.redis.set(key, json.dumps(record, ensure_ascii=False))
+
+    response = await service.request_document_approval(
+        env.db, started.version_id,
+        ApprovalRequest(teams=[], excludeReason="", summaryOverride="요약"), env.user(3),
+    )
+    assert response.approval_id is not None
