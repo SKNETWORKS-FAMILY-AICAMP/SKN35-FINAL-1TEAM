@@ -136,7 +136,7 @@ def _team_documents(info: dict) -> dict[int, list[TeamDocument]]:
         try:
             prepared = get_prepared(
                 storage, SourceFile(item["storage_key"], item.get("file_hash")),
-                submitted=False, label=item["name"],
+                submitted=False, redis=get_sync_redis(), label=item["name"],
             )
         except Exception:
             logger.warning("판정용 팀 문서를 읽지 못해 뺍니다: %s", item.get("storage_key"), exc_info=True)
@@ -156,7 +156,7 @@ def _rows(record: dict) -> list[dict]:
     rows = list(record["result"].get("changes") or [])
     if rows or record.get("head"):
         return rows
-    new = get_prepared(get_storage(), SourceFile(record["file_path"], record.get("file_hash")), submitted=True)
+    new = get_prepared(get_storage(), SourceFile(record["file_path"], record.get("file_hash")), submitted=True, redis=get_sync_redis())
     empty = ParsedDocument(blocks=(), source_format=new.document.source_format)
     return to_rows(diff_documents(empty, new.document), include_meta=False)[:NEW_DOCUMENT_ROWS]
 

@@ -9,7 +9,7 @@ import pytest
 from app.documents.schemas import DocumentAnalysisResult
 from app.storage.local import LocalStorage
 from app.worker import parsed_cache
-from app.worker.celery_app import PARSE_QUEUE, celery_app
+from app.worker.celery_app import ANALYZE_QUEUE, PARSE_QUEUE, celery_app
 from app.worker.tasks import documents as tasks
 
 COMPANY = "company_7"
@@ -228,7 +228,81 @@ def test_corrupt_cache_is_rebuilt(env):
     assert json.loads(cached.read_text(encoding="utf-8"))["injection_checked"] is True
 
 
-def test_document_tasks_route_to_parse_queue():
-    for name in ("documents.prepare_upload", "documents.analyze_version"):
-        route = celery_app.amqp.router.route({}, name)
-        assert route["queue"].name == PARSE_QUEUE
+def test_analysis_goes_ahead_of_prepare_upload():
+    route = celery_app.amqp.router.route
+    assert route({}, "documents.prepare_upload")["queue"].name == PARSE_QUEUE
+    assert route({}, "documents.analyze_version")["queue"].name == ANALYZE_QUEUE
+    # 워커는 -Q analyze,parse 순서대로 확인한다 (round_robin이면 번갈아 봐서 우선이 없다)
+    assert celery_app.conf.broker_transport_options["queue_order_strategy"] == "priority"
+
+
+def test_analysis_that_keeps_killing_the_worker_fails_instead_of_looping(env):
+    storage, redis = env
+    make_record(storage, redis, 31, new=TEXT)
+    key = tasks.analysis_key(31)
+    record = json.loads(redis.get(key))
+    record["starts"] = 1 + tasks.MAX_REDELIVERIES  # 시작했다가 끝내지 못하고 돌아온 횟수만큼 이미 시작함
+    record["result"]["status"] = "RUNNING"
+    redis.set(key, json.dumps(record), ex=3600)
+
+    assert tasks.analyze_version.apply(args=[31]).get() == "FAILED"
+    saved = json.loads(redis.get(key))["result"]
+    assert saved["status"] == "FAILED" and saved["error"] == tasks.CRASHED_MESSAGE
+
+
+def test_redelivered_once_still_runs(env):
+    storage, redis = env
+    make_record(storage, redis, 32, new=TEXT)
+    key = tasks.analysis_key(32)
+    record = json.loads(redis.get(key))
+    record["starts"] = 1  # 한 번 시작했다 워커가 죽음 → 한 번은 더 해 본다
+    redis.set(key, json.dumps(record), ex=3600)
+
+    assert tasks.analyze_version.apply(args=[32]).get() == "COMPLETED"
+
+
+def test_cache_fingerprint_ignores_diff_view_but_covers_parsing(tmp_path, monkeypatch):
+    """diff 보기·엔티티를 고쳐도 파싱 캐시 지문은 그대로, 파서를 고치면 바뀐다."""
+    from app.pipeline import analyze
+
+    def fingerprint():
+        analyze.pipeline_fingerprint.cache_clear()
+        return analyze.pipeline_fingerprint()
+
+    real_read = type(tmp_path).read_bytes
+    touched: set[str] = set()
+    monkeypatch.setattr(type(tmp_path), "read_bytes",
+                        lambda self: real_read(self) + (b"#x" if self.name in touched else b""))
+    base = fingerprint()
+    touched.add("view.py")
+    touched.add("extract.py")
+    assert fingerprint() == base
+    touched.add("md_parser.py")
+    assert fingerprint() != base
+    analyze.pipeline_fingerprint.cache_clear()
+
+
+def test_cache_fingerprint_covers_prepare_imports():
+    """prepare()가 쓰는 app 모듈이 모두 지문 범위 안에 있다 (새 의존을 더하면 여기서 잡힌다)."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; from app.pipeline import analyze; from pathlib import Path\n"
+        "from app.pipeline.parsing.text import MarkdownParser, TextParser\n"
+        "import app.pipeline.parsing.structured.docx_parser, app.pipeline.parsing.structured.pdf_parser\n"
+        "import app.pipeline.parsing.structured.pptx_parser, app.pipeline.parsing.structured.xlsx_parser\n"
+        "import app.pipeline.parsing.hwp.document, app.pipeline.parsing.hwp.hwp_parser\n"
+        "files = {Path(m.__file__).resolve() for n, m in list(sys.modules.items())"
+        " if n.startswith('app.') and getattr(m, '__file__', None)}\n"
+        "covered = {p.resolve() for d in analyze._FINGERPRINT_DIRS for p in d.rglob('*.py')}"
+        " | {p.resolve() for p in analyze._FINGERPRINT_FILES}\n"
+        "skip = ('__init__.py',)\n"
+        # analyze.py가 import하지만 analyze() 단계(캐시 밖)에서만 쓰는 모듈
+        "after_cache = {'three_way.py', 'view.py', 'extract.py'}\n"
+        "missing = sorted(str(f) for f in files - covered if f.name not in skip"
+        " and f.name not in after_cache and '/app/core/' not in str(f) and '/app/storage/' not in str(f))\n"
+        "print('\\n'.join(missing))\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "", out.stdout

@@ -347,3 +347,16 @@ def test_rows_failure_falls_back_to_all_teams_affected_not_unaffected(env):
     assert record["impact_log"]["judge_error"] == "rows_failed"
     assert record["impact_log"]["summary_error"] == "rows_failed"
     assert impact.summaryReady and impact.summary == []
+
+
+
+def test_long_new_document_is_cut_to_first_rows(env):
+    # 새 문서는 비교할 HEAD가 없어 전체가 '추가'다. 판정·요약 입력이 너무 커지지 않게 앞쪽만 넘긴다
+    body = "\n\n".join(f"일반 문단 {i}번 설명입니다." for i in range(tasks.NEW_DOCUMENT_ROWS + 20))
+    client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, True), judgment(6, False)]),
+                     summary=SummaryOutput(lines=["요약"]))
+    use_llm(env, client)
+    analyzed(env, 23, head=None, new=f"요구사항\n====\n\n{body}\n")
+
+    assert run(23) == "COMPLETED"
+    assert len(client.inputs["JudgeOutput"]["changes"]) == tasks.NEW_DOCUMENT_ROWS

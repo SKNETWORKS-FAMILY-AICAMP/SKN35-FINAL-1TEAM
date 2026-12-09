@@ -54,7 +54,7 @@ def api_args(port: int) -> list[str]:
 
 WORKER_ARGS = [
     "-m", "celery", "-A", "app.worker.celery_app", "worker",
-    "-Q", "parse,default", "--pool=threads", "-c", "4", "-l", "info",
+    "-Q", "analyze,parse,default", "--pool=threads", "-c", "4", "-l", "info",
 ]
 
 

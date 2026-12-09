@@ -46,6 +46,11 @@ logger = logging.getLogger(__name__)
 UNKNOWN_ERROR_MESSAGE = "문서를 분석하지 못했습니다. 잠시 후 다시 시도해 주세요."
 TIMEOUT_MESSAGE = "문서가 커서 분석 시간이 초과되었습니다. 문서를 나눠 다시 올려 주세요."
 MISSING_FILE_MESSAGE = "분석할 파일을 찾을 수 없습니다. 다시 업로드해 주세요."
+CRASHED_MESSAGE = "이 문서를 분석하는 중에 작업이 반복해서 중단되었습니다. 문서를 나누거나 관리자에게 알려 주세요."
+# 워커가 죽어(메모리 부족 등) 같은 분석이 큐로 돌아온 것을 몇 번까지 다시 하나.
+# acks_late + reject_on_worker_lost라 죽은 작업은 바로 다시 들어온다. 같은 문서가 또 워커를 죽이면
+# 하나뿐인 파싱 슬롯을 계속 막으므로 한 번만 더 해 보고 FAILED로 끝낸다.
+MAX_REDELIVERIES = 1
 STORAGE_RETRIES = 3
 
 FINISHED = {AnalysisStatus.COMPLETED, AnalysisStatus.FAILED}
@@ -77,7 +82,7 @@ def prepare_upload(storage_key: str, file_hash: str | None = None) -> str:
     except RedisError:
         logger.warning("업로드 정리 목록에 올리지 못했습니다: %s", storage_key)
     try:
-        get_prepared(get_storage(), SourceFile(storage_key, file_hash), submitted=True)
+        get_prepared(get_storage(), SourceFile(storage_key, file_hash), submitted=True, redis=get_sync_redis())
         return "COMPLETED"
     except FileNotFoundError:
         logger.warning("미리 파싱할 파일이 없습니다: %s", storage_key)
@@ -130,19 +135,19 @@ def _failed(analysis_id: int, message: str) -> dict:
 
 def _run_analysis(analysis_id: int, record: dict) -> tuple[dict, dict]:
     storage = get_storage()
-    new = get_prepared(storage, SourceFile(record["file_path"], record.get("file_hash")), submitted=True)
+    new = get_prepared(storage, SourceFile(record["file_path"], record.get("file_hash")), submitted=True, redis=get_sync_redis())
     head = base = None
     head_info, base_info = record.get("head"), record.get("base")
     if head_info:
         head = get_prepared(
             storage, SourceFile(head_info["storage_key"], head_info.get("file_hash")),
-            submitted=False, label="현재 HEAD",
+            submitted=False, redis=get_sync_redis(), label="현재 HEAD",
         )
         same_as_head = base_info and base_info.get("file_hash") == head_info.get("file_hash")
         if base_info and not same_as_head:
             base = get_prepared(
                 storage, SourceFile(base_info["storage_key"], base_info.get("file_hash")),
-                submitted=False, label="기준 버전",
+                submitted=False, redis=get_sync_redis(), label="기준 버전",
             )
     result = analyze(
         prepared=new,
@@ -183,13 +188,24 @@ def analyze_version(self, analysis_id: int) -> str:
         result = record.get("result", {})
         if result.get("status") in FINISHED:
             return None
+        # 시작 횟수. 우리가 부른 재시도(self.retry, 저장소·Redis 오류)는 retries만큼 정상적으로 다시 시작한다.
+        # 그보다 많이 시작했으면 끝나지 못하고 큐로 돌아온 것(워커가 죽음)이다.
+        starts = record.get("starts", 0) + 1
+        record["starts"] = starts
+        if starts > self.request.retries + 1 + MAX_REDELIVERIES:
+            record["result"] = _failed(analysis_id, CRASHED_MESSAGE)
+            return record
         record["result"] = {**result, "version_id": analysis_id, "status": AnalysisStatus.RUNNING}
+        record["started_at"] = time.time()  # 멈춘 분석 정리(maintenance)가 RUNNING을 이 시각부터 잰다
         return record
 
     record = update_record(redis, key, start)
     if record is None:
         exists = redis.exists(key)
         return "SKIPPED" if exists else "MISSING"  # 끝난 분석이거나 기록이 만료·취소됨
+    if record["result"]["status"] == AnalysisStatus.FAILED:
+        logger.error("분석이 반복해서 중단되어 실패로 끝냅니다: analysis_id=%s starts=%s", analysis_id, record["starts"])
+        return AnalysisStatus.FAILED
 
     try:
         payload, content = _run_analysis(analysis_id, record)
