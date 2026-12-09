@@ -119,3 +119,11 @@ class Entity:
     block_order: int                 # ParsedDocument.blocks 위치 (원문 문단을 찾아감)
     location: str                    # 화면용 위치 (diff 위치 표시와 같은 형식, 예: "3. 주문 API > IF-021")
     from_range: bool = False         # 'IF-025 ~ IF-031'을 펼쳐서 얻은 중간 번호 (글자로는 안 나옴)
+
+
+# 변경 행(diff.to_rows) 열 이름. 정답 시트와 같은 한국어 키이고, 분석 기록·API 응답·판정·요약 입력이 모두 이 키로 읽는다
+ROW_TYPE = "유형"        # 추가 | 삭제 | 수정 | 이동, 표현만 바뀌면 "수정 (표현 수정)"
+ROW_LOCATION = "위치"
+ROW_ITEM = "항목"        # 표의 열 이름 (문단이면 "")
+ROW_BEFORE = "이전 값"
+ROW_AFTER = "이후 값"

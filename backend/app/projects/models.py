@@ -60,7 +60,16 @@ class Project(Base):
 
 class ProjectTeam(Base):
     __tablename__ = "project_team"
-    __table_args__ = (UniqueConstraint("project_id", "name"),)
+    __table_args__ = (
+        # 같은 프로젝트 안에서 팀 이름 중복 불가 (삭제된 팀 제외)
+        Index(
+            "uq_project_team_project_name",
+            "project_id",
+            "name",
+            unique=True,
+            postgresql_where=text("is_deleted = 'N'"),
+        ),
+    )
 
     project_team_id: Mapped[int] = mapped_column(primary_key=True)
     project_id: Mapped[int] = mapped_column(ForeignKey("project.project_id"))
@@ -69,6 +78,10 @@ class ProjectTeam(Base):
     description: Mapped[str | None] = mapped_column(Text)
     keywords: Mapped[list[str]] = mapped_column(
         ARRAY(Text), default=list, server_default="{}"
+    )
+    # 팀 삭제는 소프트 삭제 (문서 버전·초대가 팀을 참조)
+    is_deleted: Mapped[YN] = mapped_column(
+        Enum(YN, name="yn"), default=YN.N, server_default=YN.N.value
     )
 
 

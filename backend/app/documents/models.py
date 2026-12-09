@@ -69,7 +69,7 @@ class DocumentVersion(Base):
     s3_path: Mapped[str | None] = mapped_column(String(500))
     file_hash: Mapped[str | None] = mapped_column(String(64))
 
-    # 승인 요청 당시의 마스킹된 분석 결과. 영향 팀/제외 사유는 저장하지 않는다.
+    # 승인 요청 당시의 마스킹된 분석 결과.
     analysis_changes: Mapped[list[dict]] = mapped_column(
         JSON().with_variant(JSONB(), "postgresql"), default=list, server_default="[]"
     )
@@ -79,7 +79,7 @@ class DocumentVersion(Base):
     summary: Mapped[list[str]] = mapped_column(
         JSON().with_variant(JSONB(), "postgresql"), default=list, server_default="[]"
     )
-    # NULL이면 이번 영속화 도입 전에 생성된 버전이다.
+    # 알림용 확정 영향 팀 스냅샷도 보관한다. NULL이면 영속화 도입 전 버전이다.
     analysis_metadata: Mapped[dict | None] = mapped_column(
         JSON().with_variant(JSONB(), "postgresql"), nullable=True
     )

@@ -3,6 +3,10 @@ import { queryOptions } from '@tanstack/react-query'
 import { request } from './client'
 import type { CompanyUser, Department } from './organizations'
 
+// backend/app/auth/schemas.py 의 password Field(min_length=8, max_length=128)
+export const MIN_PASSWORD_LENGTH = 8
+export const MAX_PASSWORD_LENGTH = 128
+
 // backend/app/auth/schemas.py 의 LoginRequest, TokenResponse
 export interface LoginRequest {
   email: string

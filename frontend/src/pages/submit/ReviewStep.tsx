@@ -134,8 +134,10 @@ function ReviewStep({
   const [scenario, setScenario] = useState<SummaryScenario>('verified')
   const [summaryOverride, setSummaryOverride] = useState('')
 
-  // 워커가 영향 팀 판정·요약을 아직 채우지 않았을 때 (분석 직후 몇 초~수십 초, 조회는 자동으로 반복)
+  // 워커가 영향 팀 판정·요약을 아직 채우지 않았을 때 (조회는 자동으로 반복). 요약(몇 초)이 판정(~30초)보다 먼저 온다
   const notReady = impact?.placeholder === true
+  const summaryPending = impact != null && !impact.summaryReady
+  const teamsPending = impact != null && !impact.teamsReady
   const teams = editedTeams ?? impact?.impactTeams ?? []
   const rows = analysis.changes
   const countOf = (kind: string) =>
@@ -233,7 +235,7 @@ function ReviewStep({
               AI가 영향 있다고 판정한 팀은 이미 알림 대상에 포함되어 있습니다. 불필요한 팀만
               제외하세요.
             </p>
-            {notReady && teams.length === 0 && (
+            {teamsPending && teams.length === 0 && (
               <p className="mt-3 flex items-center gap-1.5 text-small text-foreground-500">
                 <i className="ri-loader-4-line animate-spin text-body" /> 영향 팀을 판정하고 있어요
               </p>
@@ -334,7 +336,7 @@ function ReviewStep({
         </section>
 
         <aside className="space-y-3">
-          {notReady ? (
+          {summaryPending ? (
             <div className="panel p-4">
               <div className="flex items-center justify-between">
                 <h2 className="text-subtitle text-foreground-50">3줄 요약</h2>
@@ -414,7 +416,7 @@ function ReviewStep({
           )}
 
           <div className="panel p-4">
-            {(notReady || scenario === 'failed') && (
+            {(summaryPending || scenario === 'failed') && (
               <p className="mb-2 flex items-start gap-1.5 rounded-md border border-background-700/70 bg-background-800/40 px-2.5 py-2 text-caption leading-relaxed text-foreground-500">
                 <i className="ri-information-line mt-px text-body text-primary-400" />
                 요약을 직접 작성하지 않으면 바뀐 문단 원문이 그대로 알림에 전달됩니다.

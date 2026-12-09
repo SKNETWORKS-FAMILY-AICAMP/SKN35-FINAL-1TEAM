@@ -1,10 +1,13 @@
-"""영향 팀 판정 + 3줄 요약. analyze_version이 분석을 COMPLETED로 쓴 직후 등록한다 (default 큐).
+"""영향 팀 판정·3줄 요약. analyze_version이 분석을 COMPLETED로 쓴 직후 두 작업을 차례로 등록한다 (default 큐).
 
-judge_impact(analysis_id)
-    분석 기록(documents:analysis:{id})의 result.changes(변경 행)와 impact_input(팀 정보)을 읽어
-    영향 팀 판정(app/intelligence/judge)과 요약(app/intelligence/summary)을 돌리고, 같은 기록의 impact만 바꾼다.
+summarize_impact(analysis_id)  "impact.summarize"   ~7초 (추론 minimal). 먼저 등록해 판정보다 먼저 화면에 뜬다
+judge_impact(analysis_id)      "impact.judge"       ~40초 (팀 문서 읽기 + LLM, 추론 low)
+    둘 다 분석 기록(documents:analysis:{id})의 result.changes(변경 행)를 읽고, 같은 기록의 impact에서 자기 칸만 바꾼다.
+    서로의 결과는 쓰지 않으므로 순서가 바뀌거나 동시에 돌아도 된다 (update_record가 WATCH로 겹쳐 쓰기를 막는다).
     impact 형식은 API(DocumentImpactResult)에 맞춘다:
-        {"summary": [3줄], "impactTeams": [{"name", "checked", "confidence": 높음|보통|낮음, "reason"}], "placeholder": false}
+        {"summary": [3줄], "summaryReady": bool,
+         "impactTeams": [{"name", "checked", "confidence": 높음|보통|낮음, "reason"}], "teamsReady": bool,
+         "placeholder": 둘 중 하나라도 안 끝났으면 true}
     판정은 team_id·확신도 '중간'으로 답하므로 여기서 팀 이름·'보통'으로 바꾼다 (판정 모듈·API·프론트는 그대로).
 
     백엔드가 분석 시작 때 기록에 넣어 주는 impact_input (워커는 DB를 읽지 않는다):
@@ -13,20 +16,32 @@ judge_impact(analysis_id)
         team_documents: [{"team_id", "name", "storage_key", "file_hash", "team_private"}]  팀 소유 HEAD 문서 (바뀐 문서 제외)
 
 임베딩·참조 관계(판정 재료 5~7)는 아직 없어서 넘기지 않는다. 생기면 build_judge_input(signals=...)에 넣으면 된다.
+그때 쓰는 것은 다른 팀 HEAD 문서(승인 때 저장)의 임베딩이라, 이번 제출의 임베딩을 기다릴 필요는 없다.
 
 실패 처리 (놓치는 것보다 괜한 알림이 낫다, 기획서 6-5):
-    판정 실패·키 없음 → 판정할 팀 모두 '영향 있음·확신도 낮음' + 직접 확인 문구
+    판정 실패·키 없음·변경 행을 못 만듦 → 판정할 팀 모두 '영향 있음·확신도 낮음' + 직접 확인 문구
+    바뀐 내용이 정말 없음(변경 행 0건) → LLM을 부르지 않고 모든 팀 '영향 없음'
     요약 실패·키 없음 → 빈 요약 (승인 화면에서 제출자가 직접 쓸 수 있다)
     LLM 일시 오류(연결·속도 제한·서버 오류)는 두 번까지 다시 시도한 뒤 위처럼 둔다.
+    응답 시간 초과는 다시 시도하지 않는다. 같은 입력이면 다시 보내도 또 넘겨서 시간만 세 배로 든다.
+
+추론 정도(reasoning effort): gpt-5 계열 기본값(medium)은 판정 한 번에 86초가 걸려 시간 제한을 넘긴다.
+    12/9 같은 문서(새 문서 80행)로 잰 값 — 판정: medium 86초 / low 38초(판정 같음) / minimal 24초(팀 판정이 뒤집힘)
+                                         요약: medium 26초 / minimal 7초(내용 같음)
+    그래서 판정은 low, 요약은 minimal. 판정 모듈(judge/llm.py)은 그대로 두고 여기서 클라이언트에 끼워 넣는다.
 """
 
 import json
 import logging
-from functools import lru_cache
+import re
+from functools import lru_cache, partial
+from types import SimpleNamespace
 
 import openai
 
 from app.core.config import settings
+from app.core.enums import AnalysisStatus
+from app.core.redis_keys import analysis_key
 from app.intelligence.judge.inputs import (
     EntityRef,
     Team,
@@ -41,22 +56,29 @@ from app.pipeline.models import BlockKind, ParsedDocument
 from app.storage import get_storage
 from app.worker.celery_app import DEFAULT_QUEUE, celery_app
 from app.worker.parsed_cache import SourceFile, get_prepared
-from app.worker.tasks.documents import analysis_key, get_sync_redis, update_record
+from app.worker.tasks.documents import get_sync_redis, update_record
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "gpt-5-mini"
-DEFAULT_TIMEOUT_SECONDS = 60.0
+# 판정 한 번(추론 low)이 ~40초라 여유를 둔다. 판정은 빠진 팀 재요청까지 최대 2번 → 작업 시간 제한(9분) 안
+DEFAULT_TIMEOUT_SECONDS = 120.0
 LLM_RETRIES = 2
+JUDGE_REASONING_EFFORT = "low"
+SUMMARY_REASONING_EFFORT = "minimal"
+# reasoning 인자를 받는 모델 (그 밖의 모델에 보내면 400). gpt-5.1 이후는 minimal 대신 none을 쓰니 모델을 바꾸면 다시 잰다
+REASONING_MODEL = re.compile(r"^(gpt-5|o\d)")
 # 판정 모듈은 '중간', API·화면은 '보통'
 CONFIDENCE_TO_API = {"높음": "높음", "중간": "보통", "낮음": "낮음"}
 FAILED_REASON = "자동 판정을 하지 못해 놓치지 않도록 영향 있음으로 두었습니다. 직접 확인해 주세요."
 NO_KEY_REASON = "자동 판정이 설정되지 않아 놓치지 않도록 영향 있음으로 두었습니다. 직접 확인해 주세요."
+NO_CHANGE_REASON = "바뀐 내용이 없어 영향이 없습니다."
 # 팀 문서 구조(outline): 제목 몇 개를 이은 글. 길면 문제지가 커지므로 자른다
 OUTLINE_HEADINGS = 15
 OUTLINE_CHARS = 300
 # 새 문서는 비교할 HEAD가 없어 내용 전체가 '추가'다. 판정·요약 입력이 너무 커지지 않게 앞쪽만 쓴다
 NEW_DOCUMENT_ROWS = 80
+# APITimeoutError는 APIConnectionError의 하위라, 작업에서 먼저 잡아 다시 시도하지 않는다
 TRANSIENT_ERRORS = (openai.APIConnectionError, openai.RateLimitError, openai.InternalServerError)
 
 
@@ -77,6 +99,14 @@ def model_name(configured: str) -> str:
         logger.error("LLM 모델 설정에 API 키로 보이는 값이 있어 기본 모델(%s)을 씁니다. .env를 확인하세요.", DEFAULT_MODEL)
         return DEFAULT_MODEL
     return value or DEFAULT_MODEL
+
+
+def with_reasoning(client: openai.OpenAI, model: str, effort: str):
+    """client.responses.parse(...)에 reasoning={"effort": effort}를 붙인 클라이언트. 추론 모델이 아니면 그대로.
+    판정·요약 모듈은 client.responses.parse만 부르므로 그 자리만 바꾼다."""
+    if not REASONING_MODEL.match(model):
+        return client
+    return SimpleNamespace(responses=SimpleNamespace(parse=partial(client.responses.parse, reasoning={"effort": effort})))
 
 
 def outline(doc: ParsedDocument) -> str:
@@ -106,7 +136,7 @@ def _team_documents(info: dict) -> dict[int, list[TeamDocument]]:
         try:
             prepared = get_prepared(
                 storage, SourceFile(item["storage_key"], item.get("file_hash")),
-                submitted=False, label=item["name"],
+                submitted=False, redis=get_sync_redis(), label=item["name"],
             )
         except Exception:
             logger.warning("판정용 팀 문서를 읽지 못해 뺍니다: %s", item.get("storage_key"), exc_info=True)
@@ -126,7 +156,7 @@ def _rows(record: dict) -> list[dict]:
     rows = list(record["result"].get("changes") or [])
     if rows or record.get("head"):
         return rows
-    new = get_prepared(get_storage(), SourceFile(record["file_path"], record.get("file_hash")), submitted=True)
+    new = get_prepared(get_storage(), SourceFile(record["file_path"], record.get("file_hash")), submitted=True, redis=get_sync_redis())
     empty = ParsedDocument(blocks=(), source_format=new.document.source_format)
     return to_rows(diff_documents(empty, new.document), include_meta=False)[:NEW_DOCUMENT_ROWS]
 
@@ -167,7 +197,7 @@ def _judge(info: dict, rows: list[dict], client: openai.OpenAI) -> tuple[list[di
         document_team_private=bool(info.get("document_team_private")),
     )
     model = model_name(settings.LLM_FLAGSHIP_MODEL)
-    result = judge(problem, client=client, model=model)
+    result = judge(problem, client=with_reasoning(client, model, JUDGE_REASONING_EFFORT), model=model)
     impact_teams = [
         {
             "name": teams[item.team_id].name,
@@ -192,7 +222,8 @@ def _judge(info: dict, rows: list[dict], client: openai.OpenAI) -> tuple[list[di
 
 def _summarize(info: dict, rows: list[dict], is_new: bool, client: openai.OpenAI) -> tuple[list[str], dict]:
     problem = build_summary_input(document_name=info.get("document_name", ""), is_new=is_new, rows=rows)
-    result = summarize(problem, client=client, model=model_name(settings.LLM_SUMMARY_MODEL))
+    model = model_name(settings.LLM_SUMMARY_MODEL)
+    result = summarize(problem, client=with_reasoning(client, model, SUMMARY_REASONING_EFFORT), model=model)
     log = {
         "model": result.model,
         "prompt_version": result.prompt_version,
@@ -203,46 +234,133 @@ def _summarize(info: dict, rows: list[dict], is_new: bool, client: openai.OpenAI
     return result.lines, log
 
 
-def _store(analysis_id: int, impact: dict, log: dict) -> bool:
+# impact 안에서 작업마다 채우는 칸
+SUMMARY_PART = {"ready": "summaryReady", "value": "summary", "log": "summary"}
+TEAMS_PART = {"ready": "teamsReady", "value": "impactTeams", "log": "judge"}
+
+
+def ready_flags(impact: dict) -> tuple[bool, bool]:
+    """(요약 끝, 판정 끝). 나누기 전 기록(칸 없음)은 placeholder로 판단한다."""
+    done = not impact.get("placeholder", True)
+    return impact.get("summaryReady", done), impact.get("teamsReady", done)
+
+
+def fill_impact(impact: dict, *, summary: list[str] | None = None, teams: list[dict] | None = None) -> dict:
+    """impact에 요약이나 판정을 채우고 placeholder를 다시 계산한 새 dict."""
+    summary_ready, teams_ready = ready_flags(impact)
+    out = {"summary": impact.get("summary", []), "impactTeams": impact.get("impactTeams", [])}
+    if summary is not None:
+        out["summary"], summary_ready = summary, True
+    if teams is not None:
+        out["impactTeams"], teams_ready = teams, True
+    out.update(summaryReady=summary_ready, teamsReady=teams_ready, placeholder=not (summary_ready and teams_ready))
+    return out
+
+
+def _store(analysis_id: int, part: dict, value, log: dict) -> bool:
+    """자기 칸만 채운다. 이미 채웠으면(중복 실행) 그대로 둔다."""
     def change(record):
-        if not record.get("impact", {}).get("placeholder", True):
-            return None  # 이미 판정이 끝났다 (중복 실행)
-        record["impact"] = impact
-        record["impact_log"] = log  # 추론 로그용 (모델·프롬프트 버전·토큰). 화면 응답에는 나가지 않는다
+        impact = record.get("impact") or {}
+        summary_ready, teams_ready = ready_flags(impact)
+        if (summary_ready, teams_ready)[part is TEAMS_PART]:
+            return None
+        key = "teams" if part is TEAMS_PART else "summary"
+        record["impact"] = fill_impact(impact, **{key: value})
+        # 추론 로그용 (모델·프롬프트 버전·토큰). 화면 응답에는 나가지 않는다
+        record["impact_log"] = {**(record.get("impact_log") or {}), **log}
         return record
 
     return update_record(get_sync_redis(), analysis_key(analysis_id), change) is not None
 
 
-@celery_app.task(bind=True, name="impact.judge", queue=DEFAULT_QUEUE)
-def judge_impact(self, analysis_id: int) -> str:
-    """판정·요약해 impact를 채운다. 결과 상태(COMPLETED·SKIPPED·MISSING)를 돌려준다."""
+def _load(analysis_id: int, part: dict) -> dict | str:
+    """작업할 기록. 할 일이 없으면 결과 상태 문자열."""
     raw = get_sync_redis().get(analysis_key(analysis_id))
     if raw is None:
         return "MISSING"
     record = json.loads(raw)
-    if record.get("result", {}).get("status") != "COMPLETED":
-        return "SKIPPED"  # 분석이 끝나지 않았거나 실패 → 승인 요청을 할 수 없으니 판정하지 않는다
-    if not record.get("impact", {}).get("placeholder", True):
-        return "SKIPPED"
+    if record.get("result", {}).get("status") != AnalysisStatus.COMPLETED:
+        return "SKIPPED"  # 분석이 끝나지 않았거나 실패 → 승인 요청을 할 수 없으니 판정·요약하지 않는다
+    if ready_flags(record.get("impact") or {})[part is TEAMS_PART]:
+        return "SKIPPED"  # 이미 채웠다
+    return record
 
-    info = record.get("impact_input") or {}
-    is_new = not record.get("head")
+
+def _changed_rows(record: dict, analysis_id: int) -> list[dict] | None:
+    """변경 행. 만들지 못하면 None — 빈 목록([], 정말 바뀐 게 없음)과 구분해야
+    판정이 '변경 없음 → 모든 팀 영향 없음'으로 새지 않는다."""
+    try:
+        return _rows(record)
+    except Exception:
+        logger.exception("판정·요약용 변경 행을 만들지 못했습니다: analysis_id=%s", analysis_id)
+        return None
+
+
+def unchanged_teams(info: dict) -> list[dict]:
+    """바뀐 내용이 없을 때: LLM을 부르지 않고 모든 후보 팀을 영향 없음으로 둔다 (제출자가 직접 추가할 수 있게 목록은 남긴다)."""
+    return [
+        {"name": team["name"], "checked": False, "confidence": "높음", "reason": NO_CHANGE_REASON}
+        for team in _candidates(info)
+    ]
+
+
+@celery_app.task(bind=True, name="impact.summarize", queue=DEFAULT_QUEUE)
+def summarize_impact(self, analysis_id: int) -> str:
+    """3줄 요약을 채운다. 결과 상태(COMPLETED·SKIPPED·MISSING)를 돌려준다."""
+    record = _load(analysis_id, SUMMARY_PART)
+    if isinstance(record, str):
+        return record
     client = get_llm_client()
     log: dict = {}
-    try:
-        rows = _rows(record)
-    except Exception:
-        logger.exception("판정용 변경 행을 만들지 못했습니다: analysis_id=%s", analysis_id)
-        rows = []
-
     if client is None:
-        logger.warning("OPENAI_API_KEY가 없어 판정·요약을 건너뜁니다: analysis_id=%s", analysis_id)
-        impact_teams, summary = fallback_teams(info, NO_KEY_REASON), []
-        log["error"] = "no_api_key"
+        logger.warning("OPENAI_API_KEY가 없어 요약을 건너뜁니다: analysis_id=%s", analysis_id)
+        summary, log["summary_error"] = [], "no_api_key"
+    else:
+        info = record.get("impact_input") or {}
+        try:
+            rows = _changed_rows(record, analysis_id)
+            if rows is None:
+                summary, log["summary_error"] = [], "rows_failed"
+            else:
+                summary, log["summary"] = _summarize(info, rows, not record.get("head"), client)
+        except openai.APITimeoutError as exc:
+            logger.warning("요약 응답 시간 초과: analysis_id=%s", analysis_id)
+            summary, log["summary_error"] = [], type(exc).__name__
+        except TRANSIENT_ERRORS as exc:
+            if self.request.retries < LLM_RETRIES:
+                raise self.retry(exc=exc, countdown=5 * (self.request.retries + 1)) from exc
+            logger.exception("요약 실패: analysis_id=%s", analysis_id)
+            summary, log["summary_error"] = [], type(exc).__name__
+        except Exception as exc:  # SoftTimeLimitExceeded 포함
+            logger.exception("요약 실패: analysis_id=%s", analysis_id)
+            summary, log["summary_error"] = [], type(exc).__name__
+    return "COMPLETED" if _store(analysis_id, SUMMARY_PART, summary, log) else "SKIPPED"
+
+
+@celery_app.task(bind=True, name="impact.judge", queue=DEFAULT_QUEUE)
+def judge_impact(self, analysis_id: int) -> str:
+    """영향 팀 판정을 채운다. 결과 상태(COMPLETED·SKIPPED·MISSING)를 돌려준다."""
+    record = _load(analysis_id, TEAMS_PART)
+    if isinstance(record, str):
+        return record
+    info = record.get("impact_input") or {}
+    rows = _changed_rows(record, analysis_id)
+    client = get_llm_client()
+    log: dict = {}
+    if rows is None:
+        # 변경 행을 못 만들면 '변경 없음'이 아니다 → 놓치지 않도록 영향 있음 (기획서 6-5)
+        impact_teams, log["judge_error"] = fallback_teams(info, FAILED_REASON), "rows_failed"
+    elif not rows:
+        impact_teams, log["judge"] = unchanged_teams(info), {"calls": 0, "skipped": "no_changes"}
+    elif client is None:
+        logger.warning("OPENAI_API_KEY가 없어 판정을 건너뜁니다: analysis_id=%s", analysis_id)
+        impact_teams, log["judge_error"] = fallback_teams(info, NO_KEY_REASON), "no_api_key"
     else:
         try:
             impact_teams, log["judge"] = _judge(info, rows, client)
+        except openai.APITimeoutError as exc:
+            logger.warning("영향 팀 판정 응답 시간 초과: analysis_id=%s", analysis_id)
+            impact_teams, log["judge_error"] = fallback_teams(info, FAILED_REASON), type(exc).__name__
         except TRANSIENT_ERRORS as exc:
             if self.request.retries < LLM_RETRIES:
                 raise self.retry(exc=exc, countdown=5 * (self.request.retries + 1)) from exc
@@ -251,11 +369,4 @@ def judge_impact(self, analysis_id: int) -> str:
         except Exception as exc:  # SoftTimeLimitExceeded 포함
             logger.exception("영향 팀 판정 실패: analysis_id=%s", analysis_id)
             impact_teams, log["judge_error"] = fallback_teams(info, FAILED_REASON), type(exc).__name__
-        try:
-            summary, log["summary"] = _summarize(info, rows, is_new, client)
-        except Exception as exc:  # SoftTimeLimitExceeded 포함
-            logger.exception("요약 실패: analysis_id=%s", analysis_id)
-            summary, log["summary_error"] = [], type(exc).__name__
-
-    impact = {"summary": summary, "impactTeams": impact_teams, "placeholder": False}
-    return "COMPLETED" if _store(analysis_id, impact, log) else "SKIPPED"
+    return "COMPLETED" if _store(analysis_id, TEAMS_PART, impact_teams, log) else "SKIPPED"

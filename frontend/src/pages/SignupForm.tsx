@@ -8,6 +8,8 @@ import {
   sendEmployeeVerification,
   signup,
   type EmailVerificationConfirmResponse,
+  MAX_PASSWORD_LENGTH,
+  MIN_PASSWORD_LENGTH,
 } from '../api/auth'
 import { errorMessage } from '../api/client'
 import SelectBox from '../components/SelectBox'
@@ -17,8 +19,6 @@ type Step = 'email' | 'code' | 'profile'
 
 // backend/app/auth/schemas.py 의 검증 규칙과 맞춘다
 const MAX_NAME_LENGTH = 50
-const MIN_PASSWORD_LENGTH = 8
-const MAX_PASSWORD_LENGTH = 128
 const CODE_PATTERN = /^[0-9]{6}$/
 
 const STEP_LABELS: { key: Step; label: string }[] = [

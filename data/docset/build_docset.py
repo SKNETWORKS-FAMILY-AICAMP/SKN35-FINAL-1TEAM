@@ -1187,6 +1187,21 @@ def apply_ops(d, ops):
             kept = [v for v in d[key][i][col] if v[0] != name]
             assert len(kept) < len(d[key][i][col]), f"삭제 대상 없음: {iid} '{name}'"
             d[key][i] = d[key][i][:col] + (kept,) + d[key][i][col + 1:]
+        elif op[0] == "repin":  # ("repin", 데이터, 항목 ID, 열 인덱스, 이름, 이전, 이후) — 항목 안 목록의 한 요소만 치환
+            _, key, iid, col, name, old, new = op
+            i = find(key, iid)
+            sub = list(d[key][i][col])
+            j = next(n for n, v in enumerate(sub) if v[0] == name)
+            sub[j], cnt = rep(sub[j], old, new)
+            assert cnt, f"치환 대상 없음: {iid} {name} '{old}'"
+            d[key][i] = d[key][i][:col] + (sub,) + d[key][i][col + 1:]
+        elif op[0] in ("droprow", "addrow"):  # 블록 문서 표 행: ("droprow", 데이터, 첫 칸) / ("addrow", 데이터, 앞 행 첫 칸, 새 행)
+            rows = next(b[1] for b in d[op[1]] if b[0] == "table" and any(r[0] == op[2] for r in b[1]))
+            i = next(n for n, r in enumerate(rows) if r[0] == op[2])
+            if op[0] == "droprow":
+                del rows[i]
+            else:
+                rows.insert(i + 1, list(op[3]))
         else:
             next(t for t in d["TB"] if t[0] == op[1])[3].append(op[2])
 
@@ -1332,7 +1347,7 @@ def train_docs(P, heads, hist):
     """시나리오마다 HEAD에 변경 1건만 적용한 제출본 파일 생성 → {시나리오 ID: (파일, 기준 버전, diff 목록)}. 시나리오끼리 독립."""
     out = SCN_DIR / f"{P.FOLDER}_시나리오문서"
     out.mkdir(parents=True, exist_ok=True)
-    for f in out.iterdir():
+    for f in out.glob("TR-*"):  # 보강(SA-·SB-) 제출본은 supplement.py가 만든다
         f.unlink()
     hd, res = head_data(P), {}
     for n, (doc, _kind, key, loc, before, after, why, _labels, *ops) in enumerate(TRAIN[P.CODE], 1):

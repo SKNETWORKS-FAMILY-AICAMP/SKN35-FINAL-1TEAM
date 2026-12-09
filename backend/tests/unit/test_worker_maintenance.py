@@ -69,9 +69,24 @@ def test_stuck_impact_is_filled_with_fallback(env):
 
     assert counts == {"analysis_failed": 0, "impact_filled": 1}
     impact = load(redis, 4)["impact"]
-    assert impact["placeholder"] is False
+    assert impact["placeholder"] is False and impact["summaryReady"] and impact["teamsReady"]
     assert [(t["name"], t["checked"], t["confidence"]) for t in impact["impactTeams"]] == [("주문", True, "낮음")]
     assert load(redis, 5)["impact"]["placeholder"] is True  # 승인 요청이 끝난 기록은 건드리지 않는다
+
+
+def test_stuck_judgment_keeps_finished_summary(env):
+    _, redis, _ = env
+    analysis(redis, 6, minutes_ago=45, status="COMPLETED")
+    record = load(redis, 6)
+    record["impact"] = {"summary": ["요약"], "summaryReady": True, "impactTeams": [], "teamsReady": False,
+                        "placeholder": True}
+    redis.set(doc_tasks.analysis_key(6), json.dumps(record), ex=3600)
+
+    tasks.expire_stuck_analyses.apply().get()
+
+    impact = load(redis, 6)["impact"]
+    assert impact["summary"] == ["요약"] and impact["placeholder"] is False
+    assert [t["name"] for t in impact["impactTeams"]] == ["주문"]
 
 
 # ---- 버려진 업로드 ----
@@ -137,10 +152,67 @@ def test_prepare_upload_registers_upload_once(env):
 
 def test_beat_schedule_and_queue():
     schedule = celery_app.conf.beat_schedule
-    assert {entry["task"] for entry in schedule.values()} == {
-        "maintenance.expire_stuck_analyses", "maintenance.cleanup_abandoned_uploads", "documents.embed_missing",
+    names = {
+        "maintenance.expire_stuck_analyses", "maintenance.cleanup_abandoned_uploads",
+        "maintenance.cleanup_stale_parsed_cache", "documents.embed_missing",
     }
-    for name in ("maintenance.expire_stuck_analyses", "maintenance.cleanup_abandoned_uploads"):
+    assert {entry["task"] for entry in schedule.values()} == names
+    for name in names - {"documents.embed_missing"}:
         assert celery_app.amqp.router.route({}, name)["queue"].name == "default"
     for name in ("documents.embed_missing", "documents.embed_version"):
         assert celery_app.amqp.router.route({}, name)["queue"].name == "embedding"
+
+
+# ---- 지난 파싱 캐시 ----
+
+
+def test_parsed_cache_is_registered_and_stale_signatures_are_deleted(env):
+    from app.worker import parsed_cache
+
+    storage, redis, monkeypatch = env
+    key = f"{COMPANY}/temp/a.md"
+    (storage.root / key).parent.mkdir(parents=True)
+    (storage.root / key).write_text("제목\n====\n\n본문", encoding="utf-8")
+    parsed_cache.get_prepared(storage, parsed_cache.SourceFile(key), submitted=True, redis=redis)
+    [(fresh, fresh_sig)] = redis.hgetall(tasks.PARSED_CACHE_REGISTRY).items()
+
+    stale = f"{COMPANY}/parsed/{'0' * 64}/deadbeefdeadbeef.json"
+    (storage.root / stale).parent.mkdir(parents=True)
+    (storage.root / stale).write_text("{}", encoding="utf-8")
+    redis.hset(tasks.PARSED_CACHE_REGISTRY, stale, "deadbeefdeadbeef")
+    monkeypatch.setattr(tasks, "current_signature_ids", lambda: {fresh_sig})
+
+    assert tasks.cleanup_stale_parsed_cache() == {"deleted": 1, "kept": 1}
+    assert storage.exists(fresh) and not storage.exists(stale)
+    assert set(redis.hkeys(tasks.PARSED_CACHE_REGISTRY)) == {fresh}
+
+
+def test_stale_cache_cleanup_skips_when_current_signature_is_unknown(env):
+    _, redis, monkeypatch = env
+    redis.hset(tasks.PARSED_CACHE_REGISTRY, f"{COMPANY}/parsed/x/old.json", "old")
+    monkeypatch.setattr(tasks, "current_signature_ids", lambda: None)
+
+    assert tasks.cleanup_stale_parsed_cache()["skipped"] is True
+    assert redis.hlen(tasks.PARSED_CACHE_REGISTRY) == 1
+
+
+def test_current_signatures_need_every_parser(monkeypatch):
+    from app.worker import parsed_cache
+
+    monkeypatch.setattr(parsed_cache.settings, "PII_MASK_KEY", "k")
+    monkeypatch.setattr(parsed_cache.settings, "KORDOC_CLI", None)
+    monkeypatch.delenv("KORDOC_CLI", raising=False)
+    assert parsed_cache.current_signature_ids() is None  # HWP 서명을 모르면 정리하지 않는다
+
+
+def test_running_analysis_is_judged_from_its_start_time(env):
+    _, redis, _ = env
+    # 큐에서 오래 기다렸다 방금 시작한 분석은 멈춘 게 아니다
+    analysis(redis, 41, minutes_ago=40, status="RUNNING", started_at=time.time() - 60)
+    # 시작한 지 작업 시간 제한을 넘겨도 RUNNING이면 워커가 죽은 것
+    analysis(redis, 42, minutes_ago=14, status="RUNNING", started_at=time.time() - 13 * 60)
+
+    tasks.expire_stuck_analyses.apply().get()
+
+    assert load(redis, 41)["result"]["status"] == "RUNNING"
+    assert load(redis, 42)["result"]["status"] == "FAILED"

@@ -584,6 +584,39 @@ BOOST = [
          QA: (Y, "", "정책값 경계 테스트 원칙 — 회신 납기일 5영업일 전 경계 TC 추가", NEWTC)}),
 ]
 
+# 보강 변경을 HEAD 데이터에 적용하는 ops (build_docset.apply_ops 형식) → 제출본 파일 생성·diff 검증에 쓴다
+BOOST_OPS = {
+    "SA-01": [("pull", "PROC", "P-05", 5, "BR-14")],
+    "SA-02": [("pull", "SCR", "SCR-011", 6, "포인트 요약")],
+    "SA-03": [("pull", "TB", "TB_ORDER", 3, "ERP_SEND_YN")],
+    "SA-04": [("del", "TC", "TC-011")],
+    "SA-05": [("rep", "PROC", "P-06", "ERP 환불 전표 전송(다음 날 04:00)", "ERP 환불 전표 전송(취소 즉시)")],
+    "SA-06": [("rep", "IF", "IF-033", "5분마다", "ERP 재고 변경 시 즉시(이벤트 수신)")],
+    "SA-07": [("rep", "IF", "IF-012", "취소 불가 상태(배송중 이후)", "취소 불가 상태(상품준비중 이후)")],
+    "SA-08": [("rep", "SCR", "SCR-009", "기본 최근 3개월", "기본 최근 1개월"),
+              ("rep", "SCR", "SCR-008", "ORD-YYYYMMDD-6자리", "ORD-YYYYMMDD-8자리")],
+    "SA-09": [("repin", "TB", "TB_DELIVERY", 3, "INVOICE_NO", "VARCHAR(30)", "VARCHAR(40)"),
+              ("rep", "TB", "TB_IF_LOG", "(1년 보관)", "(2년 보관)")],
+    "SB-01": [("pull", "IF", "IF-010", 11, "items[].expiringSoon")],
+    "SB-02": [("pull", "IF", "IF-020", 11, "lateDeliveryPo")],
+    "SB-03": [("pull", "TB", "TB_QUOTE", 3, "VALID_MONTHS")],
+    "SB-04": [("droprow", "POLICY", "원자재 연동 품목")],
+    "SB-05": [("pull", "SCR", "SCR-012", 6, "알림 목록")],
+    "SB-06": [("pull", "PROC", "P-06", 6, "EX-11")],
+    "SB-07": [("rep", "PROC", "P-05", "검수 확정 ERP 전송", "검수 확정 ERP 전송(매일 18:00 일괄)")],
+    "SB-08": [("rep", "IF", "IF-013", "ASN 등록 후 취소 불가", "납기 회신 후 취소 불가")],
+    "SB-09": [("rep", "IF", "IF-030", "ASN 없음 — 검사 대상 생성 후 구매담당자 확인 요청", "ASN 없음 — 수신 거부, ERP에 오류 반환(입고 보류)")],
+    "SB-10": [("rep", "TPLAN", None, "통합 테스트 1회차 완료", "연계 테스트 1회차 완료")],
+    "SB-11": [("rep", "SCR", "SCR-003", "반려 시 사유 최대 500자", "반려 시 사유 최대 1,000자"),
+              ("rep", "SCR", "SCR-005", "같은 자재 PR을 묶어 수량 합산", "같은 자재·같은 요청부서 PR만 묶어 수량 합산")],
+    "SB-12": [("rep", "IF", "IF-034", "조직도 매일 01:00", "조직도 매일 06:00"),
+              ("rep", "IF", "IF-037", "PRICE_EXPIRING / INSP_FAIL", "PRICE_EXPIRING / INSP_FAIL / INSP_HOLD")],
+    "SB-13": [("push", "IF", "IF-017", 10, ("matlCd", "String", "N", "자재코드 필터"))],
+    "SB-14": [("push", "SCR", "SCR-009", 6, ("납기 확인서 첨부", "납기 회신 시 납기 확인서(PDF, 최대 10MB) 첨부 필수"))],
+    "SB-15": [("push", "IF", "IF-031", 10, ("inspectorId", "String", "Y", "검사원 사번(TB_INSPECTION.INSPECTOR_ID)"))],
+    "SB-16": [("addrow", "POLICY", "납기 회신", ("납기 변경 요청", "협력사가 회신한 납기를 바꾸려면 회신 납기일 5영업일 전까지 포털에서 변경 요청하고 구매담당자가 승인한다."))],
+}
+
 
 # ───────────────────────── 6. 경계 사례 판정 근거 ─────────────────────────
 # 경계(Y) 행마다 (어떻게 판정했나 — 영향팀_경계사례집 원칙·선례, 왜 이 팀을 후보로 봤나).
@@ -814,6 +847,40 @@ def sheet(wb, name, title, head, data, widths):
     return ws
 
 
+def boost_docs():
+    """보강 변경마다 HEAD에 BOOST_OPS를 적용한 제출본 파일 생성 → {ID: (제출본 경로, HEAD 경로, diff 행)}.
+    diff는 기존 시나리오(TR-)와 같은 방식으로 생성한다. 손으로 적은 diff 행은 모두 들어 있어야 한다."""
+    import copy
+
+    import build_docset as B
+    res = {}
+    for bid, p, doc, _owner, base, _typ, _where, _before, _after, why, rows_, _teams in BOOST:
+        P = {"A": B.project_a, "B": B.project_b}[p]
+        key, s = next((k, s) for k, s in P.DOCS.items() if s["name"] == doc)
+        hd = B.head_data(P)
+        nd = copy.deepcopy(hd)
+        B.apply_ops(nd, BOOST_OPS[bid])
+        kind, head_body = B.MODELS[s["model"]](P, hd, s)
+        _, body = B.MODELS[s["model"]](P, nd, s)
+        dl = B.diff(kind, head_body, body)
+        hand = {tuple("" if v is None else v for v in r) for r in rows_}
+        assert hand <= set(dl), (bid, hand - set(dl))
+        # 문서 이력: v1 + 승인된 변경 (build_project와 같은 방식)
+        hist = [("v1", s["date"], "최초 작성", B.pname(s["author"]), B.pname(B.approver_of(P, s, s["author"])))]
+        for c in P.CHANGES:
+            if c["doc"] == key and c["status"] == "승인":
+                apv = B.approver_of(P, s, c["author"], c.get("approver"))
+                hist.append((f"v{len(hist) + 1}", c["done"] or c["req"], c["summary"], B.pname(c["author"]), B.pname(apv)))
+        ver = len(hist)
+        assert base == f"v{ver}", (bid, base, ver)
+        apv = B.approver_of(P, s, s["author"])
+        out = SCEN / f"{PROJ[p]}_시나리오문서" / f"{bid}_{B.fname(s, kind)}"
+        h = (f"v{ver + 1}", P.ASOF, why, B.pname(s["author"]), B.pname(apv))
+        B.RENDER[s.get("fmt", kind)](out, B.meta_of(P, s, f"v{ver + 1}", "제출본(보강 시나리오)", hist + [h], apv), body)
+        res[bid] = (out, DOCS / PROJ[p] / f"v{ver}" / B.fname(s, kind), dl)
+    return res
+
+
 def main():
     changes, labels = load_changes()
     history = load_history()
@@ -855,12 +922,15 @@ def main():
             c_lab.append((cid, t, j, b or None, reason, loc or None))
 
     b_scen, b_diff, b_lab = [], [], []
+    made = boost_docs()
     for bid, p, doc, owner, base, typ, where, before, after, why, rows_, teams in BOOST:
         assert set(teams) == set(TEAMS[p]) - {owner}, (bid, set(TEAMS[p]) - {owner} ^ set(teams))
         n_yes = sum(1 for v in teams.values() if v[0] == Y)
-        b_scen.append((bid, p, doc, owner, typ, where, before, after, why, n_yes, base, gid.get(bid, ("",))[0] or None))
-        for kind, loc, col, bv, av in rows_:
-            b_diff.append((bid, doc, kind, loc, col, bv, av))
+        sub, head, dl = made[bid]
+        b_scen.append((bid, p, doc, owner, typ, where, before, after, why, n_yes, base, gid.get(bid, ("",))[0] or None,
+                       sub.relative_to(SCEN).as_posix(), head.relative_to(DOCS).as_posix()))
+        for kind, loc, col, bv, av in dl:
+            b_diff.append((bid, doc, kind, loc, col, bv or None, av or None))
         for t, (j, bd, reason, loc) in teams.items():
             bj, bp = BORDER.get((bid, t), (None, None))
             assert bool(bd) == bool(bj), ("경계 근거 누락/잉여", bid, t)
@@ -896,7 +966,8 @@ def main():
         "  모든 라벨은 사람 검수 전입니다. 대조셋은 프롬프트를 조정하지 않는 사람이 검수하는 것이 좋습니다.",
         "  '영향 있음' = 그 팀이 자기 산출물·코드를 고쳐야 함. 소유 팀과 PMO는 판정하지 않습니다.",
         "  '경계' = Y면 사람마다 판단이 갈릴 수 있는 애매한 경우. 새 문서·보강의 경계 행은 영향팀_경계사례집 원칙·선례로 판정했고, 근거는 옆 두 열에 있습니다.",
-        "  대조셋·보강은 별도 제출본 파일이 없습니다. 'diff' 시트의 변경을 HEAD에 적용해서 만듭니다.",
+        "  보강은 기존 시나리오(TR-)처럼 HEAD에 변경을 적용한 제출본 파일이 시나리오문서 폴더에 있습니다(SA-·SB-). '보강 diff'는 그 파일에서 생성한 diff입니다.",
+        "  대조셋은 제출본 파일이 없습니다. '대조셋 diff' 시트의 변경 행으로만 테스트합니다.",
         "  이 엑셀은 data/docset/supplement.py가 만듭니다. 고칠 때는 py를 고쳐 다시 실행하세요.",
     ]:
         ws.append([line])
@@ -922,9 +993,9 @@ def main():
           c_lab, [7, 22, 10, 6, 60, 55])
     sheet(wb, "보강 시나리오", "보강 — 수가 적던 유형을 채운 변경 (일반 사례로 씀)",
           ["ID", "프로젝트", "문서", "소유 팀", "유형", "위치", "이전", "이후", "변경 사유", "영향 있음 팀 수", "기준 버전",
-           "그룹 ID(빈칸=혼자)"],
-          b_scen, [7, 9, 22, 20, 11, 22, 40, 40, 30, 8, 8, 10])
-    sheet(wb, "보강 diff", "보강 — 바뀐 내용 (HEAD 대비)",
+           "그룹 ID(빈칸=혼자)", "제출본 파일(3_변경시나리오/)", "HEAD 파일(1_문서세트/)"],
+          b_scen, [7, 9, 22, 20, 11, 22, 40, 40, 30, 8, 8, 10, 50, 50])
+    sheet(wb, "보강 diff", "보강 — 바뀐 내용 (HEAD 대비, 제출본 파일에서 생성)",
           ["ID", "문서", "구분", "위치", "항목", "이전 값", "이후 값"],
           b_diff, [7, 22, 6, 45, 12, 55, 55])
     sheet(wb, "보강 영향 라벨", "보강 — 팀별 영향 (소유 팀·PMO 제외)",

@@ -5,6 +5,12 @@ class YN(str, enum.Enum):
     Y = "Y"
     N = "N"
 
+
+class NotificationType(str, enum.Enum):
+    APPROVAL_REQUEST = "APPROVAL_REQUEST"
+    APPROVAL_RESULT = "APPROVAL_RESULT"
+    DOCUMENT_CHANGE = "DOCUMENT_CHANGE"
+
 class UserLevel(str, enum.Enum):
     LIMITED = "LIMITED"
     MANAGER = "MANAGER"
@@ -15,6 +21,14 @@ class ApprovalStatus(str, enum.Enum):
     PENDING = "PENDING"
     REJECTED = "REJECTED"
     CANCELED = "CANCELED"
+
+
+class AnalysisStatus(str, enum.Enum):
+    """분석 기록 result.status (PENDING → RUNNING → COMPLETED/FAILED). 백엔드·워커가 함께 쓴다"""
+    PENDING = "PENDING"
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
 
 
 class ApprovalMode(str, enum.Enum):

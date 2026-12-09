@@ -56,8 +56,8 @@ async def notifications_websocket(websocket: WebSocket) -> None:
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
 
-        await websocket.send_json({"type": "connected"})
         manager.connect(user_id, websocket)
+        await websocket.send_json({"type": "connected"})
         while True:
             # 현재는 서버 → 클라이언트 알림만 지원. 수신은 연결 종료 감지용.
             await websocket.receive_text()
