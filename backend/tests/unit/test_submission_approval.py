@@ -22,6 +22,7 @@ from app.core.enums import (
     ApprovalMode,
     ApprovalStatus,
     DocumentGrade,
+    NotificationType,
     ProjectMemberRole,
 )
 from app.core.exceptions import (
@@ -43,10 +44,15 @@ from app.documents.models import (
 )
 from app.documents.router import router
 from app.documents.schemas import (
+    ApprovalApproverUpdateRequest,
     ApprovalRequest,
     DocumentAnalysisRequest,
     DocumentAnalysisResult,
 )
+from app.notifications import repository as notification_repo
+from app.notifications import service as notification_service
+from app.notifications.models import Notification
+from app.notifications.schemas import NotificationResponseRequest
 from app.organizations.models import Company, User
 from app.projects.models import Project, ProjectMember, ProjectTeam
 from app.storage.local import LocalStorage
@@ -76,6 +82,9 @@ class AsyncSessionAdapter:
 
     async def flush(self):
         self.session.flush()
+
+    async def refresh(self, row):
+        self.session.refresh(row)
 
     async def commit(self):
         self.session.commit()
@@ -171,6 +180,100 @@ async def analyzed(env, user_id, approver_id, team_id, document=None, **kwargs):
 
 
 BODY = ApprovalRequest(teams=[], excludeReason="", summaryOverride="")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+async def test_notification_flow_stores_and_delivers_to_correct_users(env, monkeypatch, decision):
+    delivered = []
+
+    async def send(user_id, event):
+        # 상태와 알림을 저장한 commit이 끝난 후에만 웹소켓으로 전송한다.
+        assert not env.session.in_transaction()
+        delivered.append((user_id, event["data"]))
+        return 1
+
+    monkeypatch.setattr(notification_service.manager, "send_to_user", send)
+    started = await analyzed(env, 3, 102, 10)
+    body = ApprovalRequest(teams=["team 20"], excludeReason="", summaryOverride="작업 확인 요청")
+    response = await service.request_document_approval(env.db, started.version_id, body, env.user(3))
+    assert [(user_id, n["type"]) for user_id, n in delivered] == [(2, "APPROVAL_REQUEST")]
+    assert delivered[0][1]["version_id"] == response.version_id
+    assert delivered[0][1]["response"] is None
+    retry = await service.request_document_approval(env.db, started.version_id, body, env.user(3))
+    assert retry == response
+    assert len(delivered) == 1
+
+    # Redis의 분석/판정 정보 없이 DB 스냅샷만으로 영향 팀에게 보낸다.
+    await env.redis.flushall()
+    if decision == "approve":
+        await service.approve_document(env.db, response.approval_id, env.user(2))
+        assert {(user_id, n["type"]) for user_id, n in delivered[1:]} == {
+            (3, "APPROVAL_RESULT"), (4, "DOCUMENT_CHANGE")
+        }
+        impact = next(n for _, n in delivered if n["type"] == "DOCUMENT_CHANGE")
+        assert "작업 확인 요청" in impact["content"]
+        saved = await notification_service.respond_to_notification(
+            env.db, impact["notification_id"],
+            NotificationResponseRequest(response="NEED_WORK"), env.user(4),
+        )
+        await env.db.commit()
+        assert saved.response == "NEED_WORK" and saved.is_read == YN.Y
+        with pytest.raises(ConflictError):
+            await service.approve_document(env.db, response.approval_id, env.user(2))
+    else:
+        await service.reject_document(env.db, response.approval_id, "수정 필요", env.user(2))
+        assert [(user_id, n["type"]) for user_id, n in delivered[1:]] == [(3, "APPROVAL_RESULT")]
+        assert "수정 필요" in delivered[-1][1]["content"]
+    assert env.session.scalar(select(func.count()).select_from(Notification)) == len(delivered)
+    for user_id, event in delivered:
+        listed = await notification_repo.list_notifications(
+            env.db, user_id=user_id, company_id=1, unread_only=False, limit=20, offset=0
+        )
+        stored = next(n for n in listed if n.notification_id == event["notification_id"])
+        assert stored.version_id == response.version_id
+        assert stored.type.value == event["type"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["SELF", "SKIP"])
+async def test_immediate_approval_notifies_impact_team_without_request_or_result(env, monkeypatch, mode):
+    document = existing_document(env, skip=mode == "SKIP")
+    user_id, approver_id = (2, 102) if mode == "SELF" else (3, 103)
+    started = await analyzed(env, user_id, approver_id, 10, document)
+    sender = AsyncMock(return_value=1)
+    monkeypatch.setattr(notification_service.manager, "send_to_user", sender)
+    response = await service.request_document_approval(
+        env.db, started.version_id,
+        ApprovalRequest(teams=["team 20"], excludeReason="", summaryOverride="요약"), env.user(user_id)
+    )
+    assert response.status == ApprovalStatus.APPROVED
+    sender.assert_awaited_once()
+    recipient, event = sender.call_args.args
+    assert recipient == 4
+    assert event["data"]["type"] == NotificationType.DOCUMENT_CHANGE.value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("self_approval", [True, False])
+async def test_changing_approver_delivers_request_or_immediate_impact(env, monkeypatch, self_approval):
+    # PL의 제출을 PM에게 요청한 뒤 본인 또는 원래 PM으로 승인자를 지정한다.
+    started = await analyzed(env, 2, 101, 10)
+    response = await service.request_document_approval(
+        env.db, started.version_id,
+        ApprovalRequest(teams=["team 20"], excludeReason="", summaryOverride="요약"), env.user(2)
+    )
+    sender = AsyncMock(return_value=1)
+    monkeypatch.setattr(notification_service.manager, "send_to_user", sender)
+    result = await service.update_approval_request_approver(
+        env.db, response.approval_id,
+        ApprovalApproverUpdateRequest(user_id=2 if self_approval else 1), env.user(2)
+    )
+    sender.assert_awaited_once()
+    recipient, event = sender.call_args.args
+    assert recipient == (4 if self_approval else 1)
+    assert event["data"]["type"] == ("DOCUMENT_CHANGE" if self_approval else "APPROVAL_REQUEST")
+    assert result.status == (ApprovalStatus.APPROVED if self_approval else ApprovalStatus.PENDING)
 
 
 def existing_document(env, *, team_id=10, skip=False):
@@ -415,6 +518,9 @@ async def test_analysis_snapshot_is_saved_with_submission(env, mode, override):
         "original_filename": record["original_filename"],
         **{key: record["result"][key] for key in ("parser", "overwrite", "warnings", "pii", "placeholder")},
         "content": None,
+        "notification_targets": {
+            "project_id": 1, "team_ids": [20], "summary": "\n".join(expected_summary)
+        },
     }
     # Redis 유실/만료 후에도 제출자와 승인자는 동일한 DB 결과를 읽는다.
     await env.redis.flushall()

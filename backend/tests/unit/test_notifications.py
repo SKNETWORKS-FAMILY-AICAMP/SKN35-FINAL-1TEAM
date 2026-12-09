@@ -9,7 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user
-from app.core.enums import YN, ApprovalStatus
+from app.core.enums import YN, ApprovalMode, ApprovalStatus, NotificationType
 from app.core.exceptions import AppError, NotFoundError, app_error_handler
 from app.db import models  # noqa: F401
 from app.db.base import Base
@@ -53,7 +53,7 @@ class AsyncSessionAdapter:
 
 
 @pytest.fixture
-def database():
+def database(sqlite_schema):
     engine = create_engine("sqlite://")
     with engine.connect() as connection:
         connection.exec_driver_sql("PRAGMA foreign_keys=ON")
@@ -74,13 +74,9 @@ def database():
             ]
         )
         session.flush()
-        session.add(
-            Project(project_id=1, company_id=1, name="project", project_owner=11)
-        )
+        session.add(Project(project_id=1, company_id=1, name="project"))
         session.flush()
-        session.add(
-            ProjectTeam(project_team_id=1, project_id=1, name="team", team_leader=22)
-        )
+        session.add(ProjectTeam(project_team_id=1, project_id=1, name="team"))
         session.flush()
         session.add_all(
             [
@@ -89,8 +85,7 @@ def database():
                     project_id=1,
                     project_team_id=1,
                     user_id=user_id,
-                    role=ProjectMemberRole.LEADER,
-                    is_approval=YN.Y,
+                    role=ProjectMemberRole.MEMBER,
                 )
                 for member_id, user_id in ((10, 11), (20, 22), (30, 33))
             ]
@@ -123,6 +118,7 @@ async def test_repository_uses_member_id_for_storage_and_user_id_for_delivery(da
         database,
         NotificationCreate(
             approval_id=1,
+            type=NotificationType.APPROVAL_REQUEST,
             project_id=1,
             to_user_id=20,
             from_user_id=10,
@@ -141,12 +137,13 @@ async def test_repository_uses_member_id_for_storage_and_user_id_for_delivery(da
 
 
 @pytest.mark.asyncio
-async def test_list_and_read_are_scoped_to_recipient_and_company(database):
+async def test_list_and_response_are_scoped_to_recipient_and_company(database):
     for recipient in (20, 30, 20):
         await repository.create_notification(
             database,
             NotificationCreate(
                 approval_id=1,
+                type=NotificationType.DOCUMENT_CHANGE,
                 project_id=1,
                 to_user_id=recipient,
                 from_user_id=10,
@@ -171,32 +168,100 @@ async def test_list_and_read_are_scoped_to_recipient_and_company(database):
     )
     assert [item.notification_id for item in page] == [1]
     assert (
-        await repository.mark_as_read(
-            database, notification_id=2, user_id=22, company_id=1
+        await repository.respond_to_notification(
+            database, notification_id=2, user_id=22, company_id=1, response="NEED_WORK"
         )
         is None
     )
     assert (
-        await repository.mark_as_read(
-            database, notification_id=3, user_id=22, company_id=2
+        await repository.respond_to_notification(
+            database, notification_id=3, user_id=22, company_id=2, response="NEED_WORK"
         )
         is None
     )
-    for _ in range(2):
-        read = await repository.mark_as_read(
-            database, notification_id=3, user_id=22, company_id=1
+    for value in ("NEED_WORK", "NEED_WORK", "NOT_NEED"):
+        read = await repository.respond_to_notification(
+            database, notification_id=3, user_id=22, company_id=1, response=value
         )
         assert read.is_read == YN.Y
+        assert read.response == value
+        assert read.version_id == 1
     unread = await repository.list_notifications(
         database, **(options | {"unread_only": True})
     )
     assert [item.notification_id for item in unread] == [1]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind", [NotificationType.APPROVAL_REQUEST, NotificationType.APPROVAL_RESULT]
+)
+async def test_only_document_change_notifications_accept_responses(database, kind):
+    notification = await repository.create_notification(
+        database,
+        NotificationCreate(
+            approval_id=1,
+            type=kind,
+            project_id=1,
+            to_user_id=20,
+            from_user_id=10,
+            title="알림",
+        ),
+    )
+    assert (
+        await repository.respond_to_notification(
+            database,
+            notification_id=notification.notification_id,
+            user_id=22,
+            company_id=1,
+            response="NEED_WORK",
+        )
+        is None
+    )
+    database.session.refresh(notification)
+    assert notification.response is None
+    assert notification.is_read == YN.N
+
+
+@pytest.mark.asyncio
+async def test_deleted_member_cannot_list_or_respond_to_notifications(database):
+    notification = await repository.create_notification(
+        database,
+        NotificationCreate(
+            approval_id=1,
+            type=NotificationType.DOCUMENT_CHANGE,
+            project_id=1,
+            to_user_id=20,
+            from_user_id=10,
+            title="영향 알림",
+        ),
+    )
+    database.session.get(ProjectMember, 20).is_deleted = YN.Y
+    assert (
+        await repository.list_notifications(
+            database, user_id=22, company_id=1, unread_only=False, limit=20, offset=0
+        )
+        == []
+    )
+    assert (
+        await repository.respond_to_notification(
+            database,
+            notification_id=notification.notification_id,
+            user_id=22,
+            company_id=1,
+            response="NEED_WORK",
+        )
+        is None
+    )
+
+
 def notification_response():
     return NotificationResponse(
         notification_id=9,
         approval_id=8,
+        version_id=1,
+        type=NotificationType.APPROVAL_REQUEST,
+        response=None,
         project_id=1,
         to_user_id=20,
         from_user_id=10,
@@ -219,6 +284,9 @@ async def test_event_is_json_serializable_and_delivery_failure_is_nonfatal(monke
     assert event["data"]["to_user_id"] == 20
     assert isinstance(event["data"]["created_at"], str)
     assert event["data"]["is_read"] == "N"
+    assert event["data"]["type"] == "APPROVAL_REQUEST"
+    assert event["data"]["response"] is None
+    assert event["data"]["version_id"] == 1
     sender.side_effect = OSError("closed")
     assert await service.send_notification(22, notification) == 0
 
@@ -239,6 +307,7 @@ async def test_notification_creation_uses_approval_participants(monkeypatch):
     assert recipient == 22
     body = create.call_args.args[1]
     assert (body.approval_id, body.to_user_id, body.from_user_id) == (8, 20, 10)
+    assert body.type == NotificationType.APPROVAL_REQUEST
     assert "설계서" in body.content
     assert notification.notification_id == 9
     lookup.return_value = None
@@ -247,7 +316,7 @@ async def test_notification_creation_uses_approval_participants(monkeypatch):
     assert create.await_count == 1
 
 
-def test_notification_api_authentication_validation_and_read_ownership(monkeypatch):
+def test_notification_api_authentication_validation_and_response_ownership(monkeypatch):
     app = FastAPI()
     app.include_router(router, prefix="/api/v1")
     app.add_exception_handler(AppError, app_error_handler)
@@ -258,6 +327,12 @@ def test_notification_api_authentication_validation_and_read_ownership(monkeypat
     app.dependency_overrides[get_db] = override_db
     with TestClient(app) as client:
         assert client.get("/api/v1/notifications").status_code == 401
+        assert (
+            client.post(
+                "/api/v1/notifications/response/9", json={"response": "NEED_WORK"}
+            ).status_code
+            == 401
+        )
 
         async def override_user():
             return SimpleNamespace(user_id=22, company_id=1)
@@ -268,6 +343,9 @@ def test_notification_api_authentication_validation_and_read_ownership(monkeypat
         result = client.get("/api/v1/notifications?unread_only=true&limit=10&offset=0")
         assert result.status_code == 200
         assert result.json()[0]["to_user_id"] == 20
+        assert result.json()[0]["type"] == "APPROVAL_REQUEST"
+        assert result.json()[0]["version_id"] == 1
+        assert result.json()[0]["response"] is None
         assert listing.call_args.kwargs == {
             "user_id": 22,
             "company_id": 1,
@@ -277,36 +355,58 @@ def test_notification_api_authentication_validation_and_read_ownership(monkeypat
         }
         assert client.get("/api/v1/notifications?limit=101").status_code == 422
         assert client.get("/api/v1/notifications?offset=-1").status_code == 422
-        monkeypatch.setattr(repository, "mark_as_read", AsyncMock(return_value=None))
-        assert client.patch("/api/v1/notifications/9/read").status_code == 404
-        response = notification_response().model_copy(update={"is_read": YN.Y})
         monkeypatch.setattr(
-            repository, "mark_as_read", AsyncMock(return_value=response)
+            repository, "respond_to_notification", AsyncMock(return_value=None)
         )
-        assert client.patch("/api/v1/notifications/9/read").json()["is_read"] == "Y"
+        assert client.patch("/api/v1/notifications/9/read").status_code == 404
+        endpoint = "/api/v1/notifications/response/9"
+        assert client.post(endpoint, json={"response": "NEED_WORK"}).status_code == 404
+        for invalid in (None, "INVALID", "need_work", True):
+            assert client.post(endpoint, json={"response": invalid}).status_code == 422
+        assert client.post(endpoint, json={}).status_code == 422
+        assert (
+            client.post(
+                "/api/v1/notifications/response/0", json={"response": "NEED_WORK"}
+            ).status_code
+            == 422
+        )
+        for value in ("NEED_WORK", "NOT_NEED"):
+            response = notification_response().model_copy(
+                update={
+                    "is_read": YN.Y,
+                    "type": NotificationType.DOCUMENT_CHANGE,
+                    "response": value,
+                }
+            )
+            update = AsyncMock(return_value=response)
+            monkeypatch.setattr(repository, "respond_to_notification", update)
+            result = client.post(endpoint, json={"response": value})
+            assert result.status_code == 200
+            assert result.json()["is_read"] == "Y"
+            assert result.json()["response"] == value
+            assert update.call_args.kwargs == {
+                "notification_id": 9,
+                "user_id": 22,
+                "company_id": 1,
+                "response": value,
+            }
 
 
-@pytest.mark.asyncio
-async def test_impact_targets_survive_until_approval_and_missing_data_is_not_empty(
-    monkeypatch,
-):
-    from fakeredis.aioredis import FakeRedis
-
+def test_impact_targets_are_loaded_from_version_and_validated():
     from app.core.exceptions import ConflictError
 
-    redis = FakeRedis()
-    monkeypatch.setattr(service, "redis_client", redis)
     targets = ImpactNotificationTargets(project_id=1, team_ids=[1], summary="변경 요약")
-    await service.save_impact_targets(8, targets)
-    assert await service.load_impact_targets(8, 1) == targets
-    assert await redis.ttl("notifications:impact:8") == -1
+    version = SimpleNamespace(
+        analysis_metadata={"notification_targets": targets.model_dump()}
+    )
+    assert service.load_impact_targets(version, 1) == targets
     with pytest.raises(ConflictError):
-        await service.load_impact_targets(8, 2)
+        service.load_impact_targets(version, 2)
+    version.analysis_metadata["notification_targets"] = {"team_ids": "invalid"}
     with pytest.raises(ConflictError):
-        await service.load_impact_targets(9, 1)
-    await service.save_impact_targets(10, targets.model_copy(update={"team_ids": []}))
-    assert (await service.load_impact_targets(10, 1)).team_ids == []
-    await redis.aclose()
+        service.load_impact_targets(version, 1)
+    version.analysis_metadata = None
+    assert service.load_impact_targets(version, 1).team_ids == []
 
 
 @pytest.mark.asyncio
@@ -327,6 +427,15 @@ async def test_bulk_impact_notifications_filter_project_team_and_deleted_users(
     assert {n.to_user_id for _, n in deliveries} == {10, 20}
     assert all(n.from_user_id == 20 and n.project_id == 1 for _, n in deliveries)
     assert all("요약" in n.content for _, n in deliveries)
+    assert all(
+        n.type == NotificationType.DOCUMENT_CHANGE and n.response is None
+        for _, n in deliveries
+    )
+    assert all(n.version_id == 1 for _, n in deliveries)
+    database.session.get(ProjectMember, 10).is_deleted = YN.Y
+    assert [
+        row.user_id for row in await repository.get_team_recipients(database, 1, [1])
+    ] == [22]
     assert await repository.get_team_recipients(database, 2, [1]) == []
     targets.team_ids = []
     assert (
@@ -348,6 +457,7 @@ async def test_decision_notification_goes_back_to_submitter(database, status):
     assert user_id == 11
     assert notification.to_user_id == 10
     assert notification.from_user_id == 20
+    assert notification.type == NotificationType.APPROVAL_RESULT
     if status == ApprovalStatus.REJECTED:
         assert "수정 필요" in notification.content
 
@@ -359,20 +469,28 @@ async def test_decision_transaction_order_and_file_recovery(
     tmp_path, monkeypatch, decision, failure
 ):
     events = []
-    temp = tmp_path / "temp"
-    temp.mkdir()
+    from app.storage.local import LocalStorage
+
+    storage = LocalStorage(tmp_path)
+    temp = tmp_path / "company_1/temp"
+    temp.mkdir(parents=True)
     source = temp / "document.txt"
     source.write_text("content", encoding="utf-8")
-    monkeypatch.setattr(document_service, "BASE_DIR", tmp_path)
-    monkeypatch.setattr(document_service, "STORAGE_DIR", temp)
-    monkeypatch.setattr(document_service, "HEAD_DIR", tmp_path / "head")
+    monkeypatch.setattr(document_service, "get_storage", lambda: storage)
     document = SimpleNamespace(document_id=1, project_id=1, head_version_id=None)
     version = SimpleNamespace(
         version_id=1,
         base_version_id=None,
         name="설계서",
-        s3_path="temp/document.txt",
+        s3_path="company_1/temp/document.txt",
         version_number=None,
+        analysis_metadata={
+            "notification_targets": {
+                "project_id": 1,
+                "team_ids": [1],
+                "summary": "요약",
+            }
+        },
     )
     approval = SimpleNamespace(approval_id=8, status=ApprovalStatus.PENDING)
     monkeypatch.setattr(
@@ -382,15 +500,6 @@ async def test_decision_transaction_order_and_file_recovery(
     )
     monkeypatch.setattr(
         document_service.doc_repo, "next_version_number", AsyncMock(return_value=1)
-    )
-    monkeypatch.setattr(
-        service,
-        "load_impact_targets",
-        AsyncMock(
-            return_value=ImpactNotificationTargets(
-                project_id=1, team_ids=[1], summary="요약"
-            )
-        ),
     )
 
     async def create(*args):
@@ -419,9 +528,11 @@ async def test_decision_transaction_order_and_file_recovery(
         flush=AsyncMock(), commit=AsyncMock(side_effect=commit), rollback=AsyncMock()
     )
     operation = (
-        document_service.approve_document(db, 8, object())
+        document_service.approve_document(db, 8, SimpleNamespace(company_id=1))
         if decision == "approve"
-        else document_service.reject_document(db, 8, "수정 필요", object())
+        else document_service.reject_document(
+            db, 8, "수정 필요", SimpleNamespace(company_id=1)
+        )
     )
     if failure in {"save", "commit"}:
         with pytest.raises(RuntimeError):
@@ -440,7 +551,7 @@ async def test_decision_transaction_order_and_file_recovery(
         db.rollback.assert_not_awaited()
         assert not source.exists()
         if decision == "approve":
-            assert (tmp_path / "head" / "document.txt").is_file()
+            assert (tmp_path / "company_1/head/document.txt").is_file()
             impact.assert_awaited_once()
         else:
             assert list(temp.iterdir()) == []
@@ -453,16 +564,21 @@ async def test_approval_request_notification_is_atomic_and_retry_does_not_duplic
     tmp_path, monkeypatch, mode
 ):
     from app.documents.schemas import ApprovalRequest
+    from app.storage.local import LocalStorage
 
-    (tmp_path / "temp").mkdir()
-    (tmp_path / "temp" / "document.txt").write_text("content", encoding="utf-8")
-    monkeypatch.setattr(document_service, "BASE_DIR", tmp_path)
-    monkeypatch.setattr(document_service, "STORAGE_DIR", tmp_path / "temp")
+    storage = LocalStorage(tmp_path)
+    source = tmp_path / "company_1/temp/document.txt"
+    source.parent.mkdir(parents=True)
+    source.write_text("content", encoding="utf-8")
+    monkeypatch.setattr(document_service, "get_storage", lambda: storage)
+    monkeypatch.setattr(document_service, "_verify_file_hash", AsyncMock())
     body = ApprovalRequest(teams=["team"], excludeReason="", summaryOverride="요약")
     record = {
-        "result": {"status": "COMPLETED"},
+        "result": {"version_id": 100, "status": "COMPLETED"},
         "impact": {"impactTeams": [{"name": "team"}]},
-        "file_path": "temp/document.txt",
+        "file_path": "company_1/temp/document.txt",
+        "file_size": 7,
+        "original_filename": "document.txt",
         "project_id": 1,
         "project_team_id": 1,
         "to_user_id": 20,
@@ -479,11 +595,16 @@ async def test_approval_request_notification_is_atomic_and_retry_does_not_duplic
     monkeypatch.setattr(
         document_service, "_save_analysis", AsyncMock(return_value=True)
     )
-    document = SimpleNamespace(document_id=1, project_id=1)
+    document = SimpleNamespace(document_id=1, project_id=1, need_approval=YN.Y)
     version = SimpleNamespace(
         version_id=1, version_number=None, name="설계서", upload_user=10
     )
-    approval = SimpleNamespace(approval_id=8, status=ApprovalStatus.PENDING)
+    approval = SimpleNamespace(
+        approval_id=8,
+        status=ApprovalStatus.PENDING,
+        is_self_approval=YN.N,
+        approval_mode=ApprovalMode.NORMAL,
+    )
     member = SimpleNamespace(project_member_id=10)
     approver = SimpleNamespace(project_member_id=20)
     monkeypatch.setattr(
@@ -521,11 +642,9 @@ async def test_approval_request_notification_is_atomic_and_retry_does_not_duplic
         events.append("send")
 
     monkeypatch.setattr(service, "create_approval_notification", create)
-    snapshot = AsyncMock()
-    monkeypatch.setattr(service, "save_impact_targets", snapshot)
     monkeypatch.setattr(service.manager, "send_to_user", AsyncMock(side_effect=send))
     db = SimpleNamespace(commit=AsyncMock(side_effect=commit), rollback=AsyncMock())
-    user = SimpleNamespace(user_id=11)
+    user = SimpleNamespace(user_id=11, company_id=1)
     if mode.endswith("failure"):
         with pytest.raises(RuntimeError):
             await document_service.request_document_approval(db, 100, body, user)
@@ -536,9 +655,12 @@ async def test_approval_request_notification_is_atomic_and_retry_does_not_duplic
         assert response.approval_id == 8
         assert events == (["commit"] if mode == "retry" else ["save", "commit", "send"])
         if mode == "retry":
-            snapshot.assert_not_awaited()
+            repo.create_document_version.assert_not_awaited()
         else:
-            assert snapshot.await_args.args[1].team_ids == [3]
+            snapshot = repo.create_document_version.call_args.kwargs[
+                "analysis_metadata"
+            ]
+            assert snapshot["notification_targets"]["team_ids"] == [3]
 
 
 def test_websocket_authentication_and_live_delivery(monkeypatch):

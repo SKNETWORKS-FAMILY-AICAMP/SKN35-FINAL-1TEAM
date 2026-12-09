@@ -2,13 +2,11 @@ import asyncio
 import logging
 
 from pydantic import ValidationError
-from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.enums import ApprovalStatus
-from app.core.exceptions import ConflictError, NotFoundError, ServiceUnavailableError
-from app.db.redis import redis_client
-from app.documents.models import DocumentApproval
+from app.core.enums import ApprovalStatus, NotificationType
+from app.core.exceptions import ConflictError, NotFoundError
+from app.documents.models import DocumentApproval, DocumentVersion
 from app.notifications import repository
 from app.notifications.manager import manager
 from app.notifications.schemas import (
@@ -16,6 +14,7 @@ from app.notifications.schemas import (
     NotificationCreate,
     NotificationEvent,
     NotificationResponse,
+    NotificationResponseRequest,
 )
 from app.organizations.models import User
 
@@ -24,37 +23,15 @@ logger = logging.getLogger(__name__)
 Delivery = tuple[int, NotificationResponse]
 
 
-async def save_impact_targets(
-    approval_id: int, targets: ImpactNotificationTargets
-) -> None:
-    # TODO: 승인별 영향 팀/요약 저장 테이블이 생기면 DB 트랜잭션으로 이동한다.
-    # 승인 대기는 기간 제한이 없으므로 TTL을 두지 않는다.
-    try:
-        await redis_client.set(
-            f"notifications:impact:{approval_id}", targets.model_dump_json()
-        )
-    except RedisError as exc:
-        raise ServiceUnavailableError(
-            "영향 팀 알림 대상을 저장할 수 없습니다."
-        ) from exc
-
-
-async def load_impact_targets(
-    approval_id: int, project_id: int
+def load_impact_targets(
+    version: DocumentVersion, project_id: int
 ) -> ImpactNotificationTargets:
-    try:
-        raw = await redis_client.get(f"notifications:impact:{approval_id}")
-    except RedisError as exc:
-        raise ServiceUnavailableError(
-            "영향 팀 알림 대상을 조회할 수 없습니다."
-        ) from exc
+    raw = (version.analysis_metadata or {}).get("notification_targets")
     if raw is None:
-        # 빈 팀 목록(의도적 무대상)과 저장 정보 유실을 구분한다.
-        raise ConflictError(
-            "영향 팀 정보가 없습니다. 대상 정보를 복구한 후 다시 승인해주세요."
-        )
+        # 기능 도입 전 버전에는 대상 스냅샷이 없다. 임의의 팀에 전송하지 않는다.
+        return ImpactNotificationTargets(project_id=project_id, team_ids=[], summary="")
     try:
-        targets = ImpactNotificationTargets.model_validate_json(raw)
+        targets = ImpactNotificationTargets.model_validate(raw)
     except ValidationError as exc:
         raise ConflictError("영향 팀 알림 대상 정보가 올바르지 않습니다.") from exc
     if targets.project_id != project_id:
@@ -79,6 +56,7 @@ async def create_approval_notification(
         db,
         NotificationCreate(
             approval_id=approval.approval_id,
+            type=NotificationType.APPROVAL_REQUEST,
             project_id=project_id,
             to_user_id=approval.to_user_id,
             from_user_id=approval.from_user_id,
@@ -97,11 +75,11 @@ async def create_decision_notification(
     """승인/반려 결과는 제출자에게, 발신자는 승인자로 기록한다."""
     if approval.status not in (ApprovalStatus.APPROVED, ApprovalStatus.REJECTED):
         raise ConflictError("승인 또는 반려된 요청만 결과 알림을 생성할 수 있습니다.")
-    
+
     recipient = await repository.get_recipient_user_id(db, approval.from_user_id)
     if recipient is None:
         raise NotFoundError("알림을 받을 제출자를 찾을 수 없습니다.")
-    
+
     approved = approval.status == ApprovalStatus.APPROVED
     content = f"'{document_name}' 문서가 {'승인' if approved else '반려'}되었습니다."
 
@@ -112,6 +90,7 @@ async def create_decision_notification(
         db,
         NotificationCreate(
             approval_id=approval.approval_id,
+            type=NotificationType.APPROVAL_RESULT,
             project_id=project_id,
             to_user_id=approval.from_user_id,
             from_user_id=approval.to_user_id,
@@ -132,16 +111,17 @@ async def create_impact_notifications(
     """확정된 영향 팀의 활성 팀원 각각에게 저장한다. commit은 호출자가 맡는다."""
     if approval.status != ApprovalStatus.APPROVED:
         raise ConflictError("승인된 문서만 영향 팀에 알릴 수 있습니다.")
-    
+
     recipients = await repository.get_team_recipients(
         db, targets.project_id, targets.team_ids
     )
-    
+
     notifications = await repository.create_notifications(
         db,
         [
             NotificationCreate(
                 approval_id=approval.approval_id,
+                type=NotificationType.DOCUMENT_CHANGE,
                 project_id=targets.project_id,
                 to_user_id=member_id,
                 from_user_id=approval.to_user_id,
@@ -151,8 +131,6 @@ async def create_impact_notifications(
             for member_id, _ in recipients
         ],
     )
-    # TODO(팀원 응답): 여기서 승인별 수신 대상 스냅샷과 개별 응답 상태를 저장한다.
-    # 알림의 is_read는 열람 여부이며 업무 확인 응답과 별개다.
     return [
         (user_id, NotificationResponse.model_validate(notification))
         for (_, user_id), notification in zip(recipients, notifications, strict=True)
@@ -207,20 +185,23 @@ async def list_notifications(
     return [NotificationResponse.model_validate(item) for item in notifications]
 
 
-async def mark_as_read(
-    db: AsyncSession, notification_id: int, current_user: User
+async def respond_to_notification(
+    db: AsyncSession,
+    notification_id: int,
+    body: NotificationResponseRequest,
+    current_user: User,
 ) -> NotificationResponse:
-    notification = await repository.mark_as_read(
+    notification = await repository.respond_to_notification(
         db,
         notification_id=notification_id,
         user_id=current_user.user_id,
         company_id=current_user.company_id,
+        response=body.response,
     )
     if notification is None:
-        raise NotFoundError("알림을 찾을 수 없습니다.")
+        raise NotFoundError("응답할 영향 팀 알림을 찾을 수 없습니다.")
     return NotificationResponse.model_validate(notification)
 
 
-# TODO(팀원 응답 API): 수신자 본인만 응답 상태/응답 시각을 저장하는 API를 추가한다.
 # TODO(승인자 집계 API): approval.to_user_id 권한을 검사하고 영향 팀 수신 대상
 # 스냅샷을 분모로 확인/미확인 인원과 비율을 계산한다. is_read로 대체하지 않는다.

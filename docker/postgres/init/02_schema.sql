@@ -11,6 +11,7 @@ CREATE TYPE project_member_role AS ENUM ('PM', 'PL', 'MEMBER');
 CREATE TYPE invitation_kind     AS ENUM ('PL', 'MEMBER');
 CREATE TYPE document_grade      AS ENUM ('COMPANY_PUBLIC', 'PROJECT_PRIVATE', 'TEAM_PRIVATE', 'EXTERNAL_SHARED');
 CREATE TYPE analysis_status     AS ENUM ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED');
+CREATE TYPE notification_type   AS ENUM ('APPROVAL_REQUEST', 'APPROVAL_RESULT', 'DOCUMENT_CHANGE');
 
 -- 조직
 CREATE TABLE company (
@@ -155,8 +156,11 @@ CREATE TABLE notification (
     from_user_id     integer NOT NULL REFERENCES project_member (project_member_id),
     title            text NOT NULL,
     content          text,
+    type             notification_type NOT NULL,
+    response         varchar(9),
     is_read          yn NOT NULL DEFAULT 'N',
-    created_at       timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at       timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT ck_notification_response CHECK (response IN ('NEED_WORK', 'NOT_NEED'))
 );
 
 -- 조회용 인덱스

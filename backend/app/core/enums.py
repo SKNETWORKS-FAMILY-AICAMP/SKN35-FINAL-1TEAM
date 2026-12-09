@@ -5,6 +5,12 @@ class YN(str, enum.Enum):
     Y = "Y"
     N = "N"
 
+
+class NotificationType(str, enum.Enum):
+    APPROVAL_REQUEST = "APPROVAL_REQUEST"
+    APPROVAL_RESULT = "APPROVAL_RESULT"
+    DOCUMENT_CHANGE = "DOCUMENT_CHANGE"
+
 class UserLevel(str, enum.Enum):
     LIMITED = "LIMITED"
     MANAGER = "MANAGER"
