@@ -54,3 +54,6 @@ Thumbs.db
 # CLAUDE.md는 각자 로컬에서만 사용 (Linux는 대소문자 구분하므로 둘 다 적음)
 CLAUDE.md
 claude.md
+
+# 판정 평가 결과 (backend/tools/eval_judge.py)
+/backend/tools/eval_runs/
