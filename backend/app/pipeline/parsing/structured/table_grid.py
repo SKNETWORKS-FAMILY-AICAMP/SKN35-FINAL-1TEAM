@@ -878,12 +878,21 @@ def _styled_first_row(grid: Grid) -> bool:
     return bool(cells) and (all(c.bold for c in cells) or all(c.shaded for c in cells))
 
 
+def _same_width(box, previous, leftover: bool) -> bool:
+    """좌우 끝이 앞 표와 맞는지 본다. 넘어온 한 줄은 앞 표 상자가 삐져나온 글자만큼 넓을 수 있다."""
+    if abs(box[0] - previous[0]) > 8:
+        return False
+    if abs(box[2] - previous[2]) <= 8:
+        return True
+    return leftover and box[2] <= previous[2] and box[2] - box[0] >= 0.85 * (previous[2] - previous[0])
+
+
 def _continuation_header_rows(previous: _Previous | None, page: int, box, grid: Grid, end: int, *, slide: bool) -> int | None:
     """이어지는 표라면 생략할 반복 헤더 행 수를 반환한다."""
     if (
         previous is None or page != previous.page + 1 or end != previous.end
         or grid.columns != previous.grid_width or grid.title
-        or abs(box[0] - previous.box[0]) > 8 or abs(box[2] - previous.box[2]) > 8
+        or not _same_width(box, previous.box, not slide and grid.rows == 1 and grid.header_hint == 0)
     ):
         return None
     first = sorted((c for c in grid.cells if c.row == 0 and c.text), key=lambda c: c.column)

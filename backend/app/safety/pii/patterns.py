@@ -81,7 +81,7 @@ LABELED_ADDRESS = re.compile(
 )
 
 # masker가 만든 토큰. 다시 주소로 잡지 않는다.
-MASK_TOKEN = re.compile(r"\[(?:RRN|PHONE|ACCOUNT|ADDRESS)_[0-9a-f]{8}\]")
+MASK_TOKEN = re.compile(r"\[(?:RRN|PHONE|ACCOUNT|ADDRESS|NAME)_[0-9a-f]{8}\]")
 
 # 앞에 있을수록 우선한다 (겹치면 먼저 찾은 것만 남긴다).
 PATTERNS: dict[PiiType, re.Pattern[str]] = {
