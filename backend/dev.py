@@ -8,6 +8,9 @@
 - 워커는 parse·default 큐를 스레드 4개로 처리한다 (Windows는 Celery 기본 방식(prefork)이 안 돼서 threads로 통일).
 - uvicorn은 코드가 바뀌면 다시 뜨지만 워커는 아니다. 파서·워커 코드를 고쳤으면 Ctrl+C 후 다시 실행한다.
 - 둘 중 하나가 죽으면 나머지도 끄고 끝낸다 (한쪽만 살아 있으면 "분석 중"에서 멈춘 것처럼 보인다).
+- Ctrl+C뿐 아니라 터미널 창·탭을 닫거나(SIGHUP) kill(SIGTERM)해도 API·워커를 같이 끈다.
+  강제 종료(kill -9)처럼 정리할 틈이 없었으면, 다음 실행 때 지난번에 남은 API·워커(부모 없는 프로세스)를 먼저 끈다 (macOS·Linux).
+  Windows는 콘솔 창을 닫으면 같은 콘솔의 자식도 함께 꺼진다.
 """
 
 from __future__ import annotations
@@ -29,8 +32,76 @@ IS_WINDOWS = os.name == "nt"
 STOP_TIMEOUT_SECONDS = 10
 
 
+def say(text: str) -> None:
+    """터미널이 이미 닫혔으면(출력 실패) 조용히 넘어간다. 정리 도중 출력 오류로 멈추지 않게."""
+    try:
+        print(text, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
 def log(message: str) -> None:
-    print(f"[dev] {message}", flush=True)
+    say(f"[dev] {message}")
+
+
+def _stop_signal(signum, frame) -> None:
+    raise KeyboardInterrupt  # Ctrl+C와 같은 길로 정리한다
+
+
+def api_args(port: int) -> list[str]:
+    return ["-m", "uvicorn", "app.main:app", "--reload", "--port", str(port)]
+
+
+WORKER_ARGS = [
+    "-m", "celery", "-A", "app.worker.celery_app", "worker",
+    "-Q", "parse,default", "--pool=threads", "-c", "4", "-l", "info",
+]
+
+
+def leftover_pids() -> list[int]:
+    """지난 dev.py 실행에서 남은 API·워커: 이 backend/.venv의 python으로 위 명령을 실행 중이고 부모가 없는(PPID 1) 프로세스."""
+    if IS_WINDOWS:
+        return []
+    out = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], check=False, capture_output=True, text=True).stdout
+    signatures = (" ".join(api_args(0)[:4]), " ".join(WORKER_ARGS))
+    venv = str(BACKEND_DIR / ".venv")  # 다른 프로젝트의 uvicorn·celery는 건드리지 않는다
+    pids = []
+    for line in out.splitlines():
+        pid, ppid, command = line.strip().split(None, 2)
+        if ppid == "1" and command.startswith(venv) and any(sig in command for sig in signatures):
+            pids.append(int(pid))
+    return pids
+
+
+def stop_leftovers() -> None:
+    pids = leftover_pids()
+    if not pids:
+        return
+    log(f"지난번에 남은 API·워커를 끕니다 (PID {', '.join(map(str, pids))})")
+    for pid in pids:
+        try:
+            os.killpg(pid, signal.SIGTERM) if os.getpgid(pid) == pid else os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    deadline = time.monotonic() + STOP_TIMEOUT_SECONDS
+    while time.monotonic() < deadline and any(_alive(pid) for pid in pids):
+        time.sleep(0.3)
+    for pid in pids:
+        if _alive(pid):
+            try:
+                os.killpg(pid, signal.SIGKILL) if os.getpgid(pid) == pid else os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def start_infra() -> None:
@@ -69,18 +140,18 @@ def spawn(name: str, args: list[str]) -> subprocess.Popen:
         assert proc.stdout is not None
         for raw in iter(proc.stdout.readline, b""):
             line = raw.decode("utf-8", errors="replace").rstrip()
-            print(f"[{name}] {line}", flush=True)
+            say(f"[{name}] {line}")
 
     threading.Thread(target=pump, daemon=True).start()
     return proc
 
 
 def stop(procs: dict[str, subprocess.Popen]) -> None:
-    """부드럽게 끄고(SIGINT), 시간 안에 안 꺼지면 강제로 끈다. 자식의 자식(uvicorn 리로더)까지."""
+    """부드럽게 끄고(SIGTERM: uvicorn·Celery 모두 정상 종료. SIGINT는 백그라운드 실행 때 무시될 수 있다), 시간 안에 안 꺼지면 강제로 끈다. 자식의 자식(uvicorn 리로더)까지."""
     for proc in procs.values():
         if proc.poll() is None and not IS_WINDOWS:
             try:
-                os.killpg(proc.pid, signal.SIGINT)
+                os.killpg(proc.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
     deadline = time.monotonic() + STOP_TIMEOUT_SECONDS
@@ -104,17 +175,17 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=8000, help="API 포트 (기본 8000)")
     args = parser.parse_args()
 
+    stop_leftovers()
     if port_in_use(args.port):
         sys.exit(f"[dev] {args.port} 포트를 이미 쓰고 있습니다. 따로 띄운 uvicorn을 끄거나 --port로 바꾸세요.")
     start_infra()
 
-    procs = {
-        "api": spawn("api", ["-m", "uvicorn", "app.main:app", "--reload", "--port", str(args.port)]),
-        "worker": spawn("worker", [
-            "-m", "celery", "-A", "app.worker.celery_app", "worker",
-            "-Q", "parse,default", "--pool=threads", "-c", "4", "-l", "info",
-        ]),
-    }
+    # 터미널을 닫거나(SIGHUP) kill(SIGTERM)해도 Ctrl+C처럼 자식을 끄고 나간다
+    for name in ("SIGHUP", "SIGTERM"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), _stop_signal)
+
+    procs = {"api": spawn("api", api_args(args.port)), "worker": spawn("worker", WORKER_ARGS)}
     log(f"API http://localhost:{args.port}/docs · 워커 실행 중 · 끄려면 Ctrl+C")
 
     exit_code = 0
