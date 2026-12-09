@@ -25,15 +25,21 @@ from app.core.config import settings
 PARSE_QUEUE = "parse"
 ANALYZE_QUEUE = "analyze"
 DEFAULT_QUEUE = "default"
+EMBEDDING_QUEUE = "embedding"
 # 파싱 한 건의 최대 시간 (kordoc 시간 제한 180초 + Docling 여유)
 TASK_TIME_LIMIT = 10 * 60
 # 자식 프로세스 메모리 상한 (KB). 실측 전 추정값 3GB → 운영에서 파싱 한 건 뒤 메모리를 보고 EC2 사양에 맞춰 조정
 MAX_MEMORY_PER_CHILD_KB = 3 * 1024 * 1024
+# 임베딩 한 건(모델 로드 + 모델 여러 개 순차 처리)은 파싱보다 오래 걸린다. embed_version 작업에만 적용한다.
+EMBEDDING_TIME_LIMIT = 30 * 60
 
 celery_app = Celery(
     "heady",
     broker=settings.CELERY_BROKER_URL or settings.REDIS_URL,
-    include=["app.worker.tasks.documents", "app.worker.tasks.impact", "app.worker.tasks.maintenance"],
+    include=[
+        "app.worker.tasks.documents", "app.worker.tasks.impact", "app.worker.tasks.maintenance",
+        "app.worker.tasks.embedding",
+    ],
 )
 
 celery_app.conf.update(
@@ -46,7 +52,10 @@ celery_app.conf.update(
     worker_max_memory_per_child=MAX_MEMORY_PER_CHILD_KB,
     task_time_limit=TASK_TIME_LIMIT,
     task_soft_time_limit=TASK_TIME_LIMIT - 60,
-    broker_transport_options={"visibility_timeout": TASK_TIME_LIMIT * 2, "queue_order_strategy": "priority"},
+    broker_transport_options={
+        "visibility_timeout": max(TASK_TIME_LIMIT, EMBEDDING_TIME_LIMIT) * 2,
+        "queue_order_strategy": "priority",
+    },
     broker_connection_retry_on_startup=True,
     task_default_queue=DEFAULT_QUEUE,
     # 큐 이름과 routing_key를 같게 묶어야 task_routes의 queue 지정대로 들어간다
@@ -54,11 +63,17 @@ celery_app.conf.update(
     task_queues=(
         Queue(ANALYZE_QUEUE, routing_key=ANALYZE_QUEUE),
         Queue(PARSE_QUEUE, routing_key=PARSE_QUEUE),
+        Queue(EMBEDDING_QUEUE, routing_key=EMBEDDING_QUEUE),
         Queue(DEFAULT_QUEUE, routing_key=DEFAULT_QUEUE),
     ),
     task_default_routing_key=DEFAULT_QUEUE,
     # 이름이 정확히 같은 규칙이 glob보다 먼저 적용된다
-    task_routes={"documents.analyze_version": {"queue": ANALYZE_QUEUE}, "documents.*": {"queue": PARSE_QUEUE}},
+    task_routes={
+        "documents.analyze_version": {"queue": ANALYZE_QUEUE},
+        "documents.embed_version": {"queue": EMBEDDING_QUEUE},
+        "documents.embed_missing": {"queue": EMBEDDING_QUEUE},
+        "documents.*": {"queue": PARSE_QUEUE},
+    },
     timezone="Asia/Seoul",
     enable_utc=True,
 )
@@ -77,5 +92,10 @@ celery_app.conf.beat_schedule = {
     "cleanup-stale-parsed-cache": {
         "task": "maintenance.cleanup_stale_parsed_cache",
         "schedule": crontab(hour=4, minute=30),
+    },
+    # 청크가 없는 HEAD 버전(큐 등록 실패, 도입 전 승인분)의 임베딩을 다시 요청한다 (worker/tasks/embedding.py)
+    "embed-missing-versions": {
+        "task": "documents.embed_missing",
+        "schedule": 30 * 60,
     },
 }

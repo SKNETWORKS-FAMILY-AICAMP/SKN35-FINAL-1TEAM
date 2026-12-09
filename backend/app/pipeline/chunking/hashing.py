@@ -15,7 +15,7 @@ from collections.abc import Iterable
 from app.pipeline.models import Paragraph, ParsedDocument
 from app.pipeline.normalizing.normalize import finalize_blocks, text_hash
 
-__all__ = ["CONTENT_HASH_VERSION", "content_hash", "paragraph_hash", "paragraph_keys"]
+__all__ = ["CONTENT_HASH_VERSION", "content_hash", "paragraph_hash", "paragraph_keys", "embedding_input_hash"]
 
 # 본문 해시 계산 방식이 바뀌면 올린다. 값이 달라져서 예전 해시와 섞여도 "같은 파일"로 잘못 보지 않게 한다
 CONTENT_HASH_VERSION = "v1"
@@ -46,3 +46,8 @@ def content_hash(source: ParsedDocument | Iterable[Paragraph]) -> str:
         digest.update(b"\n")
         digest.update(p.hash.encode())
     return digest.hexdigest()
+
+
+def embedding_input_hash(text: str) -> str:
+    """임베딩 입력 문자열의 해시 (sha256 64자리). 청크 해시·임베딩 재사용 키가 쓴다."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()

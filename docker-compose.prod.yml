@@ -16,10 +16,24 @@ services:
       - pgdata:/var/lib/postgresql/data
       - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 3s
       retries: 10
+
+  migrate:
+    image: pgvector/pgvector:0.8.7-pg16
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER}
+      PGDATABASE: ${POSTGRES_DB}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    command: ["psql", "-f", "/schema-migrations/01_document_embeddings.sql"]
+    volumes:
+      - ./docker/postgres/migrations:/schema-migrations:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   redis:
     image: redis:7.4-alpine
@@ -45,6 +59,8 @@ services:
       - storage:/app/storage        # 업로드·HEAD 파일 (재배포해도 유지)
       - model_cache:/root/.cache    # docling 모델 다운로드 캐시
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -78,6 +94,19 @@ services:
         condition: service_healthy
       backend:
         condition: service_started
+
+  # 임베딩 워커 (embedding 큐): 승인된 문서를 청크로 나눠 벡터로 만든다. 모델 2~3개가 한 프로세스에 상주하므로 메모리 상한을 8GB(KB 단위)로 둔다.
+  embedding-worker:
+    image: company-brain-backend
+    restart: unless-stopped
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "-Q", "embedding", "-c", "1", "-n", "embedding@%h", "-l", "info", "--max-memory-per-child=8388608"]
+    env_file: .env
+    environment:
+      <<: *worker-env
+      TIKTOKEN_CACHE_DIR: /root/.cache/tiktoken
+    volumes: *worker-volumes
+    stop_grace_period: 60s
+    depends_on: *worker-depends
 
   # LLM 워커 (default 큐): 3줄 요약(impact.summarize)·영향 팀 판정(impact.judge), Beat 정리 작업.
   # 대부분 OpenAI 응답을 기다리는 작업이라 스레드 4개로 돌린다 (요약과 판정이 동시에 돌고, 파싱을 막지 않는다).

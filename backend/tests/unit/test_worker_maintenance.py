@@ -154,11 +154,13 @@ def test_beat_schedule_and_queue():
     schedule = celery_app.conf.beat_schedule
     names = {
         "maintenance.expire_stuck_analyses", "maintenance.cleanup_abandoned_uploads",
-        "maintenance.cleanup_stale_parsed_cache",
+        "maintenance.cleanup_stale_parsed_cache", "documents.embed_missing",
     }
     assert {entry["task"] for entry in schedule.values()} == names
-    for name in names:
+    for name in names - {"documents.embed_missing"}:
         assert celery_app.amqp.router.route({}, name)["queue"].name == "default"
+    for name in ("documents.embed_missing", "documents.embed_version"):
+        assert celery_app.amqp.router.route({}, name)["queue"].name == "embedding"
 
 
 # ---- 지난 파싱 캐시 ----

@@ -28,8 +28,11 @@ dependencies = [
     "openai>=3.63.0",
     "tiktoken>=0.14.0",
     "sentence-transformers>=6.3.0",
+    "huggingface-hub",
+    "regex",
     "boto3>=1.44.19",
     "celery[redis]>=5.7.0",
+    "pgvector>=0.5.1",
 ]
 
 [dependency-groups]

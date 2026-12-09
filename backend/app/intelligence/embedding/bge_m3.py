@@ -1,22 +1,11 @@
-from sentence_transformers import SentenceTransformer
-# uv add sentence-transformers
+"""bge-m3 임베더. 문서·질문 접두어가 없다."""
 
-class BgeM3Embedder:
-    name = "bge-m3"
-    dim = 1024
+from app.core.config import EMBEDDING_DIMS
+from app.intelligence.embedding.factory import LOCAL_CHECKPOINTS
+from app.intelligence.embedding.sentence_transformer import SentenceTransformerEmbedder
 
-    def __init__(self, device: str = "cpu") -> None:
-        self._model = SentenceTransformer("BAAI/bge-m3", device=device)
 
-    def _encode(self, texts: list[str]) -> list[list[float]]:
-        # 정규화하면 Cosine과 Dot의 순위가 같아진다
-        return self._model.encode(
-            texts, batch_size=16, normalize_embeddings=True, show_progress_bar=False
-        ).tolist()
-
-    # bge-m3는 문서·질문 접두어가 없다
-    def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        return self._encode(texts)
-
-    def embed_query(self, text: str) -> list[float]:
-        return self._encode([text])[0]
+class BgeM3Embedder(SentenceTransformerEmbedder):
+    name = "bge-m3"  # chunk.py의 MODEL_LIMITS 키와 같아야 한다
+    dim = EMBEDDING_DIMS[name]
+    checkpoint = LOCAL_CHECKPOINTS[name]
