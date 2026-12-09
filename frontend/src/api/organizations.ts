@@ -133,8 +133,8 @@ export function deleteDepartment(deptId: number) {
   return request<void>(`/companies/departments/${deptId}`, { method: 'DELETE' })
 }
 
-// 직원 권한 변경: LIMITED·MANAGER 사이만
-export function updateUserType(userId: number, userType: Exclude<UserLevel, 'ADMIN'>) {
+// 직원 권한 변경: ADMIN 으로도 지정할 수 있지만, ADMIN 이 된 직원은 다시 바꿀 수 없다
+export function updateUserType(userId: number, userType: UserLevel) {
   return request<CompanyUser>(`/companies/users/${userId}/user-type`, {
     method: 'PATCH',
     body: JSON.stringify({ user_type: userType }),

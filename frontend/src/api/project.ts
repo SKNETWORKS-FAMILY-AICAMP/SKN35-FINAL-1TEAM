@@ -243,6 +243,11 @@ export function updateProjectTeam(projectId: number, teamId: number, body: Proje
   })
 }
 
+// 팀 삭제: PM 만. 팀의 PL·멤버도 프로젝트에서 빠지고, 대기 중 멤버 초대는 취소된다
+export function deleteProjectTeam(projectId: number, teamId: number) {
+  return request<void>(`/projects/${projectId}/teams/${teamId}`, { method: 'DELETE' })
+}
+
 // 멤버 삭제: PM 은 모든 팀, PL 은 자기 팀. PM 과 팀의 마지막 PL 은 삭제할 수 없다
 export function deleteProjectMember(projectId: number, projectMemberId: number) {
   return request<void>(`/projects/${projectId}/members/${projectMemberId}`, { method: 'DELETE' })

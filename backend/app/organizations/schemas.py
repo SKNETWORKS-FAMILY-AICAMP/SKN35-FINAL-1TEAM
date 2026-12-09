@@ -61,16 +61,9 @@ class MeResponse(CompanyUserResponse):
     company_id: int
 
 
-# 직원 권한 변경 api request: ADMIN 권한은 부여할 수 없음
+# 직원 권한 변경 api request: LIMITED·MANAGER·ADMIN 중 하나
 class UserTypeUpdateRequest(BaseModel):
     user_type: UserLevel
-
-    @field_validator("user_type")
-    @classmethod
-    def not_admin(cls, v: UserLevel) -> UserLevel:
-        if v == UserLevel.ADMIN:
-            raise ValueError("ADMIN 권한은 부여할 수 없습니다.")
-        return v
 
 
 # 부서 생성 api request

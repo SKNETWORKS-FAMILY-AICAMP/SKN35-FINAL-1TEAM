@@ -18,14 +18,12 @@ import Pagination from '../../components/Pagination'
 import SelectBox from '../../components/SelectBox'
 import { useDebouncedValue } from '../../hooks/useDebouncedValue'
 
-type EditableLevel = Exclude<UserLevel, 'ADMIN'>
-
 const PAGE_SIZE = 20
 
 // 저장 전까지 바꾼 값만 들고 있는다
 interface RowChange {
   dept_id?: number
-  user_type?: EditableLevel
+  user_type?: UserLevel
 }
 
 // 다른 쪽으로 넘겨도 저장할 수 있게 이름을 같이 들고 있는다
@@ -61,6 +59,8 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
   const [saveError, setSaveError] = useState('')
   const [deleting, setDeleting] = useState<CompanyUser | null>(null)
   const [deleteError, setDeleteError] = useState('')
+  // ADMIN 지정은 되돌릴 수 없어서 저장 전에 한 번 더 확인한다
+  const [confirmingAdmin, setConfirmingAdmin] = useState(false)
 
   const deptName = (deptId: number | null) =>
     departments.find((d) => d.dept_id === deptId)?.name ?? '부서 없음'
@@ -134,6 +134,12 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
   })
 
   const changedCount = Object.keys(changes).length
+  const adminPromotions = Object.values(changes).filter((c) => c.user_type === 'ADMIN')
+  const save = () => {
+    setSaveError('')
+    setConfirmingAdmin(false)
+    saveMutation.mutate()
+  }
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
   // 마지막 쪽의 직원을 지워 쪽 수가 줄면 새 마지막 쪽으로 옮긴다
   if (data && !isPlaceholderData && page > totalPages) setPage(totalPages)
@@ -190,10 +196,7 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
           <button
             type="button"
             disabled={changedCount === 0 || saveMutation.isPending}
-            onClick={() => {
-              setSaveError('')
-              saveMutation.mutate()
-            }}
+            onClick={() => (adminPromotions.length > 0 ? setConfirmingAdmin(true) : save())}
             className="h-8 cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 px-4 text-small font-medium text-background-950 transition hover:bg-foreground-100 disabled:cursor-default disabled:opacity-40"
           >
             {saveMutation.isPending ? '저장 중…' : '수정'}
@@ -272,12 +275,13 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
                         compact
                         value={userType}
                         onChange={(e) =>
-                          setChange(user, { user_type: e.target.value as EditableLevel })
+                          setChange(user, { user_type: e.target.value as UserLevel })
                         }
                         aria-label={`${user.name} 권한`}
                       >
                         <option value="LIMITED">{USER_LEVEL_LABEL.LIMITED}</option>
                         <option value="MANAGER">{USER_LEVEL_LABEL.MANAGER}</option>
+                        <option value="ADMIN">{USER_LEVEL_LABEL.ADMIN}</option>
                       </SelectBox>
                     )}
                   </td>
@@ -326,6 +330,32 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
           </span>
           <Pagination page={Math.min(page, totalPages)} totalPages={totalPages} onChange={setPage} />
         </div>
+      )}
+
+      {confirmingAdmin && (
+        <Modal title="관리자로 지정할까요?" onClose={() => setConfirmingAdmin(false)}>
+          <p className="text-body leading-relaxed text-foreground-300">
+            {adminPromotions.map((c) => c.name).join(', ')} 님을 관리자로 지정합니다. 관리자는 직원·부서를
+            관리할 수 있고, 관리자 권한은 다시 바꾸거나 삭제할 수 없습니다.
+          </p>
+          <div className="mt-4 flex gap-2">
+            <button
+              type="button"
+              disabled={saveMutation.isPending}
+              onClick={save}
+              className="h-9 flex-1 cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 text-body font-semibold text-background-950 transition hover:bg-foreground-100 disabled:cursor-default disabled:opacity-60"
+            >
+              지정하고 저장
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmingAdmin(false)}
+              className="h-9 flex-1 cursor-pointer whitespace-nowrap rounded-md border border-background-600/80 text-body text-foreground-300 transition hover:bg-background-800/60"
+            >
+              취소
+            </button>
+          </div>
+        </Modal>
       )}
 
       {deleting && (

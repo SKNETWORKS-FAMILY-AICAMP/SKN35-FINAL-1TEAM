@@ -123,7 +123,7 @@ async def get_company_users(
     )
 
 
-# 직원 권한 변경: ADMIN만 가능. 본인과 다른 ADMIN은 바꿀 수 없음
+# 직원 권한 변경: ADMIN만 가능. ADMIN으로 지정할 수 있고, 본인과 다른 ADMIN은 바꿀 수 없음
 async def update_user_type(
     db: AsyncSession, current_user: User, user_id: int, user_type: UserLevel
 ) -> User:
