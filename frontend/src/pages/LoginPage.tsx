@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
+import { MIN_PASSWORD_LENGTH } from '../api/auth'
 import { ApiError } from '../api/client'
 import { useLogin } from '../hooks/useAuth'
 import SignupForm, { type SignupKind } from './SignupForm'
@@ -65,7 +66,6 @@ const DB_ACCOUNTS = [
 ]
 const DEMO_ACCOUNTS = IS_FULL_MOCK ? MOCK_ACCOUNTS : DB_ACCOUNTS
 
-const MIN_PASSWORD_LENGTH = 6
 
 const inputClass =
   'h-10 w-full rounded-md border border-background-600/70 bg-background-800/50 px-3 text-small text-foreground-100 outline-none transition focus:border-primary-500/60'
@@ -84,7 +84,7 @@ function LoginPage() {
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
     if (!email.includes('@') || password.length < MIN_PASSWORD_LENGTH) {
-      setError('회사 이메일과 6자 이상의 비밀번호를 입력해 주세요.')
+      setError(`회사 이메일과 ${MIN_PASSWORD_LENGTH}자 이상의 비밀번호를 입력해 주세요.`)
       return
     }
     setError('')

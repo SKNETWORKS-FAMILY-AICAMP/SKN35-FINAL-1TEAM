@@ -2,12 +2,14 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 
-import { acceptAccountInvitation, verifyAccountInvitation } from '../api/auth'
+import {
+  acceptAccountInvitation,
+  MAX_PASSWORD_LENGTH,
+  MIN_PASSWORD_LENGTH,
+  verifyAccountInvitation,
+} from '../api/auth'
 import { errorMessage } from '../api/client'
 import { useLogin } from '../hooks/useAuth'
-
-const MIN_PASSWORD_LENGTH = 8
-const MAX_PASSWORD_LENGTH = 128
 
 const inputClass =
   'h-10 w-full rounded-md border border-background-600/70 bg-background-800/50 px-3 text-small text-foreground-100 outline-none transition focus:border-primary-500/60'
