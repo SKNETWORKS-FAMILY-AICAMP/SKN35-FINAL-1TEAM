@@ -138,7 +138,9 @@ def test_prepare_upload_registers_upload_once(env):
 def test_beat_schedule_and_queue():
     schedule = celery_app.conf.beat_schedule
     assert {entry["task"] for entry in schedule.values()} == {
-        "maintenance.expire_stuck_analyses", "maintenance.cleanup_abandoned_uploads",
+        "maintenance.expire_stuck_analyses", "maintenance.cleanup_abandoned_uploads", "documents.embed_missing",
     }
     for name in ("maintenance.expire_stuck_analyses", "maintenance.cleanup_abandoned_uploads"):
         assert celery_app.amqp.router.route({}, name)["queue"].name == "default"
+    for name in ("documents.embed_missing", "documents.embed_version"):
+        assert celery_app.amqp.router.route({}, name)["queue"].name == "embedding"

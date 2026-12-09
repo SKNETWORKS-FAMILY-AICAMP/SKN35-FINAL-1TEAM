@@ -35,6 +35,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 from dataclasses import asdict, dataclass, field
@@ -225,12 +226,19 @@ def prepare_stored(
     """
     if not mask_key:
         raise ParseError(_NO_KEY_MESSAGE)
-    try:
-        parser, raw = _parse(Path(path).resolve(), kordoc_cli)
-    except ParseError as exc:
-        raise ParseError(f"{label} 원본을 읽지 못했습니다: {exc}") from exc
+    parser, raw = parse_stored_document(path, label=label, kordoc_cli=kordoc_cli)
     masked, pii = mask_document(raw, mask_key)
     return PreparedDocument(parser.name, parser.version, masked, pii)
+
+
+def parse_stored_document(
+    path: str | Path, *, label: str, kordoc_cli: str | None = None,
+) -> tuple[DocumentParser, ParsedDocument]:
+    """Parse an approved original for in-memory source offset mapping."""
+    try:
+        return _parse(Path(path).resolve(), kordoc_cli)
+    except ParseError as exc:
+        raise ParseError(f"{label} 원본을 읽지 못했습니다: {exc}") from exc
 
 
 def analyze(
@@ -322,12 +330,16 @@ def _parse_stored(parse, path, label: str):
 @lru_cache(maxsize=1)
 def pipeline_fingerprint() -> str:
     """app/pipeline과 분석에 쓰는 safety(pii·prompt_injection) .py 파일 내용의 해시 (프로세스마다 한 번 계산).
-    파서·정규화·diff·마스킹 규칙 중 하나라도 바뀌면 값이 달라진다 → 사람이 판 번호를 올리지 않아도 캐시가 새로 만들어진다."""
+    파서·정규화·diff·마스킹·청킹 규칙 중 하나라도 바뀌면 (주석·공백 변경은 제외) 값이 달라진다 → 사람이 판 번호를 올리지 않아도 캐시가 새로 만들어진다."""
     h = hashlib.sha256()
     root = _PIPELINE_DIR.parent
     for f in sorted(p for d in (_PIPELINE_DIR, *_SAFETY_DIRS) for p in d.rglob("*.py")):
         h.update(f.relative_to(root).as_posix().encode("utf-8"))
-        h.update(f.read_bytes())
+        source = f.read_bytes()
+        try:  # 주석·공백만 바꾼 수정은 값이 변하지 않게 구문 트리로 해시한다
+            h.update(ast.dump(ast.parse(source)).encode("utf-8"))
+        except SyntaxError:
+            h.update(source)
     return h.hexdigest()[:12]
 
 
