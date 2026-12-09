@@ -17,6 +17,14 @@ class ApprovalStatus(str, enum.Enum):
     CANCELED = "CANCELED"
 
 
+class AnalysisStatus(str, enum.Enum):
+    """분석 기록 result.status (PENDING → RUNNING → COMPLETED/FAILED). 백엔드·워커가 함께 쓴다"""
+    PENDING = "PENDING"
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+
+
 class ApprovalMode(str, enum.Enum):
     SKIP = "SKIP"
     SELF = "SELF"

@@ -32,6 +32,8 @@ from redis import Redis
 from redis.exceptions import RedisError, WatchError
 
 from app.core.config import settings
+from app.core.enums import AnalysisStatus
+from app.core.redis_keys import analysis_key
 from app.pipeline.analyze import ParseError, analyze
 from app.pipeline.chunking.hashing import CONTENT_HASH_VERSION, content_hash
 from app.pipeline.normalizing.normalize import finalize_blocks
@@ -46,17 +48,12 @@ TIMEOUT_MESSAGE = "문서가 커서 분석 시간이 초과되었습니다. 문�
 MISSING_FILE_MESSAGE = "분석할 파일을 찾을 수 없습니다. 다시 업로드해 주세요."
 STORAGE_RETRIES = 3
 
-# app/documents/service.py의 _analysis_key와 같은 형식 (백엔드가 만들고 워커는 result만 바꾼다)
-ANALYSIS_PREFIX = "documents:analysis"
-FINISHED = {"COMPLETED", "FAILED"}
+FINISHED = {AnalysisStatus.COMPLETED, AnalysisStatus.FAILED}
 SUMMARY_TASK = "impact.summarize"
 IMPACT_TASK = "impact.judge"
 # 업로드 원본 정리 목록 (sorted set: 저장 키 → 업로드 시각). Beat가 오래된 것 중 제출되지 않은 원본을 지운다
 UPLOAD_REGISTRY = "documents:temp_uploads"
 
-
-def analysis_key(analysis_id: int) -> str:
-    return f"{ANALYSIS_PREFIX}:{analysis_id}"
 
 
 @lru_cache(maxsize=1)
@@ -128,7 +125,7 @@ def _set_result(redis: Redis, key: str, result: dict, **extra) -> bool:
 
 
 def _failed(analysis_id: int, message: str) -> dict:
-    return {"version_id": analysis_id, "status": "FAILED", "error": message, "placeholder": False}
+    return {"version_id": analysis_id, "status": AnalysisStatus.FAILED, "error": message, "placeholder": False}
 
 
 def _run_analysis(analysis_id: int, record: dict) -> tuple[dict, dict]:
@@ -162,7 +159,7 @@ def _run_analysis(analysis_id: int, record: dict) -> tuple[dict, dict]:
     }
     payload = {
         "version_id": analysis_id,
-        "status": "COMPLETED",
+        "status": AnalysisStatus.COMPLETED,
         "error": None,
         **result.as_dict(),
         "placeholder": False,
@@ -186,7 +183,7 @@ def analyze_version(self, analysis_id: int) -> str:
         result = record.get("result", {})
         if result.get("status") in FINISHED:
             return None
-        record["result"] = {**result, "version_id": analysis_id, "status": "RUNNING"}
+        record["result"] = {**result, "version_id": analysis_id, "status": AnalysisStatus.RUNNING}
         return record
 
     record = update_record(redis, key, start)
@@ -214,7 +211,7 @@ def analyze_version(self, analysis_id: int) -> str:
 
     extra = {"content": content} if content else {}
     written = _set_result(redis, key, payload, **extra)
-    if written and payload["status"] == "COMPLETED":
+    if written and payload["status"] == AnalysisStatus.COMPLETED:
         # 3줄 요약 → 영향 팀 판정 (app/worker/tasks/impact.py). 이름으로 보내 순환 import를 피한다
         # 하나를 못 올려도 다른 하나는 올린다. 못 올린 칸은 Beat(expire_stuck_analyses)가 대체 결과로 채운다
         for task in (SUMMARY_TASK, IMPACT_TASK):

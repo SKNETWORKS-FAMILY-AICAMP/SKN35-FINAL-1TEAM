@@ -18,6 +18,7 @@ from openai import OpenAI
 from pydantic import BaseModel, Field
 
 from app.intelligence.prompts.summary import PROMPT_VERSION, SYSTEM_PROMPT
+from app.pipeline.models import ROW_AFTER, ROW_BEFORE, ROW_ITEM, ROW_LOCATION, ROW_TYPE
 
 SUMMARY_LINES = 3
 # 입력이 너무 길면 비용·시간이 늘고 요약 품질도 떨어진다. 앞쪽(문서 순서) 변경부터 넣는다
@@ -55,11 +56,11 @@ def build_summary_input(*, document_name: str, is_new: bool, rows: Iterable[Mapp
     rows = list(rows)
     changes = [
         {
-            "type": _clip(row.get("유형")),
-            "location": _clip(row.get("위치")),
-            "item": _clip(row.get("항목")),
-            "before": _clip(row.get("이전 값")),
-            "after": _clip(row.get("이후 값")),
+            "type": _clip(row.get(ROW_TYPE)),
+            "location": _clip(row.get(ROW_LOCATION)),
+            "item": _clip(row.get(ROW_ITEM)),
+            "before": _clip(row.get(ROW_BEFORE)),
+            "after": _clip(row.get(ROW_AFTER)),
         }
         for row in rows[:MAX_CHANGES]
     ]

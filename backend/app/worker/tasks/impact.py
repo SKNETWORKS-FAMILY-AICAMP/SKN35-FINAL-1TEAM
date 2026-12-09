@@ -31,6 +31,8 @@ from functools import lru_cache
 import openai
 
 from app.core.config import settings
+from app.core.enums import AnalysisStatus
+from app.core.redis_keys import analysis_key
 from app.intelligence.judge.inputs import (
     EntityRef,
     Team,
@@ -45,7 +47,7 @@ from app.pipeline.models import BlockKind, ParsedDocument
 from app.storage import get_storage
 from app.worker.celery_app import DEFAULT_QUEUE, celery_app
 from app.worker.parsed_cache import SourceFile, get_prepared
-from app.worker.tasks.documents import analysis_key, get_sync_redis, update_record
+from app.worker.tasks.documents import get_sync_redis, update_record
 
 logger = logging.getLogger(__name__)
 
@@ -252,7 +254,7 @@ def _load(analysis_id: int, part: dict) -> dict | str:
     if raw is None:
         return "MISSING"
     record = json.loads(raw)
-    if record.get("result", {}).get("status") != "COMPLETED":
+    if record.get("result", {}).get("status") != AnalysisStatus.COMPLETED:
         return "SKIPPED"  # 분석이 끝나지 않았거나 실패 → 승인 요청을 할 수 없으니 판정·요약하지 않는다
     if ready_flags(record.get("impact") or {})[part is TEAMS_PART]:
         return "SKIPPED"  # 이미 채웠다

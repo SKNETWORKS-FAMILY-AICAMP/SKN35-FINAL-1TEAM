@@ -28,10 +28,11 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
+from app.core.enums import AnalysisStatus
+from app.core.redis_keys import ANALYSIS_PREFIX, upload_key
 from app.storage import get_storage
 from app.worker.celery_app import celery_app
 from app.worker.tasks.documents import (
-    ANALYSIS_PREFIX,
     UPLOAD_REGISTRY,
     get_sync_redis,
     update_record,
@@ -70,14 +71,14 @@ def expire_stuck_analyses(stuck_minutes: int = STUCK_MINUTES) -> dict:
         if age is None or age < stuck_minutes:
             return None
         result = record.get("result", {})
-        if result.get("status") in {"PENDING", "RUNNING"}:
+        if result.get("status") in {AnalysisStatus.PENDING, AnalysisStatus.RUNNING}:
             record["result"] = {
-                **result, "status": "FAILED", "error": STUCK_MESSAGE, "placeholder": False,
+                **result, "status": AnalysisStatus.FAILED, "error": STUCK_MESSAGE, "placeholder": False,
             }
             outcome.append("analysis_failed")
             return record
         impact = record.get("impact", {})
-        if result.get("status") == "COMPLETED" and impact.get("placeholder", False) and "approval_request" not in record:
+        if result.get("status") == AnalysisStatus.COMPLETED and impact.get("placeholder", False) and "approval_request" not in record:
             summary_ready, teams_ready = ready_flags(impact)
             record["impact"] = fill_impact(
                 impact,
@@ -129,7 +130,7 @@ def cleanup_abandoned_uploads(abandon_hours: int = ABANDON_HOURS) -> dict:
             redis.zrem(UPLOAD_REGISTRY, key)
             continue
         upload_id = PurePosixPath(key).stem  # 저장 이름 = {upload_id}{확장자}
-        if redis.exists(f"documents:upload:{upload_id}"):
+        if redis.exists(upload_key(upload_id)):
             counts["kept_in_use"] += 1  # 업로드 기록이 아직 살아 있다 → 다음 정리 때 다시 본다
             continue
         storage.delete(key)  # 없으면 조용히 넘어간다 (이미 지워졌거나 옮겨짐)

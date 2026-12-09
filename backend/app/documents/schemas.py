@@ -4,7 +4,14 @@ from typing import Annotated, Literal
 from fastapi import File, Form, UploadFile
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from app.core.enums import YN, ApprovalMode, ApprovalStatus, DocumentGrade
+from app.core.enums import (
+    YN,
+    AnalysisStatus,
+    ApprovalMode,
+    ApprovalStatus,
+    DocumentGrade,
+)
+from app.pipeline.models import ROW_AFTER, ROW_BEFORE, ROW_ITEM, ROW_LOCATION, ROW_TYPE
 
 
 class DocumentAnalysisRequest(BaseModel):
@@ -61,9 +68,6 @@ class DocumentAnalysisRequest(BaseModel):
             raise RequestValidationError(exc.errors()) from exc
 
 
-AnalysisStatus = Literal["PENDING", "RUNNING", "COMPLETED", "FAILED"]
-
-
 class DocumentUploadResponse(BaseModel):
     upload_id: str
     original_filename: str
@@ -93,12 +97,12 @@ class ParserInfo(BaseModel):
 
 
 class ChangeRow(BaseModel):
-    # frontend ChangeRow 및 diff.to_rows의 JSON 키와 일치한다.
-    change_type: str = Field(alias="유형")
-    location: str = Field(alias="위치")
-    item: str = Field(alias="항목")
-    before: str = Field(alias="이전 값")
-    after: str = Field(alias="이후 값")
+    # frontend ChangeRow 및 diff.to_rows의 JSON 키와 일치한다 (키는 pipeline/models.py ROW_*).
+    change_type: str = Field(alias=ROW_TYPE)
+    location: str = Field(alias=ROW_LOCATION)
+    item: str = Field(alias=ROW_ITEM)
+    before: str = Field(alias=ROW_BEFORE)
+    after: str = Field(alias=ROW_AFTER)
 
 
 class OverwriteInfo(BaseModel):
