@@ -7,4 +7,8 @@
 실행 (backend/에서):
     uv run celery -A app.worker.celery_app worker -Q parse,default --pool=solo -l info   # macOS
     uv run celery -A app.worker.celery_app worker -Q parse,default -c 1 -l info          # Linux·Docker
+
+운영(docker-compose.prod.yml)은 큐마다 워커를 따로 띄운다:
+    worker-parse  -Q parse -c 1                    파싱 (Docling 메모리가 커서 하나씩)
+    worker-llm    -Q default --pool threads -c 4   요약·판정·정리 (OpenAI 응답 대기라 스레드로 동시에)
 """
