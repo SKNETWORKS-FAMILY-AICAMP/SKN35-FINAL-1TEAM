@@ -34,11 +34,15 @@ class FakeLLM:
     def __init__(self, *, judge=None, summary=None, judge_error=None):
         self.judge_reply, self.summary_reply, self.judge_error = judge, summary, judge_error
         self.inputs: dict[str, dict] = {}
+        self.reasoning: dict[str, dict | None] = {}
+        self.calls: dict[str, int] = {}
         self.responses = self
 
-    def parse(self, *, model, instructions, input, text_format):
+    def parse(self, *, model, instructions, input, text_format, reasoning=None):
         name = text_format.__name__
         self.inputs[name] = json.loads(input)
+        self.reasoning[name] = reasoning
+        self.calls[name] = self.calls.get(name, 0) + 1
         if name == "JudgeOutput" and self.judge_error:
             raise self.judge_error
         reply = self.judge_reply if name == "JudgeOutput" else self.summary_reply
@@ -210,6 +214,36 @@ def test_transient_llm_error_is_retried_then_falls_back(env):
     assert run(5) == "COMPLETED"
     impact, _ = impact_of(env, 5)
     assert all(t.checked and t.confidence == "낮음" for t in impact.impactTeams)
+
+
+def test_llm_timeout_is_not_retried(env):
+    error = openai.APITimeoutError(request=httpx.Request("POST", "https://api.openai.com/v1/responses"))
+    client = FakeLLM(judge_error=error, summary=SummaryOutput(lines=["요약"]))
+    use_llm(env, client)
+    analyzed(env, 15)
+
+    # 같은 입력은 다시 보내도 또 넘긴다 → 한 번만 묻고 바로 대체 결과
+    assert run(15) == "COMPLETED"
+    assert client.calls["JudgeOutput"] == 1
+    impact, record = impact_of(env, 15)
+    assert all(t.checked and t.confidence == "낮음" for t in impact.impactTeams)
+    assert record["impact_log"]["judge_error"] == "APITimeoutError"
+
+
+def test_reasoning_effort_is_low_for_judge_and_minimal_for_summary(env):
+    client = FakeLLM(judge=JudgeOutput(teams=[]), summary=SummaryOutput(lines=["요약"]))
+    use_llm(env, client)
+    env.monkeypatch.setattr(tasks.settings, "LLM_FLAGSHIP_MODEL", "gpt-5-mini")
+    env.monkeypatch.setattr(tasks.settings, "LLM_SUMMARY_MODEL", "gpt-5-mini")
+    analyzed(env, 16)
+
+    assert run(16) == "COMPLETED"
+    assert client.reasoning == {"JudgeOutput": {"effort": "low"}, "SummaryOutput": {"effort": "minimal"}}
+
+
+def test_non_reasoning_model_gets_no_reasoning_option():
+    client = FakeLLM()
+    assert tasks.with_reasoning(client, "gpt-4.1-mini", "low") is client
 
 
 def test_without_api_key_all_teams_are_flagged_and_summary_is_empty(env):
