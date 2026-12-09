@@ -18,6 +18,7 @@ from starlette.background import BackgroundTask
 from app.core.config import settings
 from app.core.enums import (
     YN,
+    AnalysisStatus,
     ApprovalMode,
     ApprovalStatus,
     DocumentGrade,
@@ -31,6 +32,8 @@ from app.core.exceptions import (
     NotFoundError,
     ServiceUnavailableError,
 )
+from app.core.redis_keys import analysis_key as _analysis_key
+from app.core.redis_keys import upload_key
 from app.db.redis import redis_client
 from app.documents import repository as doc_repo
 from app.documents.schemas import (
@@ -66,10 +69,6 @@ UPLOAD_TTL = 24 * 60 * 60
 ANALYSIS_TTL = 24 * 60 * 60
 # DB에 저장하는 분석 스냅샷 형식의 버전.
 ANALYSIS_SCHEMA_VERSION = 1
-
-
-def _analysis_key(version_id: int) -> str:
-    return f"documents:analysis:{version_id}"
 
 
 async def _save_analysis(
@@ -271,7 +270,7 @@ async def _run_document_analysis(record: dict) -> DocumentAnalysisResult:
     """분석은 워커가 한다. 여기서는 대기 상태만 만들고, 분석 ID로 기록을 저장한 뒤 _start_analysis_task로 등록한다.
     워커는 기록의 file_path·file_hash(제출 파일)와 head(현재 HEAD)를 읽어 비교하고, 같은 기록의 result를 갱신한다
     (PENDING → RUNNING → COMPLETED/FAILED). 본문 해시는 record["content"]에 넣는다."""
-    return DocumentAnalysisResult(version_id=0, status="PENDING", placeholder=False)
+    return DocumentAnalysisResult(version_id=0, status=AnalysisStatus.PENDING, placeholder=False)
 
 
 async def _head_source(db: AsyncSession, base_version_id: int | None, company_id: int) -> dict | None:
@@ -333,7 +332,7 @@ async def _start_analysis_task(version_id: int, record: dict) -> DocumentAnalysi
     if await _send_task(ANALYZE_TASK, version_id):
         return DocumentAnalysisResult.model_validate(record["result"])
     failed = DocumentAnalysisResult(
-        version_id=version_id, status="FAILED", error=ENQUEUE_FAILED_MESSAGE, placeholder=False
+        version_id=version_id, status=AnalysisStatus.FAILED, error=ENQUEUE_FAILED_MESSAGE, placeholder=False
     )
     record["result"] = failed.model_dump(by_alias=True)
     await _save_analysis(version_id, record)
@@ -384,7 +383,7 @@ async def upload_document_file(
             "file_size": size,
         }
         try:
-            await redis_client.set(f"documents:upload:{upload_id}", json.dumps(record), ex=UPLOAD_TTL)
+            await redis_client.set(upload_key(upload_id), json.dumps(record), ex=UPLOAD_TTL)
         except RedisError as exc:
             raise ServiceUnavailableError("업로드 정보를 저장할 수 없습니다.") from exc
         # 사용자가 문서·승인자를 고르는 동안 미리 파싱한다. 최적화라 등록에 실패해도 분석 때 워커가 다시 한다
@@ -403,7 +402,7 @@ async def _load_uploaded_file(
 ) -> dict:
     """분석 시 원본을 복제하지 않고 본인 업로드의 저장 키와 메타데이터를 읽는다."""
     try:
-        raw = await redis_client.get(f"documents:upload:{upload_id}")
+        raw = await redis_client.get(upload_key(upload_id))
     except RedisError as exc:
         raise ServiceUnavailableError("업로드 정보를 조회할 수 없습니다.") from exc
     if raw is None:
@@ -587,7 +586,7 @@ async def get_version_analysis(
         "analysis_version_id": version.analysis_id,
         "approval_id": approval.approval_id if approval else None,
         "approval_status": approval.status if approval else None,
-        "status": "COMPLETED",
+        "status": AnalysisStatus.COMPLETED,
         "changes": version.analysis_changes,
         "view": version.change_view,
         "summary": version.summary,
@@ -625,7 +624,7 @@ def _final_summary(record: dict, body: ApprovalRequest) -> list[str]:
 
 async def get_document_impact_result(version_id: int, current_user: User):
     record = await _load_owned_analysis(version_id, current_user)
-    if record["result"]["status"] != "COMPLETED":
+    if record["result"]["status"] != AnalysisStatus.COMPLETED:
         raise ConflictError("문서 분석이 완료된 후 영향 팀 결과를 조회해주세요.")
     return DocumentImpactResult.model_validate(record["impact"])
 
@@ -637,7 +636,7 @@ async def request_document_approval(
     current_user: User,
 ):
     record = await _load_owned_analysis(version_id, current_user)
-    if record["result"]["status"] != "COMPLETED":
+    if record["result"]["status"] != AnalysisStatus.COMPLETED:
         raise ConflictError("문서 분석이 완료된 후 승인 요청을 보내주세요.")
     file_moves = []
     try:

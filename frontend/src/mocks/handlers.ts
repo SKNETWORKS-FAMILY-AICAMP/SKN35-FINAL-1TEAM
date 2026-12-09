@@ -794,7 +794,9 @@ export const implementedHandlers = [
     await delay(600)
     return HttpResponse.json({
       summary: documentReview.summary,
+      summaryReady: true,
       impactTeams: impactCandidates,
+      teamsReady: true,
       placeholder: false,
     })
   }),
@@ -854,10 +856,47 @@ export const implementedHandlers = [
   http.delete(`${API}/documents/approval-request/:approvalId`, ({ request }) => {
     const member = getMockMember(request)
     if (member && member.name !== documentReview.submitter) return forbidden()
-    documentReview.status = 'CANCELLED'
+    documentReview.status = 'CANCELED'
     return noContent()
   }),
   http.get(`${API}/documents/approval-request/:projectId`, () => HttpResponse.json(pendingApprovals)),
+  // 버전 상세 = backend DocumentVersionAnalysisResult. 목업 검토 데이터 한 건을 버전 모양으로 돌려준다
+  http.get<{ versionId: string }>(`${API}/documents/document-version/:versionId`, ({ params }) => {
+    const pending = pendingApprovals.find((p) => p.version_id === Number(params.versionId))
+    return HttpResponse.json({
+      version_id: Number(params.versionId),
+      document_id: Number(documentReview.id),
+      analysis_version_id: documentReview.analysisId,
+      name: pending?.name ?? documentReview.name,
+      team: pending?.team ?? documentReview.team,
+      document_grade: 'PROJECT_PRIVATE',
+      head_version_number: 1,
+      base_version_number: 1,
+      version_number: null,
+      approval_id: pending?.approval_id ?? documentReview.approvalId,
+      approval_status: documentReview.status,
+      submitter: pending?.submitter ?? documentReview.submitter,
+      approver: documentReview.approver,
+      requested_at: pending?.requested_at ?? '2026-11-24T09:10:00+09:00',
+      need_approval: documentReview.approvalPolicy === 'SKIP' ? 'N' : 'Y',
+      is_self_approval: 'N',
+      approval_mode: 'NORMAL',
+      reject_reason: null,
+      original_filename: documentReview.fileName,
+      file_ext: documentReview.ext,
+      file_size: 48_213,
+      status: 'COMPLETED',
+      error: null,
+      summary: documentReview.summary,
+      parser: { name: 'docx', version: '1.0' },
+      changes: [],
+      view: documentReview.view,
+      overwrite: documentReview.overwrite,
+      warnings: [],
+      pii: documentReview.pii ?? null,
+      placeholder: false,
+    })
+  }),
   http.patch<{ approvalId: string }, { user_id: number }>(
     `${API}/documents/approval-request/:approvalId`,
     async ({ params, request }) => {

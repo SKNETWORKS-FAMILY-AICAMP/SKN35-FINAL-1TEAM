@@ -4,7 +4,14 @@ from typing import Annotated, Literal
 from fastapi import File, Form, UploadFile
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from app.core.enums import YN, ApprovalMode, ApprovalStatus, DocumentGrade
+from app.core.enums import (
+    YN,
+    AnalysisStatus,
+    ApprovalMode,
+    ApprovalStatus,
+    DocumentGrade,
+)
+from app.pipeline.models import ROW_AFTER, ROW_BEFORE, ROW_ITEM, ROW_LOCATION, ROW_TYPE
 
 
 class DocumentAnalysisRequest(BaseModel):
@@ -61,9 +68,6 @@ class DocumentAnalysisRequest(BaseModel):
             raise RequestValidationError(exc.errors()) from exc
 
 
-AnalysisStatus = Literal["PENDING", "RUNNING", "COMPLETED", "FAILED"]
-
-
 class DocumentUploadResponse(BaseModel):
     upload_id: str
     original_filename: str
@@ -93,12 +97,12 @@ class ParserInfo(BaseModel):
 
 
 class ChangeRow(BaseModel):
-    # frontend ChangeRow 및 diff.to_rows의 JSON 키와 일치한다.
-    change_type: str = Field(alias="유형")
-    location: str = Field(alias="위치")
-    item: str = Field(alias="항목")
-    before: str = Field(alias="이전 값")
-    after: str = Field(alias="이후 값")
+    # frontend ChangeRow 및 diff.to_rows의 JSON 키와 일치한다 (키는 pipeline/models.py ROW_*).
+    change_type: str = Field(alias=ROW_TYPE)
+    location: str = Field(alias=ROW_LOCATION)
+    item: str = Field(alias=ROW_ITEM)
+    before: str = Field(alias=ROW_BEFORE)
+    after: str = Field(alias=ROW_AFTER)
 
 
 class OverwriteInfo(BaseModel):
@@ -192,9 +196,21 @@ class ImpactCandidate(BaseModel):
 
 
 class DocumentImpactResult(BaseModel):
+    """워커가 3줄 요약(impact.summarize)과 영향 팀 판정(impact.judge)을 따로 채운다. 요약이 보통 먼저 끝난다."""
+
     summary: list[str] = Field(default_factory=list)
+    summaryReady: bool = False
     impactTeams: list[ImpactCandidate] = Field(default_factory=list)
-    placeholder: bool = True
+    teamsReady: bool = False
+    placeholder: bool = Field(default=True, description="요약·판정 중 하나라도 안 끝났으면 true")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _ready_from_placeholder(cls, data):
+        # 나누기 전 기록(summaryReady·teamsReady 없음): 다 끝났으면 둘 다 끝난 것으로 본다
+        if isinstance(data, dict) and data.get("placeholder") is False:
+            data = {"summaryReady": True, "teamsReady": True, **data}
+        return data
 
 
 class ApprovalRequest(BaseModel):

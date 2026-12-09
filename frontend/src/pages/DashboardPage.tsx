@@ -196,7 +196,7 @@ function DashboardPage() {
           {approvals.map((approval) => (
             <li key={approval.id} className="border-b border-background-800/70 last:border-0">
               <Link
-                to={approval.docId ? `/documents/${approval.docId}` : '/documents'}
+                to={`/versions/${approval.versionId}`}
                 className="flex cursor-pointer items-center justify-between gap-4 py-4 transition hover:text-primary-200"
               >
                 <span className="min-w-0">

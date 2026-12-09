@@ -18,11 +18,14 @@ from openai import OpenAI
 from pydantic import BaseModel, Field
 
 from app.intelligence.prompts.summary import PROMPT_VERSION, SYSTEM_PROMPT
+from app.pipeline.models import ROW_AFTER, ROW_BEFORE, ROW_ITEM, ROW_LOCATION, ROW_TYPE
 
 SUMMARY_LINES = 3
 # 입력이 너무 길면 비용·시간이 늘고 요약 품질도 떨어진다. 앞쪽(문서 순서) 변경부터 넣는다
 MAX_CHANGES = 60
 MAX_VALUE_CHARS = 300
+# 한국어 요약인데 모델이 가끔 일본·중국식 마침표(。, 반각 ｡)를 붙인다
+_CJK_STOPS = "。｡"
 
 
 class SummaryOutput(BaseModel):
@@ -53,11 +56,11 @@ def build_summary_input(*, document_name: str, is_new: bool, rows: Iterable[Mapp
     rows = list(rows)
     changes = [
         {
-            "type": _clip(row.get("유형")),
-            "location": _clip(row.get("위치")),
-            "item": _clip(row.get("항목")),
-            "before": _clip(row.get("이전 값")),
-            "after": _clip(row.get("이후 값")),
+            "type": _clip(row.get(ROW_TYPE)),
+            "location": _clip(row.get(ROW_LOCATION)),
+            "item": _clip(row.get(ROW_ITEM)),
+            "before": _clip(row.get(ROW_BEFORE)),
+            "after": _clip(row.get(ROW_AFTER)),
         }
         for row in rows[:MAX_CHANGES]
     ]
@@ -66,6 +69,14 @@ def build_summary_input(*, document_name: str, is_new: bool, rows: Iterable[Mapp
         "changes": changes,
         "truncated": len(rows) > MAX_CHANGES,
     }
+
+
+def clean_line(line: str) -> str:
+    """요약 한 줄 정리. 줄 끝의 。는 지우고, 줄 안의 。는 '.'로 바꾼다."""
+    text = line.strip().rstrip(_CJK_STOPS + " ").strip()
+    for stop in _CJK_STOPS:
+        text = text.replace(stop, ".")
+    return text
 
 
 def summarize(problem: dict, *, client: OpenAI, model: str) -> SummaryResult:
@@ -80,7 +91,7 @@ def summarize(problem: dict, *, client: OpenAI, model: str) -> SummaryResult:
         text_format=SummaryOutput,
     )
     output = response.output_parsed
-    lines = [line.strip() for line in (output.lines if output else []) if line and line.strip()]
+    lines = [text for line in (output.lines if output else []) if line and (text := clean_line(line))]
     usage = response.usage
     return SummaryResult(
         lines=lines[:SUMMARY_LINES],
