@@ -7,7 +7,7 @@ from app.projects.models import (
     ProjectMemberRole,
     ProjectTeam,
 )
-from sqlalchemy import delete, exists, func, or_, select
+from sqlalchemy import delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -122,7 +122,7 @@ async def get_user_projects(
     return [(project, role) for project, role in result.all()]
 
 
-# 전달한 팀 중 해당 프로젝트에 속한 팀 조회
+# 전달한 팀 중 해당 프로젝트에 속한 팀 조회 (삭제된 팀 제외)
 async def get_project_teams_by_ids(
     db: AsyncSession, project_id: int, project_team_ids: list[int]
 ) -> list[ProjectTeam]:
@@ -130,6 +130,7 @@ async def get_project_teams_by_ids(
         select(ProjectTeam).where(
             ProjectTeam.project_id == project_id,
             ProjectTeam.project_team_id.in_(project_team_ids),
+            ProjectTeam.is_deleted == YN.N,
         )
     )
     return list(result)
@@ -151,7 +152,7 @@ async def create_project_team(
     return team
 
 
-# 프로젝트에 같은 이름의 팀이 있는지 확인 (exclude_team_id: 수정 중인 팀 제외)
+# 프로젝트에 같은 이름의 팀이 있는지 확인 (exclude_team_id: 수정 중인 팀 제외, 삭제된 팀 제외)
 async def team_name_exists(
     db: AsyncSession,
     project_id: int,
@@ -159,7 +160,9 @@ async def team_name_exists(
     exclude_team_id: int | None = None,
 ) -> bool:
     condition = exists().where(
-        ProjectTeam.project_id == project_id, ProjectTeam.name == name
+        ProjectTeam.project_id == project_id,
+        ProjectTeam.name == name,
+        ProjectTeam.is_deleted == YN.N,
     )
     if exclude_team_id is not None:
         condition = condition.where(ProjectTeam.project_team_id != exclude_team_id)
@@ -167,7 +170,7 @@ async def team_name_exists(
     return await db.scalar(select(condition))
 
 
-# 프로젝트 팀과 팀원 수 조회
+# 프로젝트 팀과 팀원 수 조회 (삭제된 팀 제외)
 async def get_project_teams_with_counts(
     db: AsyncSession, project_id: int
 ) -> list[tuple[ProjectTeam, int]]:
@@ -182,7 +185,7 @@ async def get_project_teams_with_counts(
     )
     result = await db.execute(
         select(ProjectTeam, member_count)
-        .where(ProjectTeam.project_id == project_id)
+        .where(ProjectTeam.project_id == project_id, ProjectTeam.is_deleted == YN.N)
         .order_by(ProjectTeam.project_team_id)
     )
     return [(team, count) for team, count in result.all()]
@@ -361,7 +364,7 @@ async def get_company_project_for_update(
     )
 
 
-# 해당 프로젝트에 속한 팀 조회
+# 해당 프로젝트에 속한 팀 조회 (삭제된 팀 제외)
 async def get_project_team(
     db: AsyncSession, project_id: int, project_team_id: int
 ) -> ProjectTeam | None:
@@ -369,6 +372,31 @@ async def get_project_team(
         select(ProjectTeam).where(
             ProjectTeam.project_id == project_id,
             ProjectTeam.project_team_id == project_team_id,
+            ProjectTeam.is_deleted == YN.N,
+        )
+    )
+
+
+# 팀의 PL·멤버 전원 소프트 삭제
+async def soft_delete_team_members(db: AsyncSession, project_team_id: int) -> None:
+    await db.execute(
+        update(ProjectMember)
+        .where(
+            ProjectMember.project_team_id == project_team_id,
+            ProjectMember.is_deleted == YN.N,
+        )
+        .values(is_deleted=YN.Y)
+    )
+
+
+# 팀의 대기 중 멤버 초대 삭제
+async def delete_team_pending_invitations(
+    db: AsyncSession, project_team_id: int
+) -> None:
+    await db.execute(
+        delete(ProjectInvitation).where(
+            ProjectInvitation.project_team_id == project_team_id,
+            ProjectInvitation.accepted_at.is_(None),
         )
     )
 

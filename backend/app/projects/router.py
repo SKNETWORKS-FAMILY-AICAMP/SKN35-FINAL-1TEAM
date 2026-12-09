@@ -158,6 +158,20 @@ async def update_project_team(
     )
 
 
+# 팀 삭제(소프트 삭제): PM만 가능, 팀의 PL·멤버도 함께 삭제하고 대기 중 멤버 초대는 취소
+@router.delete(
+    "/{project_id}/teams/{project_team_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_project_team(
+    project_id: int,
+    project_team_id: int,
+    db: SessionDep,
+    current_user: CurrentUser,
+):
+    await service.delete_project_team(db, current_user, project_id, project_team_id)
+
+
 # 프로젝트 팀 목록 조회: 프로젝트 멤버만 가능 (팀별 PL 목록 포함)
 @router.get("/{project_id}/teams", response_model=ProjectTeamListResponse)
 async def get_project_teams(project_id: int, db: SessionDep, current_user: CurrentUser):

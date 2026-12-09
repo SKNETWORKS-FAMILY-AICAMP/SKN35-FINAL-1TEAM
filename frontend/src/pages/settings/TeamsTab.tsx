@@ -117,6 +117,7 @@ function TeamsTab() {
         members={members.filter((m) => m.project_team_id === selected.project_team_id)}
         invites={pendingInvites.filter((i) => i.project_team_id === selected.project_team_id)}
         canManage={isPM || (isPL && selected.project_team_id === project.my_project_team_id)}
+        canDelete={isPM}
         canAdd={project.status !== 'END'}
       />
     </div>

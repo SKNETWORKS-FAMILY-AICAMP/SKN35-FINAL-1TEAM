@@ -471,6 +471,22 @@ async def update_project_team(
     return await _get_team_response(db, project_id, team.project_team_id)
 
 
+# 팀 삭제(소프트 삭제): PM만 가능. 팀의 PL·멤버도 함께 삭제하고 대기 중 멤버 초대는 취소
+async def delete_project_team(
+    db: AsyncSession, current_user: User, project_id: int, project_team_id: int
+) -> None:
+    await _get_pm_project(db, current_user, project_id)
+
+    team = await project_repo.get_project_team(db, project_id, project_team_id)
+    if team is None:
+        raise NotFoundError("프로젝트 팀을 찾을 수 없습니다.")
+
+    await project_repo.soft_delete_team_members(db, team.project_team_id)
+    await project_repo.delete_team_pending_invitations(db, team.project_team_id)
+    team.is_deleted = YN.Y
+    await db.flush()
+
+
 # PL 초대: PM만 가능. 같은 회사 재직자 중 프로젝트 멤버가 아니고
 # 대기 중 초대가 없는 사람
 async def invite_pls(
