@@ -81,11 +81,25 @@ def finalize_blocks(blocks: ParsedDocument | tuple[Block, ...] | list[Block]) ->
 
     Paragraph.order는 원래 Block 목록의 위치(0부터)라서 blocks[order]로 원문·제목 경로를 찾을 수 있다.
     같은 글자가 여러 번 나오면 occurrence(1부터)로 구분한다. 노이즈도 지우지 않고 is_noise로 표시만 한다.
+
+    ParsedDocument는 바뀌지 않는 객체라 결과를 문서에 붙여 두고 다시 쓴다 (분석 한 번에 diff·변경 보기·
+    본문 해시가 같은 문서를 여러 번 부른다). 돌려주는 목록은 매번 새 list라 고쳐도 캐시는 그대로다.
     """
-    source_format = None
     if isinstance(blocks, ParsedDocument):
-        source_format = blocks.source_format
-        blocks = blocks.blocks
+        doc = blocks
+        cached = doc.__dict__.get(_PARAGRAPHS_CACHE)
+        if cached is None:
+            cached = tuple(_finalize(doc.blocks, doc.source_format))
+            object.__setattr__(doc, _PARAGRAPHS_CACHE, cached)  # frozen이라 우회해 붙인다 (asdict·==에는 안 나옴)
+        return list(cached)
+    return _finalize(blocks, None)
+
+
+# finalize_blocks 결과를 ParsedDocument에 붙여 두는 속성 이름 (dataclass 필드가 아니다)
+_PARAGRAPHS_CACHE = "_paragraphs_cache"
+
+
+def _finalize(blocks: tuple[Block, ...] | list[Block], source_format: str | None) -> list[Paragraph]:
     seen: Counter[str] = Counter()
     out: list[Paragraph] = []
     for order, block in enumerate(blocks):
