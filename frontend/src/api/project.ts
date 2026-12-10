@@ -100,7 +100,6 @@ export interface ProjectMetric {
 export interface PendingApprovalResponse {
   approval_id: number
   version_id: number
-  document_id?: number // 백엔드에 추가 요청 중. 있으면 문서 화면으로 바로 간다
   name: string
   version_number: number | null // 승인 때 정해져 대기 중에는 null
   submitter: string
@@ -112,7 +111,7 @@ export interface PendingApprovalResponse {
 // 화면용
 export interface PendingApproval {
   id: string
-  docId: string | null
+  versionId: number // 승인 화면은 /versions/:versionId 로 연다
   doc: string
   version: string
   submitter: string
@@ -123,7 +122,7 @@ export interface PendingApproval {
 function toPendingApproval(row: PendingApprovalResponse): PendingApproval {
   return {
     id: String(row.approval_id),
-    docId: row.document_id != null ? String(row.document_id) : null,
+    versionId: row.version_id,
     doc: row.name,
     version: row.version_number != null ? `v${row.version_number}` : '',
     submitter: row.submitter,

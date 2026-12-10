@@ -195,7 +195,8 @@ export interface PiiSummary {
   by_type: Partial<Record<PiiType, number>>
 }
 
-export type SubmissionStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED'
+// 백엔드 ApprovalStatus 그대로 (CANCELED는 L 하나)
+export type SubmissionStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELED'
 
 export interface DocumentReview {
   id: string
@@ -226,6 +227,92 @@ export interface DocumentReview {
   teams: ImpactTeamStatus[]
 }
 
+// GET /documents/document-version/{version_id} = backend DocumentVersionAnalysisResult
+// DB 버전 하나의 문서·파일·승인 정보와 승인 요청 때 저장한 분석 결과 (Redis·원본 파일 없이 읽는다)
+export type DocumentGrade = 'COMPANY_PUBLIC' | 'PROJECT_PRIVATE' | 'TEAM_PRIVATE' | 'EXTERNAL_SHARED'
+
+export const GRADE_TO_SCOPE: Record<DocumentGrade, Scope> = {
+  COMPANY_PUBLIC: '사내 공개',
+  PROJECT_PRIVATE: '프로젝트 내부',
+  TEAM_PRIVATE: '팀 내부',
+  EXTERNAL_SHARED: '외부 공유',
+}
+
+export interface VersionDetail {
+  version_id: number
+  document_id: number
+  analysis_version_id: number | null
+  name: string
+  team: string // 팀 없는 문서는 "PM 문서"
+  document_grade: DocumentGrade
+  head_version_number: number | null
+  base_version_number: number | null
+  version_number: number | null // 승인 전에는 null
+  approval_id: number | null
+  approval_status: SubmissionStatus | null
+  submitter: string
+  approver: string | null // 승인권자를 바꿨으면 바뀐 이름
+  requested_at: string | null
+  need_approval: 'Y' | 'N'
+  is_self_approval: 'Y' | 'N' | null
+  approval_mode: 'SKIP' | 'SELF' | 'NORMAL' | null
+  reject_reason: string | null
+  original_filename: string | null
+  file_ext: string | null // 점 없는 대문자. 예: "PDF"
+  file_size: number | null // 바이트
+  status: AnalysisStatus
+  error: string | null
+  summary: string[]
+  parser: { name: string; version: string } | null
+  changes: ChangeRow[]
+  view: ChangeView | null
+  overwrite: { count: number; message: string } | null
+  warnings: string[]
+  pii: PiiSummary | null
+  placeholder: boolean
+}
+
+const versionLabel = (n: number | null | undefined) => (n != null ? `v${n}` : '')
+
+const EMPTY_VIEW: ChangeView = { hunks: [], skipped_after: 0 }
+
+// 승인 화면 모양으로 바꾼다. 버전 API에 없는 값(팀별 확인, 요약 검증, 줄 수 등)은 extra(목업 검토 데이터)에서 가져오고,
+// 그것도 없으면 빈 값으로 둔다
+export function reviewFromVersion(detail: VersionDetail, extra?: DocumentReview): DocumentReview {
+  return {
+    teams: [],
+    verification: { passed: false, rewrites: 0, checkedAt: '', agent: '' },
+    lines: 0,
+    owner: detail.team,
+    analysisId: detail.analysis_version_id ?? 0,
+    ...extra,
+    id: String(detail.document_id),
+    name: detail.name,
+    team: detail.team,
+    submitter: detail.submitter,
+    status: detail.approval_status ?? 'PENDING',
+    approver: detail.approver ?? '',
+    approvalId: detail.approval_id ?? 0,
+    approvalPolicy: detail.need_approval === 'N' ? 'SKIP' : 'REQUIRED',
+    fileName: detail.original_filename ?? '',
+    headVersion: versionLabel(detail.head_version_number) || '없음',
+    candidateVersion: versionLabel(detail.version_number) || '새 버전',
+    baseVersion: versionLabel(detail.base_version_number) || '없음',
+    submittedAt: detail.requested_at ? formatDateTime(detail.requested_at) : '',
+    scope: GRADE_TO_SCOPE[detail.document_grade],
+    ext: (detail.file_ext ?? '') as FileExt,
+    size: formatFileSize(detail.file_size),
+    summary: detail.summary,
+    overwrite: detail.overwrite ?? { count: 0, message: '' },
+    pii: detail.pii ?? undefined,
+    parser: {
+      engine: detail.parser ? `${detail.parser.name} ${detail.parser.version}` : (extra?.parser.engine ?? ''),
+      paragraphCount: extra?.parser.paragraphCount ?? 0,
+    },
+    view: detail.view ?? extra?.view ?? EMPTY_VIEW,
+  }
+}
+
 const ANALYSIS_POLL_MS = 1000
 
 export const documentQueries = {
@@ -254,6 +341,13 @@ export const documentQueries = {
     queryOptions({
       queryKey: ['documents', docId, 'review'],
       queryFn: () => request<DocumentReview>(`/documents/${docId}/review`),
+    }),
+  // 승인 대기 목록 등 version_id만 아는 곳에서 연다 (/versions/:versionId)
+  version: (versionId: number) =>
+    queryOptions({
+      queryKey: ['documents', 'versions', versionId, 'detail'],
+      queryFn: () => request<VersionDetail>(`/documents/document-version/${versionId}`),
+      enabled: versionId > 0,
     }),
 }
 
@@ -355,7 +449,7 @@ export interface ApproverChangeResponse {
   version_id: number
   user_id: number // 제출자
   to_user_id: number // 새 승인권자의 project_member_id
-  status: 'APPROVED' | 'PENDING' | 'REJECTED' | 'CANCELED' // 백엔드 ApprovalStatus (CANCELED 철자 주의)
+  status: SubmissionStatus
   is_self_approval: 'Y' | 'N'
   approval_mode: 'SKIP' | 'SELF' | 'NORMAL'
   version_number: number | null

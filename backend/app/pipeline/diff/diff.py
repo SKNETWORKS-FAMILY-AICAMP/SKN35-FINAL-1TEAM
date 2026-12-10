@@ -17,7 +17,17 @@ from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from enum import Enum
 
-from app.pipeline.models import Block, BlockKind, Location, ParsedDocument
+from app.pipeline.models import (
+    ROW_AFTER,
+    ROW_BEFORE,
+    ROW_ITEM,
+    ROW_LOCATION,
+    ROW_TYPE,
+    Block,
+    BlockKind,
+    Location,
+    ParsedDocument,
+)
 from app.pipeline.normalizing.normalize import (
     content_key,
     finalize_blocks,
@@ -441,9 +451,9 @@ def to_rows(result: DocumentDiff, *, include_meta: bool = True) -> list[dict[str
         if not include_meta and ref.meta:
             continue
         kind = labels[c.type] + (" (표현 수정)" if c.trivial else "")
-        common = {"유형": kind, "위치": location_label(ref)}
+        common = {ROW_TYPE: kind, ROW_LOCATION: location_label(ref)}
         if c.cells and c.type != ChangeType.MOVED:
-            rows.extend({**common, "항목": cell.column, "이전 값": cell.old, "이후 값": cell.new} for cell in c.cells)
+            rows.extend({**common, ROW_ITEM: cell.column, ROW_BEFORE: cell.old, ROW_AFTER: cell.new} for cell in c.cells)
         else:
-            rows.append({**common, "항목": "", "이전 값": c.old.text if c.old else "", "이후 값": c.new.text if c.new else ""})
+            rows.append({**common, ROW_ITEM: "", ROW_BEFORE: c.old.text if c.old else "", ROW_AFTER: c.new.text if c.new else ""})
     return rows
