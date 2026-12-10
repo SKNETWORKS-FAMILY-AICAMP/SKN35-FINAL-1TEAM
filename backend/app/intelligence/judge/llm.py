@@ -3,7 +3,7 @@
 judge(문제지) → 팀별 판정. 순서는 다음과 같다.
     1. 판정할 팀이 없으면 LLM을 부르지 않는다 ('팀 내부' 문서, 소유 팀만 있는 프로젝트)
     2. LLM 호출: OpenAI Responses API + 구조화 출력으로 답안지 양식(JudgeOutput)을 강제한다
-    3. LLM 검증 후 다시 코드로 검증: 입력에 없는 팀·중복 팀을 버리고, 입력에 없는 근거(변경 번호·엔티티·경로·위치)를 지운다
+    3. LLM 검증 후 다시 코드로 검증: 입력에 없는 팀·중복 팀을 버리고, 입력에 없는 근거(변경 번호·엔티티·경로)를 지운다
     4. 답에서 빠진 팀은 그 팀들만 한 번 더 묻는다
     5. 그래도 빠진 팀은 '영향 있음 · 확신도 낮음'으로 채운다 (놓치는 것보다 괜한 알림이 낫다, 기획서 6-5)
 
@@ -112,14 +112,11 @@ def _keep_valid(output: JudgeOutput, asked_teams: list[dict], valid_change_nos: 
 def _keep_valid_evidence(evidence: Evidence, team: dict, valid_change_nos: set[int]) -> Evidence:
     """LLM이 적은 근거 중 문제지에 실제로 있는 것만 남긴다 (지어낸 근거가 화면에 나가지 않게)."""
     entity_ids = {entity["id"] for entity in team["shared_entities"]}
-    # 수정 위치는 공유 엔티티·관련 문단의 위치에서만 나올 수 있다. 둘 다 없으면 위치를 짚을 재료가 없다.
-    has_location_source = bool(team["shared_entities"] or team["related_paragraphs"])
 
     return Evidence(
         change_nos=[no for no in evidence.change_nos if no in valid_change_nos],
         shared_entities=[entity for entity in evidence.shared_entities if entity in entity_ids],
         reference_path=list(team["reference_path"]),  # 입력의 경로를 그대로 쓴다. LLM이 옮겨 적은 값은 쓰지 않는다
-        fix_locations=evidence.fix_locations if has_location_source else [],
     )
 
 
@@ -127,7 +124,7 @@ def _fallback(team_id: int) -> TeamJudgment:
     """답에서 끝내 빠진 팀. 누락보다 과잉 알림 쪽으로 실패한다."""
     return TeamJudgment(
         team_id=team_id,
-        evidence=Evidence(change_nos=[], shared_entities=[], reference_path=[], fix_locations=[]),
+        evidence=Evidence(change_nos=[], shared_entities=[], reference_path=[]),
         reason=FALLBACK_REASON,
         affected=True,
         confidence="낮음",

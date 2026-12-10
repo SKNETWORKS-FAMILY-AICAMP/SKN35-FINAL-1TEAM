@@ -11,7 +11,7 @@ LLM에 보내는 것은 세 가지다.
 3. 출력 칸별 설명은 schemas.py 의 Field description 에 있다. 여기에는 판정 기준과 근거 규칙을 둔다.
 """
 
-PROMPT_VERSION = "judge_v1"
+PROMPT_VERSION = "judge_v2"  # v2: 수정 위치(fix_locations) 칸 제거
 
 _BASE = """\
 너는 SI 프로젝트의 변경 영향도 분석 담당자다.
@@ -51,9 +51,6 @@ JSON 하나를 받는다.
 - change_nos: 이 팀에 영향을 준 변경 번호. 영향 없음이면 빈 배열.
 - shared_entities: 이 팀의 shared_entities[].id 중 판정에 쓴 것만 그대로 적는다.
 - reference_path: 이 팀의 reference_path가 있으면 그대로 옮기고, 없으면 빈 배열.
-- fix_locations: 이 팀의 shared_entities 또는 related_paragraphs에 있는 document와 location으로만 "문서 이름 > 위치" 형식으로 만든다.
-  둘 다 비어 있는 팀은 설명·키워드로 영향 여부는 판단하되, fix_locations는 빈 배열로 둔다.
-  문서 구조(outline)나 팀 설명을 보고 위치를 추측해 채우지 않는다. 영향 없음인 팀도 빈 배열이다.
 - reason: 왜 그렇게 판정했는지 한국어 한두 문장. 몇 번 변경의 무엇 때문인지 적는다.
 
 # 과거 기록 사용
