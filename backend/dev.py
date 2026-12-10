@@ -4,6 +4,7 @@
     uv run python dev.py --port 8001  # API 포트만 바꿀 때
 
 - DB·Redis는 docker compose로 띄우고 건강 검사(healthcheck)가 통과할 때까지 기다린다. 이미 떠 있으면 그대로 쓴다.
+  그다음 스키마 마이그레이션(compose의 migrate, 한 번 돌고 끝남)을 실행하고, 실패하면 API·워커를 띄우지 않는다.
   Ctrl+C로 끌 때 DB·Redis는 끄지 않는다 (다음 실행이 빠르고 데이터가 남는다). 끄려면 루트에서 docker compose stop
 - 워커는 parse·default 큐를 스레드 4개로 처리한다 (Windows는 Celery 기본 방식(prefork)이 안 돼서 threads로 통일).
 - uvicorn은 코드가 바뀌면 다시 뜨지만 워커는 아니다. 파서·워커 코드를 고쳤으면 Ctrl+C 후 다시 실행한다.
@@ -104,16 +105,29 @@ def _alive(pid: int) -> bool:
     return True
 
 
+# 계속 떠 있어야 하는 서비스. 한 번 돌고 끝나는 migrate는 --wait가 "종료됨"을 실패로 보므로 따로 돌린다
+INFRA_SERVICES = ["postgres", "redis"]
+MIGRATE_SERVICE = "migrate"
+
+
 def start_infra() -> None:
-    """docker compose up -d --wait: 컨테이너를 띄우고 healthy가 될 때까지 기다린다."""
+    """DB·Redis를 healthy가 될 때까지 띄운 뒤, 스키마 마이그레이션(migrate)을 끝까지 실행한다."""
     if shutil.which("docker") is None:
         sys.exit("[dev] docker 명령을 찾을 수 없습니다. Docker Desktop을 설치·실행한 뒤 다시 시도하세요.")
     if not (ROOT_DIR / ".env").exists():
         sys.exit("[dev] 프로젝트 루트에 .env가 없습니다. .env.example을 복사해 값을 채운 뒤 다시 실행하세요.")
-    log("DB·Redis 시작 (docker compose up -d --wait)")
-    result = subprocess.run(["docker", "compose", "up", "-d", "--wait"], check=False, cwd=ROOT_DIR)
+    log(f"DB·Redis 시작 (docker compose up -d --wait {' '.join(INFRA_SERVICES)})")
+    result = subprocess.run(
+        ["docker", "compose", "up", "-d", "--wait", *INFRA_SERVICES], check=False, cwd=ROOT_DIR
+    )
     if result.returncode != 0:
-        sys.exit("[dev] DB·Redis를 띄우지 못했습니다. Docker Desktop이 켜져 있는지 확인하세요.")
+        sys.exit("[dev] DB·Redis를 띄우지 못했습니다. Docker Desktop이 켜져 있는지, 위 compose 로그를 확인하세요.")
+    log(f"스키마 마이그레이션 실행 (docker compose run --rm {MIGRATE_SERVICE})")
+    result = subprocess.run(
+        ["docker", "compose", "run", "--rm", MIGRATE_SERVICE], check=False, cwd=ROOT_DIR
+    )
+    if result.returncode != 0:
+        sys.exit("[dev] 스키마 마이그레이션이 실패했습니다. 위 psql 로그를 확인하세요 (docker/postgres/migrations).")
 
 
 def port_in_use(port: int) -> bool:
