@@ -29,6 +29,37 @@ async def create_project_members(
     return members
 
 
+async def get_project(db: AsyncSession, project_id: int):
+    return await db.get(Project, project_id)
+
+
+async def get_member(db: AsyncSession, project_id: int, user_id: int):
+    return await db.scalar(
+        select(ProjectMember).where(
+            ProjectMember.project_id == project_id,
+            ProjectMember.user_id == user_id,
+        )
+    )
+
+
+async def get_approver(db: AsyncSession, member_id: int):
+    return await db.get(ProjectMember, member_id)
+
+
+async def get_team(db: AsyncSession, team_id: int):
+    return await db.get(ProjectTeam, team_id)
+
+
+async def get_project_teams(db: AsyncSession, project_id: int):
+    return (
+        await db.scalars(
+            select(ProjectTeam).where(
+                ProjectTeam.project_id == project_id,
+            )
+        )
+    ).all()
+
+
 # 해당 회사에 속한 프로젝트 조회
 async def get_company_project(
     db: AsyncSession, project_id: int, company_id: int

@@ -20,37 +20,6 @@ from app.organizations.models import User
 from app.projects.models import Project, ProjectMember, ProjectTeam
 
 
-async def get_project(db: AsyncSession, project_id: int):
-    return await db.get(Project, project_id)
-
-
-async def get_member(db: AsyncSession, project_id: int, user_id: int):
-    return await db.scalar(
-        select(ProjectMember).where(
-            ProjectMember.project_id == project_id,
-            ProjectMember.user_id == user_id,
-        )
-    )
-
-
-async def get_approver(db: AsyncSession, member_id: int):
-    return await db.get(ProjectMember, member_id)
-
-
-async def get_team(db: AsyncSession, team_id: int):
-    return await db.get(ProjectTeam, team_id)
-
-
-async def get_project_teams(db: AsyncSession, project_id: int):
-    return (
-        await db.scalars(
-            select(ProjectTeam).where(
-                ProjectTeam.project_id == project_id,
-            )
-        )
-    ).all()
-
-
 async def list_pending_approval_requests(db: AsyncSession, project_id: int, user: User):
     approver = aliased(ProjectMember)
     submitter = aliased(ProjectMember)
