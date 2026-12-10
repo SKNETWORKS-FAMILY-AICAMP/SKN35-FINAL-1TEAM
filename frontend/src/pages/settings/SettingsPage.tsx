@@ -9,20 +9,27 @@ import TeamsTab from './TeamsTab'
 
 type SettingsTab = 'teams' | 'invite' | 'project'
 
-const TABS: { key: SettingsTab; label: string; pmOnly: boolean }[] = [
+// adminToo: 회사 ADMIN 은 PM 이 아니어도 볼 수 있다 (PM 넘기기만 가능)
+const TABS: {
+  key: SettingsTab
+  label: string
+  pmOnly: boolean
+  adminToo?: boolean
+}[] = [
   { key: 'teams', label: '팀 · 멤버', pmOnly: false },
   { key: 'invite', label: 'PL 초대', pmOnly: true },
-  { key: 'project', label: '프로젝트 설정', pmOnly: true },
+  { key: 'project', label: '프로젝트 설정', pmOnly: true, adminToo: true },
 ]
 
 // 조직 관리: 탭으로 나눠 팀이 많아져도 한 화면에서 고르고 관리한다. 탭은 주소(?tab=)에 남는다
 function SettingsPage() {
-  const { project } = useCurrentUser()
+  const { user, project } = useCurrentUser()
   const [params, setParams] = useSearchParams()
   const isPM = project.my_role === 'PM'
+  const isAdmin = user.user_type === 'ADMIN'
   const isEnded = project.status === 'END'
 
-  const tabs = TABS.filter((t) => isPM || !t.pmOnly)
+  const tabs = TABS.filter((t) => isPM || !t.pmOnly || (isAdmin && t.adminToo))
   const tab = tabs.find((t) => t.key === params.get('tab'))?.key ?? 'teams'
 
   // 탭을 바꾸면 팀 선택(?team=)은 지운다
@@ -65,7 +72,7 @@ function SettingsPage() {
             ))}
           </div>
           {/* 종료는 되돌리기 어려운 동작이라 관리 박스와 떼어 오른쪽 위에 따로 둔다 */}
-          {tab === 'project' && <ProjectStatusButton />}
+          {tab === 'project' && isPM && <ProjectStatusButton />}
         </div>
       )}
 

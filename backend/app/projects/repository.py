@@ -414,6 +414,42 @@ async def delete_pending_invitations(
     )
 
 
+# 사용자가 속한 프로젝트 멤버 행 조회 (프로젝트 이름, 팀 이름 포함, PM은 팀 이름 None)
+async def get_user_memberships(
+    db: AsyncSession, user_id: int
+) -> list[tuple[ProjectMember, str, str | None]]:
+    result = await db.execute(
+        select(ProjectMember, Project.name, ProjectTeam.name)
+        .join(Project, Project.project_id == ProjectMember.project_id)
+        .outerjoin(
+            ProjectTeam,
+            ProjectTeam.project_team_id == ProjectMember.project_team_id,
+        )
+        .where(ProjectMember.user_id == user_id, ProjectMember.is_deleted == YN.N)
+        .order_by(ProjectMember.project_member_id)
+    )
+    return [tuple(row) for row in result.all()]
+
+
+# 사용자의 모든 프로젝트 멤버 행 소프트 삭제 (직원 삭제 시)
+async def soft_delete_user_members(db: AsyncSession, user_id: int) -> None:
+    await db.execute(
+        update(ProjectMember)
+        .where(ProjectMember.user_id == user_id, ProjectMember.is_deleted == YN.N)
+        .values(is_deleted=YN.Y)
+    )
+
+
+# 사용자가 받은 대기 중 초대 전부 삭제 (직원 삭제 시)
+async def delete_user_pending_invitations(db: AsyncSession, user_id: int) -> None:
+    await db.execute(
+        delete(ProjectInvitation).where(
+            ProjectInvitation.user_id == user_id,
+            ProjectInvitation.accepted_at.is_(None),
+        )
+    )
+
+
 # 초대 행 삭제 (거절·취소)
 async def delete_invitation(db: AsyncSession, invitation: ProjectInvitation) -> None:
     await db.delete(invitation)

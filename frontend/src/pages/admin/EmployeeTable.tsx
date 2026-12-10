@@ -361,8 +361,10 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
       {deleting && (
         <Modal title="직원을 삭제할까요?" onClose={() => setDeleting(null)}>
           <p className="text-body leading-relaxed text-foreground-300">
-            {deleting.name}({deleting.email}) 님을 삭제합니다. 삭제하면 바로 로그인할 수 없고 되돌릴
-            수 없습니다. 참여 중인 프로젝트 목록에서도 빠집니다.
+            {deleting.name}({deleting.email}) 님을 회사에서 삭제합니다. 삭제하면 바로 로그인할 수
+            없고 되돌릴 수 없으며, 참여 중인 모든 프로젝트에서 빠집니다. 어떤 프로젝트의 PM이거나
+            팀의 마지막 PL이면 삭제되지 않습니다. 한 프로젝트에서만 빼려면 그 프로젝트의 조직
+            관리에서 삭제하세요.
           </p>
           {deleteError && <p className="mt-2 text-small text-red-300">{deleteError}</p>}
           <div className="mt-4 flex gap-2">
