@@ -161,23 +161,11 @@ class DocumentChunk(Base):
     model: Mapped[str] = mapped_column(String(50))
     # 벡터가 달라지는 조건 (모델 리비전·차원·정규화). 하나라도 다르면 재사용하지 않는다
     configuration: Mapped[str] = mapped_column(String(200))
+    # 청크를 만든 파싱 코드·마스킹 키의 해시. 바뀌면 그 버전을 다시 임베딩한다
+    pipeline_signature: Mapped[str] = mapped_column(String(64))
     # 모델에 넣은 최종 입력 문자열의 sha256. 재사용 판단의 열쇠 (text_hash와 다를 수 있다: 모델별 접두어)
     input_hash: Mapped[str] = mapped_column(String(64))
     # 차원을 고정하지 않는다: 모델마다 길이가 다르다 (bge-m3 1024, embeddinggemma 768, OpenAI 1536).
     # 검색은 model 조건과 함께, 해당 모델 차원으로 캐스팅해서 한다 (tools/add_document_chunk.sql의 모델별 인덱스 참고)
     embedding: Mapped[list[float]] = mapped_column(Vector())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
-class DocumentEmbedding(Base):
-    """Completion of one model snapshot, including versions with zero chunks."""
-
-    __tablename__ = "document_embedding"
-
-    version_id: Mapped[int] = mapped_column(
-        ForeignKey("document_version.version_id", ondelete="CASCADE"), primary_key=True
-    )
-    model: Mapped[str] = mapped_column(String(50), primary_key=True)
-    configuration: Mapped[str] = mapped_column(String(200))
-    pipeline_signature: Mapped[str] = mapped_column(String(64))
-    chunk_count: Mapped[int] = mapped_column(Integer)
