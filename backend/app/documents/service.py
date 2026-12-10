@@ -56,6 +56,7 @@ from app.documents.schemas import (
 from app.notifications import service as notification_service
 from app.notifications.schemas import ImpactNotificationTargets
 from app.organizations.models import User
+from app.projects import repository as project_repo
 from app.projects.service import can_approve, can_upload
 from app.safety.guardrails.doc_guard.file_guard import check_file
 from app.safety.guardrails.virus import make_scanner
@@ -116,14 +117,14 @@ async def _validate_submission(
     current_user: User,
 ):
     """분석 시작과 최종 저장 시 권한·기준 HEAD를 각각 확인한다. DB 쓰기는 하지 않는다."""
-    project = await doc_repo.get_project(db, project_id)
+    project = await project_repo.get_project(db, project_id)
     if project is None or project.company_id != current_user.company_id:
         raise NotFoundError("프로젝트를 찾을 수 없습니다.")
-    member = await doc_repo.get_member(db, project_id, current_user.user_id)
+    member = await project_repo.get_member(db, project_id, current_user.user_id)
     if member is None or not can_upload(project, member, team_id):
         raise ForbiddenError("소속 프로젝트 팀의 문서만 제출할 수 있습니다.")
     if team_id is not None:
-        team = await doc_repo.get_team(db, team_id)
+        team = await project_repo.get_team(db, team_id)
         if team is None or team.project_id != project_id:
             raise NotFoundError("프로젝트 팀을 찾을 수 없습니다.")
     elif document_id is None and member.role != ProjectMemberRole.PM:
@@ -147,7 +148,7 @@ async def _validate_submission(
         if await doc_repo.has_pending_approval(db, document_id):
             raise ConflictError("이미 승인 대기 중인 버전이 있습니다.")
 
-    approver = await doc_repo.get_approver(db, approver_id)
+    approver = await project_repo.get_approver(db, approver_id)
     if approver is None or approver.project_id != project_id:
         raise NotFoundError("프로젝트 승인자를 찾을 수 없습니다.")
 
@@ -301,7 +302,7 @@ async def _impact_input(
     company_id: int,
 ) -> dict:
     """영향 팀 판정 재료 (워커 app/worker/tasks/impact.py가 DB 없이 쓴다). 팀 정보와 팀 소유 HEAD 문서."""
-    teams = await doc_repo.get_project_teams(db, project_id)
+    teams = await project_repo.get_project_teams(db, project_id)
     versions = await doc_repo.list_team_head_versions(db, project_id)
     return {
         "document_name": document_name,
@@ -357,10 +358,10 @@ async def upload_document_file(
     """파일 검증 후 회사별 temp에 최초 저장하고 upload_id를 발급한다."""
     saved_key = None
     try:
-        project = await doc_repo.get_project(db, project_id)
+        project = await project_repo.get_project(db, project_id)
         if project is None or project.company_id != current_user.company_id:
             raise NotFoundError("프로젝트를 찾을 수 없습니다.")
-        if await doc_repo.get_member(db, project_id, current_user.user_id) is None:
+        if await project_repo.get_member(db, project_id, current_user.user_id) is None:
             raise ForbiddenError("프로젝트 멤버만 문서를 업로드할 수 있습니다.")
         filename = file.filename
         if (
@@ -542,10 +543,10 @@ async def _readable_version(db: AsyncSession, version_id: int, current_user: Use
     document = await doc_repo.get_document(db, version.document_id)
     if document is None:
         raise NotFoundError("문서를 찾을 수 없습니다.")
-    project = await doc_repo.get_project(db, document.project_id)
+    project = await project_repo.get_project(db, document.project_id)
     if project is None or project.company_id != current_user.company_id:
         raise NotFoundError("문서를 찾을 수 없습니다.")
-    member = await doc_repo.get_member(db, document.project_id, current_user.user_id)
+    member = await project_repo.get_member(db, document.project_id, current_user.user_id)
     if member is None:
         raise NotFoundError("문서를 찾을 수 없습니다.")
     approval = await doc_repo.get_version_approval(db, version.version_id)
@@ -654,7 +655,7 @@ async def request_document_approval(
         )
         if existing is not None:
             document, version, approval = existing
-            member = await doc_repo.get_member(
+            member = await project_repo.get_member(
                 db, document.project_id, current_user.user_id
             )
             if member is None or version.upload_user != member.project_member_id:
@@ -686,7 +687,7 @@ async def request_document_approval(
                 record["base_version_id"],
                 current_user,
             )
-            teams = await doc_repo.get_project_teams(db, record["project_id"])
+            teams = await project_repo.get_project_teams(db, record["project_id"])
             allowed_names = {team.name for team in teams}
             if len(set(body.teams)) != len(body.teams) or any(
                 name not in allowed_names for name in body.teams
@@ -803,11 +804,11 @@ async def _load_submitted_approval(
     if document is None:
         raise NotFoundError("문서를 찾을 수 없습니다.")
     
-    project = await doc_repo.get_project(db, document.project_id)
+    project = await project_repo.get_project(db, document.project_id)
     if project is None or project.company_id != current_user.company_id:
         raise NotFoundError("프로젝트를 찾을 수 없습니다.")
     
-    member = await doc_repo.get_member(db, document.project_id, current_user.user_id)
+    member = await project_repo.get_member(db, document.project_id, current_user.user_id)
     # 문서 잠금을 기다리는 동안 변경된 파일 경로·분석 메타데이터를 다시 읽는다.
     version = await doc_repo.get_version_for_update(db, version.version_id)
     if version is None:
@@ -838,10 +839,10 @@ async def _load_submitted_approval(
 async def list_pending_approval_requests(
     db: AsyncSession, project_id: int, current_user: User
 ) -> list[PendingApprovalRequest]:
-    project = await doc_repo.get_project(db, project_id)
+    project = await project_repo.get_project(db, project_id)
     if project is None or project.company_id != current_user.company_id:
         raise NotFoundError("프로젝트를 찾을 수 없습니다.")
-    member = await doc_repo.get_member(db, project_id, current_user.user_id)
+    member = await project_repo.get_member(db, project_id, current_user.user_id)
     if member is None or member.is_deleted == YN.Y:
         raise NotFoundError("프로젝트를 찾을 수 없습니다.")
     return [
@@ -872,9 +873,9 @@ async def update_approval_request_approver(
         document, version, approval = await _load_submitted_approval(db, approval_id, current_user)
         if approval.status != ApprovalStatus.PENDING:
             raise ConflictError("승인 대기 중인 요청만 승인권자를 변경할 수 있습니다.")
-        project = await doc_repo.get_project(db, document.project_id)
-        submitter = await doc_repo.get_member(db, document.project_id, current_user.user_id)
-        approver = await doc_repo.get_member(db, document.project_id, body.user_id)
+        project = await project_repo.get_project(db, document.project_id)
+        submitter = await project_repo.get_member(db, document.project_id, current_user.user_id)
+        approver = await project_repo.get_member(db, document.project_id, body.user_id)
         if approver is None or approver.is_deleted == YN.Y:
             raise NotFoundError("프로젝트 승인자를 찾을 수 없습니다.")
         if not can_approve(project, approver, submitter):
@@ -1007,11 +1008,11 @@ async def update_document_approval_policy(
     if document is None or document.is_deleted == YN.Y:
         raise NotFoundError("문서를 찾을 수 없습니다.")
     
-    project = await doc_repo.get_project(db, document.project_id)
+    project = await project_repo.get_project(db, document.project_id)
     if project is None or project.company_id != current_user.company_id:
         raise NotFoundError("문서를 찾을 수 없습니다.")
     
-    member = await doc_repo.get_member(db, document.project_id, current_user.user_id)
+    member = await project_repo.get_member(db, document.project_id, current_user.user_id)
     if member is None:
         raise NotFoundError("문서를 찾을 수 없습니다.")
     
@@ -1038,10 +1039,10 @@ async def update_document_approval_policy(
 
 
 async def list_documents(db: AsyncSession, current_user: User, project_id: int):
-    project = await doc_repo.get_project(db, project_id)
+    project = await project_repo.get_project(db, project_id)
     if project is None or project.company_id != current_user.company_id:
         raise NotFoundError("프로젝트를 찾을 수 없습니다.")
-    if await doc_repo.get_member(db, project_id, current_user.user_id) is None:
+    if await project_repo.get_member(db, project_id, current_user.user_id) is None:
         raise NotFoundError("프로젝트를 찾을 수 없습니다.")
 
     scopes = {
@@ -1131,12 +1132,12 @@ async def _get_pending_approval(db: AsyncSession, approval_id: int, current_user
     if document is None or document.is_deleted == YN.Y:
         raise NotFoundError("문서를 찾을 수 없습니다.")
 
-    project = await doc_repo.get_project(db, document.project_id)
+    project = await project_repo.get_project(db, document.project_id)
     if project is None or project.company_id != current_user.company_id:
         raise NotFoundError("프로젝트를 찾을 수 없습니다.")
 
-    approver = await doc_repo.get_member(db, document.project_id, current_user.user_id)
-    submitter = await doc_repo.get_approver(db, version.upload_user)
+    approver = await project_repo.get_member(db, document.project_id, current_user.user_id)
+    submitter = await project_repo.get_approver(db, version.upload_user)
     approval = await doc_repo.get_approval_for_version(db, version.version_id)
     if approval is None:
         raise NotFoundError("승인 요청을 찾을 수 없습니다.")

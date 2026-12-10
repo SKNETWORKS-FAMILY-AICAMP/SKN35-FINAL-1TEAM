@@ -106,7 +106,7 @@ async def resend_account_invitation(
     await service.resend_account_invitation(db, current_user, user_id)
 
 
-# 직원 권한 변경: ADMIN만 가능, LIMITED·MANAGER 사이에서만 변경
+# 직원 권한 변경: ADMIN만 가능, ADMIN으로도 지정 가능 (본인·기존 ADMIN은 변경 불가)
 @router.patch("/users/{user_id}/user-type", response_model=CompanyUserResponse)
 async def update_user_type(
     user_id: int,
@@ -136,7 +136,7 @@ async def update_user_department(
     return await service.update_user_department(db, current_user, user_id, body.dept_id)
 
 
-# 직원 삭제(비활성화): ADMIN만 가능, 본인·ADMIN 제외
+# 직원 삭제(비활성화): ADMIN만 가능, 본인·ADMIN·프로젝트 PM·팀의 마지막 PL 제외
 @router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_user(user_id: int, db: SessionDep, current_user: CurrentUser):
     await service.delete_user(db, current_user, user_id)

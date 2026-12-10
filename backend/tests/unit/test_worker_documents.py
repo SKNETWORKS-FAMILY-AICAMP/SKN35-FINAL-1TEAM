@@ -272,7 +272,7 @@ def test_cache_fingerprint_ignores_diff_view_but_covers_parsing(tmp_path, monkey
     real_read = type(tmp_path).read_bytes
     touched: set[str] = set()
     monkeypatch.setattr(type(tmp_path), "read_bytes",
-                        lambda self: real_read(self) + (b"#x" if self.name in touched else b""))
+                        lambda self: real_read(self) + (b"\nx = 1" if self.name in touched else b""))
     base = fingerprint()
     touched.add("view.py")
     touched.add("extract.py")

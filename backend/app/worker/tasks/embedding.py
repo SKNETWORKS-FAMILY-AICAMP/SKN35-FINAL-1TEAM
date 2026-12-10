@@ -7,13 +7,12 @@ from dataclasses import asdict
 
 from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import and_, delete, exists, func, or_, select
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.core.config import EMBEDDING_DIMS, settings
 from app.core.enums import ApprovalStatus, YN
-from app.documents.models import Document, DocumentApproval, DocumentChunk, DocumentEmbedding, DocumentVersion
+from app.documents.models import Document, DocumentApproval, DocumentChunk, DocumentVersion
 from app.intelligence.embedding.base import configuration_of, embedding_configuration
 from app.intelligence.embedding.factory import get_embedder, model_names, model_revision
 from app.pipeline.analyze import parse_stored_document, pipeline_fingerprint
@@ -90,10 +89,10 @@ async def _embed_locked(engine, version_id: int) -> int:
             return 0
         version, company_id = row
         done = dict((await db.execute(
-            select(DocumentEmbedding.model, DocumentEmbedding.configuration).where(
-                DocumentEmbedding.version_id == version_id,
-                DocumentEmbedding.pipeline_signature == signature,
-            )
+            select(DocumentChunk.model, DocumentChunk.configuration).where(
+                DocumentChunk.version_id == version_id,
+                DocumentChunk.pipeline_signature == signature,
+            ).distinct()
         )).tuples().all())
 
     specs = _model_specs()
@@ -157,10 +156,6 @@ async def _store(engine, version_id, company_id, chunks, embedder, config, signa
             raise ValueError("임베딩 벡터 차원이 모델 설정과 다릅니다.")
         vectors.update(zip(batch, encoded, strict=True))
 
-    state = {
-        "version_id": version_id, "model": model, "configuration": config,
-        "pipeline_signature": signature, "chunk_count": len(keyed),
-    }
     async with AsyncSession(engine) as db, db.begin():
         eligible = await db.scalar(
             select(Document.document_id)
@@ -178,15 +173,11 @@ async def _store(engine, version_id, company_id, chunks, embedder, config, signa
                 {
                     "version_id": version_id, "chunk_idx": chunk.chunk_idx, "text": chunk.text,
                     "text_hash": chunk.hash, "sources": [asdict(source) for source in chunk.sources],
-                    "model": model, "configuration": config,
+                    "model": model, "configuration": config, "pipeline_signature": signature,
                     "input_hash": key, "embedding": vectors[key],
                 }
                 for chunk, key in keyed[start:start + REUSE_BATCH]
             ])
-        await db.execute(insert(DocumentEmbedding).values(**state).on_conflict_do_update(
-            index_elements=["version_id", "model"],
-            set_={key: state[key] for key in ("configuration", "pipeline_signature", "chunk_count")},
-        ))
     return len(missing)
 
 
@@ -197,16 +188,17 @@ async def _missing_versions(after: int, specs: dict[str, tuple[str, str]]) -> li
     engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
     try:
         async with AsyncSession(engine) as db:
+            # shortcut: 청크가 0개인 버전은 매번 다시 파싱된다. 많아지면 완료 기록을 따로 둔다.
             rows = await db.scalars(select(DocumentVersion.version_id).join(
                 Document, Document.document_id == DocumentVersion.document_id,
             ).where(
                 DocumentVersion.version_id > after, _eligible_version(),
                 or_(*(
                     ~exists().where(
-                        DocumentEmbedding.version_id == DocumentVersion.version_id,
-                        DocumentEmbedding.model == model,
-                        DocumentEmbedding.configuration == config,
-                        DocumentEmbedding.pipeline_signature == signature,
+                        DocumentChunk.version_id == DocumentVersion.version_id,
+                        DocumentChunk.model == model,
+                        DocumentChunk.configuration == config,
+                        DocumentChunk.pipeline_signature == signature,
                     )
                     for model, (_, config) in specs.items()
                 )),
