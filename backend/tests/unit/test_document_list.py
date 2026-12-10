@@ -112,8 +112,8 @@ async def test_inaccessible_project_is_not_found(monkeypatch, case):
     project = None if case == "missing" else SimpleNamespace(
         company_id=2 if case == "other_company" else 1,
     )
-    monkeypatch.setattr(repository, "get_project", AsyncMock(return_value=project))
-    monkeypatch.setattr(repository, "get_member", AsyncMock(return_value=None))
+    monkeypatch.setattr(service.project_repo, "get_project", AsyncMock(return_value=project))
+    monkeypatch.setattr(service.project_repo, "get_member", AsyncMock(return_value=None))
     query = AsyncMock()
     monkeypatch.setattr(repository, "list_head_documents", query)
     with pytest.raises(NotFoundError):

@@ -45,11 +45,9 @@ from pathlib import Path
 from app.pipeline.diff.diff import DocumentDiff, diff_documents, to_rows
 from app.pipeline.diff.three_way import OverwriteCheck, check_overwrite
 from app.pipeline.diff.view import ChangeView, change_view
-from app.pipeline.entities.extract import extract_entities
 from app.pipeline.models import (
     Block,
     BlockKind,
-    Entity,
     Location,
     ParsedDocument,
     TableCell,
@@ -177,7 +175,7 @@ class AnalysisResult:
     overwrite: OverwriteCheck | None = None     # 기준 ≠ HEAD 일 때만
     head_label: str = ""                        # 경고 문구에 넣을 HEAD 버전 (예: "v3")
     warnings: tuple[str, ...] = field(default=())
-    entities: tuple[Entity, ...] = ()           # 새 파일의 산출물 ID (CHG-02). 판정 입력·참조 관계용, 화면 응답(as_dict)엔 없음
+    # 산출물 ID(엔티티)는 여기서 뽑지 않는다. 판정(worker/tasks/impact.py)·청킹이 필요할 때 extract_entities를 부른다
     pii: MaskReport = field(default_factory=lambda: MaskReport({}))          # 새 파일에서 가린 개인정보 건수 (승인 화면 APV-07)
     view: ChangeView | None = None              # 변경 보기 묶음 (CHG-06): 바뀐 문단 + 앞뒤 1문단. 새 문서면 None
 
@@ -313,7 +311,6 @@ def analyze(
         overwrite=overwrite,
         head_label=head_label,
         warnings=tuple(warnings),
-        entities=tuple(extract_entities(mine)),
         pii=prepared.pii,
     )
 

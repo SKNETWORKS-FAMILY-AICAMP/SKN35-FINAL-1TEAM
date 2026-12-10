@@ -30,6 +30,8 @@ from app.organizations.schemas import (
     UserImportResponse,
     UserImportRowResponse,
 )
+from app.projects import repository as project_repo
+from app.projects.models import ProjectMemberRole
 
 logger = logging.getLogger(__name__)
 
@@ -305,6 +307,7 @@ async def update_user_department(
 
 
 # 직원 삭제(비활성화): ADMIN만 가능. 본인과 다른 ADMIN은 삭제할 수 없음
+# 프로젝트 PM·팀의 마지막 PL이면 불가, 그 외에는 프로젝트 멤버에서 빼고 대기 중 초대 삭제
 async def delete_user(db: AsyncSession, current_user: User, user_id: int) -> None:
     if current_user.user_type != UserLevel.ADMIN:
         raise ForbiddenError("직원을 삭제할 권한이 없습니다.")
@@ -319,6 +322,30 @@ async def delete_user(db: AsyncSession, current_user: User, user_id: int) -> Non
 
     if target.user_type == UserLevel.ADMIN:
         raise ForbiddenError("ADMIN 계정은 삭제할 수 없습니다.")
+
+    # PM이거나 팀의 마지막 PL이면 삭제 불가 (프로젝트에 PM·PL 없는 상태가 생기지 않게)
+    # 직원 삭제는 모든 프로젝트에서 빼므로, 막히는 프로젝트를 한 번에 모두 알려줌
+    memberships = await project_repo.get_user_memberships(db, target.user_id)
+    blockers: list[str] = []
+
+    for member, project_name, team_name in memberships:
+        if member.role == ProjectMemberRole.PM:
+            blockers.append(f"{project_name}(PM)")
+        elif (
+            member.role == ProjectMemberRole.PL
+            and await project_repo.count_team_pls(db, member.project_team_id) <= 1
+        ):
+            blockers.append(f"{project_name} - {team_name}(마지막 PL)")
+
+    if blockers:
+        raise ConflictError(
+            f"{target.name} 님은 다음 프로젝트에서 PM 또는 팀의 마지막 PL이라 삭제할 수 없습니다: "
+            f"{', '.join(blockers)}. PM을 넘기거나 다른 PL을 먼저 지정해주세요."
+        )
+
+    # 프로젝트에서 빼고, 받은 대기 중 초대도 지움
+    await project_repo.soft_delete_user_members(db, target.user_id)
+    await project_repo.delete_user_pending_invitations(db, target.user_id)
 
     # 소프트 삭제 + refresh 토큰 제거: 로그인·토큰 재발급·API 호출이 모두 막힘
     target.is_deleted = YN.Y

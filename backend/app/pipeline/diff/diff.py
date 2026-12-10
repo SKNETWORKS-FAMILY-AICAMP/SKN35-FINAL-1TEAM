@@ -116,7 +116,22 @@ class DocumentDiff:
 # ───────────── 내부 도우미 ─────────────
 
 def paragraph_refs(doc: ParsedDocument) -> list[ParagraphRef]:
-    """노이즈를 뺀 비교 단위 목록 (diff·엔티티 추출이 같은 문단·위치 기준을 쓰도록 공개)"""
+    """노이즈를 뺀 비교 단위 목록 (diff·엔티티 추출이 같은 문단·위치 기준을 쓰도록 공개).
+
+    문서마다 한 번만 만든다 (인젝션 검사·diff·변경 보기·엔티티 추출·청킹이 같은 문서로 부른다).
+    돌려주는 목록은 매번 새 list라 고쳐도 캐시는 그대로다."""
+    cached = doc.__dict__.get(_REFS_CACHE)
+    if cached is None:
+        cached = tuple(_build_paragraph_refs(doc))
+        object.__setattr__(doc, _REFS_CACHE, cached)  # frozen이라 우회해 붙인다 (asdict·==에는 안 나옴)
+    return list(cached)
+
+
+# paragraph_refs 결과를 ParsedDocument에 붙여 두는 속성 이름 (dataclass 필드가 아니다)
+_REFS_CACHE = "_paragraph_refs_cache"
+
+
+def _build_paragraph_refs(doc: ParsedDocument) -> list[ParagraphRef]:
     out = []
     section, count = None, 0
     for p in finalize_blocks(doc):

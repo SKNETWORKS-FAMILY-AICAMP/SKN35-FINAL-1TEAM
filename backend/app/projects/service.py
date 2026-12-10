@@ -12,7 +12,7 @@ from app.core.exceptions import (
     ServiceUnavailableError,
 )
 from app.organizations import repository as user_repo
-from app.organizations.models import User, UserLevel
+from app.organizations.models import User, UserLevel, UserStatus
 from app.projects import repository as project_repo
 from app.projects.models import (
     InvitationKind,
@@ -280,6 +280,10 @@ async def update_project_pm(
     target = await user_repo.get_active_user_by_id(db, user_id)
     if target is None or target.company_id != current_user.company_id:
         raise NotFoundError("사용자를 찾을 수 없습니다.")
+
+    # 비밀번호를 아직 정하지 않은(초대 상태) 직원은 로그인할 수 없어 PM이 될 수 없음
+    if target.status == UserStatus.INVITED:
+        raise AppError("비밀번호를 설정하지 않은 직원은 PM으로 지정할 수 없습니다.")
 
     # PM은 프로젝트를 만들 수 있는 권한(MANAGER·ADMIN)이 있는 직원만
     if target.user_type not in PROJECT_CREATOR_LEVELS:
