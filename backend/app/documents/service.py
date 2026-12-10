@@ -255,6 +255,7 @@ def _submitted_temp_key(record: dict, company_id: int) -> str:
 # 문서 파이프라인 Celery 작업 (app/worker/tasks/documents.py). 이름으로 보내서 API 프로세스는 파서·모델을 불러오지 않는다.
 PREPARE_TASK = "documents.prepare_upload"
 ANALYZE_TASK = "documents.analyze_version"
+EMBED_TASK = "documents.embed_version"
 ENQUEUE_FAILED_MESSAGE = "분석을 시작하지 못했습니다. 잠시 후 다시 시도해주세요."
 
 
@@ -770,6 +771,9 @@ async def request_document_approval(
                 approval_mode=approval.approval_mode,
             )
         await db.commit()
+        # 자기 승인·승인 생략은 바로 HEAD가 된다. 재시도 경로(existing)에서도 approval이 있어 같은 값으로 판단한다.
+        if approval.approval_mode != ApprovalMode.NORMAL:
+            await _send_task(EMBED_TASK, version.version_id)
     except Exception:
         try:
             await db.rollback()
@@ -904,6 +908,8 @@ async def update_approval_request_approver(
             version_number=version.version_number,
         )
         await db.commit()
+        if self_approval:
+            await _send_task(EMBED_TASK, version.version_id)
     except Exception:
         try:
             await db.rollback()
@@ -1201,6 +1207,7 @@ async def approve_document(
         )
 
         await db.commit()
+        await _send_task(EMBED_TASK, version.version_id)
     except Exception:
         try:
             await db.rollback()

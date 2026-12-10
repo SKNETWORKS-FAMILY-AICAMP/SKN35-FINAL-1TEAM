@@ -35,6 +35,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 from dataclasses import asdict, dataclass, field
@@ -237,12 +238,19 @@ def prepare_stored(
     """
     if not mask_key:
         raise ParseError(_NO_KEY_MESSAGE)
-    try:
-        parser, raw = _parse(Path(path).resolve(), kordoc_cli)
-    except ParseError as exc:
-        raise ParseError(f"{label} 원본을 읽지 못했습니다: {exc}") from exc
+    parser, raw = parse_stored_document(path, label=label, kordoc_cli=kordoc_cli)
     masked, pii = mask_document(raw, mask_key)
     return PreparedDocument(parser.name, parser.version, masked, pii)
+
+
+def parse_stored_document(
+    path: str | Path, *, label: str, kordoc_cli: str | None = None,
+) -> tuple[DocumentParser, ParsedDocument]:
+    """Parse an approved original for in-memory source offset mapping."""
+    try:
+        return _parse(Path(path).resolve(), kordoc_cli)
+    except ParseError as exc:
+        raise ParseError(f"{label} 원본을 읽지 못했습니다: {exc}") from exc
 
 
 def analyze(
@@ -339,7 +347,11 @@ def pipeline_fingerprint() -> str:
     files = {p for d in _FINGERPRINT_DIRS for p in d.rglob("*.py")} | set(_FINGERPRINT_FILES)
     for f in sorted(files):
         h.update(f.relative_to(root).as_posix().encode("utf-8"))
-        h.update(f.read_bytes())
+        source = f.read_bytes()
+        try:  # 주석·공백만 바꾼 수정은 값이 변하지 않게 구문 트리로 해시한다
+            h.update(ast.dump(ast.parse(source)).encode("utf-8"))
+        except SyntaxError:
+            h.update(source)
     return h.hexdigest()[:12]
 
 

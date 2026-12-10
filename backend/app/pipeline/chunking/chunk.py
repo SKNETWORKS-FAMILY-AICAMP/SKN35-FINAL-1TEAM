@@ -1,20 +1,18 @@
-"""마스킹된 파싱 결과를 세 검색 모델이 공유할 청크로 변환한다."""
+"""마스킹된 파싱 결과를 임베딩 입력 예산에 맞춰 청크로 변환한다."""
 
 # 타입 힌트 평가를 미뤄 선언 순서에 얽매이지 않게 한다.
 from __future__ import annotations
 
 # 표준 라이브러리로 경계 검색, 위치 비교, 해시 계산을 처리한다.
 import re
-from bisect import bisect_right
-from collections.abc import Callable, Iterator, Mapping
+from array import array
+from bisect import bisect_left, bisect_right
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
-from hashlib import sha256
 
 # 유니코드 문자 묶음을 찾고 모델별 토크나이저를 불러온다.
 import regex
-import tiktoken
-from transformers import AutoTokenizer
 
 # 프로젝트 공용 문서 모델과 문단 추적, 엔티티 추출, 정규화·마스킹 도구를 사용한다.
 from app.core.enums import DocumentGrade
@@ -27,34 +25,37 @@ from app.safety.pii.detector import detect_pii
 from app.safety.pii.masker import mask_pii
 from app.safety.pii.models import PiiFinding, PiiType
 from app.safety.pii.patterns import MASK_TOKEN
+from app.pipeline.chunking.hashing import embedding_input_hash
 
 TARGET_TOKENS = 512  # 여러 문단·행을 한 청크에 묶는 목표
 MAX_TOKENS = 1024  # 문단·행 하나를 유지할 수 있는 최종 임베딩 입력 상한
+
 # 모델별 최대 입력 길이이며 공통 상한은 최솟값 이하여야 한다.
 MODEL_LIMITS = {"bge-m3": 8192, "embeddinggemma": 2048, "text-embedding-3-small": 8191}
+
 # 문자열을 받아 토큰 수를 반환하는 함수의 타입이다.
 TokenCounter = Callable[[str], int]
+
 # 문장부호 뒤 공백, 전각 문장부호, 일부 공백 없는 한국어 문장 경계를 찾는다.
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+|(?<=[。？！])\s*|(?<=[다요죠][.!?])(?=[가-힣])")
+
 # 숫자 사이의 쉼표는 구·절 경계에서 제외한다.
 _CLAUSE_END = re.compile(r"[;；]|(?<!\d)[,，]|[,，](?!\d)")
+
 # 다른 항목을 가리키는 열을 찾아 자기 항목 ID 후보에서 제외한다.
 _REFERENCE_COLUMN = re.compile(r"관련|참조|연관|대응|추적|출처|reference|related", re.IGNORECASE)
+
 # 취소선은 내용까지 제거하고 red 태그는 태그만 제거한다.
 _CHANGE_MARKUP = re.compile(r"~~.*?~~|</?red>", re.DOTALL)
+
 # 이름 필드의 라벨을 정의한다.
 _NAME_LABEL = r"(?:이름|성명|(?:고객|담당자|계약자)\s*(?:명|이름|성명))"
+
 # 허용되는 한국어·영문 이름 형태를 정의한다.
 _NAME_VALUE = r"(?:[가-힣]{2,5}|[A-Za-z]+(?:[ '-][A-Za-z]+){0,4})"
+
 # 라벨 뒤 콜론이나 등호로 입력된 이름을 name 그룹으로 읽는다.
 _LABELED_NAME = re.compile(rf"(?<!\w){_NAME_LABEL}\s*[:=]\s*(?P<name>{_NAME_VALUE})(?=$|[^\w])")
-
-
-def _embedding_input_hash(text: str) -> str:
-    """팀의 hashing.py가 준비되면 이 함수에서 공용 구현을 호출한다."""
-    # 문자열을 UTF-8로 인코딩해 SHA-256 해시를 16진수로 반환한다.
-    return sha256(text.encode("utf-8")).hexdigest()
-
 
 def document_input(model: str, text: str) -> str:
     """길이 검사와 실제 적재가 같은 입력 포맷을 쓰는 공용 함수."""
@@ -62,22 +63,6 @@ def document_input(model: str, text: str) -> str:
     if model not in MODEL_LIMITS:
         raise ValueError(f"지원하지 않는 임베딩 모델: {model}")
     return f"title: none | text: {text}" if model == "embeddinggemma" else text
-
-
-def load_token_counters() -> dict[str, TokenCounter]:
-    """적재 워커 시작 시 호출한다. HF 체크포인트 접근 권한이 필요하다."""
-    # 체크포인트별 토크나이저를 재사용하고 특수 토큰을 포함한 자르기 전 길이를 센다.
-    def hf_counter(checkpoint: str) -> TokenCounter:
-        tokenizer = AutoTokenizer.from_pretrained(checkpoint)
-        return lambda text: len(tokenizer.encode(text, add_special_tokens=True, truncation=False, verbose=False))
-
-    # OpenAI 모델은 cl100k_base로 일반 텍스트를 인코딩해 센다.
-    openai = tiktoken.get_encoding("cl100k_base")
-    return {
-        "bge-m3": hf_counter("BAAI/bge-m3"),
-        "embeddinggemma": hf_counter("google/embeddinggemma-300m"),
-        "text-embedding-3-small": lambda text: len(openai.encode_ordinary(text)),
-    }
 
 
 @dataclass(frozen=True)
@@ -93,8 +78,10 @@ class ChunkSource:
     end: int
     # 표는 정규화된 값 기준의 범위. 행·열은 파싱된 블록 내부에서 0부터 센다.
     cell: tuple[int, int] | None = None
-    # 청킹 진입 시점의 파싱 문자열 범위. 대체된 마스킹 값은 원래 값 전체를 가리킨다.
-    parsed_span: tuple[int, int] | None = None
+    # PreparedDocument의 마스킹된 블록 또는 셀 문자열에 대한 범위.
+    prepared_span: tuple[int, int] | None = None
+    sheet_number: int | None = None
+    original_span: tuple[int, int] | None = None  # unmasked parsed block or cell, [start, end)
 
 
 @dataclass(frozen=True)
@@ -114,7 +101,7 @@ class ChunkMetadata:
 @dataclass(frozen=True)
 class Chunk:
     # 청크의 버전 내 순번이다.
-    ordinal: int  # 버전 식별자와 조합해 모델 공통 chunk_id로 사용
+    chunk_idx: int  # 현재 청킹 결과 안의 순번
     # 제목과 본문을 합친 문자열, 문자열 해시, 본문 조각의 출처를 보관한다.
     text: str
     hash: str
@@ -129,7 +116,7 @@ class Chunk:
 
     def cache_key(self, model: str, configuration: str) -> tuple[str, str, str]:
         """configuration에 모델 리비전/배포, 차원 등 벡터 설정을 포함한다."""
-        return model, configuration, _embedding_input_hash(self.input_for(model))
+        return model, configuration, embedding_input_hash(self.input_for(model))
 
 
 def _clean(text: str) -> str:
@@ -178,7 +165,7 @@ def _name_pattern(document: ParsedDocument) -> re.Pattern[str] | None:
     return re.compile(rf"(?<![\w\[])({alternatives})(?=(?:은|는|이|가|을|를|의|에게)?(?:$|[^\w\]]))")
 
 
-def _parsed_span(
+def _prepared_span(
     changes: list[tuple[str, int, int, int, int]], start: int, end: int
 ) -> tuple[int, int] | None:
     # 겹치는 변환 구간에서 동일 문자열은 해당 부분으로, 대체 문자열은 원래 범위 전체로 대응시킨다.
@@ -191,48 +178,53 @@ def _parsed_span(
     return (ranges[0][0], ranges[-1][1]) if ranges else None
 
 
-def _largest_fitting(ends: list[int], fits: Callable[[int], bool]) -> int | None:
-    # 앞쪽 후보들이 예산을 만족한다는 가정 아래 마지막 적합 경계를 이진 탐색한다.
-    low, high = 0, len(ends)
+def _largest_fitting(ends: Sequence[int], fits: Callable[[int], bool], start: int = 0) -> int | None:
+    # 먼저 근처 후보를 찾아 긴 문장의 나머지 전체가 반복해서 토큰화되지 않게 한다.
+    low, step = start, 1
+    while (probe := start + step - 1) < len(ends) and fits(ends[probe]):
+        low = probe + 1
+        step *= 2
+    high = min(probe, len(ends))
     while low < high:
         mid = (low + high) // 2
         if fits(ends[mid]):
             low = mid + 1
         else:
             high = mid
-    return ends[low - 1] if low else None
+    return ends[low - 1] if low > start else None
 
 
-def _atomic_ends(value: str) -> list[int]:
+def _atomic_ends(value: str) -> Sequence[int]:
     # \X는 이모지와 결합 문자를 함께 유지한다.
     # 개인정보 마스킹 토큰 전체를 하나의 분할 단위로 취급한다.
-    return [match.end() for match in regex.finditer(rf"(?:{MASK_TOKEN.pattern})|\X", value)]
+    return array("Q", (match.end() for match in regex.finditer(rf"(?:{MASK_TOKEN.pattern})|\X", value)))
 
 
 def _split_range(text: str, start: int, end: int, fits: Callable[[str], bool]) -> Iterator[tuple[int, int]]:
     """토큰 예산을 기준으로 구·절, 단어, 유니코드 문자 묶음 순으로 경계를 고른다."""
     # 분할 대상 구간 안의 후보 위치를 구·절, 단어, 문자 묶음별로 준비한다.
     value = text[start:end]
-    clauses = [match.end() for match in _CLAUSE_END.finditer(value)]
+    clauses = array("Q", (match.end() for match in _CLAUSE_END.finditer(value)))
     boundaries = _atomic_ends(value)
-    words = [match.start() for match in re.finditer(r"\s+", value) if match.start()]
+    words = array("Q", (match.start() for match in re.finditer(r"\s+", value) if match.start()))
     offset = 0
     while offset < len(value):
-        # 나머지 전체가 상한 이내면 그대로 반환한다.
-        if fits(value[offset:].strip()):
-            yield start + offset, end
-            return
-        # 현재 위치보다 뒤의 후보만 검사하고 먼저 성공한 경계 종류에서 가장 먼 위치를 고른다.
-        for candidates in (clauses, words, boundaries):
-            cut = _largest_fitting(
-                candidates[bisect_right(candidates, offset):],
-                lambda index, offset=offset: fits(value[offset:index].strip()),
-            )
-            if cut is not None:
-                break
-        # 가장 작은 분할 단위도 상한 안에 담을 수 없으면 오류를 발생시킨다.
+        def fits_at(index: int) -> bool:
+            return fits(value[offset:index].strip())
+
+        cut = _largest_fitting(boundaries, fits_at, bisect_right(boundaries, offset))
         if cut is None:
             raise ValueError("청킹 상한에 분할할 수 없는 문자 또는 마스킹 토큰이 있습니다.")
+        if cut < len(value):
+            for candidates in (clauses, words):
+                index = bisect_right(candidates, cut) - 1
+                if index < 0:
+                    continue
+                boundary = candidates[index]
+                atomic_index = bisect_left(boundaries, boundary)
+                if offset < boundary and boundaries[atomic_index] == boundary and fits_at(boundary):
+                    cut = boundary
+                    break
         # 구간 시작 위치를 더해 입력 문자열 기준의 오프셋을 반환한다.
         yield start + offset, start + cut
         offset = cut
@@ -240,7 +232,6 @@ def _split_range(text: str, start: int, end: int, fits: Callable[[str], bool]) -
 
 def build_chunks(
     document: ParsedDocument,
-    doc_name: str,
     counters: Mapping[str, TokenCounter],
     *,
     mask_key: str,
@@ -248,6 +239,7 @@ def build_chunks(
     target: int = TARGET_TOKENS,
     max_tokens: int = MAX_TOKENS,
     sentence_overlap_tokens: int = 50,
+    source_is_original: bool = False,
 ) -> list[Chunk]:
     """여러 조각은 target까지 묶고, 단일 문단·행은 max_tokens까지 유지한다.
 
@@ -256,9 +248,9 @@ def build_chunks(
     # 마스킹 키, 모델별 카운터, 공통 토큰 예산, 오버랩 값을 검증한다.
     if not mask_key:
         raise ValueError("개인정보 마스킹 키가 비어 있습니다.")
-    if set(counters) != set(MODEL_LIMITS):
-        raise ValueError("비교할 세 모델의 토크나이저가 모두 필요합니다.")
-    if not 0 < target <= max_tokens <= min(MODEL_LIMITS.values()):
+    if not counters or not counters.keys() <= MODEL_LIMITS.keys():
+        raise ValueError("지원하는 모델의 토크나이저가 필요합니다.")
+    if not 0 < target <= max_tokens <= min(MODEL_LIMITS[name] for name in counters):
         raise ValueError("토큰 목표·상한을 확인하세요.")
     if sentence_overlap_tokens < 0:
         raise ValueError("문장 오버랩 토큰 수는 음수일 수 없습니다.")
@@ -277,6 +269,12 @@ def build_chunks(
 
     # 마스킹 전 문자열의 위치를 복원할 수 있도록 진입 시점의 블록을 보관한다.
     original_blocks = document.blocks
+    sheet_numbers = {
+        sheet: index
+        for index, sheet in enumerate(dict.fromkeys(
+            block.location.sheet for block in original_blocks if block.location.sheet is not None
+        ), start=1)
+    }
     name_pattern = _name_pattern(document)
 
     # 문맥 기반 개인정보 탐지에 문서 안에서 수집한 이름 탐지를 더한다.
@@ -328,7 +326,7 @@ def build_chunks(
             if max(token_counts.values()) > max_tokens:
                 raise ValueError("청크가 공통 토큰 상한을 초과했습니다.")
             sources = tuple(source for _, piece_sources in pending for source in piece_sources)
-            chunks.append(Chunk(len(chunks), text, _embedding_input_hash(text), sources, token_counts,
+            chunks.append(Chunk(len(chunks), text, embedding_input_hash(text), sources, token_counts,
                                 metadata=metadata))
             pending.clear()
 
@@ -346,8 +344,7 @@ def build_chunks(
                 pending.append(sentence_tail)
         pending.append((value, sources))
 
-    # 제목에 쓸 문서 이름을 마스킹한 뒤 문단 참조를 순회한다.
-    masked_name = mask_text(doc_name)
+    # 파일명은 청크에 넣지 않는다. 파일명(예: _v2)이 바뀌어도 같은 내용의 청크가 같은 해시를 갖게 하려는 것이다.
     for ref in refs:
         block = document.blocks[ref.order]
         # 표 제목과 헤더는 단독 청크 본문에서 제외한다.
@@ -373,8 +370,8 @@ def build_chunks(
         if group != key:
             flush()
             group = key
-            # 문서명부터 표 제목까지 제목 접두어 후보를 순서대로 모은다.
-            parts = [masked_name, mask_text(ref.location.sheet or ""),
+            # 시트부터 표 제목까지 제목 접두어 후보를 순서대로 모은다.
+            parts = [mask_text(ref.location.sheet or ""),
                      *(mask_text(title) for title in path),
                      titles.get(block.table_number, "")]
             # 빈 제목과 앞서 나온 중복 제목을 제거한다.
@@ -392,11 +389,15 @@ def build_chunks(
                 ) or 0].rstrip()
 
         # 현재 문단의 조각을 문단 식별자와 원래 파싱 위치에 연결한다.
+        raw_block = original_blocks[ref.order]
+        original_changes = {}
+
         def source_at(
             start: int, end: int, changes: list[tuple[str, int, int, int, int]],
             cell: tuple[int, int] | None = None, ref: ParagraphRef = ref,
         ) -> ChunkSource:
-            location = ref.location
+            sheet_number = ref.location.sheet_number or sheet_numbers.get(ref.location.sheet)
+            location = replace(ref.location, sheet=None) if sheet_number is not None else ref.location
             if cell:
                 # 원본 행 번호에 빈 구간이 있으면 블록 위치와 논리 좌표를 함께 사용한다.
                 # 문서 행 범위가 연속이면 현재 셀의 행으로 위치를 좁힌다.
@@ -407,11 +408,22 @@ def build_chunks(
                 if (location.table_row is not None and location.table_end_row is not None
                         and location.table_end_row - location.table_row + 1 == len(ref.table_rows)):
                     location = replace(location, table_row=location.table_row + cell[0], table_end_row=None)
+            prepared_span = _prepared_span(changes, start, end)
+            original_span = None
+            if source_is_original and prepared_span:
+                if cell not in original_changes:
+                    before = raw_block.text if cell is None else raw_block.table_rows[cell[0]][cell[1]] or ""
+                    after = block.text if cell is None else block.table_rows[cell[0]][cell[1]] or ""
+                    original_changes[cell] = (
+                        SequenceMatcher(None, before, after).get_opcodes() if before != after else None
+                    )
+                mapping = original_changes[cell]
+                original_span = _prepared_span(mapping, *prepared_span) if mapping is not None else prepared_span
             return ChunkSource(ref.order, ref.hash, ref.occurrence, location, start, end, cell,
-                               _parsed_span(changes, start, end))
+                               prepared_span, sheet_number, original_span)
 
         # 위치 복원용 원본 블록을 찾고 표라면 행 단위 처리를 준비한다.
-        original = original_blocks[ref.order]
+        original = block if source_is_original else raw_block
         rows = list(_rows(ref, mask_text)) if block.kind.is_table else []
         if rows:
             for row in rows:

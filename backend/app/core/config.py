@@ -5,6 +5,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
 
+# 임베딩 모델별 벡터 길이. 임베더가 이 값을 쓴다.
+# 바꾸면 tools/add_document_chunk.sql의 모델별 인덱스 vector(...)도 맞추고, 그 모델의 기존 벡터를 모두 다시 계산해야 한다.
+EMBEDDING_DIMS = {"bge-m3": 1024, "embeddinggemma": 768, "text-embedding-3-small": 1536}
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=ROOT_DIR / ".env", extra="ignore")
@@ -76,10 +80,15 @@ class Settings(BaseSettings):
     LLM_TIMEOUT_SECONDS: str = ""  # 초. .env.example처럼 빈 값이어도 서버가 뜨도록 문자열로 받는다 (비면 60)
 
     # 임베딩 모델
-    EMBEDDING_MODEL: str = "bge-m3"
+    # 저장할 모델(쉼표 구분). 비우면 로컬 모델 "bge-m3,embeddinggemma"만. OpenAI(text-embedding-3-small)는 문서가 외부로 나가므로 직접 적어야 쓴다
+    EMBEDDING_MODELS: str = ""
     EMBEDDING_DEVICE: str = "cpu"  # cpu | cuda
+    # HF 커밋 또는 OpenAI 벡터 캐시 버전을 "모델=버전" 형식으로 지정한다.
+    EMBEDDING_REVISIONS: str = ""
 
-
+    def embedding_revision(self, model: str) -> str | None:
+        pairs = (item.split("=", 1) for item in self.EMBEDDING_REVISIONS.split(",") if "=" in item)
+        return {name.strip(): value.strip() for name, value in pairs}.get(model) or None
 
     @property
     def DATABASE_URL(self) -> str:

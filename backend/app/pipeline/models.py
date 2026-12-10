@@ -36,6 +36,7 @@ class Location:
     parent_table_cell_end: str | None = None    # 안쪽 표의 병합 셀의 마지막 행
     table_row: int | None = None  # DOCX 표의 원본 행 번호
     table_end_row: int | None = None
+    sheet_number: int | None = None  # 1-based workbook order, including skipped sheets
 
     @property
     def table_key(self) -> tuple[int | None, int | None, str | None, int | None]:

@@ -54,6 +54,7 @@ class SheetPart:
     column_numbers: list[int] | None = None
     title_row: int | None = None        # 표 밖 제목의 원본 행 번호
     is_heading: bool = False
+    sheet_number: int | None = None
 
 
 # 셀 값을 화면 표시 서식에 가까운 글자로 바꾼다.
@@ -552,5 +553,7 @@ def read_workbook(path: str) -> tuple[list[SheetPart], list[str]]:
                 row_numbers=row_numbers[top:bottom + 1], column_numbers=column_numbers[left:right + 1],
                 title_row=None if title_row is None else row_numbers[title_row],
             ))
-    sheet_order = {name: index for index, name in enumerate(values.sheetnames)}
+    sheet_order = {name: index for index, name in enumerate(values.sheetnames, start=1)}
+    for part in parts:
+        part.sheet_number = sheet_order[part.sheet]
     return sorted(parts, key=lambda part: (sheet_order[part.sheet], part.row)), warnings
