@@ -34,9 +34,7 @@ class Evidence(BaseModel):
     reference_path: list[str] = Field(
         description="바뀐 문서에서 이 팀 문서까지의 경로 (문서 이름 순서). 문제지에 경로가 있을 때만 옮겨 적고, 없으면 빈 배열."
     )
-    fix_locations: list[str] = Field(
-        description="이 팀이 고쳐야 할 곳. '문서 이름 > 위치' 형식 (예: 인터페이스정의서_주문결제 > IF-008 주문 생성). 모르면 빈 배열."
-    )
+    # 수정 위치(fix_locations)는 26.12.10 팀 결정으로 뺐다. 로드맵 기능이다.
 
 
 class TeamJudgment(BaseModel):

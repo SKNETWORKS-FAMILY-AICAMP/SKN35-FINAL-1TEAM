@@ -41,7 +41,7 @@ class FakeClient:
 
 
 def evidence(**fields) -> Evidence:
-    return Evidence(**({"change_nos": [], "shared_entities": [], "reference_path": [], "fix_locations": []} | fields))
+    return Evidence(**({"change_nos": [], "shared_entities": [], "reference_path": []} | fields))
 
 
 def judgment(team_id: int, affected: bool, **evidence_fields) -> TeamJudgment:
@@ -66,8 +66,8 @@ def test_판정할_팀이_없으면_LLM을_부르지_않는다():
 def test_답을_코드로_검증하고_빠진_팀만_다시_묻고_끝내_빠지면_영향_있음으로_채운다():
     first = JudgeOutput(teams=[
         judgment(4, True, change_nos=[1, 9], shared_entities=["SFR-012", "IF-999"],
-                 reference_path=["지어낸 경로"], fix_locations=["인터페이스정의서_주문결제 > IF-008"]),
-        judgment(2, False, fix_locations=["UI가이드 > 어딘가"]),   # 위치를 짚을 재료가 없는 팀
+                 reference_path=["지어낸 경로"]),
+        judgment(2, False),
         judgment(99, True),                                         # 입력에 없는 팀
         judgment(4, False),                                         # 같은 팀 중복
     ])                                                              # QA(6)는 빠짐
@@ -79,8 +79,7 @@ def test_답을_코드로_검증하고_빠진_팀만_다시_묻고_끝내_빠지
     assert client.asked_team_ids == [[2, 4, 6], [6]]                # 두 번째는 빠진 팀만
     assert [t.team_id for t in result.output.teams] == [2, 4, 6]
     assert order.affected and order.evidence == evidence(
-        change_nos=[1], shared_entities=["SFR-012"], fix_locations=["인터페이스정의서_주문결제 > IF-008"])
-    assert design.evidence.fix_locations == []
+        change_nos=[1], shared_entities=["SFR-012"])
     assert (qa.team_id, qa.affected, qa.confidence, qa.reason) == (6, True, "낮음", FALLBACK_REASON)
     assert (result.calls, result.input_tokens, result.output_tokens, result.fallback_team_ids) == (2, 200, 40, (6,))
     assert result.raw_outputs == (first, JudgeOutput(teams=[]))      # 원본 답은 검증 전 그대로 남는다

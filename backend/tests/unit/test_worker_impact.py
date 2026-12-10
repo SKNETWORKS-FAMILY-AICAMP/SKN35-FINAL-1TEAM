@@ -50,7 +50,7 @@ class FakeLLM:
 
 
 def judgment(team_id, affected, confidence="중간"):
-    evidence = Evidence(change_nos=[1], shared_entities=[], reference_path=[], fix_locations=[])
+    evidence = Evidence(change_nos=[1], shared_entities=[], reference_path=[])
     return TeamJudgment(team_id=team_id, evidence=evidence, reason=f"팀 {team_id} 이유",
                         affected=affected, confidence=confidence)
 
