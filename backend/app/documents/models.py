@@ -1,4 +1,5 @@
 from datetime import datetime
+from pgvector.sqlalchemy import Vector
 
 from sqlalchemy import (
     JSON,
@@ -11,6 +12,8 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    Index,
+    Integer
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -66,7 +69,7 @@ class DocumentVersion(Base):
     s3_path: Mapped[str | None] = mapped_column(String(500))
     file_hash: Mapped[str | None] = mapped_column(String(64))
 
-    # 승인 요청 당시의 마스킹된 분석 결과. 영향 팀/제외 사유는 저장하지 않는다.
+    # 승인 요청 당시의 마스킹된 분석 결과.
     analysis_changes: Mapped[list[dict]] = mapped_column(
         JSON().with_variant(JSONB(), "postgresql"), default=list, server_default="[]"
     )
@@ -76,7 +79,7 @@ class DocumentVersion(Base):
     summary: Mapped[list[str]] = mapped_column(
         JSON().with_variant(JSONB(), "postgresql"), default=list, server_default="[]"
     )
-    # NULL이면 이번 영속화 도입 전에 생성된 버전이다.
+    # 알림용 확정 영향 팀 스냅샷도 보관한다. NULL이면 영속화 도입 전 버전이다.
     analysis_metadata: Mapped[dict | None] = mapped_column(
         JSON().with_variant(JSONB(), "postgresql"), nullable=True
     )
@@ -129,3 +132,52 @@ class DocumentApproval(Base):
     reject_reason: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DocumentChunk(Base):
+    """문서 청크와 임베딩 벡터를 저장하는 테이블 (문서, 챗봇·MCP 검색용)"""
+
+    __tablename__ = "document_chunk"
+    __table_args__ = (
+        # 작업이 두 번 돌아도(acks_late) 같은 청크가 중복으로 쌓이지 않게 한다
+        UniqueConstraint("version_id", "chunk_idx", "model", name="uq_chunk_version_idx_model"),
+        # 임베딩 재사용 조회: 같은 (모델, 설정, 입력 해시)의 기존 벡터를 찾는다
+        Index("ix_chunk_reuse", "model", "configuration", "input_hash"),
+    )
+
+    chunk_id: Mapped[int] = mapped_column(primary_key=True)
+    version_id: Mapped[int] = mapped_column(ForeignKey("document_version.version_id", ondelete="CASCADE"))
+    # 버전 안에서의 청크 순번 (0부터)
+    chunk_idx: Mapped[int] = mapped_column(Integer)
+    # 제목과 본문을 합친 청크 텍스트 (마스킹 후)
+    text: Mapped[str] = mapped_column(Text)
+    # 청크 텍스트의 sha256 (Chunk.hash)
+    text_hash: Mapped[str] = mapped_column(String(64))
+    # 챗봇 출처 표시용: 청크를 이룬 문단의 해시·위치·오프셋 목록
+    sources: Mapped[list[dict]] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), default=list, server_default="[]"
+    )
+    # 이 벡터를 만든 모델 이름 (예: bge-m3)
+    model: Mapped[str] = mapped_column(String(50))
+    # 벡터가 달라지는 조건 (모델 리비전·차원·정규화). 하나라도 다르면 재사용하지 않는다
+    configuration: Mapped[str] = mapped_column(String(200))
+    # 모델에 넣은 최종 입력 문자열의 sha256. 재사용 판단의 열쇠 (text_hash와 다를 수 있다: 모델별 접두어)
+    input_hash: Mapped[str] = mapped_column(String(64))
+    # 차원을 고정하지 않는다: 모델마다 길이가 다르다 (bge-m3 1024, embeddinggemma 768, OpenAI 1536).
+    # 검색은 model 조건과 함께, 해당 모델 차원으로 캐스팅해서 한다 (tools/add_document_chunk.sql의 모델별 인덱스 참고)
+    embedding: Mapped[list[float]] = mapped_column(Vector())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class DocumentEmbedding(Base):
+    """Completion of one model snapshot, including versions with zero chunks."""
+
+    __tablename__ = "document_embedding"
+
+    version_id: Mapped[int] = mapped_column(
+        ForeignKey("document_version.version_id", ondelete="CASCADE"), primary_key=True
+    )
+    model: Mapped[str] = mapped_column(String(50), primary_key=True)
+    configuration: Mapped[str] = mapped_column(String(200))
+    pipeline_signature: Mapped[str] = mapped_column(String(64))
+    chunk_count: Mapped[int] = mapped_column(Integer)

@@ -34,11 +34,15 @@ class FakeLLM:
     def __init__(self, *, judge=None, summary=None, judge_error=None):
         self.judge_reply, self.summary_reply, self.judge_error = judge, summary, judge_error
         self.inputs: dict[str, dict] = {}
+        self.reasoning: dict[str, dict | None] = {}
+        self.calls: dict[str, int] = {}
         self.responses = self
 
-    def parse(self, *, model, instructions, input, text_format):
+    def parse(self, *, model, instructions, input, text_format, reasoning=None):
         name = text_format.__name__
         self.inputs[name] = json.loads(input)
+        self.reasoning[name] = reasoning
+        self.calls[name] = self.calls.get(name, 0) + 1
         if name == "JudgeOutput" and self.judge_error:
             raise self.judge_error
         reply = self.judge_reply if name == "JudgeOutput" else self.summary_reply
@@ -212,6 +216,36 @@ def test_transient_llm_error_is_retried_then_falls_back(env):
     assert all(t.checked and t.confidence == "낮음" for t in impact.impactTeams)
 
 
+def test_llm_timeout_is_not_retried(env):
+    error = openai.APITimeoutError(request=httpx.Request("POST", "https://api.openai.com/v1/responses"))
+    client = FakeLLM(judge_error=error, summary=SummaryOutput(lines=["요약"]))
+    use_llm(env, client)
+    analyzed(env, 15)
+
+    # 같은 입력은 다시 보내도 또 넘긴다 → 한 번만 묻고 바로 대체 결과
+    assert run(15) == "COMPLETED"
+    assert client.calls["JudgeOutput"] == 1
+    impact, record = impact_of(env, 15)
+    assert all(t.checked and t.confidence == "낮음" for t in impact.impactTeams)
+    assert record["impact_log"]["judge_error"] == "APITimeoutError"
+
+
+def test_reasoning_effort_is_low_for_judge_and_minimal_for_summary(env):
+    client = FakeLLM(judge=JudgeOutput(teams=[]), summary=SummaryOutput(lines=["요약"]))
+    use_llm(env, client)
+    env.monkeypatch.setattr(tasks.settings, "LLM_FLAGSHIP_MODEL", "gpt-5-mini")
+    env.monkeypatch.setattr(tasks.settings, "LLM_SUMMARY_MODEL", "gpt-5-mini")
+    analyzed(env, 16)
+
+    assert run(16) == "COMPLETED"
+    assert client.reasoning == {"JudgeOutput": {"effort": "low"}, "SummaryOutput": {"effort": "minimal"}}
+
+
+def test_non_reasoning_model_gets_no_reasoning_option():
+    client = FakeLLM()
+    assert tasks.with_reasoning(client, "gpt-4.1-mini", "low") is client
+
+
 def test_without_api_key_all_teams_are_flagged_and_summary_is_empty(env):
     use_llm(env, None)
     analyzed(env, 6)
@@ -276,3 +310,53 @@ def test_api_key_in_model_setting_is_not_used_as_model_name():
     assert tasks.model_name("sk-proj-abc") == tasks.DEFAULT_MODEL
     assert tasks.model_name("") == tasks.DEFAULT_MODEL
     assert tasks.model_name(" gpt-5-mini ") == "gpt-5-mini"
+
+
+def test_unchanged_document_skips_llm_and_marks_teams_unaffected(env):
+    client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, True), judgment(6, True)]),
+                     summary=SummaryOutput(lines=["요약"]))
+    use_llm(env, client)
+    analyzed(env, 21, new=HEAD)  # HEAD와 내용이 같다 → 변경 0건
+
+    assert run(21) == "COMPLETED"
+    impact, record = impact_of(env, 21)
+    assert "JudgeOutput" not in client.calls and "SummaryOutput" not in client.calls
+    assert [(t.name, t.checked, t.confidence) for t in impact.impactTeams] == [
+        ("주문·결제", False, "높음"), ("QA", False, "높음"),
+    ]
+    assert impact.impactTeams[0].reason == tasks.NO_CHANGE_REASON
+    assert record["impact_log"]["judge"]["skipped"] == "no_changes"
+
+
+def test_rows_failure_falls_back_to_all_teams_affected_not_unaffected(env):
+    client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, False), judgment(6, False)]),
+                     summary=SummaryOutput(lines=["요약"]))
+    use_llm(env, client)
+    analyzed(env, 22)
+
+    def broken(record):
+        raise RuntimeError("rows")
+
+    env.monkeypatch.setattr(tasks, "_rows", broken)
+    assert run(22) == "COMPLETED"
+    impact, record = impact_of(env, 22)
+    assert client.calls == {}  # 빈 변경으로 LLM에 묻지 않는다
+    assert [(t.name, t.checked, t.confidence) for t in impact.impactTeams] == [
+        ("주문·결제", True, "낮음"), ("QA", True, "낮음"),
+    ]
+    assert record["impact_log"]["judge_error"] == "rows_failed"
+    assert record["impact_log"]["summary_error"] == "rows_failed"
+    assert impact.summaryReady and impact.summary == []
+
+
+
+def test_long_new_document_is_cut_to_first_rows(env):
+    # 새 문서는 비교할 HEAD가 없어 전체가 '추가'다. 판정·요약 입력이 너무 커지지 않게 앞쪽만 넘긴다
+    body = "\n\n".join(f"일반 문단 {i}번 설명입니다." for i in range(tasks.NEW_DOCUMENT_ROWS + 20))
+    client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, True), judgment(6, False)]),
+                     summary=SummaryOutput(lines=["요약"]))
+    use_llm(env, client)
+    analyzed(env, 23, head=None, new=f"요구사항\n====\n\n{body}\n")
+
+    assert run(23) == "COMPLETED"
+    assert len(client.inputs["JudgeOutput"]["changes"]) == tasks.NEW_DOCUMENT_ROWS

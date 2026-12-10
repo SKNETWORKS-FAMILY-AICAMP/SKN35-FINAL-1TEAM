@@ -53,6 +53,8 @@ from app.documents.schemas import (
     DocumentVersionAnalysisResult,
     PendingApprovalRequest,
 )
+from app.notifications import service as notification_service
+from app.notifications.schemas import ImpactNotificationTargets
 from app.organizations.models import User
 from app.projects.service import can_approve, can_upload
 from app.safety.guardrails.doc_guard.file_guard import check_file
@@ -253,6 +255,7 @@ def _submitted_temp_key(record: dict, company_id: int) -> str:
 # 문서 파이프라인 Celery 작업 (app/worker/tasks/documents.py). 이름으로 보내서 API 프로세스는 파서·모델을 불러오지 않는다.
 PREPARE_TASK = "documents.prepare_upload"
 ANALYZE_TASK = "documents.analyze_version"
+EMBED_TASK = "documents.embed_version"
 ENQUEUE_FAILED_MESSAGE = "분석을 시작하지 못했습니다. 잠시 후 다시 시도해주세요."
 
 
@@ -639,6 +642,7 @@ async def request_document_approval(
     if record["result"]["status"] != AnalysisStatus.COMPLETED:
         raise ConflictError("문서 분석이 완료된 후 승인 요청을 보내주세요.")
     file_moves = []
+    deliveries = []
     try:
         # 같은 Redis ID의 동시 요청을 DB 트랜잭션 잠금으로 직렬화한다.
         # Redis 저장 실패/응답 유실 후 재시도도 DB에서 확인해 중복 INSERT를 막는다.
@@ -688,11 +692,7 @@ async def request_document_approval(
                 name not in allowed_names for name in body.teams
             ):
                 raise AppError("프로젝트의 영향 팀을 중복 없이 선택해주세요.")
-            excluded = {team["name"] for team in record["impact"]["impactTeams"]} - set(
-                body.teams
-            )
-            if excluded and not body.excludeReason.strip():
-                raise AppError("영향 팀을 제외한 사유를 입력해주세요.")
+            # 제외 사유(excludeReason)는 선택 입력이다 (판정 개선용). 없어도 승인 요청을 막지 않는다
             source = _document_key(record["file_path"], current_user.company_id)
             target = _submitted_temp_key(record, current_user.company_id)
             if not await _storage_call("exists", source):
@@ -707,6 +707,11 @@ async def request_document_approval(
             # 스키마를 통과한 마스킹 결과만 보존한다. 영향 팀·제외 사유는 포함하지 않는다.
             analysis = DocumentAnalysisResult.model_validate(record["result"]).model_dump(
                 mode="json", by_alias=True
+            )
+            targets = ImpactNotificationTargets(
+                project_id=record["project_id"],
+                team_ids=[team.project_team_id for team in teams if team.name in body.teams],
+                summary="\n".join(_final_summary(record, body)),
             )
             version = await doc_repo.create_document_version(
                 db,
@@ -731,6 +736,7 @@ async def request_document_approval(
                     **{key: analysis[key] for key in ("parser", "overwrite", "warnings", "pii", "placeholder")},
                     # 워커가 넣은 본문 해시 {hash, version, paragraph_count}. file_hash(파일 바이트)와 별개로 같은 내용 감지용
                     "content": record.get("content"),
+                    "notification_targets": targets.model_dump(mode="json"),
                 },
             )
             skip = document.need_approval == YN.N
@@ -747,6 +753,13 @@ async def request_document_approval(
                 moved_from, moved_to = await _move_submission_to_head(document, version, current_user.company_id)
                 file_moves.append((moved_from, moved_to))
                 await _complete_approval(db, document, version, approval)
+                deliveries.extend(await notification_service.create_impact_notifications(
+                    db, approval, version.name, targets
+                ))
+            else:
+                deliveries.append(await notification_service.create_approval_notification(
+                    db, approval, version.name
+                ))
             response = ApprovalRequestResponse(
                 analysis_version_id=version_id,
                 document_id=document.document_id,
@@ -758,6 +771,9 @@ async def request_document_approval(
                 approval_mode=approval.approval_mode,
             )
         await db.commit()
+        # 자기 승인·승인 생략은 바로 HEAD가 된다. 재시도 경로(existing)에서도 approval이 있어 같은 값으로 판단한다.
+        if approval.approval_mode != ApprovalMode.NORMAL:
+            await _send_task(EMBED_TASK, version.version_id)
     except Exception:
         try:
             await db.rollback()
@@ -765,6 +781,7 @@ async def request_document_approval(
             for source, target in reversed(file_moves):
                 await _storage_call("move", target, source)
         raise
+    await notification_service.send_notifications(deliveries)
     # DB commit 이후 Redis 실패 시 DB를 취소하지 않는다. 재요청은 위 DB 조회로 복구한다.
     record["approval_response"] = response.model_dump(mode="json")
     await _save_analysis(version_id, record)
@@ -871,6 +888,14 @@ async def update_approval_request_approver(
         if self_approval:
             moved_from, moved_to = await _move_submission_to_head(document, version, current_user.company_id)
             await _complete_approval(db, document, version, approval)
+            deliveries = await notification_service.create_impact_notifications(
+                db, approval, version.name,
+                notification_service.load_impact_targets(version, document.project_id),
+            )
+        else:
+            deliveries = [await notification_service.create_approval_notification(
+                db, approval, version.name
+            )]
         await db.flush()
         response = ApprovalApproverUpdateResponse(
             approval_id=approval.approval_id,
@@ -883,7 +908,8 @@ async def update_approval_request_approver(
             version_number=version.version_number,
         )
         await db.commit()
-        return response
+        if self_approval:
+            await _send_task(EMBED_TASK, version.version_id)
     except Exception:
         try:
             await db.rollback()
@@ -891,6 +917,9 @@ async def update_approval_request_approver(
             if moved_to is not None:
                 await _storage_call("move", moved_to, moved_from)
         raise
+
+    await notification_service.send_notifications(deliveries)
+    return response
 
 
 async def cancel_approval_request(
@@ -1160,6 +1189,14 @@ async def approve_document(
         moved_from, moved_to = await _move_submission_to_head(document, version, current_user.company_id)
         await _complete_approval(db, document, version, approval)
 
+        deliveries = [await notification_service.create_decision_notification(
+            db, approval, document.project_id, version.name
+        )]
+        deliveries.extend(await notification_service.create_impact_notifications(
+            db, approval, version.name,
+            notification_service.load_impact_targets(version, document.project_id),
+        ))
+
         response = DocumentApproveResponse(
             document_id=document.document_id,
             version_id=version.version_id,
@@ -1170,7 +1207,7 @@ async def approve_document(
         )
 
         await db.commit()
-        return response
+        await _send_task(EMBED_TASK, version.version_id)
     except Exception:
         try:
             await db.rollback()
@@ -1178,6 +1215,9 @@ async def approve_document(
             if moved_to is not None:
                 await _storage_call("move", moved_to, moved_from)
         raise
+
+    await notification_service.send_notifications(deliveries)
+    return response
 
 
 async def reject_document(
@@ -1217,6 +1257,10 @@ async def reject_document(
         # document와 기존 HEAD, 제출 버전과 승인 이력은 삭제하지 않는다.
         await db.flush()
 
+        delivery = await notification_service.create_decision_notification(
+            db, approval, document.project_id, version.name
+        )
+
         response = DocumentRejectResponse(
             document_id=document.document_id,
             version_id=version.version_id,
@@ -1235,6 +1279,7 @@ async def reject_document(
         raise
 
     # DB에서 반려가 확정된 뒤 실제 파일을 삭제한다.
+    await notification_service.send_notifications([delivery])
     # 삭제 실패를 승인 상태 rollback으로 취급하지 않고, 잔여 경로를 로그로 남긴다.
     if staged_path is not None:
         try:

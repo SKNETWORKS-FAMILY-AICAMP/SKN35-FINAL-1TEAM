@@ -5,10 +5,10 @@
     tasks/           작업 함수 (prepare_upload, analyze_version)
 
 실행 (backend/에서):
-    uv run celery -A app.worker.celery_app worker -Q parse,default --pool=solo -l info   # macOS
-    uv run celery -A app.worker.celery_app worker -Q parse,default -c 1 -l info          # Linux·Docker
+    uv run celery -A app.worker.celery_app worker -Q analyze,parse,default --pool=solo -l info   # macOS
+    uv run celery -A app.worker.celery_app worker -Q analyze,parse,default -c 1 -l info          # Linux·Docker
 
 운영(docker-compose.prod.yml)은 큐마다 워커를 따로 띄운다:
-    worker-parse  -Q parse -c 1                    파싱 (Docling 메모리가 커서 하나씩)
+    worker-parse  -Q analyze,parse -c 1            분석·파싱 (Docling 메모리가 커서 하나씩, 분석 먼저)
     worker-llm    -Q default --pool threads -c 4   요약·판정·정리 (OpenAI 응답 대기라 스레드로 동시에)
 """

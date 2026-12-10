@@ -360,24 +360,43 @@ copy .env.example .env
 | `JWT_SECRET_KEY`                                      | `openssl rand -hex 32`로 생성                                      |
 | `MAIL_ENABLED`                                        | `false`면 인증번호를 메일 대신 서버 콘솔에 출력 (로컬 개발 기본값) |
 
-### 2. DB (PostgreSQL + pgvector)
+### 2. 백엔드 (DB·Redis·API·워커 한 번에)
 
-```bash
-docker compose up -d        # 프로젝트 루트에서 실행, 첫 실행 시 pgvector 확장 자동 생성
-```
-
-### 3. 백엔드
+macOS·Windows 모두 같은 명령입니다. Docker Desktop을 켠 뒤 실행하세요.
 
 ```bash
 cd backend
-uv sync
-uv run uvicorn app.main:app --reload
+uv sync                     # 처음 한 번, 그리고 의존성이 바뀌었을 때
+uv run python dev.py
 ```
 
-- API 문서(Swagger): http://localhost:8000/docs
-- DB 마이그레이션(Alembic)은 설정 추가 예정입니다.
+`dev.py`가 차례로 띄우는 것:
 
-### 4. 프론트엔드
+1. DB(PostgreSQL + pgvector)·Redis: `docker compose up -d`. 준비될 때까지 기다리고, 이미 떠 있으면 그대로 씁니다.
+2. API: `uvicorn --reload` (코드가 바뀌면 자동으로 다시 뜸)
+3. 워커: Celery (문서 파싱·변경 분석·3줄 요약·영향 팀 판정)
+
+- 끄기: `Ctrl+C` 한 번으로 API·워커가 함께 꺼집니다. DB·Redis는 켜진 채로 두며, 끄려면 프로젝트 루트에서 `docker compose stop`을 실행합니다.
+- **워커는 코드가 바뀌어도 자동으로 다시 뜨지 않습니다.** 파서·분석·판정 코드(`app/pipeline`, `app/worker`, `app/intelligence`)를 고쳤으면 `Ctrl+C` 후 다시 실행하세요.
+- 워커가 없으면 문서 제출 화면이 오류 없이 "분석 중"에서 멈춥니다. 따로 띄울 때는 `backend/`에서 아래 명령을 실행합니다.
+  `uv run celery -A app.worker.celery_app worker -Q analyze,parse,default --pool=threads -c 4 -l info`
+- 8000 포트를 이미 쓰고 있으면 실행을 멈추고 알려 줍니다. 포트를 바꾸려면 `uv run python dev.py --port 8001`
+- API 문서(Swagger): http://localhost:8000/docs
+- DB를 처음 만들 때 `docker/postgres/init/`의 확장·스키마·시드가 자동으로 들어갑니다.
+- 임베딩 스키마는 Compose의 `migrate` 서비스가 적용합니다(`docker compose wait migrate`로 확인). 운영에서는 마이그레이션이 성공한 뒤 API와 워커가 시작됩니다.
+
+`dev.py`의 워커는 임베딩 큐(`embedding`)를 구독하지 않습니다. 승인 문서의 임베딩까지 로컬에서 실행하려면 `dev.py`를 띄운 채 다른 터미널의 백엔드 디렉터리에서 임베딩 워커와 Beat를 실행합니다. 운영 Compose는 문서 처리와 임베딩을 별도 워커로 실행합니다.
+
+```bash
+uv run celery -A app.worker.celery_app worker -Q embedding -c 1 -l info
+uv run celery -A app.worker.celery_app beat -l info
+```
+
+`EMBEDDING_MODELS`에 사용할 모델을 지정할 수 있습니다. 비워 두면 로컬 모델(bge-m3, EmbeddingGemma)만 쓰고, 문서가 외부로 나가는 OpenAI 모델은 직접 적었을 때만 씁니다. 임베딩 큐(`-Q embedding`)를 구독하는 워커가 있어야 승인 후 임베딩이 실행됩니다. EmbeddingGemma에는 Hugging Face 접근 권한이 필요하고, OpenAI 모델에는 `OPENAI_API_KEY`가 필요합니다. 로컬 모델의 변경은 체크포인트 커밋으로 추적합니다. OpenAI가 관리하는 모델의 교체를 적용할 때는 `EMBEDDING_REVISIONS`에서 해당 모델의 캐시 버전을 갱신합니다.
+
+청크 출처의 `original_span`은 승인 파일을 파싱한 원문 블록 또는 셀 기준의 문자 범위입니다. `prepared_span`은 마스킹된 파싱본 기준입니다. XLSX 출처의 `sheet_number`는 숨김·빈 시트를 포함한 통합 문서 내 순번입니다. 적재된 적이 있는 과거 승인본도 정기 재적재에서 원본 출처 좌표를 복원합니다.
+
+### 3. 프론트엔드
 
 ```bash
 cd frontend

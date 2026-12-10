@@ -35,6 +35,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 from dataclasses import asdict, dataclass, field
@@ -44,11 +45,9 @@ from pathlib import Path
 from app.pipeline.diff.diff import DocumentDiff, diff_documents, to_rows
 from app.pipeline.diff.three_way import OverwriteCheck, check_overwrite
 from app.pipeline.diff.view import ChangeView, change_view
-from app.pipeline.entities.extract import extract_entities
 from app.pipeline.models import (
     Block,
     BlockKind,
-    Entity,
     Location,
     ParsedDocument,
     TableCell,
@@ -64,6 +63,7 @@ from app.pipeline.parsing.structured import parser_for
 from app.pipeline.parsing.structured.base import DocumentParser, ParseError
 
 __all__ = [
+    "SUPPORTED_EXTENSIONS",
     "AnalysisResult",
     "InjectionBlocked",
     "ParseError",
@@ -78,8 +78,21 @@ __all__ = [
 ]
 
 _PIPELINE_DIR = Path(__file__).resolve().parent
-# 분석 결과를 바꾸는 pipeline 밖 코드 (바뀌면 캐시를 새로 만든다)
-_SAFETY_DIRS = tuple(_PIPELINE_DIR.parent / "safety" / name for name in ("pii", "prompt_injection"))
+_APP_DIR = _PIPELINE_DIR.parent
+# 파싱 캐시(prepare·prepare_stored 결과)를 바꾸는 코드만 지문에 넣는다. diff 보기·덮어쓰기 검사·엔티티·청킹은
+# 캐시에 들어가지 않으므로 빼야, 그쪽을 고쳤을 때 모든 문서를 다시 파싱하지 않는다.
+# 파싱·정규화 단계가 새로 다른 모듈을 import하면 여기에 더한다 (test_cache_fingerprint_covers_prepare_imports가 잡는다).
+_FINGERPRINT_DIRS = (
+    _PIPELINE_DIR / "parsing",
+    _PIPELINE_DIR / "normalizing",
+    _APP_DIR / "safety" / "pii",
+    _APP_DIR / "safety" / "prompt_injection",
+)
+_FINGERPRINT_FILES = (
+    _PIPELINE_DIR / "analyze.py",     # PreparedDocument 저장 형식, _parse
+    _PIPELINE_DIR / "models.py",      # Block·ParsedDocument 형식
+    _PIPELINE_DIR / "diff" / "diff.py",  # mask.find_injections가 쓰는 paragraph_refs·location_label
+)
 _NO_KEY_MESSAGE = "개인정보 마스킹 키가 설정되지 않아 분석할 수 없습니다. 관리자에게 알려 주세요."
 
 _HWP_EXTENSIONS = {"hwp", "hwpx"}
@@ -162,7 +175,7 @@ class AnalysisResult:
     overwrite: OverwriteCheck | None = None     # 기준 ≠ HEAD 일 때만
     head_label: str = ""                        # 경고 문구에 넣을 HEAD 버전 (예: "v3")
     warnings: tuple[str, ...] = field(default=())
-    entities: tuple[Entity, ...] = ()           # 새 파일의 산출물 ID (CHG-02). 판정 입력·참조 관계용, 화면 응답(as_dict)엔 없음
+    # 산출물 ID(엔티티)는 여기서 뽑지 않는다. 판정(worker/tasks/impact.py)·청킹이 필요할 때 extract_entities를 부른다
     pii: MaskReport = field(default_factory=lambda: MaskReport({}))          # 새 파일에서 가린 개인정보 건수 (승인 화면 APV-07)
     view: ChangeView | None = None              # 변경 보기 묶음 (CHG-06): 바뀐 문단 + 앞뒤 1문단. 새 문서면 None
 
@@ -225,12 +238,19 @@ def prepare_stored(
     """
     if not mask_key:
         raise ParseError(_NO_KEY_MESSAGE)
-    try:
-        parser, raw = _parse(Path(path).resolve(), kordoc_cli)
-    except ParseError as exc:
-        raise ParseError(f"{label} 원본을 읽지 못했습니다: {exc}") from exc
+    parser, raw = parse_stored_document(path, label=label, kordoc_cli=kordoc_cli)
     masked, pii = mask_document(raw, mask_key)
     return PreparedDocument(parser.name, parser.version, masked, pii)
+
+
+def parse_stored_document(
+    path: str | Path, *, label: str, kordoc_cli: str | None = None,
+) -> tuple[DocumentParser, ParsedDocument]:
+    """Parse an approved original for in-memory source offset mapping."""
+    try:
+        return _parse(Path(path).resolve(), kordoc_cli)
+    except ParseError as exc:
+        raise ParseError(f"{label} 원본을 읽지 못했습니다: {exc}") from exc
 
 
 def analyze(
@@ -291,7 +311,6 @@ def analyze(
         overwrite=overwrite,
         head_label=head_label,
         warnings=tuple(warnings),
-        entities=tuple(extract_entities(mine)),
         pii=prepared.pii,
     )
 
@@ -321,14 +340,23 @@ def _parse_stored(parse, path, label: str):
 
 @lru_cache(maxsize=1)
 def pipeline_fingerprint() -> str:
-    """app/pipeline과 분석에 쓰는 safety(pii·prompt_injection) .py 파일 내용의 해시 (프로세스마다 한 번 계산).
-    파서·정규화·diff·마스킹 규칙 중 하나라도 바뀌면 값이 달라진다 → 사람이 판 번호를 올리지 않아도 캐시가 새로 만들어진다."""
+    """파싱 캐시를 바꾸는 코드(_FINGERPRINT_DIRS·_FINGERPRINT_FILES) 내용의 해시 (프로세스마다 한 번 계산).
+    파서·정규화·마스킹·인젝션 규칙 중 하나라도 바뀌면 값이 달라진다 → 판 번호를 올리지 않아도 캐시가 새로 만들어진다."""
     h = hashlib.sha256()
-    root = _PIPELINE_DIR.parent
-    for f in sorted(p for d in (_PIPELINE_DIR, *_SAFETY_DIRS) for p in d.rglob("*.py")):
+    root = _APP_DIR
+    files = {p for d in _FINGERPRINT_DIRS for p in d.rglob("*.py")} | set(_FINGERPRINT_FILES)
+    for f in sorted(files):
         h.update(f.relative_to(root).as_posix().encode("utf-8"))
-        h.update(f.read_bytes())
+        source = f.read_bytes()
+        try:  # 주석·공백만 바꾼 수정은 값이 변하지 않게 구문 트리로 해시한다
+            h.update(ast.dump(ast.parse(source)).encode("utf-8"))
+        except SyntaxError:
+            h.update(source)
     return h.hexdigest()[:12]
+
+
+# 파서가 있는 확장자 전부 (지난 캐시 정리가 '지금 서명' 목록을 만들 때 쓴다)
+SUPPORTED_EXTENSIONS = ("hwp", "hwpx", "md", "markdown", "txt", "docx", "pptx", "pdf", "xlsx")
 
 
 def cache_signature(path: str | Path, *, kordoc_cli: str | None = None, mask_key: str | None = None) -> str:
