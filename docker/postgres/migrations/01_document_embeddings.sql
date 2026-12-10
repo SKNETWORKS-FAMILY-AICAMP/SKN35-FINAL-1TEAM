@@ -6,7 +6,7 @@ SELECT pg_advisory_xact_lock(47021, 0);
 CREATE EXTENSION IF NOT EXISTS vector;
 
 -- 옛 스키마(input_hash 없음)의 document_chunk는 파생 데이터라 지우고 다시 만든다.
--- document_embedding이 없으면 embed_missing이 모든 HEAD 버전을 다시 임베딩한다.
+-- 지운 뒤에는 embed_missing이 모든 HEAD 버전을 다시 임베딩한다.
 DO $$
 BEGIN
     IF to_regclass('document_chunk') IS NOT NULL AND NOT EXISTS (
@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS document_chunk (
     model          varchar(50) NOT NULL,
     configuration  varchar(200) NOT NULL,
     input_hash     varchar(64) NOT NULL,
+    pipeline_signature varchar(64) NOT NULL,
     embedding      vector NOT NULL,
     created_at     timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT uq_chunk_version_idx_model UNIQUE (version_id, chunk_idx, model)
@@ -55,9 +56,12 @@ ALTER TABLE document_chunk ADD CONSTRAINT document_chunk_version_id_fkey
 \endif
 
 -- Older rows can contain literal spreadsheet names; scrub even non-HEAD versions.
--- Run once, in the same transaction that creates the completion table.
-SELECT to_regclass('document_embedding') IS NULL AS needs_source_cleanup \gset
-\if :needs_source_cleanup
+-- Run once, in the same transaction that adds the constraint.
+SELECT NOT EXISTS (
+    SELECT FROM pg_constraint
+    WHERE conrelid = 'document_chunk'::regclass AND conname = 'ck_chunk_source_coordinates'
+) AS needs_source_constraint \gset
+\if :needs_source_constraint
 LOCK TABLE document_chunk IN SHARE ROW EXCLUSIVE MODE;
 UPDATE document_chunk AS c
 SET sources = (
@@ -70,26 +74,20 @@ SET sources = (
     FROM jsonb_array_elements(c.sources) WITH ORDINALITY AS source(entry, position)
 )
 WHERE jsonb_array_length(c.sources) > 0;
-\endif
-
-CREATE TABLE IF NOT EXISTS document_embedding (
-    version_id         integer NOT NULL REFERENCES document_version (version_id) ON DELETE CASCADE,
-    model              varchar(50) NOT NULL,
-    configuration      varchar(200) NOT NULL,
-    pipeline_signature varchar(64) NOT NULL,
-    chunk_count        integer NOT NULL,
-    PRIMARY KEY (version_id, model)
-);
-
-SELECT NOT EXISTS (
-    SELECT FROM pg_constraint
-    WHERE conrelid = 'document_chunk'::regclass AND conname = 'ck_chunk_source_coordinates'
-) AS needs_source_constraint \gset
-\if :needs_source_constraint
 ALTER TABLE document_chunk ADD CONSTRAINT ck_chunk_source_coordinates CHECK (
     jsonb_typeof(sources) = 'array'
     AND NOT (sources @? '$[*].location.sheet ? (@ != null)' OR sources @? '$[*].parsed_span')
 );
+\endif
+
+-- 완료 테이블(document_embedding)을 document_chunk로 합친다. 서명을 옮겨 다시 임베딩하지 않게 한다.
+ALTER TABLE document_chunk ADD COLUMN IF NOT EXISTS pipeline_signature varchar(64) NOT NULL DEFAULT '';
+SELECT to_regclass('document_embedding') IS NOT NULL AS has_completion_table \gset
+\if :has_completion_table
+UPDATE document_chunk AS c SET pipeline_signature = e.pipeline_signature
+FROM document_embedding AS e
+WHERE e.version_id = c.version_id AND e.model = c.model AND e.configuration = c.configuration;
+DROP TABLE document_embedding;
 \endif
 
 COMMIT;
