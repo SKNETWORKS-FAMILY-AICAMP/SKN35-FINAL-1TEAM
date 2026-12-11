@@ -6,8 +6,6 @@ import pytest
 
 from app.pipeline.analyze import parser_for_file
 from app.pipeline.chunking.chunk import (
-    MODEL_LIMITS,
-    ChunkMetadata,
     _split_range,
     build_chunks,
     document_input,
@@ -21,18 +19,13 @@ KEY = "test-only-fixed-key"
 
 
 @pytest.fixture(scope="module")
-def counters():
-    return dict.fromkeys(MODEL_LIMITS, len)
-
-
-@pytest.fixture(scope="module")
 def parsed():
     return parser_for_file(DOC).parse(DOC)
 
 
 @pytest.fixture(scope="module")
-def chunks(parsed, counters):
-    return build_chunks(parsed, counters, mask_key=KEY)
+def chunks(parsed):
+    return build_chunks(parsed, len, mask_key=KEY)
 
 
 def test_chunk_idx_is_sequential_from_zero(chunks):
@@ -43,65 +36,73 @@ def test_chunk_hash_is_embedding_input_hash_of_text(chunks):
     assert all(c.hash == embedding_input_hash(c.text) and len(c.hash) == 64 for c in chunks)
 
 
-def test_same_input_gives_same_chunks(parsed, counters, chunks):
-    again = build_chunks(parsed, counters, mask_key=KEY)
+def test_same_input_gives_same_chunks(parsed, chunks):
+    again = build_chunks(parsed, len, mask_key=KEY)
     assert [(c.text, c.hash) for c in again] == [(c.text, c.hash) for c in chunks]
 
 
-def test_every_chunk_fits_every_model(chunks):
-    assert all(c.token_counts[m] <= 1024 for c in chunks for m in MODEL_LIMITS)
+def test_every_chunk_fits_the_limit(chunks):
+    assert all(c.token_count == len(document_input(c.text)) <= 1024 for c in chunks)
 
 
 def test_each_chunk_has_sources(chunks):
     assert all(c.sources for c in chunks)
 
 
-def test_only_gemma_gets_document_prefix(chunks):
-    c = chunks[0]
-    assert c.input_for("bge-m3") == c.text == c.input_for("text-embedding-3-small")
-    assert c.input_for("embeddinggemma") == f"title: none | text: {c.text}"
-    assert document_input("embeddinggemma", "x").startswith("title: none | text: ")
+def test_model_input_has_document_prefix():
+    assert document_input("x") == "title: none | text: x"
 
 
-def test_cache_key_is_model_configuration_input_hash(chunks):
-    c = chunks[0]
-    assert c.cache_key("bge-m3", "cfg") == ("bge-m3", "cfg", embedding_input_hash(c.text))
-    # 젬마는 접두어가 붙은 입력으로 해시하므로 모델끼리 키가 다르다
-    assert c.cache_key("embeddinggemma", "cfg")[2] != c.cache_key("bge-m3", "cfg")[2]
+def test_heading_and_metadata_shape():
+    blocks = (
+        Block(BlockKind.PARAGRAPH, Location(page=3), "첫 문단이다.", heading_path=("API 목록", "로그인")),
+        Block(BlockKind.PARAGRAPH, Location(page=4), "둘째 문단이다.", heading_path=("API 목록", "로그인")),
+    )
+    (chunk,) = build_chunks(ParsedDocument(blocks, "pdf"), len, mask_key=KEY)
+    assert chunk.heading == "API 목록 > 로그인"
+    assert [s.to_dict()["location"] for s in chunk.sources] == [{"page": 3}, {"page": 4}]
+    docx = ParsedDocument((Block(BlockKind.PARAGRAPH, Location(index=0), "본문이다."),), "docx")
+    (chunk,) = build_chunks(docx, len, mask_key=KEY)
+    stored = chunk.sources[0].to_dict()
+    assert chunk.heading is None and stored["location"] == {"index": 0}  # 0은 값이므로 남긴다
+    assert set(stored) == {"order", "paragraph_hash", "occurrence", "location", "masked_span"}
 
 
-def test_metadata_is_attached(parsed, counters):
-    meta = ChunkMetadata(document_id=1, version_id=2, version_number=3, project_id=4,
-                         project_team_id=5, document_grade=None)
-    assert all(c.metadata == meta for c in build_chunks(parsed, counters, mask_key=KEY, metadata=meta))
+def test_heading_title_appears_only_once():
+    def block(kind, text, *path):
+        return Block(kind, Location(index=0), text, heading_path=path)  # 제목 경로는 자기 자신까지
+
+    blocks = (
+        block(BlockKind.HEADING, "개요", "개요"),
+        block(BlockKind.PARAGRAPH, "본문이다.", "개요"),
+        block(BlockKind.HEADING, "부록", "부록"),
+        block(BlockKind.HEADING, "빈 절", "부록", "빈 절"),
+    )
+    chunks = build_chunks(ParsedDocument(blocks, "docx"), len, mask_key=KEY)
+    assert [c.text for c in chunks] == ["개요\n본문이다.", "부록\n빈 절"]
 
 
-def test_larger_target_never_makes_more_chunks(parsed, counters, chunks):
-    assert len(build_chunks(parsed, counters, mask_key=KEY, target=768)) <= len(chunks)
+def test_larger_target_never_makes_more_chunks(parsed, chunks):
+    assert len(build_chunks(parsed, len, mask_key=KEY, target=768)) <= len(chunks)
 
 
-def test_invalid_arguments_are_rejected(parsed, counters):
+def test_invalid_arguments_are_rejected(parsed):
     with pytest.raises(ValueError):
-        build_chunks(parsed, counters, mask_key="")
+        build_chunks(parsed, len, mask_key="")
     with pytest.raises(ValueError):
-        build_chunks(parsed, counters, mask_key=KEY, target=2000, max_tokens=1024)
-    with pytest.raises(ValueError):
-        build_chunks(parsed, {"unsupported": len}, mask_key=KEY)
-    with pytest.raises(ValueError):
-        document_input("unknown-model", "x")
+        build_chunks(parsed, len, mask_key=KEY, target=2000, max_tokens=1024)
 
 
 def test_single_model_sources_use_safe_sheet_number_and_prepared_offsets():
     phone = "010-4827-9361"
     block = Block(BlockKind.PARAGRAPH, Location(sheet=phone, row=7), f"Contact: {phone}")
     prepared, _ = mask_document(ParsedDocument((block,), "xlsx"), KEY)
-    (chunk,) = build_chunks(prepared, {"bge-m3": len}, mask_key=KEY)
+    (chunk,) = build_chunks(prepared, len, mask_key=KEY)
     (source,) = chunk.sources
-    assert chunk.token_counts == {"bge-m3": len(chunk.text)}
     assert phone not in chunk.text and source.location.sheet is None
-    assert source.location.row == 7 and source.sheet_number == 1
-    assert source.prepared_span == (0, len(prepared.blocks[0].text))
-    assert source.prepared_span[1] > len(block.text)
+    assert source.location.row == 7 and source.location.sheet_number == 1
+    assert source.masked_span == (0, len(prepared.blocks[0].text))
+    assert source.masked_span[1] > len(block.text)
 
 
 def test_long_run_probes_near_token_budget():
@@ -130,9 +131,9 @@ def test_original_source_maps_back_to_approved_file_without_exposing_sheet_name(
     workbook.save(path)
     raw = parser_for_file(path).parse(path)
 
-    (chunk,) = build_chunks(raw, {"bge-m3": len}, mask_key=KEY, source_is_original=True)
+    (chunk,) = build_chunks(raw, len, mask_key=KEY, source_is_original=True)
     (source,) = chunk.sources
     assert phone not in chunk.text and source.location.sheet is None
-    assert source.sheet_number == 2
+    assert source.location.sheet_number == 2
     assert source.original_span == (0, len(sheet["A1"].value))
-    assert source.prepared_span[1] > source.original_span[1]
+    assert source.masked_span[1] > source.original_span[1]
