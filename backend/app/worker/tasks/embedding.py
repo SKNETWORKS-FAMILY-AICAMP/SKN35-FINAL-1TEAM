@@ -1,22 +1,21 @@
-"""Build model-specific chunks for HEADs and restore sources for indexed approval history."""
+"""Build chunks for HEADs and restore sources for indexed approval history."""
 
 import asyncio
 import hashlib
+import hmac
 import logging
-from dataclasses import asdict
 
 from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import and_, delete, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from app.core.config import EMBEDDING_DIMS, settings
+from app.core.config import settings
 from app.core.enums import ApprovalStatus, YN
 from app.documents.models import Document, DocumentApproval, DocumentChunk, DocumentVersion
-from app.intelligence.embedding.base import configuration_of, embedding_configuration
-from app.intelligence.embedding.factory import get_embedder, model_names, model_revision
-from app.pipeline.analyze import parse_stored_document, pipeline_fingerprint
-from app.pipeline.chunking.chunk import MAX_TOKENS, MODEL_LIMITS, TARGET_TOKENS, build_chunks
+from app.intelligence.embedding.factory import get_embedder, model_revision
+from app.pipeline.analyze import chunking_fingerprint, parse_stored_document, pipeline_fingerprint
+from app.pipeline.chunking.chunk import MAX_TOKENS, TARGET_TOKENS, build_chunks, document_input
 from app.projects.models import Project
 from app.storage import get_storage
 from app.worker.celery_app import EMBEDDING_TIME_LIMIT, celery_app
@@ -31,23 +30,14 @@ SCAN_CURSOR = "documents:embedding_scan_cursor"
 LOCK_NAMESPACE = 47021
 
 
-def _model_specs() -> dict[str, tuple[str, str]]:
-    specs = {}
-    for name in model_names():
-        try:
-            revision = model_revision(name)
-            specs[name] = (revision, embedding_configuration(name, EMBEDDING_DIMS[name], revision, True))
-        except SoftTimeLimitExceeded:
-            raise
-        except Exception:
-            logger.exception("임베딩 모델 리비전 확인 실패: %s", name)
-    return specs
-
-
-def _pipeline_signature() -> str:
-    return hashlib.sha256(
-        f"embedding:{pipeline_fingerprint()}:{settings.PII_MASK_KEY}".encode()
-    ).hexdigest()
+def _source_hashes() -> dict[str, str]:
+    """청크를 다시 만들어야 하는 조건. 컬럼마다 값 하나씩 담는다."""
+    return {
+        "parser_hash": pipeline_fingerprint(),
+        "chunker_hash": chunking_fingerprint(),
+        # 키 원문은 저장하지 않는다
+        "mask_key_hash": hmac.new(settings.PII_MASK_KEY.encode(), b"mask-key", hashlib.sha256).hexdigest(),
+    }
 
 
 def _eligible_version():
@@ -77,7 +67,6 @@ async def _embed_version(version_id: int) -> int:
 
 
 async def _embed_locked(engine, version_id: int) -> int:
-    signature = _pipeline_signature()
     async with AsyncSession(engine) as db:
         row = (await db.execute(
             select(DocumentVersion, Project.company_id)
@@ -88,65 +77,51 @@ async def _embed_locked(engine, version_id: int) -> int:
         if row is None:
             return 0
         version, company_id = row
-        done = dict((await db.execute(
-            select(DocumentChunk.model, DocumentChunk.configuration).where(
-                DocumentChunk.version_id == version_id,
-                DocumentChunk.pipeline_signature == signature,
-            ).distinct()
-        )).tuples().all())
+        revision = model_revision()
+        if await db.scalar(select(exists().where(_indexed(version_id, revision)))):
+            return 0
 
-    specs = _model_specs()
-    failed = set(model_names()) - specs.keys()
-    pending = {name: spec for name, spec in specs.items() if done.get(name) != spec[1]}
-    embedded = 0
-    if pending:
-        with get_storage().open(version.s3_path) as path:
-            _, original = parse_stored_document(path, label=version.name, kordoc_cli=settings.KORDOC_CLI)
-        for name, (revision, config) in pending.items():
-            try:
-                embedder = get_embedder(name, revision)
-                if configuration_of(embedder) != config:
-                    raise ValueError("임베더 설정이 요청한 모델 설정과 다릅니다.")
-                limit = min(MAX_TOKENS, MODEL_LIMITS[name], embedder.max_input_tokens)
-                chunks = build_chunks(
-                    original, {name: embedder.count_tokens}, source_is_original=True,
-                    mask_key=settings.PII_MASK_KEY, target=min(TARGET_TOKENS, limit), max_tokens=limit,
-                )
-                embedded += await _store(engine, version_id, company_id, chunks, embedder, config, signature)
-            except SoftTimeLimitExceeded:
-                raise
-            except Exception:
-                logger.exception("임베딩 실패: version=%s model=%s", version_id, name)
-                failed.add(name)
-    if failed:
-        raise RuntimeError("임베딩 실패: " + ", ".join(sorted(failed)))
-    return embedded
+    with get_storage().open(version.s3_path) as path:
+        _, original = parse_stored_document(path, label=version.name, kordoc_cli=settings.KORDOC_CLI)
+    embedder = get_embedder(revision)
+    limit = min(MAX_TOKENS, embedder.max_input_tokens)
+    chunks = build_chunks(
+        original, embedder.count_tokens, source_is_original=True,
+        mask_key=settings.PII_MASK_KEY, target=min(TARGET_TOKENS, limit), max_tokens=limit,
+    )
+    return await _store(engine, version_id, company_id, chunks, embedder)
 
 
-async def _store(engine, version_id, company_id, chunks, embedder, config, signature) -> int:
-    model = embedder.name
-    keyed = [(chunk, chunk.cache_key(model, config)[2]) for chunk in chunks]
-    inputs = {key: chunk.input_for(model) for chunk, key in keyed}
+def _indexed(version_id, revision: str):
+    return and_(
+        DocumentChunk.version_id == version_id,
+        DocumentChunk.model_revision == revision,
+        *(getattr(DocumentChunk, name) == value for name, value in _source_hashes().items()),
+    )
+
+
+async def _store(engine, version_id, company_id, chunks, embedder) -> int:
+    inputs = {chunk.hash: document_input(chunk.text) for chunk in chunks}
     hashes = list(inputs)
     vectors = {}
     if hashes:
         async with AsyncSession(engine) as db:
             for start in range(0, len(hashes), REUSE_BATCH):
+                # shortcut: 같은 모델 리비전이면 재사용한다. 인코딩 방식(접두어·정규화)을 바꾸면 청크를 비운다.
                 found = await db.execute(
-                    select(DocumentChunk.input_hash, DocumentChunk.embedding)
+                    select(DocumentChunk.text_hash, DocumentChunk.embedding)
                     .join(DocumentVersion, DocumentVersion.version_id == DocumentChunk.version_id)
                     .join(Document, Document.document_id == DocumentVersion.document_id)
                     .join(Project, Project.project_id == Document.project_id)
                     .where(
                         Project.company_id == company_id,
-                        DocumentChunk.model == model,
-                        DocumentChunk.configuration == config,
-                        DocumentChunk.input_hash.in_(hashes[start:start + REUSE_BATCH]),
+                        DocumentChunk.model_revision == embedder.revision,
+                        DocumentChunk.text_hash.in_(hashes[start:start + REUSE_BATCH]),
                     )
-                    .distinct(DocumentChunk.input_hash)
-                    .order_by(DocumentChunk.input_hash, DocumentChunk.chunk_id)
+                    .distinct(DocumentChunk.text_hash)
+                    .order_by(DocumentChunk.text_hash, DocumentChunk.chunk_id)
                 )
-                vectors.update((key, vector) for key, vector in found if len(vector) == embedder.dim)
+                vectors.update(found.tuples().all())
 
     missing = [key for key in hashes if key not in vectors]
     for start in range(0, len(missing), EMBED_BATCH):
@@ -165,26 +140,22 @@ async def _store(engine, version_id, company_id, chunks, embedder, config, signa
         )
         if eligible is None:
             return 0
-        await db.execute(delete(DocumentChunk).where(
-            DocumentChunk.version_id == version_id, DocumentChunk.model == model,
-        ))
-        for start in range(0, len(keyed), REUSE_BATCH):
+        await db.execute(delete(DocumentChunk).where(DocumentChunk.version_id == version_id))
+        for start in range(0, len(chunks), REUSE_BATCH):
             await db.execute(DocumentChunk.__table__.insert(), [
                 {
-                    "version_id": version_id, "chunk_idx": chunk.chunk_idx, "text": chunk.text,
-                    "text_hash": chunk.hash, "sources": [asdict(source) for source in chunk.sources],
-                    "model": model, "configuration": config, "pipeline_signature": signature,
-                    "input_hash": key, "embedding": vectors[key],
+                    "version_id": version_id, "chunk_idx": chunk.chunk_idx,
+                    "heading": chunk.heading,
+                    "text": chunk.text, "metadata": [source.to_dict() for source in chunk.sources],
+                    "embedding": vectors[chunk.hash], "text_hash": chunk.hash,
+                    "model_revision": embedder.revision, **_source_hashes(),
                 }
-                for chunk, key in keyed[start:start + REUSE_BATCH]
+                for chunk in chunks[start:start + REUSE_BATCH]
             ])
     return len(missing)
 
 
-async def _missing_versions(after: int, specs: dict[str, tuple[str, str]]) -> list[int]:
-    if not specs:
-        return []
-    signature = _pipeline_signature()
+async def _missing_versions(after: int, revision: str) -> list[int]:
     engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
     try:
         async with AsyncSession(engine) as db:
@@ -193,15 +164,7 @@ async def _missing_versions(after: int, specs: dict[str, tuple[str, str]]) -> li
                 Document, Document.document_id == DocumentVersion.document_id,
             ).where(
                 DocumentVersion.version_id > after, _eligible_version(),
-                or_(*(
-                    ~exists().where(
-                        DocumentChunk.version_id == DocumentVersion.version_id,
-                        DocumentChunk.model == model,
-                        DocumentChunk.configuration == config,
-                        DocumentChunk.pipeline_signature == signature,
-                    )
-                    for model, (_, config) in specs.items()
-                )),
+                ~exists().where(_indexed(DocumentVersion.version_id, revision)),
             ).order_by(DocumentVersion.version_id).limit(MISSING_BATCH))
             return list(rows)
     finally:
@@ -220,7 +183,7 @@ def embed_version(version_id: int) -> int:
 def embed_missing() -> int:
     redis = get_sync_redis()
     after = int(redis.get(SCAN_CURSOR) or 0)
-    versions = asyncio.run(_missing_versions(after, _model_specs()))
+    versions = asyncio.run(_missing_versions(after, model_revision()))
     requested = 0
     for version_id in versions:
         lease = redis.lock(f"documents:embed_requested:{version_id}", timeout=REQUEUE_TTL)

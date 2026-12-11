@@ -93,6 +93,8 @@ _FINGERPRINT_FILES = (
     _PIPELINE_DIR / "models.py",      # Block·ParsedDocument 형식
     _PIPELINE_DIR / "diff" / "diff.py",  # mask.find_injections가 쓰는 paragraph_refs·location_label
 )
+# 청크만 바꾸는 코드 (파싱 지문에 더해 임베딩 서명에 넣는다)
+_CHUNKING_DIRS = (_PIPELINE_DIR / "chunking", _PIPELINE_DIR / "entities")
 _NO_KEY_MESSAGE = "개인정보 마스킹 키가 설정되지 않아 분석할 수 없습니다. 관리자에게 알려 주세요."
 
 _HWP_EXTENSIONS = {"hwp", "hwpx"}
@@ -342,11 +344,19 @@ def _parse_stored(parse, path, label: str):
 def pipeline_fingerprint() -> str:
     """파싱 캐시를 바꾸는 코드(_FINGERPRINT_DIRS·_FINGERPRINT_FILES) 내용의 해시 (프로세스마다 한 번 계산).
     파서·정규화·마스킹·인젝션 규칙 중 하나라도 바뀌면 값이 달라진다 → 판 번호를 올리지 않아도 캐시가 새로 만들어진다."""
+    return _code_hash({p for d in _FINGERPRINT_DIRS for p in d.rglob("*.py")} | set(_FINGERPRINT_FILES))
+
+
+@lru_cache(maxsize=1)
+def chunking_fingerprint() -> str:
+    """청크를 바꾸는 코드의 해시. 파싱 캐시는 그대로 두고 임베딩만 다시 만들 때 쓴다."""
+    return _code_hash({p for d in _CHUNKING_DIRS for p in d.rglob("*.py")})
+
+
+def _code_hash(files: set[Path]) -> str:
     h = hashlib.sha256()
-    root = _APP_DIR
-    files = {p for d in _FINGERPRINT_DIRS for p in d.rglob("*.py")} | set(_FINGERPRINT_FILES)
     for f in sorted(files):
-        h.update(f.relative_to(root).as_posix().encode("utf-8"))
+        h.update(f.relative_to(_APP_DIR).as_posix().encode("utf-8"))
         source = f.read_bytes()
         try:  # 주석·공백만 바꾼 수정은 값이 변하지 않게 구문 트리로 해시한다
             h.update(ast.dump(ast.parse(source)).encode("utf-8"))
