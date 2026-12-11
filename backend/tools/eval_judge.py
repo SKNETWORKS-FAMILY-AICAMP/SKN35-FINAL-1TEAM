@@ -42,6 +42,7 @@ import openpyxl
 from app.core.config import settings
 from app.intelligence.judge.inputs import Team, TeamDocument, build_judge_input
 from app.intelligence.judge.llm import judge
+from app.intelligence.judge.outline import outline
 from app.intelligence.prompts.judge import PROMPT_VERSION
 from app.pipeline.analyze import (
     ParseError,
@@ -54,7 +55,6 @@ from app.worker.tasks.impact import (
     JUDGE_REASONING_EFFORT,
     entity_refs,
     model_name,
-    outline,
     with_reasoning,
 )
 
