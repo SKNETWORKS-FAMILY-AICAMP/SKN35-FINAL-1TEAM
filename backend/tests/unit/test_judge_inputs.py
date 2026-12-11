@@ -12,9 +12,9 @@ from app.intelligence.judge.inputs import (
     TeamDocument,
     TeamSignals,
     build_judge_input,
-    extract_ids,
     pick_past_decisions,
 )
+from app.pipeline.entities.extract import extract_ids
 
 CHG_001_ROWS = [
     {
@@ -153,7 +153,7 @@ def test_정답_시트의_구분_열도_유형으로_읽는다():
 def test_산출물_ID만_뽑는다():
     text = "기준SFR-012 변경, PER-001 응답 시간, FR-012(옛 형식), TB_ORDER.DLV_FEE, SCR-005·006, CHG-001 요청, AES-256, DATA-03"
 
-    assert extract_ids(text) == {"SFR-012", "PER-001", "TB_ORDER", "SCR-005"}
+    assert extract_ids(text) == {"SFR-012", "PER-001", "TB_ORDER", "TB_ORDER.DLV_FEE", "SCR-005"}
 
 
 def test_과거_기록은_유사도와_최신성을_함께_보고_상위_k개만_고른다():

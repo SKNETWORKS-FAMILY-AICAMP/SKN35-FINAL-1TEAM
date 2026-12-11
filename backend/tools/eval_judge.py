@@ -5,6 +5,16 @@
     PYTHONPATH=. uv run python tools/eval_judge.py --project A --limit 5          # 앞 5건만 실제 판정
     PYTHONPATH=. uv run python tools/eval_judge.py --project A --effort minimal --label minimal
     PYTHONPATH=. uv run python tools/eval_judge.py --project B --repeat 3         # 같은 입력 3번 → 일치율
+    PYTHONPATH=. uv run python tools/eval_judge.py --project A --sets 대조셋 --gold-diff   # 5단계: 대조셋만
+
+무엇을 판정하나 (로더: load_teams·load_scenarios, 테스트계획 0단계 2번)
+    기존   라벨 엑셀(3_변경시나리오/…_라벨.xlsx)의 시나리오 TR-                  ┐ 조정용 (기본값)
+    보강   영향판정_보완.xlsx '보강' 시트의 드문 유형 SA-·SB- (제출본 파일 있음)  ┘
+    대조셋 영향판정_보완.xlsx '대조셋' 시트의 CA-·CB- (제출본 없음 → --gold-diff만, 5단계 측정용)
+    변경마다 그룹 ID(같은 사건으로 묶인 변경, 보완 엑셀 '그룹 ID')가 붙는다. 대응표에 없으면 혼자서 한 그룹.
+    읽을 때 시트끼리 맞는지 확인하고, 틀리면 조용히 빼지 않고 DataError로 멈춘다
+    (팀 이름·판정 값·중복 라벨·소유 팀·기준 버전=HEAD 버전·제출본 파일·'영향 있음 팀 수'·그룹 ID).
+    실제 변경(CHG-)과 새 문서(v1)는 아직 읽지 않는다 (0단계 5번 시점 맞추기, 13번 분할 판정 뒤).
 
 무엇을 재나 (판정 쌍 = 시나리오 × 소유 팀이 아닌 팀, 라벨 '영향 팀 라벨' 시트)
     재현율(1순위 지표, 놓친 팀이 가장 위험) · 정밀도 · F1 · 정확도
@@ -32,6 +42,7 @@ import statistics
 import sys
 import time
 from collections import defaultdict
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime
@@ -60,13 +71,75 @@ from app.worker.tasks.impact import (
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCSET = ROOT / "data" / "docset"
+DOC_DIR = DOCSET / "1_문서세트"
+SCENARIO_DIR = DOCSET / "3_변경시나리오"
+SUPPLEMENT = SCENARIO_DIR / "영향판정_보완.xlsx"   # 보강·대조셋·그룹 ID (테스트계획 2장 '데이터 보완')
 RUNS = Path(__file__).resolve().parent / "eval_runs"
 PROJECTS = {
     "A": ("26.11.19쇼핑몰A", "26.11.19쇼핑몰A_변경시나리오_라벨.xlsx"),
     "B": ("26.11.20구매B", "26.11.20구매B_변경시나리오_라벨.xlsx"),
 }
 HEADER_ROW = 3  # 엑셀 시트마다 제목·빈 줄 뒤 3번째 줄이 열 이름
-AFFECTED = "영향 있음"
+AFFECTED, NOT_AFFECTED = "영향 있음", "영향 없음"
+
+# 변경 묶음. 기존·보강은 조정(1~4단계)에 쓰고, 대조셋은 5단계 측정에만 쓴다 (조정에 쓰면 답에 맞춰 프롬프트를 고치게 된다)
+BASE, SUPPLEMENTED, CONTRAST = "기존", "보강", "대조셋"
+SETS = (BASE, SUPPLEMENTED, CONTRAST)
+TUNING_SETS = (BASE, SUPPLEMENTED)
+
+
+class DataError(ValueError):
+    """엑셀 데이터끼리 맞지 않는다. 조용히 빼거나 고치지 않고 멈춘다 (테스트계획 0단계 3번)."""
+
+
+# ───────────── 데이터 모양 ─────────────
+
+@dataclass(frozen=True)
+class TeamInfo:
+    """인원풀 '프로젝트별 팀 구성' 한 줄 (재료 2)."""
+    team_id: int
+    name: str
+    description: str
+    keywords: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class HeadDoc:
+    """문서이력 'HEAD 현황' 한 줄. 파일을 파싱하면 TeamDocument(재료 3·4)가 된다."""
+    name: str
+    path: Path
+    owner: str
+    private: bool          # 공개 범위가 '팀 내부'
+    version: str
+
+
+@dataclass(frozen=True)
+class Label:
+    affected: bool
+    boundary: bool         # 경계 사례 (사람이 하나씩 판정)
+
+
+@dataclass(frozen=True)
+class Scenario:
+    """변경 1건과 그 정답. 시나리오는 모두 '지금 HEAD에 이 변경을 올렸다면'이라는 가상 제출이다."""
+    id: str
+    set: str               # 기존 | 보강 | 대조셋
+    document: str
+    owner_team: str
+    kind: str              # 변경 유형 (값 변경·항목 삭제 …). 대조셋 시트에는 유형 열이 없어 ""
+    base_version: str      # 기준 버전 = 지금 HEAD 버전이어야 한다
+    file: Path | None      # 제출본 파일. 대조셋은 없다 → 정답 diff(--gold-diff)로만 판정한다
+    group: str             # 그룹 ID. 대응표에 없으면 자기 ID (혼자서 한 그룹)
+    gold_rows: tuple[dict, ...]       # 정답 diff 행 (build_judge_input이 읽는 열 이름 그대로)
+    labels: dict[str, Label]          # 팀 이름 → 정답 (소유 팀은 없다)
+
+
+@dataclass
+class Dataset:
+    project: str
+    teams: list[TeamInfo]
+    heads: dict[str, HeadDoc]         # 문서 이름 → HEAD
+    scenarios: list[Scenario]
 
 
 # ───────────── 데이터 읽기 ─────────────
@@ -79,63 +152,220 @@ def _sheet(path: Path, name: str) -> list[dict]:
     return [r for r in out if any(v not in (None, "") for v in r.values())]
 
 
-@dataclass(frozen=True)
-class Scenario:
-    id: str
-    document: str
-    owner_team: str
-    kind: str
-    file: Path
-
-
-@dataclass
-class Dataset:
-    project: str
-    teams: list[dict]                      # team_id·name·description·keywords
-    heads: dict[str, dict]                 # 문서 이름 → {"path", "owner", "private"}
-    scenarios: list[Scenario]
-    labels: dict[tuple[str, str], dict]    # (시나리오, 팀 이름) → {"affected", "boundary"}
-    gold_rows: dict[str, list[dict]]       # 시나리오 → 정답 변경 행
+def _text(value: object) -> str:
+    return "" if value is None else str(value).strip()
 
 
 def load_dataset(project: str) -> Dataset:
-    folder, label_file = PROJECTS[project]
-    doc_dir = DOCSET / "1_문서세트" / folder
-    label_path = DOCSET / "3_변경시나리오" / label_file
+    teams, heads = load_teams(project)
+    return Dataset(project, teams, heads, load_scenarios(project, teams, heads))
 
+
+def load_teams(project: str) -> tuple[list[TeamInfo], dict[str, HeadDoc]]:
+    """팀(인원풀)과 팀 문서(HEAD 현황). 문서 파일의 파싱은 team_objects가 한다 (파싱이 느려서 필요할 때만)."""
+    roster = [r for r in _sheet(DOC_DIR / "회사_인원풀.xlsx", "프로젝트별 팀 구성") if r["프로젝트"] == project]
     teams = [
-        {
-            "team_id": i,
-            "name": r["팀"],
-            "description": r.get("하는 일") or "",
-            "keywords": [k.strip() for k in str(r.get("키워드") or "").split(",") if k.strip()],
-        }
-        for i, r in enumerate(
-            (r for r in _sheet(DOCSET / "1_문서세트" / "회사_인원풀.xlsx", "프로젝트별 팀 구성") if r["프로젝트"] == project),
-            start=1,
+        TeamInfo(
+            team_id=i,
+            name=_text(r["팀"]),
+            description=_text(r.get("하는 일")),
+            keywords=tuple(k.strip() for k in _text(r.get("키워드")).split(",") if k.strip()),
         )
+        for i, r in enumerate(roster, start=1)
     ]
+    doc_dir = DOC_DIR / PROJECTS[project][0]
     heads = {
-        r["문서"]: {"path": doc_dir / r["파일"], "owner": r["소유 팀"], "private": r["공개 범위"] == "팀 내부"}
+        _text(r["문서"]): HeadDoc(
+            name=_text(r["문서"]),
+            path=doc_dir / _text(r["파일"]),
+            owner=_text(r["소유 팀"]),
+            private=_text(r["공개 범위"]) == "팀 내부",
+            version=_text(r["HEAD 버전"]),
+        )
         for r in _sheet(doc_dir / "문서이력.xlsx", "HEAD 현황")
     }
+    return teams, heads
+
+
+def load_scenarios(project: str, teams: list[TeamInfo], heads: dict[str, HeadDoc]) -> list[Scenario]:
+    """기존(라벨 엑셀) + 보강·대조셋(보완 엑셀) 변경과 정답. 데이터가 서로 맞지 않으면 DataError.
+
+    실제 변경(CHG-)과 새 문서(v1)는 아직 읽지 않는다. 실제 변경은 변경마다 그 직전 버전의 팀 문서를 맞춰야 하고
+    (0단계 5번), 새 문서는 분할 판정이 먼저 있어야 한다 (0단계 13번).
+    """
+    label_book = SCENARIO_DIR / PROJECTS[project][1]
+    headers = _base_headers(label_book) + _supplement_headers(project) + _contrast_headers(project)
+    ids = {h["id"] for h in headers}
+    # 보완 엑셀은 A·B가 한 시트에 있어 다른 프로젝트 행은 건너뛴다. 어느 시나리오 시트에도 없는 ID는 오류다
+    supplement_ids = {_text(r["ID"]) for name in ("보강 시나리오", "대조셋 시나리오") for r in _sheet(SUPPLEMENT, name)}
+    gold_rows = (
+        _gold_rows(label_book, "변경 상세(diff)", "시나리오 ID", ids, known=ids)
+        | _gold_rows(SUPPLEMENT, "보강 diff", "ID", ids, known=supplement_ids)
+        | _gold_rows(SUPPLEMENT, "대조셋 diff", "ID", ids, known=supplement_ids)
+    )
+    labels = (
+        _labels(label_book, "영향 라벨", "시나리오 ID", "판정", ids, known=ids)
+        | _labels(SUPPLEMENT, "보강 영향 라벨", "ID", "영향", ids, known=supplement_ids)
+        | _labels(SUPPLEMENT, "대조셋 영향 라벨", "ID", "영향", ids, known=supplement_ids)
+    )
+    groups = _group_map()
     scenarios = [
-        Scenario(r["시나리오 ID"], r["문서"], r["소유 팀"], r["유형"], DOCSET / "3_변경시나리오" / r["제출본 파일"])
-        for r in _sheet(label_path, "시나리오")
+        Scenario(
+            id=h["id"], set=h["set"], document=h["document"], owner_team=h["owner"], kind=h["kind"],
+            base_version=h["base_version"], file=h["file"],
+            group=groups.get(h["id"], h["id"]),
+            gold_rows=tuple(gold_rows.get(h["id"], ())),
+            labels=labels.get(h["id"], {}),
+        )
+        for h in headers
+    ]
+    problems = _check(scenarios, headers, teams, heads, groups)
+    if problems:
+        raise DataError(f"[{project}] 데이터 {len(problems)}건이 맞지 않습니다:\n  " + "\n  ".join(problems))
+    return scenarios
+
+
+# 묶음마다 시트·열 이름이 조금씩 달라, 시나리오 머리 정보를 같은 모양의 dict로 맞춘다.
+# expected_affected('영향 있음 팀 수')·group_column·head_file은 _check가 다른 시트와 맞춰 보는 데만 쓴다.
+
+def _base_headers(label_book: Path) -> list[dict]:
+    return [
+        {
+            "id": _text(r["시나리오 ID"]), "set": BASE, "document": _text(r["문서"]), "owner": _text(r["소유 팀"]),
+            "kind": _text(r["유형"]), "base_version": _text(r["기준 버전"]),
+            "file": SCENARIO_DIR / _text(r["제출본 파일"]),
+            "expected_affected": r.get("영향 있음 팀 수"),
+        }
+        for r in _sheet(label_book, "시나리오")
         if r.get("시나리오 ID")
     ]
-    labels = {
-        (r["시나리오 ID"], r["팀"]): {"affected": r["판정"] == AFFECTED, "boundary": r.get("경계") == "Y"}
-        for r in _sheet(label_path, "영향 라벨")
-        if r.get("시나리오 ID")
-    }
-    gold_rows: dict[str, list[dict]] = defaultdict(list)
-    for r in _sheet(label_path, "변경 상세(diff)"):
-        if r.get("시나리오 ID"):
-            gold_rows[r["시나리오 ID"]].append(
-                {k: r.get(k) for k in ("구분", "위치", "항목", "이전 값", "이후 값")}
-            )
-    return Dataset(project, teams, heads, scenarios, labels, dict(gold_rows))
+
+
+def _supplement_headers(project: str) -> list[dict]:
+    return [
+        {
+            "id": _text(r["ID"]), "set": SUPPLEMENTED, "document": _text(r["문서"]), "owner": _text(r["소유 팀"]),
+            "kind": _text(r["유형"]), "base_version": _text(r["기준 버전"]),
+            "file": SCENARIO_DIR / _text(r["제출본 파일(3_변경시나리오/)"]),
+            "expected_affected": r.get("영향 있음 팀 수"),
+            "group_column": _text(r.get("그룹 ID(빈칸=혼자)")),
+            "head_file": DOC_DIR / _text(r["HEAD 파일(1_문서세트/)"]),
+        }
+        for r in _sheet(SUPPLEMENT, "보강 시나리오")
+        if r.get("ID") and r["프로젝트"] == project
+    ]
+
+
+def _contrast_headers(project: str) -> list[dict]:
+    return [
+        {
+            "id": _text(r["ID"]), "set": CONTRAST, "document": _text(r["문서"]), "owner": _text(r["소유 팀"]),
+            "kind": "", "base_version": _text(r["기준 버전"]), "file": None,
+            "expected_affected": r.get("영향 있음 팀 수"),
+            "group_column": _text(r.get("그룹 ID")),
+        }
+        for r in _sheet(SUPPLEMENT, "대조셋 시나리오")
+        if r.get("ID") and r["프로젝트"] == project
+    ]
+
+
+def _rows_of(book: Path, sheet: str, id_column: str, ids: set[str], known: set[str]) -> Iterator[tuple[str, dict]]:
+    """(시나리오 ID, 행) 중 이 프로젝트(ids) 것만. known(시나리오 시트에 있는 ID)에도 없는 ID면 DataError."""
+    for r in _sheet(book, sheet):
+        sid = _text(r.get(id_column))
+        if sid not in known:
+            raise DataError(f"{book.name} '{sheet}': 시나리오 시트에 없는 ID '{sid}'")
+        if sid in ids:
+            yield sid, r
+
+
+def _gold_rows(book: Path, sheet: str, id_column: str, ids: set[str], *, known: set[str]) -> dict[str, list[dict]]:
+    """시나리오 ID → 정답 diff 행 (build_judge_input이 읽는 열 이름 그대로)."""
+    rows: dict[str, list[dict]] = defaultdict(list)
+    for sid, r in _rows_of(book, sheet, id_column, ids, known):
+        rows[sid].append({k: r.get(k) for k in ("구분", "위치", "항목", "이전 값", "이후 값")})
+    return dict(rows)
+
+
+def _labels(
+    book: Path, sheet: str, id_column: str, verdict_column: str, ids: set[str], *, known: set[str],
+) -> dict[str, dict[str, Label]]:
+    """시나리오 ID → {팀 이름 → 정답}. 판정 칸이 '영향 있음'·'영향 없음'이 아니거나 같은 쌍이 두 번 나오면 DataError."""
+    labels: dict[str, dict[str, Label]] = defaultdict(dict)
+    for sid, r in _rows_of(book, sheet, id_column, ids, known):
+        team, verdict = _text(r.get("팀")), _text(r.get(verdict_column))
+        where = f"{book.name} '{sheet}' {sid}·{team}"
+        if verdict not in (AFFECTED, NOT_AFFECTED):
+            raise DataError(f"{where}: 판정 칸 값 '{verdict}'을(를) 알 수 없습니다")
+        if team in labels[sid]:
+            raise DataError(f"{where}: 같은 쌍의 라벨이 두 번 있습니다")
+        labels[sid][team] = Label(affected=verdict == AFFECTED, boundary=_text(r.get("경계")) == "Y")
+    return dict(labels)
+
+
+def _group_map() -> dict[str, str]:
+    """변경 ID → 그룹 ID ('그룹 ID' 시트의 '묶인 변경'은 쉼표로 이은 ID 목록). 한 변경이 두 그룹에 있으면 DataError."""
+    groups: dict[str, str] = {}
+    for r in _sheet(SUPPLEMENT, "그룹 ID"):
+        group = _text(r["그룹 ID"])
+        for member in (m.strip() for m in _text(r["묶인 변경"]).split(",")):
+            if member and groups.setdefault(member, group) != group:
+                raise DataError(f"그룹 ID: {member}가 {groups[member]}와 {group}에 모두 있습니다")
+    return groups
+
+
+def _check(
+    scenarios: list[Scenario], headers: list[dict], teams: list[TeamInfo],
+    heads: dict[str, HeadDoc], groups: dict[str, str],
+) -> list[str]:
+    """시트끼리 맞는지 본다. 틀린 곳을 모두 모아 돌려준다 (하나씩 고치고 다시 돌리지 않게)."""
+    team_names = {t.name for t in teams}
+    problems: list[str] = []
+    seen: set[str] = set()
+    for s, h in zip(scenarios, headers, strict=True):
+        issues = _scenario_issues(s, h, team_names, heads, groups)
+        if s.id in seen:
+            issues.append("ID가 두 번 나옵니다")
+        seen.add(s.id)
+        problems += [f"{s.id}: {issue}" for issue in issues]
+    return problems
+
+
+def _scenario_issues(
+    s: Scenario, h: dict, team_names: set[str], heads: dict[str, HeadDoc], groups: dict[str, str],
+) -> list[str]:
+    issues: list[str] = []
+    head = heads.get(s.document)
+    if head is None:
+        issues.append(f"문서 '{s.document}'가 HEAD 현황에 없습니다")
+    else:
+        if s.owner_team != head.owner:
+            issues.append(f"소유 팀 '{s.owner_team}'이 HEAD 현황('{head.owner}')과 다릅니다")
+        # 시나리오는 지금 HEAD 위의 가상 제출이다. 버전이 다르면 diff·팀 문서 시점이 어긋난다 (0단계 5번)
+        if s.base_version != head.version:
+            issues.append(f"기준 버전 {s.base_version}이 HEAD 버전 {head.version}과 다릅니다")
+        if "head_file" in h and h["head_file"].resolve() != head.path.resolve():
+            issues.append(f"보강 시트의 HEAD 파일이 HEAD 현황 파일({head.path.name})과 다릅니다")
+    if s.file is not None and not s.file.is_file():
+        issues.append(f"제출본 파일이 없습니다: {s.file}")
+
+    if not s.gold_rows:
+        issues.append("정답 diff 행이 없습니다")
+    if not s.labels:
+        issues.append("영향 라벨이 없습니다")
+    if unknown := sorted(set(s.labels) - team_names):
+        issues.append(f"인원풀에 없는 팀 이름: {unknown}")
+    if s.owner_team in s.labels:
+        issues.append("소유 팀에 라벨이 있습니다 (소유 팀은 판정하지 않는다)")
+    expected = h.get("expected_affected")
+    actual = sum(label.affected for label in s.labels.values())
+    if expected is not None and int(expected) != actual:
+        issues.append(f"'영향 있음 팀 수'는 {expected}인데 라벨은 {actual}개입니다")
+
+    group_column = h.get("group_column")
+    if group_column is not None and group_column != groups.get(s.id, ""):
+        issues.append(f"시트의 그룹 ID '{group_column}'이 그룹 ID 대응표('{groups.get(s.id, '')}')와 다릅니다")
+    return issues
 
 
 # ───────────── 파싱 (실행 안에서 한 번만) ─────────────
@@ -159,18 +389,19 @@ class Parsed:
 
 
 def team_objects(data: Dataset, parsed: Parsed, changed_document: str) -> dict[int, Team]:
+    """팀 양식(Team·TeamDocument)을 채운다. 팀 문서는 마스킹을 거친 HEAD에서 outline·엔티티를 뽑는다."""
     docs: dict[str, list[TeamDocument]] = defaultdict(list)
     for name, head in data.heads.items():
         if name == changed_document:
             continue  # 운영도 바뀌는 문서 자신은 뺀다 (documents/service._impact_input)
         try:
-            doc = parsed.stored(head["path"]).document
+            doc = parsed.stored(head.path).document
         except ParseError as exc:
             print(f"  ! 팀 문서를 읽지 못해 뺍니다: {name} ({exc})", file=sys.stderr)
             continue
-        docs[head["owner"]].append(TeamDocument(name, outline(doc), entity_refs(doc), head["private"]))
+        docs[head.owner].append(TeamDocument(name, outline(doc), entity_refs(doc), head.private))
     return {
-        t["team_id"]: Team(t["team_id"], t["name"], t["description"], tuple(t["keywords"]), tuple(docs[t["name"]]))
+        t.team_id: Team(t.team_id, t.name, t.description, t.keywords, tuple(docs[t.name]))
         for t in data.teams
     }
 
@@ -179,12 +410,17 @@ def team_objects(data: Dataset, parsed: Parsed, changed_document: str) -> dict[i
 
 def build_problem(data: Dataset, parsed: Parsed, scenario: Scenario, *, gold_diff: bool) -> tuple[dict, dict[int, Team]]:
     head = data.heads[scenario.document]
-    rows = data.gold_rows.get(scenario.id, []) if gold_diff else parsed.rows(scenario, head["path"])
+    if gold_diff:
+        rows = list(scenario.gold_rows)
+    elif scenario.file is None:
+        raise ValueError(f"{scenario.id}: 제출본 파일이 없어 파이프라인 diff를 만들 수 없습니다 (--gold-diff로 돌린다)")
+    else:
+        rows = parsed.rows(scenario, head.path)
     teams = team_objects(data, parsed, scenario.document)
     owner = next((t for t in teams.values() if t.name == scenario.owner_team), None)
     problem = build_judge_input(
         document_name=scenario.document, owner_team=owner, rows=rows, teams=teams.values(),
-        document_team_private=head["private"],
+        document_team_private=head.private,
     )
     return problem, teams
 
@@ -241,6 +477,8 @@ def main() -> int:
     ap.add_argument("--project", choices=sorted(PROJECTS), default="A")
     ap.add_argument("--limit", type=int, help="앞에서부터 N건만")
     ap.add_argument("--only", nargs="*", help="이 시나리오 ID만 (예: TR-A-001 TR-A-071)")
+    ap.add_argument("--sets", nargs="+", choices=SETS, default=list(TUNING_SETS),
+                    help="판정할 변경 묶음. 기본은 조정용(기존·보강). 대조셋은 5단계 측정용이고 --gold-diff로만 돈다")
     ap.add_argument("--model", default="", help="비우면 운영 설정(LLM_FLAGSHIP_MODEL, 없으면 gpt-5-mini)")
     ap.add_argument("--effort", default=JUDGE_REASONING_EFFORT, help="추론 정도 (운영 기본값과 같게 시작)")
     ap.add_argument("--repeat", type=int, default=1, help="같은 입력을 N번 판정 (일치율)")
@@ -249,13 +487,20 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true", help="LLM을 부르지 않고 입력 크기만 본다")
     ap.add_argument("--label", default="", help="결과 폴더 이름에 붙일 말")
     args = ap.parse_args()
+    if CONTRAST in args.sets and not args.gold_diff:
+        ap.error("대조셋은 제출본 파일이 없어 --gold-diff로만 판정할 수 있습니다")
 
     data = load_dataset(args.project)
-    scenarios = [s for s in data.scenarios if not args.only or s.id in args.only][: args.limit]
+    scenarios = [
+        s for s in data.scenarios
+        if s.set in args.sets and (not args.only or s.id in args.only)
+    ][: args.limit]
     parsed = Parsed()
     model = model_name(args.model or settings.LLM_FLAGSHIP_MODEL)
 
-    print(f"[{args.project}] 시나리오 {len(scenarios)}건 입력을 만듭니다 (diff: {'정답' if args.gold_diff else '파이프라인'})")
+    by_set = ", ".join(f"{name} {sum(s.set == name for s in scenarios)}" for name in args.sets)
+    print(f"[{args.project}] 시나리오 {len(scenarios)}건({by_set}) 입력을 만듭니다"
+          f" (diff: {'정답' if args.gold_diff else '파이프라인'})")
     problems: list[tuple[Scenario, dict, dict[int, Team]]] = []
     input_errors = []
     for s in scenarios:
@@ -274,7 +519,7 @@ def main() -> int:
     print(f"  입력 {len(problems)}건, 실패 {len(input_errors)}건, 입력 글자 수 평균 {statistics.mean(sizes or [0]):.0f}"
           f" / 최대 {max(sizes or [0])}, 잘린 입력 {sum(bool(p.get('truncated')) for _, p, _ in problems)}건")
     asked = {(s.id, t["name"]) for s, p, _ in problems for t in p["teams"]}
-    wanted = {k for k in data.labels if k[0] in {s.id for s, _, _ in problems}}
+    wanted = {(s.id, team) for s, _, _ in problems for team in s.labels}
     print(f"  판정 쌍 {len(asked)}개, 라벨 없는 쌍 {len(asked - wanted)}개, 규칙으로 영향 없음인 라벨 {len(wanted - asked)}개 (팀 내부 문서)")
     if args.dry_run:
         return 0 if not input_errors else 1
@@ -305,17 +550,15 @@ def main() -> int:
             calls.append(call)
             cf.write(json.dumps(call, ensure_ascii=False) + "\n")
             asked = {t["name"] for t in problem["teams"]}
-            for (sid, team_name), label in data.labels.items():
-                if sid != s.id:
-                    continue
+            for team_name, label in s.labels.items():
                 if team_name in asked:
                     affected, confidence = r["verdicts"].get(team_name, (True, "낮음"))
                 else:  # 판정 대상이 아님 ('팀 내부' 문서, IMP-06) → 알림 없음
                     affected, confidence = False, "규칙"
-                team = {"name": team_name}
-                pair = {"scenario": s.id, "repeat": k, "team": team["name"], "label": label["affected"],
-                        "boundary": label["boundary"], "pred": affected, "confidence": confidence,
-                        "reason": (r.get("reasons") or {}).get(team["name"], r.get("error"))}
+                pair = {"scenario": s.id, "set": s.set, "group": s.group, "kind": s.kind, "repeat": k,
+                        "team": team_name, "label": label.affected, "boundary": label.boundary,
+                        "pred": affected, "confidence": confidence,
+                        "reason": (r.get("reasons") or {}).get(team_name, r.get("error"))}
                 pairs.append(pair)
                 pf.write(json.dumps(pair, ensure_ascii=False) + "\n")
             if r["error"]:
@@ -324,11 +567,12 @@ def main() -> int:
 
     latencies = sorted(c["latency_ms"] for c in calls if c["latency_ms"] is not None)
     judged_pairs = {(s.id, t["name"]) for s, p, _ in problems for t in p["teams"]}
+    labeled_pairs = {(s.id, team) for s, _, _ in problems for team in s.labels}
     summary = {
         "project": args.project, "model": model, "effort": args.effort, "prompt_version": PROMPT_VERSION,
-        "gold_diff": args.gold_diff, "repeat": args.repeat, "scenarios": len(problems),
+        "gold_diff": args.gold_diff, "repeat": args.repeat, "sets": args.sets, "scenarios": len(problems),
         "input_errors": input_errors,
-        "unlabeled_pairs": len(judged_pairs - set(data.labels)),
+        "unlabeled_pairs": len(judged_pairs - labeled_pairs),
         "rule_pairs": sum(p["confidence"] == "규칙" for p in pairs),  # 판정 대상 아님 (팀 내부 문서)
         "call_errors": sum(bool(c["error"]) for c in calls),
         "fallback_teams": sum(len(c["fallback"] or []) for c in calls),
@@ -337,10 +581,12 @@ def main() -> int:
         "tokens": {"input": sum(c["input_tokens"] or 0 for c in calls),
                    "output": sum(c["output_tokens"] or 0 for c in calls)},
         "metrics": metrics(pairs),
+        # 묶음별로도 본다: 대조셋만의 점수는 전체 점수에 묻히지 않게 따로 낸다 (테스트계획 2장 ②)
+        "metrics_by_set": {name: metrics([p for p in pairs if p["set"] == name]) for name in args.sets},
         "consistency": consistency(pairs) if args.repeat > 1 else None,
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps({k: summary[k] for k in ("metrics", "consistency", "latency_ms", "call_errors",
+    print(json.dumps({k: summary[k] for k in ("metrics", "metrics_by_set", "consistency", "latency_ms", "call_errors",
                                                "fallback_teams", "unlabeled_pairs", "rule_pairs")},
                      ensure_ascii=False, indent=2))
     return 0
