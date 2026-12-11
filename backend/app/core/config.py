@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from urllib.parse import quote_plus
 
@@ -79,6 +80,7 @@ class Settings(BaseSettings):
     LLM_TIMEOUT_SECONDS: str = ""  # 초. .env.example처럼 빈 값이어도 서버가 뜨도록 문자열로 받는다 (비면 60)
 
     # 임베딩 모델
+    HF_TOKEN: str = ""  # 젬마 모델 다운로드용
     EMBEDDING_DEVICE: str = "cpu"  # cpu | cuda
     # HF 커밋 해시(40자리). 비우면 받아 둔 최신 스냅샷을 쓴다.
     EMBEDDING_REVISION: str = ""
@@ -94,3 +96,7 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+# .env 값은 설정 객체에만 담기므로, 허깅페이스 라이브러리가 읽는 환경변수에도 넣는다
+if settings.HF_TOKEN:
+    os.environ.setdefault("HF_TOKEN", settings.HF_TOKEN)

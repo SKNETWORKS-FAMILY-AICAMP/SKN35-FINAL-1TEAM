@@ -4,6 +4,7 @@ import { Navigate, Outlet, useLocation } from 'react-router'
 
 import { authQueries } from '../../api/auth'
 import { useLogout, useSession } from '../../hooks/useAuth'
+import { useNotificationSocket } from '../../hooks/useNotificationSocket'
 import { useApplyTheme } from '../../hooks/useTheme'
 import Header from './Header'
 import NoProjectScreen from './NoProjectScreen'
@@ -21,6 +22,7 @@ function AppLayout() {
   const logout = useLogout()
   const { data: me } = useQuery(authQueries.me())
   useApplyTheme()
+  useNotificationSocket()
 
   if (session.unauthenticated) {
     return <Navigate to="/login" replace state={{ from: location.pathname }} />

@@ -46,6 +46,34 @@ class NotificationEvent(BaseModel):
     data: NotificationResponse
 
 
+class NotificationUpdateEvent(BaseModel):
+    """새 알림은 없지만 목록(읽음·응답 현황)이 바뀌었으니 다시 조회하라는 신호."""
+
+    type: Literal["notification_update"] = "notification_update"
+
+
+class SentTeamStatus(BaseModel):
+    team_id: int
+    team_name: str
+    recipient_count: int = Field(description="알림을 받은 팀원 수. 0이면 수신자 없음")
+    responded_count: int
+    need_work_count: int
+    responders: list[str] = Field(description="응답한 팀원 이름")
+
+
+class SentChangeResponse(BaseModel):
+    """제출자가 보낸 변경 1건과 영향 팀별 확인 현황."""
+
+    approval_id: int
+    document_id: int
+    version_id: int
+    version_number: int | None
+    document_name: str
+    decided_at: datetime | None
+    summary: str
+    teams: list[SentTeamStatus]
+
+
 class ImpactNotificationTargets(BaseModel):
     """LLM 판정 후 제출자가 확정한 대상. 문서 버전에 승인 시점까지 보관한다."""
 

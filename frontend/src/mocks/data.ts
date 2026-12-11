@@ -10,7 +10,7 @@ import type {
   Scope,
 } from '../api/documents'
 import type { AuditLog, ProjectOverview } from '../api/governance'
-import type { ConfirmedChange, ReceivedNotification, SentChange } from '../api/notifications'
+import type { ConfirmedChange, NotificationResponse, SentChange } from '../api/notifications'
 import type { CompanyUser } from '../api/organizations'
 import type {
   Invitation,
@@ -577,99 +577,99 @@ export const documentReview: DocumentReview = {
   ],
 }
 
-// toUserId 가 있으면 그 사람에게만, 없으면 targetTeams 의 팀원에게 간다 (목업 전용 필드)
-export const receivedNotifications: (ReceivedNotification & { toUserId?: number })[] = [
+const hoursAgo = (h: number) => new Date(Date.now() - h * 60 * 60 * 1000).toISOString()
+
+const notification = (
+  n: Pick<NotificationResponse, 'notification_id' | 'type' | 'title' | 'content' | 'created_at'> &
+    Partial<NotificationResponse>,
+): NotificationResponse => ({
+  approval_id: 1,
+  version_id: 1,
+  response: null,
+  project_id: 1,
+  to_user_id: 1,
+  from_user_id: 1,
+  is_read: 'N',
+  ...n,
+})
+
+// GET /notifications 응답 모양 (backend NotificationResponse).
+// mockToUserId 가 있으면 그 사람에게만, 없으면 mockTeam 팀원에게 간다 (목업 전용 필드)
+export const receivedNotifications: (NotificationResponse & {
+  mockToUserId?: number
+  mockTeam?: string
+})[] = [
   {
-    id: 'ntf-apr-1',
-    kind: 'APPROVAL_REQUEST',
-    toUserId: 4,
-    docId: '1',
-    doc: '요구사항정의서',
-    version: 'v2',
-    time: '2시간 전',
-    from: '홍길동 · 기획팀',
-    unread: true,
-    overdue: false,
-    summary: [],
-    targetTeams: [],
+    ...notification({
+      notification_id: 101,
+      type: 'APPROVAL_REQUEST',
+      title: '문서 승인 요청',
+      content: "'요구사항정의서' 문서의 승인을 요청했습니다.",
+      created_at: hoursAgo(2),
+    }),
+    mockToUserId: 4,
   },
   {
-    id: 'ntf-cr-1',
-    kind: 'CHANGE_REQUEST',
-    toUserId: 1,
-    docId: '1',
-    doc: '요구사항정의서',
-    version: 'v2',
-    time: '30분 전',
-    from: '박서연 · 주문·결제 개발',
-    unread: true,
-    overdue: false,
-    summary: ['FR-012 적용 시점에 예약 주문 기준이 빠져 있어요. 결제 시점 기준인지 확인 부탁드립니다.'],
-    targetTeams: [],
+    ...notification({
+      notification_id: 102,
+      type: 'DOCUMENT_CHANGE',
+      title: '영향 문서 변경 알림',
+      content: ["'요구사항정의서' 문서가 승인되었습니다.", ...reqDefSummary].join('\n'),
+      created_at: hoursAgo(2),
+    }),
+    mockTeam: '주문·결제 개발',
   },
   {
-    id: 'ntf-1',
-    kind: 'CHANGE',
-    docId: '1',
-    doc: '요구사항정의서',
-    version: 'v2',
-    time: '2시간 전',
-    from: '홍길동 · 기획팀',
-    unread: true,
-    overdue: false,
-    summary: reqDefSummary,
-    targetTeams: ['주문·결제 개발'],
+    ...notification({
+      notification_id: 103,
+      version_id: 2,
+      type: 'DOCUMENT_CHANGE',
+      title: '영향 문서 변경 알림',
+      content: [
+        "'UI 가이드' 문서가 승인되었습니다.",
+        '장바구니 무료배송 배지 위치가 결제 버튼 위로 이동했습니다.',
+        "배지 문구가 '7만 원 이상 무료배송'으로 갱신되었습니다.",
+      ].join('\n'),
+      created_at: hoursAgo(20),
+    }),
+    mockTeam: '주문·결제 개발',
   },
   {
-    id: 'ntf-2',
-    kind: 'CHANGE',
-    docId: '2',
-    doc: 'UI 가이드',
-    version: 'v4',
-    time: '어제 16:40',
-    from: '홍길동 · 디자인&퍼블리싱',
-    unread: true,
-    overdue: false,
-    summary: [
-      '장바구니 무료배송 배지 위치가 결제 버튼 위로 이동했습니다.',
-      "배지 문구가 '7만 원 이상 무료배송'으로 갱신되었습니다.",
-      '모바일 장바구니에도 같은 위치를 적용합니다.',
-    ],
-    targetTeams: ['주문·결제 개발'],
+    ...notification({
+      notification_id: 104,
+      version_id: 3,
+      type: 'DOCUMENT_CHANGE',
+      title: '영향 문서 변경 알림',
+      content: [
+        "'배송비 계산 API 명세서' 문서가 승인되었습니다.",
+        '도서산간 추가 배송비가 3,000원에서 5,000원으로 바뀌었습니다.',
+      ].join('\n'),
+      created_at: hoursAgo(52),
+    }),
+    mockTeam: '주문·결제 개발',
   },
   {
-    id: 'ntf-3',
-    kind: 'CHANGE',
-    docId: '3',
-    doc: '배송비 계산 API 명세서',
-    version: 'v2',
-    time: '2일 전',
-    from: '홍길동 · 주문·결제 개발',
-    unread: true,
-    overdue: true,
-    summary: [
-      '도서산간 추가 배송비가 3,000원에서 5,000원으로 바뀌었습니다.',
-      '무료배송 기준 금액이 70,000원으로 조정되었습니다.',
-      '제주·도서산간 판정 기준이 우편번호 단위로 명시되었습니다.',
-    ],
-    targetTeams: ['주문·결제 개발'],
+    ...notification({
+      notification_id: 105,
+      version_id: 5,
+      type: 'DOCUMENT_CHANGE',
+      title: '영향 문서 변경 알림',
+      content: ["'QA 테스트 케이스' 문서가 승인되었습니다.", '무료배송 경계값 케이스 4건이 추가되었습니다.'].join('\n'),
+      response: 'NOT_NEED',
+      is_read: 'Y',
+      created_at: hoursAgo(72),
+    }),
+    mockTeam: '주문·결제 개발',
   },
   {
-    id: 'ntf-4',
-    kind: 'CHANGE',
-    docId: '5',
-    doc: 'QA 테스트 케이스',
-    version: 'v5',
-    time: '3일 전',
-    from: '홍길동 · QA',
-    unread: false,
-    overdue: false,
-    summary: [
-      '무료배송 경계값 케이스 4건이 추가되었습니다.',
-      '69,999원과 70,000원 주문의 배송비 계산을 검증합니다.',
-      '12월 1일 이전 주문의 회귀 케이스도 포함했습니다.',
-    ],
-    targetTeams: ['주문·결제 개발'],
+    ...notification({
+      notification_id: 106,
+      type: 'APPROVAL_RESULT',
+      title: '문서 승인 완료',
+      content: "'요구사항정의서' 문서가 승인되었습니다.",
+      created_at: hoursAgo(1),
+    }),
+    mockToUserId: 1,
   },
 ]
 

@@ -16,6 +16,7 @@ analyze_version(analysis_id)
     워커가 기록에 더하는 값:
         result   DocumentAnalysisResult 형식 (app/documents/schemas.py)
         content  {"hash", "version", "paragraph_count"}  본문 해시 → 승인 요청 때 analysis_metadata에 저장
+        new_document_rows  새 문서(head 없음)만. 판정·요약용 변경 행 (앞쪽 NEW_DOCUMENT_ROWS개, 모두 '추가')
     COMPLETED면 3줄 요약(impact.summarize)과 영향 팀 판정(impact.judge)을 이 순서로 default 큐에 등록한다.
     요약이 몇 초면 끝나서 판정(~30초)보다 먼저 화면에 뜬다.
 
@@ -36,6 +37,8 @@ from app.core.enums import AnalysisStatus
 from app.core.redis_keys import analysis_key
 from app.pipeline.analyze import ParseError, analyze
 from app.pipeline.chunking.hashing import CONTENT_HASH_VERSION, content_hash
+from app.pipeline.diff.diff import diff_documents, to_rows
+from app.pipeline.models import ParsedDocument
 from app.pipeline.normalizing.normalize import finalize_blocks
 from app.storage import StorageError, get_storage
 from app.worker.celery_app import celery_app
@@ -58,6 +61,8 @@ SUMMARY_TASK = "impact.summarize"
 IMPACT_TASK = "impact.judge"
 # 업로드 원본 정리 목록 (sorted set: 저장 키 → 업로드 시각). Beat가 오래된 것 중 제출되지 않은 원본을 지운다
 UPLOAD_REGISTRY = "documents:temp_uploads"
+# 새 문서는 비교할 HEAD가 없어 내용 전체가 '추가'다. 판정·요약 입력이 너무 커지지 않게 앞쪽만 쓴다
+NEW_DOCUMENT_ROWS = 80
 
 
 
@@ -133,7 +138,25 @@ def _failed(analysis_id: int, message: str) -> dict:
     return {"version_id": analysis_id, "status": AnalysisStatus.FAILED, "error": message, "placeholder": False}
 
 
-def _run_analysis(analysis_id: int, record: dict) -> tuple[dict, dict]:
+def new_document_rows(document: ParsedDocument) -> list[dict]:
+    """새 문서(HEAD 없음)의 판정·요약용 변경 행: 빈 문서와 비교해 앞쪽 NEW_DOCUMENT_ROWS개를 '추가'로."""
+    empty = ParsedDocument(blocks=(), source_format=document.source_format)
+    return to_rows(diff_documents(empty, document), include_meta=False)[:NEW_DOCUMENT_ROWS]
+
+
+def _new_rows_extra(analysis_id: int, record: dict, document: ParsedDocument) -> dict:
+    """새 문서면 변경 행을 미리 만들어 기록에 넣는다 (요약·판정 작업이 캐시를 다시 읽고 비교하지 않게).
+    만들지 못해도 분석은 COMPLETED로 두고, 요약·판정이 예전처럼 직접 만든다."""
+    if record.get("head"):
+        return {}
+    try:
+        return {"new_document_rows": new_document_rows(document)}
+    except Exception:
+        logger.exception("새 문서 변경 행을 미리 만들지 못했습니다: analysis_id=%s", analysis_id)
+        return {}
+
+
+def _run_analysis(analysis_id: int, record: dict) -> tuple[dict, dict, dict]:
     storage = get_storage()
     new = get_prepared(storage, SourceFile(record["file_path"], record.get("file_hash")), submitted=True, redis=get_sync_redis())
     head = base = None
@@ -169,7 +192,7 @@ def _run_analysis(analysis_id: int, record: dict) -> tuple[dict, dict]:
         **result.as_dict(),
         "placeholder": False,
     }
-    return payload, content
+    return payload, content, _new_rows_extra(analysis_id, record, new.document)
 
 
 @celery_app.task(
@@ -207,8 +230,9 @@ def analyze_version(self, analysis_id: int) -> str:
         logger.error("분석이 반복해서 중단되어 실패로 끝냅니다: analysis_id=%s starts=%s", analysis_id, record["starts"])
         return AnalysisStatus.FAILED
 
+    extra: dict = {}
     try:
-        payload, content = _run_analysis(analysis_id, record)
+        payload, content, extra = _run_analysis(analysis_id, record)
     except FileNotFoundError:
         logger.warning("분석할 파일이 없습니다: analysis_id=%s", analysis_id)
         payload, content = _failed(analysis_id, MISSING_FILE_MESSAGE), None
@@ -225,7 +249,8 @@ def analyze_version(self, analysis_id: int) -> str:
         logger.exception("분석 실패: analysis_id=%s", analysis_id)
         payload, content = _failed(analysis_id, UNKNOWN_ERROR_MESSAGE), None
 
-    extra = {"content": content} if content else {}
+    if content:
+        extra["content"] = content
     written = _set_result(redis, key, payload, **extra)
     if written and payload["status"] == AnalysisStatus.COMPLETED:
         # 3줄 요약 → 영향 팀 판정 (app/worker/tasks/impact.py). 이름으로 보내 순환 import를 피한다

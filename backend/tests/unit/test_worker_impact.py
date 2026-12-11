@@ -352,11 +352,62 @@ def test_rows_failure_falls_back_to_all_teams_affected_not_unaffected(env):
 
 def test_long_new_document_is_cut_to_first_rows(env):
     # 새 문서는 비교할 HEAD가 없어 전체가 '추가'다. 판정·요약 입력이 너무 커지지 않게 앞쪽만 넘긴다
-    body = "\n\n".join(f"일반 문단 {i}번 설명입니다." for i in range(tasks.NEW_DOCUMENT_ROWS + 20))
+    body = "\n\n".join(f"일반 문단 {i}번 설명입니다." for i in range(doc_tasks.NEW_DOCUMENT_ROWS + 20))
     client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, True), judgment(6, False)]),
                      summary=SummaryOutput(lines=["요약"]))
     use_llm(env, client)
     analyzed(env, 23, head=None, new=f"요구사항\n====\n\n{body}\n")
 
     assert run(23) == "COMPLETED"
-    assert len(client.inputs["JudgeOutput"]["changes"]) == tasks.NEW_DOCUMENT_ROWS
+    assert len(client.inputs["JudgeOutput"]["changes"]) == doc_tasks.NEW_DOCUMENT_ROWS
+
+
+def spy_prepared(env):
+    """impact 작업이 파싱 캐시에서 꺼낸 원본 키 목록 (꺼내는 일은 그대로 한다)."""
+    keys = []
+    original = tasks.get_prepared
+
+    def spy(storage, source, **kwargs):
+        keys.append(source.storage_key)
+        return original(storage, source, **kwargs)
+
+    env.monkeypatch.setattr(tasks, "get_prepared", spy)
+    return keys
+
+
+def test_analysis_stores_new_document_rows_once(env):
+    # 새 문서 변경 행은 분석 작업이 한 번 만들어 기록에 넣고, 요약·판정은 제출 파일을 다시 읽지 않는다
+    client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, True), judgment(6, False)]),
+                     summary=SummaryOutput(lines=["요약"]))
+    use_llm(env, client)
+    record = analyzed(env, 24, head=None)
+    _, stored = impact_of(env, 24)
+    assert stored["new_document_rows"] and {r["유형"] for r in stored["new_document_rows"]} == {"추가"}
+
+    keys = spy_prepared(env)
+    assert run(24) == "COMPLETED"
+    assert record["file_path"] not in keys  # 팀 문서만 읽었다
+    assert len(client.inputs["SummaryOutput"]["changes"]) == len(stored["new_document_rows"])
+
+
+def test_modified_document_does_not_store_new_document_rows(env):
+    analyzed(env, 25)
+    _, stored = impact_of(env, 25)
+    assert "new_document_rows" not in stored
+
+
+def test_record_without_stored_rows_still_builds_new_document_rows(env):
+    # 배포 전에 만든 기록(new_document_rows 없음)도 예전처럼 직접 만든다
+    client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, True), judgment(6, False)]),
+                     summary=SummaryOutput(lines=["요약"]))
+    use_llm(env, client)
+    record = analyzed(env, 26, head=None)
+    key = doc_tasks.analysis_key(26)
+    saved = json.loads(env.redis.get(key))
+    expected = saved.pop("new_document_rows")
+    env.redis.set(key, json.dumps(saved), ex=3600)
+
+    keys = spy_prepared(env)
+    assert run(26) == "COMPLETED"
+    assert record["file_path"] in keys
+    assert len(client.inputs["JudgeOutput"]["changes"]) == len(expected)
