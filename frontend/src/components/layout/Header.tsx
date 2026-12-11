@@ -5,6 +5,7 @@ import { Link, useLocation } from 'react-router'
 import { documentQueries } from '../../api/documents'
 import { notificationQueries } from '../../api/notifications'
 import { useCurrentUser } from '../../hooks/useAuth'
+import { useReadOnOpen } from '../../hooks/useReadOnOpen'
 
 const PAGE_TITLES: Record<string, string> = {
   '/dashboard': '대시보드',
@@ -34,6 +35,7 @@ function Header({ onOpenMenu }: HeaderProps) {
   const { data: notifications = [] } = useQuery(notificationQueries.received())
 
   const unread = notifications.filter((n) => n.unread)
+  const { readOnOpen } = useReadOnOpen()
   const title = pathname.startsWith('/documents/')
     ? '변경사항 비교'
     : (PAGE_TITLES[pathname] ?? '프로젝트')
@@ -142,7 +144,10 @@ function Header({ onOpenMenu }: HeaderProps) {
                   <li key={n.id}>
                     <Link
                       to={n.href}
-                      onClick={() => setAlertsOpen(false)}
+                      onClick={() => {
+                        setAlertsOpen(false)
+                        readOnOpen(n)
+                      }}
                       className="flex cursor-pointer gap-2.5 border-b border-background-800/80 px-3.5 py-3 transition last:border-0 hover:bg-background-800/70"
                     >
                       <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-red-400" />

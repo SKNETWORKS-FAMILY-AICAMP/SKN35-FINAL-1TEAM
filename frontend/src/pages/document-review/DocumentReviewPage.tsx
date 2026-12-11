@@ -30,6 +30,13 @@ const STATUS_TO_APPROVAL: Record<SubmissionStatus, ApprovalStatus> = {
   CANCELED: 'pending',
 }
 
+// 제출 버전 라벨. 승인 결과 알림 링크로 처리 끝난 버전을 열어도 상태가 맞게 보이도록
+const CANDIDATE_LABEL: Record<ApprovalStatus, string> = {
+  pending: '검토 중',
+  approved: '승인됨',
+  rejected: '반려됨',
+}
+
 const DIFF_MODES: { key: DiffMode; label: string }[] = [
   { key: 'split', label: '나란히' },
   { key: 'unified', label: '통합' },
@@ -117,7 +124,7 @@ function DocumentReviewPage() {
               </span>
               <i className="ri-arrow-right-line text-caption text-foreground-600" />
               <span className="rounded-sm border border-primary-500/30 px-1.5 py-0.5 text-primary-300">
-                {review.candidateVersion} 검토 중
+                {review.candidateVersion} {CANDIDATE_LABEL[approvalStatus]}
               </span>
             </span>
           </div>
@@ -226,7 +233,7 @@ function DocumentReviewPage() {
           <DiffView
             mode={mode}
             oldLabel={`이전 ${review.headVersion}`}
-            newLabel={`${review.candidateVersion} · 검토 중`}
+            newLabel={`${review.candidateVersion} · ${CANDIDATE_LABEL[approvalStatus]}`}
             view={review.view}
           />
           <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-background-700/60 pt-3 text-small text-foreground-500">

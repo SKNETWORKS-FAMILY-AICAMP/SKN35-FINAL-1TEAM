@@ -967,27 +967,8 @@ export const pendingHandlers = [
   }),
   http.get(`${API}/notifications/sent`, ({ request }) => {
     const member = getMockMember(request)
-    // 목업의 보낸 변경은 모두 홍길동이 제출한 건. 화면용 목업을 backend SentChangeResponse 형태로 바꿔 보낸다
-    const mine = !member || member.name === '홍길동' ? sentChanges : []
-    return HttpResponse.json(
-      mine.map((change, index) => ({
-        approval_id: index + 1,
-        document_id: Number(change.docId),
-        version_id: index + 1,
-        version_number: Number(change.version.replace('v', '')) || null,
-        document_name: change.doc,
-        decided_at: new Date().toISOString(),
-        summary: change.summary.join('\n'),
-        teams: change.targetTeams.map((team, teamIndex) => ({
-          team_id: teamIndex + 1,
-          team_name: team.name,
-          recipient_count: 2,
-          responded_count: team.state === 'done' ? 1 : 0,
-          need_work_count: 0,
-          responders: team.by ? [team.by] : [],
-        })),
-      })),
-    )
+    // 목업의 보낸 변경은 모두 홍길동이 제출한 건
+    return HttpResponse.json(!member || member.name === '홍길동' ? sentChanges : [])
   }),
   // backend: 승인 결과 알림만 읽음 처리 가능. 남의 알림·다른 종류는 404
   http.post<{ id: string }>(`${API}/notifications/:id/read`, ({ params, request }) => {

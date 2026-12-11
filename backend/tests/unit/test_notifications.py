@@ -787,3 +787,41 @@ async def test_sent_changes_count_team_responses_and_empty_teams(database):
         database, SimpleNamespace(user_id=22, company_id=1), limit=20, offset=0
     ) == []
     assert await service.get_submitter_user_ids(database, 1) == [11]
+
+
+@pytest.mark.asyncio
+async def test_sent_changes_page_skips_approvals_without_impact_teams(database):
+    # 영향 팀 없는 승인이 더 최근이어도 limit 한 칸을 차지하지 않는다.
+    now = datetime.now(UTC)
+    database.session.get(DocumentVersion, 1).analysis_metadata = {
+        "notification_targets": {"project_id": 1, "team_ids": [1], "summary": ""}
+    }
+    approval = database.session.get(DocumentApproval, 1)
+    approval.status = ApprovalStatus.APPROVED
+    approval.decided_at = now
+    for version_id, metadata in ((2, {"notification_targets": {"project_id": 1, "team_ids": [], "summary": ""}}), (3, None)):
+        database.session.add(
+            DocumentVersion(
+                version_id=version_id,
+                document_id=1,
+                project_team_id=1,
+                name="no impact",
+                upload_user=10,
+                analysis_metadata=metadata,
+            )
+        )
+        database.session.flush()
+        database.session.add(
+            DocumentApproval(
+                approval_id=version_id,
+                version_id=version_id,
+                to_user_id=20,
+                from_user_id=10,
+                status=ApprovalStatus.APPROVED,
+                decided_at=now.replace(year=now.year + 1),
+            )
+        )
+    database.session.flush()
+    submitter = SimpleNamespace(user_id=11, company_id=1)
+    page = await service.list_sent_changes(database, submitter, limit=1, offset=0)
+    assert [change.approval_id for change in page] == [1]

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections import defaultdict
 
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -224,10 +225,8 @@ async def respond_to_notification(
 
 async def get_submitter_user_ids(db: AsyncSession, approval_id: int) -> list[int]:
     """영향 팀 응답 현황이 바뀌었을 때 갱신 신호를 받을 제출자."""
-    submitter = await repository.get_submitter_member_id(db, approval_id)
-    if submitter is None:
-        return []
-    return await repository.get_member_user_ids(db, [submitter])
+    user_id = await repository.get_submitter_user_id(db, approval_id)
+    return [] if user_id is None else [user_id]
 
 
 async def mark_notification_read(
@@ -276,15 +275,16 @@ async def list_sent_changes(
         db, {team_id for _, _, targets in changes for team_id in targets.team_ids}
     )
 
+    # 응답 목록을 (승인, 팀) 기준으로 한 번만 묶는다.
+    by_team: dict[tuple[int, int | None], list[tuple[str, str | None]]] = defaultdict(list)
+    for approval_id, team_id, name, response in responses:
+        by_team[(approval_id, team_id)].append((name, response))
+
     result = []
     for approval, version, targets in changes:
         teams = []
         for team_id in dict.fromkeys(targets.team_ids):
-            members = [
-                (name, response)
-                for approval_id, member_team_id, name, response in responses
-                if approval_id == approval.approval_id and member_team_id == team_id
-            ]
+            members = by_team.get((approval.approval_id, team_id), [])
             teams.append(
                 SentTeamStatus(
                     team_id=team_id,

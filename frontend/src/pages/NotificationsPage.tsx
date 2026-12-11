@@ -5,17 +5,18 @@ import { Link } from 'react-router'
 import type { TeamResponse } from '../api/documents'
 import {
   NOTIFICATION_KIND_LABEL,
-  markNotificationRead,
   notificationQueries,
   respondToNotification,
   type NotificationKind,
   type ReceivedNotification,
   type SentChange,
+  type TeamCheck,
 } from '../api/notifications'
 import Badge, { type BadgeTone } from '../components/Badge'
 import ChangeRequestDialog from '../components/ChangeRequestDialog'
 import Toast from '../components/Toast'
 import { useCurrentUser } from '../hooks/useAuth'
+import { useReadOnOpen } from '../hooks/useReadOnOpen'
 import { useToast } from '../hooks/useToast'
 
 type Tab = 'received' | 'sent'
@@ -61,8 +62,34 @@ function receivedStats(items: ReceivedNotification[]): Stat[] {
   ]
 }
 
+// 영향 팀 칩 모양. none = 알림 받을 팀원이 없어 응답할 수 없는 팀
+const TEAM_CHIP: Record<TeamCheck['state'], { className: string; icon: string; label: string }> = {
+  done: {
+    className: 'border-accent-500/30 bg-accent-500/10 text-accent-300',
+    icon: 'ri-check-line',
+    label: '확인완료',
+  },
+  pending: {
+    className: 'border-amber-400/30 bg-amber-400/10 text-amber-300',
+    icon: 'ri-time-line',
+    label: '미확인',
+  },
+  none: {
+    className: 'border-background-600/70 bg-background-800/60 text-foreground-500',
+    icon: 'ri-user-unfollow-line',
+    label: '수신자 없음',
+  },
+}
+
+const SENT_TONE: Record<SentChange['status'], BadgeTone> = {
+  '확인 완료': 'accent',
+  '확인 진행': 'warning',
+  '수신자 없음': 'warning',
+}
+
 function sentStats(items: SentChange[]): Stat[] {
-  const teams = items.flatMap((c) => c.targetTeams)
+  // 수신자 없는 팀은 응답할 수 없으니 확인/미확인 어느 쪽에도 세지 않는다
+  const teams = items.flatMap((c) => c.targetTeams).filter((t) => t.state !== 'none')
   const done = teams.filter((t) => t.state === 'done').length
   return [
     { label: '확인 완료 팀', value: done, tone: 'text-accent-400', hint: '영향 팀 응답 기준' },
@@ -135,13 +162,7 @@ function NotificationsPage() {
   })
 
   // 승인 결과 알림은 열어 보거나 확인을 누르면 읽음이 된다
-  const markRead = useMutation({
-    mutationFn: (id: string) => markNotificationRead(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] }),
-  })
-  const readOnOpen = (n: ReceivedNotification) => {
-    if (n.kind === 'APPROVAL_RESULT' && n.unread) markRead.mutate(n.id)
-  }
+  const { markRead, readOnOpen } = useReadOnOpen()
 
   const unreadCount = received.filter((n) => n.unread).length
   const stats = tab === 'received' ? receivedStats(received) : sentStats(sent)
@@ -304,7 +325,8 @@ function NotificationsPage() {
       {tab === 'sent' && (
         <section className="space-y-3">
           {sent.map((change) => {
-            const doneCount = change.targetTeams.filter((t) => t.state === 'done').length
+            const answerable = change.targetTeams.filter((t) => t.state !== 'none')
+            const doneCount = answerable.filter((t) => t.state === 'done').length
             return (
               <article key={change.id} className="panel p-4 md:p-5">
                 <div className="flex flex-wrap items-start justify-between gap-2">
@@ -319,7 +341,7 @@ function NotificationsPage() {
                       <span className="rounded-sm border border-primary-500/30 bg-primary-500/10 px-1.5 py-0.5 text-caption text-primary-300">
                         검토 {change.version}
                       </span>
-                      <Badge tone={change.status === '확인 완료' ? 'accent' : 'warning'}>
+                      <Badge tone={SENT_TONE[change.status]}>
                         {change.status}
                       </Badge>
                     </div>
@@ -328,7 +350,7 @@ function NotificationsPage() {
                     </p>
                   </div>
                   <span className="shrink-0 text-small text-foreground-400">
-                    확인 {doneCount} / {change.targetTeams.length}
+                    확인 {doneCount} / {answerable.length}
                   </span>
                 </div>
 
@@ -341,14 +363,12 @@ function NotificationsPage() {
                   {change.targetTeams.map((team) => (
                     <span key={team.name} className="inline-flex flex-col gap-0.5">
                       <span
-                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-caption ${team.state === 'done' ? 'border-accent-500/30 bg-accent-500/10 text-accent-300' : 'border-amber-400/30 bg-amber-400/10 text-amber-300'}`}
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-caption ${TEAM_CHIP[team.state].className}`}
                       >
-                        <i
-                          className={`${team.state === 'done' ? 'ri-check-line' : 'ri-time-line'} text-small`}
-                        />
-                        {team.name} {team.state === 'done' ? '확인완료' : '미확인'}
+                        <i className={`${TEAM_CHIP[team.state].icon} text-small`} />
+                        {team.name} {TEAM_CHIP[team.state].label}
                       </span>
-                      {team.note && (
+                      {team.note && team.state !== 'none' && (
                         <span
                           className={`pl-1 text-caption leading-tight ${team.state === 'done' ? 'text-foreground-500' : 'text-amber-400'}`}
                           title={team.by ? `응답: ${team.by}` : undefined}

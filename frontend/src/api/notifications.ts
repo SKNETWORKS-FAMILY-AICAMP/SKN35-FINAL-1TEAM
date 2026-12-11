@@ -5,7 +5,7 @@ import { formatDateTime, type TeamResponse } from './documents'
 
 export interface TeamCheck {
   name: string
-  state: 'pending' | 'done'
+  state: 'pending' | 'done' | 'none' // none = 알림 받을 팀원이 없음
   by: string
   note?: string
 }
@@ -144,7 +144,7 @@ export interface SentChangeResponse {
 // 팀원 1명 이상이 응답하면 그 팀은 확인 완료로 본다. 인원은 note 로 같이 보여 준다
 function toTeamCheck(team: SentTeamStatusResponse): TeamCheck {
   if (team.recipient_count === 0) {
-    return { name: team.team_name, state: 'pending', by: '', note: '수신자 없음' }
+    return { name: team.team_name, state: 'none', by: '', note: '수신자 없음' }
   }
   const needWork = team.need_work_count > 0 ? ` · 작업 필요 ${team.need_work_count}명` : ''
   return {
@@ -157,15 +157,22 @@ function toTeamCheck(team: SentTeamStatusResponse): TeamCheck {
 
 export function toSent(change: SentChangeResponse): SentChange {
   const targetTeams = change.teams.map(toTeamCheck)
-  // 수신자 없는 팀은 응답할 사람이 없으니 완료 판단에서 뺀다
-  const answerable = change.teams.filter((t) => t.recipient_count > 0)
+  // 수신자 없는 팀은 응답할 사람이 없으니 완료 판단에서 뺀다.
+  // 모두 수신자 없음이면 every() 가 빈 배열에서 true 가 되므로 따로 표시한다
+  const answerable = targetTeams.filter((t) => t.state !== 'none')
+  const status: SentChange['status'] =
+    answerable.length === 0
+      ? '수신자 없음'
+      : answerable.every((t) => t.state === 'done')
+        ? '확인 완료'
+        : '확인 진행'
   return {
     id: String(change.approval_id),
     docId: String(change.document_id),
     doc: change.document_name,
     version: change.version_number ? `v${change.version_number}` : '-',
     time: change.decided_at ? formatDateTime(change.decided_at) : '',
-    status: answerable.every((t) => t.responded_count > 0) ? '확인 완료' : '확인 진행',
+    status,
     summary: change.summary.split('\n').filter((line) => line.trim()),
     targetTeams,
   }
@@ -177,7 +184,7 @@ export interface SentChange {
   doc: string
   version: string
   time: string
-  status: '확인 진행' | '확인 완료'
+  status: '확인 진행' | '확인 완료' | '수신자 없음'
   summary: string[]
   targetTeams: TeamCheck[]
 }

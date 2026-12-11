@@ -10,7 +10,12 @@ import type {
   Scope,
 } from '../api/documents'
 import type { AuditLog, ProjectOverview } from '../api/governance'
-import type { ConfirmedChange, NotificationResponse, SentChange } from '../api/notifications'
+import type {
+  ConfirmedChange,
+  NotificationResponse,
+  SentChangeResponse,
+  SentTeamStatusResponse,
+} from '../api/notifications'
 import type { CompanyUser } from '../api/organizations'
 import type {
   Invitation,
@@ -673,55 +678,66 @@ export const receivedNotifications: (NotificationResponse & {
   },
 ]
 
-export const sentChanges: SentChange[] = [
+// GET /notifications/sent 목업 = backend SentChangeResponse. 모두 홍길동이 제출한 건
+const team = (
+  team_id: number,
+  team_name: string,
+  recipient_count: number,
+  responders: string[],
+  need_work_count = 0,
+): SentTeamStatusResponse => ({
+  team_id,
+  team_name,
+  recipient_count,
+  responded_count: responders.length,
+  need_work_count,
+  responders,
+})
+
+export const sentChanges: SentChangeResponse[] = [
   {
-    id: 'sent-1',
-    docId: '1',
-    doc: '요구사항정의서',
-    version: 'v2',
-    time: '오늘 09:10',
-    status: '확인 진행',
-    summary: reqDefSummary,
-    targetTeams: [
-      { name: 'QA', state: 'done', by: '홍길동' },
-      { name: '디자인&퍼블리싱', state: 'pending', by: '' },
-      { name: '주문·결제 개발', state: 'pending', by: '', note: '2일 경과 · 리마인드 발송됨' },
-      { name: '공통기술·데이터', state: 'pending', by: '' },
+    approval_id: 901,
+    document_id: 1,
+    version_id: 901,
+    version_number: 2,
+    document_name: '요구사항정의서',
+    decided_at: hoursAgo(3),
+    summary: reqDefSummary.join('\n'),
+    teams: [
+      team(1, 'QA', 2, ['이도윤'], 1),
+      team(2, '디자인&퍼블리싱', 3, []),
+      team(3, '주문·결제 개발', 2, []),
+      // 활성 팀원이 없어 알림이 아무에게도 가지 않은 팀
+      team(4, '공통기술·데이터', 0, []),
     ],
   },
   {
-    id: 'sent-2',
-    docId: '2',
-    doc: 'UI 가이드',
-    version: 'v4',
-    time: '어제 16:40',
-    status: '확인 완료',
+    approval_id: 902,
+    document_id: 2,
+    version_id: 902,
+    version_number: 4,
+    document_name: 'UI 가이드',
+    decided_at: hoursAgo(20),
     summary: [
       '장바구니 무료배송 배지 위치가 결제 버튼 위로 이동했습니다.',
       "배지 문구가 '7만 원 이상 무료배송'으로 갱신되었습니다.",
       '모바일 장바구니에도 같은 위치를 적용합니다.',
-    ],
-    targetTeams: [
-      { name: '디자인&퍼블리싱', state: 'done', by: '홍길동' },
-      { name: '주문·결제 개발', state: 'done', by: '홍길동' },
-    ],
+    ].join('\n'),
+    teams: [team(2, '디자인&퍼블리싱', 3, ['박서연', '최유진']), team(3, '주문·결제 개발', 2, ['김민준'])],
   },
   {
-    id: 'sent-3',
-    docId: '3',
-    doc: '배송비 계산 API 명세서',
-    version: 'v2',
-    time: '11.22 14:05',
-    status: '확인 완료',
+    approval_id: 903,
+    document_id: 3,
+    version_id: 903,
+    version_number: 2,
+    document_name: '배송비 계산 API 명세서',
+    decided_at: hoursAgo(72),
     summary: [
       '도서산간 추가 배송비가 3,000원에서 5,000원으로 바뀌었습니다.',
       '무료배송 기준 금액이 70,000원으로 조정되었습니다.',
       '제주·도서산간 판정 기준이 우편번호 단위로 명시되었습니다.',
-    ],
-    targetTeams: [
-      { name: '주문·결제 개발', state: 'done', by: '홍길동' },
-      { name: '공통기술·데이터', state: 'done', by: '홍길동' },
-    ],
+    ].join('\n'),
+    teams: [team(3, '주문·결제 개발', 2, ['김민준']), team(4, '공통기술·데이터', 0, [])],
   },
 ]
 

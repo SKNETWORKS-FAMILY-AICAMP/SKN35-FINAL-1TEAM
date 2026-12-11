@@ -971,6 +971,9 @@ async def update_approval_request_approver(
             raise NotFoundError("프로젝트 승인자를 찾을 수 없습니다.")
         if not can_approve(project, approver, submitter):
             raise ForbiddenError("선택한 멤버에게 이 제출의 승인 권한이 없습니다.")
+        if approver.project_member_id == approval.to_user_id:
+            # 같은 사람을 다시 지정하면 기존 요청 알림을 닫고 똑같은 알림을 또 만들게 된다.
+            raise ConflictError("이미 지정된 승인권자입니다.")
 
         self_approval = approver.project_member_id == submitter.project_member_id
         # 이전 승인권자의 요청 알림은 더 처리할 수 없으니 새 알림을 만들기 전에 닫는다.
