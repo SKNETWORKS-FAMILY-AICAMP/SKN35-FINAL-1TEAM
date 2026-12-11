@@ -1,0 +1,179 @@
+"""Celery Beat가 정해진 시각에 돌리는 정리 작업 (default 큐). 일정은 celery_app.beat_schedule.
+
+expire_stuck_analyses (5분마다)
+    워커가 죽었거나 작업 등록이 유실돼 분석이 PENDING·RUNNING에 오래 머물면 프론트가 끝없이 기다린다.
+    대기(PENDING)는 만든 지 STUCK_MINUTES, 실행 중(RUNNING)은 시작한 지 RUNNING_STUCK_MINUTES가 지나면
+    FAILED("다시 시도")로, 판정·요약 중 안 채워진 칸은 (만든 지 STUCK_MINUTES 뒤) 대체 결과로 바꾼다
+    (판정 → 모든 후보 팀 영향 있음·낮음, 요약 → 빈 요약).
+
+cleanup_abandoned_uploads (매일 04:00)
+    업로드만 하고 승인 요청하지 않은 원본은 Redis 기록(24시간)이 사라져도 저장소 temp/에 남는다.
+    정리 목록(documents:temp_uploads, prepare_upload가 올림)에서 ABANDON_HOURS가 지난 것 중
+    DB 버전이 쓰지 않는 원본만 지운다. 파일 삭제는 되돌릴 수 없어서:
+      - 지우기 직전에 DB(document_version.s3_path)를 확인한다. DB를 못 읽으면 아무것도 지우지 않는다.
+      - 업로드 기록이 아직 살아 있으면(사용 중) 건너뛴다.
+      - 정리 목록에 없는 파일(목록에 올리기 전 실패한 업로드)은 건드리지 않는다.
+    파싱 캐시(parsed/)는 파일 내용 기준이라 다른 업로드·HEAD와 공유될 수 있어 지우지 않는다.
+
+cleanup_stale_parsed_cache (매일 04:30)
+    파싱 캐시는 서명(파서 버전·파싱 코드 지문·마스킹 키)이 바뀌면 다시 쓰이지 않는데 기한이 없어 계속 쌓인다.
+    정리 목록(documents:parsed_cache, 워커가 캐시를 저장할 때 올림)에서 지금 서명이 아닌 캐시만 지운다.
+      - 지금 서명을 하나라도 못 구하면(이 워커에 kordoc·마스킹 키 설정이 없음) 아무것도 지우지 않는다.
+      - 지운 캐시가 다시 필요하면 다음 분석 때 한 번 다시 파싱할 뿐이라 되돌릴 일이 없다.
+      - 정리 목록이 생기기 전에 만든 캐시는 목록에 없어 지우지 않는다.
+
+워커는 평소 DB를 읽지 않는다. 이 작업만 지울지 판단하려고 잠깐 연결하고 끊는다 (작업마다 새 엔진, 연결 풀 없음).
+"""
+
+import asyncio
+import logging
+import time
+from datetime import UTC, datetime
+from pathlib import PurePosixPath
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import NullPool
+
+from app.core.config import settings
+from app.core.enums import AnalysisStatus
+from app.core.redis_keys import ANALYSIS_PREFIX, PARSED_CACHE_REGISTRY, upload_key
+from app.storage import get_storage
+from app.worker.celery_app import celery_app
+from app.worker.parsed_cache import current_signature_ids
+from app.worker.tasks.documents import (
+    UPLOAD_REGISTRY,
+    get_sync_redis,
+    update_record,
+)
+from app.worker.tasks.impact import fallback_teams, fill_impact, ready_flags
+
+logger = logging.getLogger(__name__)
+
+# 대기(PENDING): 분석은 analyze 큐 맨 앞이라 지금 도는 작업 하나(최대 TASK_TIME_LIMIT 10분)만 기다린다 → 15분이면 워커가 없는 것
+STUCK_MINUTES = 15
+# 실행 중(RUNNING): 시작 시각(started_at)부터 작업 시간 제한(10분) + 여유. 그 뒤에도 RUNNING이면 워커가 죽은 것
+RUNNING_STUCK_MINUTES = 12
+STUCK_MESSAGE = "분석이 오래 걸려 중단되었습니다. 다시 시도해 주세요."
+STUCK_IMPACT_REASON = "자동 판정이 끝나지 않아 놓치지 않도록 영향 있음으로 두었습니다. 직접 확인해 주세요."
+ABANDON_HOURS = 48
+CLEANUP_BATCH = 500
+
+
+def _age_minutes(record: dict, now: datetime) -> float | None:
+    try:
+        created = datetime.fromisoformat(record["created_at"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=UTC)
+    return (now - created).total_seconds() / 60
+
+
+@celery_app.task(name="maintenance.expire_stuck_analyses")
+def expire_stuck_analyses(stuck_minutes: int = STUCK_MINUTES, running_stuck_minutes: int = RUNNING_STUCK_MINUTES) -> dict:
+    redis = get_sync_redis()
+    now = datetime.now(UTC)
+    counts = {"analysis_failed": 0, "impact_filled": 0}
+    outcome: list[str] = []  # 이번 기록에서 바꾼 것 (WATCH 재시도 때 다시 채운다)
+
+    def change(record):
+        outcome.clear()
+        age = _age_minutes(record, now)
+        if age is None:
+            return None
+        result = record.get("result", {})
+        started_at = record.get("started_at")
+        if result.get("status") == AnalysisStatus.RUNNING and isinstance(started_at, int | float):
+            stuck = (now.timestamp() - started_at) / 60 >= running_stuck_minutes
+        else:
+            stuck = age >= stuck_minutes
+        if not stuck:
+            return None
+        if result.get("status") in {AnalysisStatus.PENDING, AnalysisStatus.RUNNING}:
+            record["result"] = {
+                **result, "status": AnalysisStatus.FAILED, "error": STUCK_MESSAGE, "placeholder": False,
+            }
+            outcome.append("analysis_failed")
+            return record
+        impact = record.get("impact", {})
+        if result.get("status") == AnalysisStatus.COMPLETED and impact.get("placeholder", False) and "approval_request" not in record:
+            summary_ready, teams_ready = ready_flags(impact)
+            record["impact"] = fill_impact(
+                impact,
+                summary=None if summary_ready else [],
+                teams=None if teams_ready else fallback_teams(record.get("impact_input") or {}, STUCK_IMPACT_REASON),
+            )
+            outcome.append("impact_filled")
+            return record
+        return None
+
+    for key in redis.scan_iter(f"{ANALYSIS_PREFIX}:*", count=200):
+        if update_record(redis, key, change) is not None:
+            counts[outcome[0]] += 1
+    if any(counts.values()):
+        logger.warning("멈춘 분석 정리: %s", counts)
+    return counts
+
+
+async def _referenced_keys_async(keys: list[str]) -> set[str]:
+    from app.documents.models import DocumentVersion
+
+    engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
+    try:
+        async with engine.connect() as conn:
+            rows = await conn.execute(select(DocumentVersion.s3_path).where(DocumentVersion.s3_path.in_(keys)))
+            return {row[0] for row in rows}
+    finally:
+        await engine.dispose()
+
+
+def referenced_keys(keys: list[str]) -> set[str]:
+    """DB 버전이 쓰고 있는 저장 키. 워커 프로세스에는 돌고 있는 이벤트 루프가 없어 asyncio.run을 쓸 수 있다."""
+    return asyncio.run(_referenced_keys_async(keys))
+
+
+@celery_app.task(name="maintenance.cleanup_abandoned_uploads")
+def cleanup_abandoned_uploads(abandon_hours: int = ABANDON_HOURS) -> dict:
+    redis = get_sync_redis()
+    cutoff = time.time() - abandon_hours * 3600
+    keys = redis.zrangebyscore(UPLOAD_REGISTRY, 0, cutoff, start=0, num=CLEANUP_BATCH)
+    counts = {"deleted": 0, "kept_submitted": 0, "kept_in_use": 0}
+    if not keys:
+        return counts
+    referenced = referenced_keys(keys)  # 실패하면 예외 → 아무것도 지우지 않는다
+    storage = get_storage()
+    for key in keys:
+        if key in referenced:
+            counts["kept_submitted"] += 1  # 승인 요청된 원본 (DB 버전이 쓴다)
+            redis.zrem(UPLOAD_REGISTRY, key)
+            continue
+        upload_id = PurePosixPath(key).stem  # 저장 이름 = {upload_id}{확장자}
+        if redis.exists(upload_key(upload_id)):
+            counts["kept_in_use"] += 1  # 업로드 기록이 아직 살아 있다 → 다음 정리 때 다시 본다
+            continue
+        storage.delete(key)  # 없으면 조용히 넘어간다 (이미 지워졌거나 옮겨짐)
+        redis.zrem(UPLOAD_REGISTRY, key)
+        counts["deleted"] += 1
+    logger.info("버려진 업로드 정리: %s", counts)
+    return counts
+
+
+@celery_app.task(name="maintenance.cleanup_stale_parsed_cache")
+def cleanup_stale_parsed_cache() -> dict:
+    counts = {"deleted": 0, "kept": 0}
+    current = current_signature_ids()
+    if current is None:
+        logger.warning("지금 파싱 캐시 서명을 구하지 못해 정리하지 않습니다 (kordoc·마스킹 키 설정 확인)")
+        return {**counts, "skipped": True}
+    redis = get_sync_redis()
+    storage = get_storage()
+    for key, sig in redis.hscan_iter(PARSED_CACHE_REGISTRY, count=500):
+        if sig in current:
+            counts["kept"] += 1
+            continue
+        storage.delete(key)  # 없으면 조용히 넘어간다
+        redis.hdel(PARSED_CACHE_REGISTRY, key)
+        counts["deleted"] += 1
+    logger.info("지난 파싱 캐시 정리: %s", counts)
+    return counts

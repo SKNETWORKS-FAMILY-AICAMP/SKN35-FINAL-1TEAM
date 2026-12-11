@@ -1,10 +1,12 @@
 from datetime import datetime
+from typing import Literal
 
-from app.core.enums import YN
-from app.projects.models import ProjectMemberRole, ProjectStatus
+from app.projects.models import InvitationKind, ProjectMemberRole, ProjectStatus
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 MAX_MEMBERS_PER_REQUEST = 50
+MAX_INVITATIONS_PER_REQUEST = 50
+MAX_TEAM_KEYWORDS = 20
 
 
 # 프로젝트 생성 api request
@@ -22,6 +24,36 @@ class ProjectCreateRequest(BaseModel):
         return v
 
 
+# 프로젝트 수정 api request: 보낸 항목만 변경 (이름, 진행 상태 START·END)
+class ProjectUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    status: ProjectStatus | None = None
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+
+        v = v.strip()
+
+        if not v:
+            raise ValueError("프로젝트 이름을 입력해주세요.")
+
+        return v
+
+    @model_validator(mode="after")
+    def not_empty(self):
+        if self.name is None and self.status is None:
+            raise ValueError("변경할 항목을 입력해주세요.")
+        return self
+
+
+# PM 재지정 api request: 새 PM이 될 같은 회사 직원
+class ProjectPMUpdateRequest(BaseModel):
+    user_id: int = Field(gt=0)
+
+
 # 프로젝트 생성 api response
 class ProjectCreateResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -32,34 +64,107 @@ class ProjectCreateResponse(BaseModel):
     created_at: datetime
 
 
-# 프로젝트 팀 생성 api request: 팀을 만들면서 대표 팀장을 LEADER·승인권자로 등록
+def _clean_team_name(v: str) -> str:
+    v = v.strip()
+
+    if not v:
+        raise ValueError("팀 이름을 입력해주세요.")
+
+    return v
+
+
+def _clean_team_description(v: str | None) -> str | None:
+    if v is None:
+        return None
+
+    return v.strip() or None
+
+
+# 앞뒤 공백 제거, 빈 값·중복 제거 (입력 순서 유지)
+def _clean_team_keywords(v: list[str]) -> list[str]:
+    keywords = list(dict.fromkeys(k.strip() for k in v if k.strip()))
+
+    if not keywords:
+        raise ValueError("키워드를 하나 이상 입력해주세요.")
+    if any(len(k) > 50 for k in keywords):
+        raise ValueError("키워드는 50자 이하로 입력해주세요.")
+
+    return keywords
+
+
+# PL 초대 수락 api request: 팀 생성 폼 (팀명, 설명, 키워드, 초대할 팀원)
 class ProjectTeamCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=50)
-    team_leader: int = Field(gt=0)
-    description: str | None = Field(default=None, max_length=100)
+    description: str | None = Field(default=None, max_length=300)
+    keywords: list[str] = Field(min_length=1, max_length=MAX_TEAM_KEYWORDS)
+    member_user_ids: list[int] = Field(
+        default_factory=list, max_length=MAX_MEMBERS_PER_REQUEST
+    )
 
     @field_validator("name")
     @classmethod
     def strip_name(cls, v: str) -> str:
-        v = v.strip()
-
-        if not v:
-            raise ValueError("팀 이름을 입력해주세요.")
-
-        return v
+        return _clean_team_name(v)
 
     @field_validator("description")
     @classmethod
     def strip_description(cls, v: str | None) -> str | None:
-        if v is None:
-            return None
+        return _clean_team_description(v)
 
-        return v.strip() or None
+    @field_validator("keywords")
+    @classmethod
+    def clean_keywords(cls, v: list[str]) -> list[str]:
+        return _clean_team_keywords(v)
+
+    @field_validator("member_user_ids")
+    @classmethod
+    def unique_members(cls, v: list[int]) -> list[int]:
+        if any(user_id <= 0 for user_id in v):
+            raise ValueError("올바르지 않은 사용자입니다.")
+        if len(v) != len(set(v)):
+            raise ValueError("같은 사용자를 중복으로 초대할 수 없습니다.")
+        return v
 
 
-# 대표 팀장 변경 api request
-class ProjectTeamLeaderUpdateRequest(BaseModel):
-    team_leader: int = Field(gt=0)
+# 팀 정보 수정 api request: 보낸 항목만 변경
+# description은 null을 보내면 설명 삭제, 키워드는 보낸 목록으로 통째로 교체
+class ProjectTeamUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=50)
+    description: str | None = Field(default=None, max_length=300)
+    keywords: list[str] | None = Field(
+        default=None, min_length=1, max_length=MAX_TEAM_KEYWORDS
+    )
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, v: str | None) -> str | None:
+        return None if v is None else _clean_team_name(v)
+
+    @field_validator("description")
+    @classmethod
+    def strip_description(cls, v: str | None) -> str | None:
+        return _clean_team_description(v)
+
+    @field_validator("keywords")
+    @classmethod
+    def clean_keywords(cls, v: list[str] | None) -> list[str] | None:
+        return None if v is None else _clean_team_keywords(v)
+
+    @model_validator(mode="after")
+    def not_empty(self):
+        if not self.model_fields_set:
+            raise ValueError("변경할 항목을 입력해주세요.")
+        if "name" in self.model_fields_set and self.name is None:
+            raise ValueError("팀 이름을 입력해주세요.")
+        if "keywords" in self.model_fields_set and self.keywords is None:
+            raise ValueError("키워드를 하나 이상 입력해주세요.")
+        return self
+
+
+# 팀의 PL 1명
+class ProjectTeamPL(BaseModel):
+    user_id: int
+    name: str
 
 
 # 프로젝트 팀 1개 응답
@@ -68,8 +173,8 @@ class ProjectTeamResponse(BaseModel):
     project_id: int
     name: str
     description: str | None
-    team_leader: int
-    team_leader_name: str | None
+    keywords: list[str]
+    pls: list[ProjectTeamPL]
     member_count: int
 
 
@@ -83,20 +188,13 @@ class ProjectMemberCreateItem(BaseModel):
     user_id: int = Field(gt=0)
     project_team_id: int = Field(gt=0)
     role: ProjectMemberRole = ProjectMemberRole.MEMBER
-    is_approval: YN = YN.N
 
     @field_validator("role")
     @classmethod
-    def not_owner(cls, v: ProjectMemberRole) -> ProjectMemberRole:
-        if v == ProjectMemberRole.OWNER:
-            raise ValueError("OWNER 권한은 부여할 수 없습니다.")
+    def not_pm(cls, v: ProjectMemberRole) -> ProjectMemberRole:
+        if v == ProjectMemberRole.PM:
+            raise ValueError("PM 권한은 부여할 수 없습니다.")
         return v
-
-    @model_validator(mode="after")
-    def approval_only_leader(self) -> "ProjectMemberCreateItem":
-        if self.is_approval == YN.Y and self.role != ProjectMemberRole.LEADER:
-            raise ValueError("승인권자는 LEADER만 지정할 수 있습니다.")
-        return self
 
 
 # 프로젝트 멤버 일괄 추가 api request
@@ -116,23 +214,16 @@ class ProjectMembersCreateRequest(BaseModel):
         return v
 
 
-# 프로젝트 멤버 수정 api request: 보낸 항목만 변경
+# 프로젝트 멤버 수정 api request: PL 권한 부여·해제
 class ProjectMemberUpdateRequest(BaseModel):
-    role: ProjectMemberRole | None = None
-    is_approval: YN | None = None
+    role: ProjectMemberRole
 
     @field_validator("role")
     @classmethod
-    def not_owner(cls, v: ProjectMemberRole | None) -> ProjectMemberRole | None:
-        if v == ProjectMemberRole.OWNER:
-            raise ValueError("OWNER 권한은 부여할 수 없습니다.")
+    def not_pm(cls, v: ProjectMemberRole) -> ProjectMemberRole:
+        if v == ProjectMemberRole.PM:
+            raise ValueError("PM 권한은 부여할 수 없습니다.")
         return v
-
-    @model_validator(mode="after")
-    def at_least_one(self) -> "ProjectMemberUpdateRequest":
-        if self.role is None and self.is_approval is None:
-            raise ValueError("변경할 항목을 입력해주세요.")
-        return self
 
 
 # 프로젝트 멤버 1명 응답
@@ -144,7 +235,6 @@ class ProjectMemberCreateResponse(BaseModel):
     project_team_id: int
     user_id: int
     role: ProjectMemberRole
-    is_approval: YN
 
 
 # 프로젝트 멤버 일괄 추가 api response
@@ -174,11 +264,10 @@ class ProjectDetailResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     my_role: ProjectMemberRole
-    my_is_approval: YN
     my_project_team_id: int | None
 
 
-# 프로젝트 멤버 목록의 멤버 1명 응답 (팀 배정 전 OWNER는 project_team_id가 None)
+# 프로젝트 멤버 목록의 멤버 1명 응답 (PM은 팀 소속이 없어 project_team_id가 None)
 class ProjectMemberDetail(BaseModel):
     project_member_id: int
     project_team_id: int | None
@@ -186,7 +275,6 @@ class ProjectMemberDetail(BaseModel):
     name: str
     email: str
     role: ProjectMemberRole
-    is_approval: YN
 
 
 # 프로젝트 멤버 목록 api response
@@ -204,7 +292,39 @@ class ApproverItem(BaseModel):
     is_pm: bool
 
 
-# 승인권자 후보 목록 api response (PM 본인 제출은 self_approval=True, 후보 없음)
+# 승인권자 후보 목록 api response (PM·PL 본인 제출은 self_approval=True, 후보 없음)
 class ApproverListResponse(BaseModel):
     self_approval: bool
     approvers: list[ApproverItem]
+
+
+# PL 초대 api request: 같은 회사 직원 여러 명을 PL로 초대
+class ProjectInvitationCreateRequest(BaseModel):
+    user_ids: list[int] = Field(min_length=1, max_length=MAX_INVITATIONS_PER_REQUEST)
+
+    @field_validator("user_ids")
+    @classmethod
+    def unique_users(cls, v: list[int]) -> list[int]:
+        if any(user_id <= 0 for user_id in v):
+            raise ValueError("올바르지 않은 사용자입니다.")
+        if len(v) != len(set(v)):
+            raise ValueError("같은 사용자를 중복으로 초대할 수 없습니다.")
+        return v
+
+
+# 초대 1건 응답 (PL 초대는 수락 전 project_team_id·team_name이 None)
+# excluded_user_ids: 내가 받은 대기 중 PL 초대에서만 채움. 팀원으로 초대할 수 없는 사람
+# (프로젝트 멤버, 대기 중 초대가 있는 사람). 팀 생성 폼의 팀원 후보에서 뺀다
+class InvitationResponse(BaseModel):
+    invitation_id: int
+    kind: InvitationKind
+    status: Literal["PENDING", "ACCEPTED"]
+    project_id: int
+    project_name: str
+    project_team_id: int | None
+    team_name: str | None
+    invited_by: str
+    invitee_user_id: int
+    invitee_name: str
+    created_at: datetime
+    excluded_user_ids: list[int] = []

@@ -35,7 +35,7 @@ class ReadSession:
 
 
 @pytest.fixture
-def database():
+def database(sqlite_schema):
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine)
     with Session(engine) as session:
@@ -48,12 +48,12 @@ def database():
         for project_id in (1, 2, 3):
             session.add(Project(
                 project_id=project_id, company_id=1,
-                name=f"project {project_id}", project_owner=1,
+                name=f"project {project_id}",
             ))
             session.flush()
             session.add(ProjectTeam(
                 project_team_id=project_id, project_id=project_id,
-                name=f"team {project_id}", team_leader=1,
+                name=f"team {project_id}",
             ))
             session.flush()
             session.add(ProjectMember(
@@ -61,7 +61,7 @@ def database():
                 project_team_id=project_id, user_id=1,
             ))
         session.add(ProjectTeam(
-            project_team_id=4, project_id=1, name="other team", team_leader=1,
+            project_team_id=4, project_id=1, name="other team",
         ))
         session.flush()
         # Accessible projects, another team's private document, deleted
@@ -107,17 +107,17 @@ async def test_project_filter_and_document_visibility(database):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["missing", "other_company", "nonmember"])
-async def test_inaccessible_project_is_not_found(monkeypatch, case):
-    user = SimpleNamespace(user_id=1, company_id=1)
-    project = None if case == "missing" else SimpleNamespace(
-        company_id=2 if case == "other_company" else 1,
-    )
-    monkeypatch.setattr(repository, "get_project", AsyncMock(return_value=project))
-    monkeypatch.setattr(repository, "get_member", AsyncMock(return_value=None))
+async def test_inaccessible_project_is_not_found(database, monkeypatch, case):
+    db, user = database
+    project_id = 99 if case == "missing" else 1
+    if case == "other_company":
+        user = SimpleNamespace(user_id=1, company_id=2)
+    elif case == "nonmember":
+        user = SimpleNamespace(user_id=99, company_id=1)
     query = AsyncMock()
     monkeypatch.setattr(repository, "list_head_documents", query)
     with pytest.raises(NotFoundError):
-        await service.list_documents(object(), user, 1)
+        await service.list_documents(db, user, project_id)
     query.assert_not_awaited()
 
 

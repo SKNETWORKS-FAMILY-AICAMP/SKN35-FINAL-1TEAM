@@ -7,6 +7,7 @@ import type {
   ImpactCandidate,
   ImpactSuggestion,
 } from '../../api/submissions'
+import AnalysisNotices, { MaskedText } from '../../components/AnalysisNotices'
 import Badge from '../../components/Badge'
 
 type SummaryScenario = 'verified' | 'failed'
@@ -63,7 +64,7 @@ function ChangeRows({ rows, compact }: { rows: ChangeRow[]; compact?: boolean })
                 <span>{row.항목} 칸</span>
               </p>
               <p className={`mt-1 ${oldText} leading-relaxed text-foreground-400`}>
-                {row['이후 값']}
+                <MaskedText text={row['이후 값']} />
               </p>
               <p className="mt-1 text-caption text-foreground-500">
                 행 이름이 바뀌어 같은 행의 칸을 함께 보여 줍니다.
@@ -86,12 +87,12 @@ function ChangeRows({ rows, compact }: { rows: ChangeRow[]; compact?: boolean })
             </p>
             {kind !== '추가' && row['이전 값'] && (
               <p className={`mt-1 ${oldText} leading-relaxed text-red-200/80 line-through`}>
-                {row['이전 값']}
+                <MaskedText text={row['이전 값']} />
               </p>
             )}
             {kind !== '삭제' && row['이후 값'] && (
               <p className={`mt-1 ${newText} leading-relaxed text-foreground-50`}>
-                {row['이후 값']}
+                <MaskedText text={row['이후 값']} />
               </p>
             )}
           </li>
@@ -133,8 +134,10 @@ function ReviewStep({
   const [scenario, setScenario] = useState<SummaryScenario>('verified')
   const [summaryOverride, setSummaryOverride] = useState('')
 
-  // 백엔드가 영향 팀 판정·요약을 아직 연결하지 않아 빈 결과를 줄 때 (데모 시나리오 대신 안내를 보여 준다)
+  // 워커가 영향 팀 판정·요약을 아직 채우지 않았을 때 (조회는 자동으로 반복). 요약(몇 초)이 판정(~30초)보다 먼저 온다
   const notReady = impact?.placeholder === true
+  const summaryPending = impact != null && !impact.summaryReady
+  const teamsPending = impact != null && !impact.teamsReady
   const teams = editedTeams ?? impact?.impactTeams ?? []
   const rows = analysis.changes
   const countOf = (kind: string) =>
@@ -191,6 +194,12 @@ function ReviewStep({
             </div>
           )}
 
+          <AnalysisNotices
+            pii={analysis.pii}
+            warnings={analysis.warnings}
+            audience="submitter"
+          />
+
           <div className="panel p-4 md:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-subtitle text-foreground-50">변경 내용 확인</h2>
@@ -226,9 +235,9 @@ function ReviewStep({
               AI가 영향 있다고 판정한 팀은 이미 알림 대상에 포함되어 있습니다. 불필요한 팀만
               제외하세요.
             </p>
-            {notReady && teams.length === 0 && (
-              <p className="mt-3 rounded-md border border-background-700/70 bg-background-800/30 px-3 py-2.5 text-small text-foreground-400">
-                AI 영향 팀 판정이 아직 연결되지 않아 제안된 팀이 없습니다.
+            {teamsPending && teams.length === 0 && (
+              <p className="mt-3 flex items-center gap-1.5 text-small text-foreground-500">
+                <i className="ri-loader-4-line animate-spin text-body" /> 영향 팀을 판정하고 있어요
               </p>
             )}
             {!impact && (
@@ -327,14 +336,14 @@ function ReviewStep({
         </section>
 
         <aside className="space-y-3">
-          {notReady ? (
+          {summaryPending ? (
             <div className="panel p-4">
               <div className="flex items-center justify-between">
                 <h2 className="text-subtitle text-foreground-50">3줄 요약</h2>
                 <Badge icon="ri-time-line">준비 중</Badge>
               </div>
               <p className="mt-3 rounded-md border border-background-700/70 bg-background-800/30 px-3 py-2.5 text-small leading-relaxed text-foreground-400">
-                AI 요약이 아직 연결되지 않았습니다. 바뀐 내용은 왼쪽 변경 목록을 확인하세요.
+                AI가 요약을 만들고 있어요. 그동안 바뀐 내용은 왼쪽 변경 목록을 확인하세요.
               </p>
               <label className="mt-3 block">
                 <span className="mb-1 block text-caption text-foreground-500">요약 직접 작성</span>
@@ -407,7 +416,7 @@ function ReviewStep({
           )}
 
           <div className="panel p-4">
-            {(notReady || scenario === 'failed') && (
+            {(summaryPending || scenario === 'failed') && (
               <p className="mb-2 flex items-start gap-1.5 rounded-md border border-background-700/70 bg-background-800/40 px-2.5 py-2 text-caption leading-relaxed text-foreground-500">
                 <i className="ri-information-line mt-px text-body text-primary-400" />
                 요약을 직접 작성하지 않으면 바뀐 문단 원문이 그대로 알림에 전달됩니다.

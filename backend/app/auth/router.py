@@ -4,6 +4,9 @@ from fastapi import APIRouter, Cookie, Response, status
 
 from app.auth import service
 from app.auth.schemas import (
+    AccountInvitationAcceptRequest,
+    AccountInvitationRequest,
+    AccountInvitationResponse,
     CompanyRegisterRequest,
     CompanyRegisterResponse,
     CompanyVerificationRequest,
@@ -85,6 +88,21 @@ async def signup(body: SignupRequest, db: SessionDep):
         name=user.name,
         company_name=company.name,
     )
+
+
+# 계정 초대 링크 확인: 엑셀로 등록된 직원의 비밀번호 설정 화면 정보
+# (토큰이 서버 로그에 남지 않도록 GET 경로 대신 본문으로 받음)
+@router.post("/account-invitations/verify", response_model=AccountInvitationResponse)
+async def get_account_invitation(body: AccountInvitationRequest, db: SessionDep):
+    return await service.get_account_invitation(db, body.token)
+
+
+# 계정 초대 수락: 비밀번호를 정하면 바로 로그인 가능
+@router.post("/account-invitations/accept", status_code=status.HTTP_204_NO_CONTENT)
+async def accept_account_invitation(
+    body: AccountInvitationAcceptRequest, db: SessionDep
+):
+    await service.accept_account_invitation(db, body.token, body.password)
 
 
 # 회사 등록 회원가입: 메일 인증을 마친 사람을 ADMIN으로 회사와 계정 생성

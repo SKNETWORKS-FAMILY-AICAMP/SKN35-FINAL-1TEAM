@@ -7,11 +7,11 @@
 from __future__ import annotations
 
 import re
-from colorsys import hls_to_rgb, rgb_to_hls
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Mapping
+from colorsys import hls_to_rgb, rgb_to_hls
 from dataclasses import dataclass, field, replace
-from itertools import groupby
+from itertools import groupby, pairwise
 
 from lxml import etree
 from openpyxl.utils.cell import get_column_letter
@@ -28,7 +28,7 @@ class GridCell:
     text: str = ""
     bold: bool | None = None    # 글자가 없으면 None
     shaded: bool = False
-    children: list["Grid"] = field(default_factory=list)    # 칸 안의 표
+    children: list[Grid] = field(default_factory=list)    # 칸 안의 표
     box: tuple[float, float, float, float] | None = None    # PDF 원본 좌표
 
 
@@ -309,9 +309,11 @@ def _xlsx_headers(grid: Grid, first: int) -> tuple[int, bool, tuple[int, ...]] |
         return len(plain(cell.text)) <= 40 and data_pattern(cell.text) is None
 
     # 가장자리 셀에만 공통 서식이 있는지 확인한다.
+    # 본문 일부 행을 강조해도 머리글은 유지해야 하므로, 나머지 칸의 서식은 20%까지 허용한다.
+    # shortcut: 임의로 잡은 비율, 머리글 판정이 흔들리는 문서가 나오면 조정한다.
     def styled(edge, rest):
         return bool(edge and rest) and any(
-            all(getattr(c, attr) for c in edge) and not any(getattr(c, attr) for c in rest)
+            all(getattr(c, attr) for c in edge) and sum(bool(getattr(c, attr)) for c in rest) * 5 <= len(rest)
             for attr in ("bold", "shaded")
         )
 
@@ -325,9 +327,9 @@ def _xlsx_headers(grid: Grid, first: int) -> tuple[int, bool, tuple[int, ...]] |
             values = [row[col] for row in body if col in row]
             if values and len(values) * 2 >= len(body):
                 kind = data_pattern(values[0].text)
-                if kind is not None and all(data_pattern(c.text) == kind for c in values):
-                    top_score += 1
-                elif name(heading) in {"이메일", "email"} and all("@" in plain(c.text) for c in values):
+                if (kind is not None and all(data_pattern(c.text) == kind for c in values)) or (
+                    name(heading) in {"이메일", "email"} and all("@" in plain(c.text) for c in values)
+                ):
                     top_score += 1
 
     row_labels = [row[0] for row in body if 0 in row]
@@ -347,7 +349,7 @@ def _xlsx_headers(grid: Grid, first: int) -> tuple[int, bool, tuple[int, ...]] |
         return 1, False, tuple(matrix_columns)
 
     left_score = 0
-    if grid.columns == 2 and len(left) == len(body) + 1 and all(label(c) for c in left):
+    if grid.columns == 2 and len(left) == len(body) + 1 and all(label(c) for c in left):  # noqa: SIM102 (조건 단계를 나눠 두는 편이 읽기 쉽다)
         if len({name(c) for c in left}) == len(left):
             right = [row[1] for row in rows.values() if 1 in row]
             if len(right) * 2 >= len(left):
@@ -421,7 +423,7 @@ def _split_row_line(
         return None
 
     marker = "[분리 셀]"
-    if all(upper.end_row < lower.row for upper, lower in zip(split_cells, split_cells[1:])):
+    if all(upper.end_row < lower.row for upper, lower in pairwise(split_cells)):
         marker = "[행 방향 분할·위→아래]"
     pairs = []
     for cell in sorted(group_cells, key=lambda cell: (min(cell.column_indexes, default=0), cell.row)):
@@ -604,10 +606,16 @@ def structured_blocks(
                  for index, (left, _) in enumerate(column_spans, start=1)]
         duplicates = Counter(names)
         seen = Counter()
+        taken = {name for name in names if duplicates[name] == 1}   # 번호를 붙일 때 피할 원래 이름
         columns = []
         for name in names:
+            if duplicates[name] == 1:
+                columns.append(name)
+                continue
             seen[name] += 1
-            columns.append(f"{name}({seen[name]})" if duplicates[name] > 1 else name)
+            while f"{name}({seen[name]})" in taken:
+                seen[name] += 1
+            columns.append(f"{name}({seen[name]})")
         columns = tuple(columns)
     data_start = titles + count
     names_only = [plain(name) for name in columns]
@@ -668,9 +676,9 @@ def structured_blocks(
         return [projected_cell(cell) for cell in sorted(cells, key=lambda cell: (cell.row, cell.column))]
 
     blocks: list[Block] = []
-    shared = dict(
-        heading_path=heading_path, table_columns=columns, table_column_spans=column_spans,
-    )
+    shared = {
+        "heading_path": heading_path, "table_columns": columns, "table_column_spans": column_spans,
+    }
     if grid.title:
         blocks.append(Block(BlockKind.TABLE_TITLE, at(0), grid.title, **shared))
     for row in range(titles):
@@ -679,10 +687,10 @@ def structured_blocks(
         if not sheet:
             title_location = replace(title_location, table_row=row + 1)
         title_cell = projected_cell(cell)
-        details = dict(
-            table_rows=logical_rows([title_cell], [row_numbers[row]], len(columns)),
-            table_cells=(title_cell,),
-        )
+        details = {
+            "table_rows": logical_rows([title_cell], [row_numbers[row]], len(columns)),
+            "table_cells": (title_cell,),
+        }
         blocks.append(Block(BlockKind.TABLE_TITLE, title_location, cell.text, **shared, **details))
 
     if count:
@@ -835,6 +843,33 @@ class _Previous:
     last_row: int
     heading: tuple[str, ...]
     header_labels: tuple[str, ...]
+    column_ranges: tuple[tuple[float, float], ...] | None = None  # PDF 열마다 칸(글자)이 차지한 가로 구간
+
+
+def column_ranges(grid: Grid) -> tuple[tuple[float, float], ...] | None:
+    """열마다 한 칸짜리 셀 상자의 가로 구간을 합친 것. 좌표가 없는 열이 있으면 None."""
+    ranges: list[tuple[float, float] | None] = [None] * grid.columns
+    for cell in grid.cells:
+        if cell.box is None or cell.end_column - cell.column != 1 or not cell.text:
+            continue
+        left, right = float(cell.box[0]), float(cell.box[2])
+        old = ranges[cell.column]
+        ranges[cell.column] = (left, right) if old is None else (min(old[0], left), max(old[1], right))
+    if any(r is None for r in ranges):
+        return None
+    return tuple(ranges)  # type: ignore[arg-type]
+
+
+def _columns_line_up(upper, lower) -> bool:
+    """두 표 조각의 열이 같은 가로 위치에 있는지. 한쪽은 글자 상자, 다른 쪽은 칸 경계일 수 있어
+    좁은 쪽 폭의 대부분이 같은 열의 넓은 쪽과 겹치면 같은 열로 본다."""
+    if not upper or not lower or len(upper) != len(lower) or len(upper) < 2:
+        return False
+    for (a0, a1), (b0, b1) in zip(upper, lower, strict=True):
+        overlap = min(a1, b1) - max(a0, b0)
+        if overlap < 0.6 * max(min(a1 - a0, b1 - b0), 1.0):
+            return False
+    return True
 
 
 # 첫 행의 내용이 있는 셀이 모두 굵거나 모두 배경색을 가지는지 확인한다.
@@ -843,12 +878,21 @@ def _styled_first_row(grid: Grid) -> bool:
     return bool(cells) and (all(c.bold for c in cells) or all(c.shaded for c in cells))
 
 
+def _same_width(box, previous, leftover: bool) -> bool:
+    """좌우 끝이 앞 표와 맞는지 본다. 넘어온 한 줄은 앞 표 상자가 삐져나온 글자만큼 넓을 수 있다."""
+    if abs(box[0] - previous[0]) > 8:
+        return False
+    if abs(box[2] - previous[2]) <= 8:
+        return True
+    return leftover and box[2] <= previous[2] and box[2] - box[0] >= 0.85 * (previous[2] - previous[0])
+
+
 def _continuation_header_rows(previous: _Previous | None, page: int, box, grid: Grid, end: int, *, slide: bool) -> int | None:
     """이어지는 표라면 생략할 반복 헤더 행 수를 반환한다."""
     if (
         previous is None or page != previous.page + 1 or end != previous.end
         or grid.columns != previous.grid_width or grid.title
-        or abs(box[0] - previous.box[0]) > 8 or abs(box[2] - previous.box[2]) > 8
+        or not _same_width(box, previous.box, not slide and grid.rows == 1 and grid.header_hint == 0)
     ):
         return None
     first = sorted((c for c in grid.cells if c.row == 0 and c.text), key=lambda c: c.column)
@@ -859,6 +903,10 @@ def _continuation_header_rows(previous: _Previous | None, page: int, box, grid: 
         return None
     if not first or _styled_first_row(grid) or title_rows(grid):
         return None
+    # PDF: 바로 다음 쪽 맨 앞에서 열 수·좌우 끝뿐 아니라 안쪽 열 경계까지 같으면 같은 표가 넘어온 것이다.
+    # (머리글 서식이나 첫 칸 값 패턴 같은 단서가 없는 표도 이어 붙인다)
+    if not slide and _columns_line_up(previous.column_ranges, column_ranges(grid)):
+        return 0
     same_kind = (
         previous.first_value_pattern is not None
         and data_pattern(first[0].text) == previous.first_value_pattern
@@ -925,4 +973,5 @@ def _paged_table_blocks(grid, location, box, heading, next_index, previous, bloc
         page, end + len(blocks), box, blocks[0].table_columns, blocks[0].table_column_spans,
         grid.columns, previous.header_styled if continued else _styled_first_row(grid),
         data_pattern(first_data), root, last_row, heading, header_labels,
+        None if slide else column_ranges(grid),
     )

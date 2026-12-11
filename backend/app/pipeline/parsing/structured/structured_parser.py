@@ -16,8 +16,8 @@ _BACKEND = Path(__file__).resolve().parents[4]
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
-from app.pipeline.models import Block, BlockKind, Location, ParsedDocument  # noqa: E402
-from app.pipeline.parsing.structured import _PARSERS, ParseError, parser_for  # noqa: E402
+from app.pipeline.models import Block, BlockKind, Location, ParsedDocument
+from app.pipeline.parsing.structured import _PARSERS, ParseError, parser_for
 
 
 # 안쪽 표를 담은 셀의 주소를 단일 주소 또는 범위로 표시한다.

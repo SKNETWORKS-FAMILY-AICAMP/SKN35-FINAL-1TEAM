@@ -6,29 +6,34 @@ Docling 분석이 실패하면 원본 좌표만으로 다시 읽는다. 표 해�
 
 from __future__ import annotations
 
+import logging
 import re
 from collections import Counter, defaultdict, deque
 from contextlib import closing
-from itertools import count
+from functools import lru_cache
+from itertools import count, pairwise
 from pathlib import Path
 from statistics import median
 from tempfile import TemporaryDirectory
+from threading import Lock
 
 from docling.datamodel.base_models import ConversionStatus, InputFormat
 from docling.datamodel.pipeline_options import PdfPipelineOptions
 from docling.document_converter import DocumentConverter, PdfFormatOption
 from docling_core.types.doc import (
-    DocItemLabel,       # 문서 항목의 종류를 나타내는 라벨
-    ListItem,           # 목록 항목
+    DocItemLabel,  # 문서 항목의 종류를 나타내는 라벨
+    ListGroup,  # 목록 컨테이너
+    ListItem,  # 목록 항목
     SectionHeaderItem,  # 섹션 제목 항목
-    TableItem,          # 표 항목
-    TextItem,           # 일반 텍스트 항목
-    TitleItem,          # 제목 항목
+    TableItem,  # 표 항목
+    TextItem,  # 일반 텍스트 항목
+    TitleItem,  # 제목 항목
 )
 from docling_core.types.doc.common.content_layer import ContentLayer
 from pypdfium2 import PdfDocument, raw
 
 from app.pipeline.models import Block, BlockKind, Location
+
 from .base import FormatParser, ParseError
 from .pdf_tables import (
     PdfTable,
@@ -54,17 +59,19 @@ from .pdf_tables import (
     read_pdf_tables,
     remove_hidden_text,
     repair_pdf_grid,
-    words,
+    restore_cell_text,
 )
 from .table_grid import (
     Grid,
-    _Previous,
     _paged_table_blocks,
+    _Previous,
     data_pattern,
     grid_texts,
     is_caption,
     plain,
 )
+
+logger = logging.getLogger(__name__)
 
 # 본문(BODY) 레이어만 읽는다.
 #   FURNITURE  : 머리글/바닥글, 페이지 번호  → 노이즈
@@ -136,7 +143,7 @@ def _pdf_visual_headings(items, placed, chars, claimed):
         if not sizes:
             continue
         baseline = median(sizes)
-        for (item, box, size), (_, below, _) in zip(entries, entries[1:]):
+        for (item, box, size), (_, below, _) in pairwise(entries):
             if not isinstance(item, TextItem) or isinstance(item, (ListItem, TitleItem, SectionHeaderItem)):
                 continue
             text = item.text.strip()
@@ -186,8 +193,10 @@ def _unclaimed_alignment(chars, claimed):
 
 
 # 기본 탐색으로 놓친 정렬 표까지 찾아 PDF의 표 후보 목록을 만든다.
-def find_tables(page, chars, known, captions, *, include_header_only=False):
-    found = find_missing_pdf_tables(page, chars, known, captions, include_header_only=include_header_only)
+def find_tables(page, chars, known, captions, *, include_header_only=False, previous=()):
+    found = find_missing_pdf_tables(
+        page, chars, known, captions, include_header_only=include_header_only, previous=previous,
+    )
     claimed = [*known, *(table.box for table in found)]
     for segment in _unclaimed_alignment(chars, claimed):
         region = [char for line, _, _ in segment for char in line]
@@ -235,6 +244,7 @@ def _native_blocks(path, warnings):
     """Keep text and geometric tables available when layout models fail."""
     blocks, sequence = [], count()
     previous_table = None
+    previous_boxes = []
     heading_stack, title_depth = [], 0
     with PdfDocument(path) as pdf:
         for number in range(1, len(pdf) + 1):
@@ -249,7 +259,8 @@ def _native_blocks(path, warnings):
                     box = bounds(line)
                     lines.append((box, join_lines(line, box), line))
                 captions = [box for box, text, _ in lines if is_caption(text)]
-                tables = find_tables(page, chars, [], captions, include_header_only=True)
+                tables = find_tables(page, chars, [], captions, include_header_only=True, previous=previous_boxes)
+                previous_boxes = [table.box for table in tables]
                 page_center = page.get_width() / 2
             entries = []
             for box, text, line in lines:
@@ -314,6 +325,34 @@ def _native_blocks(path, warnings):
     return blocks
 
 
+# 원본 좌표 방식으로 읽은 결과의 경고에 붙는다. Docling 결과와는 문단을 다르게 나눠 서로 비교하면 안 된다.
+_NATIVE_NOTE = "PDF 원본 좌표 방식으로 읽었습니다."
+# Docling은 페이지를 통째로 그림으로 만들어 긴 변이 이보다 크면(A0=3370pt) 메모리가 수 GB까지 는다.
+_MAX_DOCLING_SIDE = 3500
+
+
+def read_natively(document) -> bool:
+    """Docling 대신 원본 좌표 방식으로 읽은 PDF 결과인지 확인한다."""
+    return any(warning.endswith(_NATIVE_NOTE) for warning in document.warnings)
+
+
+def _oversized(path: str) -> bool:
+    with PdfDocument(path) as pdf:
+        return any(max(pdf.get_page_size(index)) > _MAX_DOCLING_SIDE for index in range(len(pdf)))
+
+
+# 변환기와 PDFium은 여러 스레드가 동시에 쓰지 않게 한다.
+_PDF_LOCK = Lock()
+
+
+# 변환기는 모델을 불러와 무겁고, 새로 만들 때마다 메모리와 스레드가 남아 프로세스에서 하나만 만든다.
+@lru_cache(maxsize=1)
+def _converter() -> DocumentConverter:
+    return DocumentConverter(format_options={
+        InputFormat.PDF: PdfFormatOption(pipeline_options=PdfPipelineOptions(do_ocr=False)),
+    })
+
+
 class PdfParser(FormatParser):
     """Use native PDF characters with Docling layout and geometric table recovery."""
 
@@ -321,27 +360,22 @@ class PdfParser(FormatParser):
     extensions = ("pdf",)
     _package = "docling"
 
-    # 무거운 변환기는 비워 두고 처음 사용할 때 만든다.
-    def __init__(self) -> None:
-        # DocumentConverter는 생성/첫 사용 때 모델을 불러와 무겁다.
-        # 그래서 처음 parse()를 부를 때 한 번만 만들고 계속 재사용한다.
-        self._converter: DocumentConverter | None = None
-
-    # 문서 변환기를 처음 필요할 때 만들고 이후 호출에서도 재사용한다.
-    def _get_converter(self) -> DocumentConverter:
-        if self._converter is None:
-            self._converter = DocumentConverter(format_options={
-                InputFormat.PDF: PdfFormatOption(pipeline_options=PdfPipelineOptions(do_ocr=False)),
-            })
-        return self._converter
+    def __init__(self, *, native: bool = False):
+        self._native = native      # 비교 상대가 원본 좌표 방식이면 같은 방식으로 맞춰 읽는다.
 
     # Docling 분석이 실패하면 PDF의 원본 글자 좌표를 사용해 다시 추출한다.
     def _read(self, path: str, warnings: list[str]) -> list[Block]:
-        try:
-            return self._read_docling(path, warnings)
-        except Exception as exc:
-            warnings.append(f"Docling PDF 분석 실패 ({type(exc).__name__}). PDF 원본 좌표로 복구했습니다.")
-            return _native_blocks(path, warnings)
+        # shortcut: PDF는 프로세스에서 한 번에 하나만 읽는다. 대기가 길어지면 워커 프로세스를 늘린다.
+        with _PDF_LOCK:
+            if self._native or _oversized(path):
+                warnings.append(f"Docling을 쓰지 않고 {_NATIVE_NOTE}")
+                return _native_blocks(path, warnings)
+            try:
+                return self._read_docling(path, warnings)
+            except Exception as exc:
+                logger.exception("Docling PDF 분석 실패: %s", path)
+                warnings.append(f"Docling PDF 분석 실패 ({type(exc).__name__}). {_NATIVE_NOTE}")
+                return _native_blocks(path, warnings)
 
     def _read_docling(self, path: str, warnings: list[str]) -> list[Block]:
         """보이지 않는 글자를 뺀 PDF를 Docling의 읽기 순서로 Block으로 만든다."""
@@ -353,7 +387,7 @@ class PdfParser(FormatParser):
                 if not complete:    # 남은 숨긴 글자가 섞일 수 있으면 Docling에 넘기지 않는다.
                     raise ParseError("PDF의 숨긴 글자를 제거할 수 없음")
                 path = cleaned
-            result = self._get_converter().convert(path, raises_on_error=True)
+            result = _converter().convert(path, raises_on_error=True)
             # 일부 페이지만 성공한 경우: 예외는 아니지만 결과가 불완전하므로 알린다.
             if result.status == ConversionStatus.PARTIAL_SUCCESS:
                 warnings.append("일부 페이지/요소 변환 실패 (partial_success)")
@@ -383,7 +417,7 @@ class PdfParser(FormatParser):
         skipped: set[str] = {
             ref.cref for table in doc.tables if table.content_layer in _BODY_ONLY for ref in table.captions
         }
-        for previous, item in zip(items, items[1:]):
+        for previous, item in pairwise(items):
             if not isinstance(item, TableItem) or not isinstance(previous, TextItem):
                 continue
             if not isinstance(previous, ListItem) and is_caption(previous.text) and not item.captions:
@@ -403,13 +437,15 @@ class PdfParser(FormatParser):
                     model_results[page] = read_camelot_tables(
                         path, page, doc.pages[page].size.height, pdf_chars[page - 1],
                     )
-                except Exception as exc:
+                except Exception:
                     model_failed = True
-                    warnings.append(f"PDF Camelot 표 구조 분석 실패 (page={page}): {exc}")
+                    logger.exception("PDF Camelot 표 구조 분석 실패 (page=%s)", page)
+                    warnings.append(f"PDF Camelot 표 구조 분석 실패 (page={page})")
             return model_results.get(page, [])
 
         known = defaultdict(list)
         caption_boxes = defaultdict(list)
+        emitted_tables: defaultdict[int, list] = defaultdict(list)    # 쪽 → [(상자, 표 글자)] 이미 낸 Docling 표
         placed_items = {item.self_ref: _item_box(item, doc) for item in items}
         for item in items:
             placed = placed_items[item.self_ref]
@@ -423,9 +459,11 @@ class PdfParser(FormatParser):
         for page, chars in enumerate(pdf_chars, start=1):
             try:
                 with closing(pdf[page - 1]) as pdf_page:
-                    tables = find_tables(pdf_page, chars, known[page], caption_boxes[page])
-            except Exception as exc:
-                warnings.append(f"PDF 누락 표 탐색 실패 (page={page}): {exc}")
+                    before = [*known[page - 1], *(table.box for table in recovered.get(page - 1, ()))]
+                    tables = find_tables(pdf_page, chars, known[page], caption_boxes[page], previous=before)
+            except Exception:
+                logger.exception("PDF 누락 표 탐색 실패 (page=%s)", page)
+                warnings.append(f"PDF 누락 표 탐색 실패 (page={page})")
                 tables = []
             claimed = [*known[page], *(table.box for table in tables)]
             if page in doc.pages and has_unclaimed_table_text(chars, claimed):
@@ -460,7 +498,7 @@ class PdfParser(FormatParser):
                 number, box = placed
                 if isinstance(item, TextItem) and is_caption(item.text) and pending:
                     target_page, target = pending[0]
-                    if target_page == number and 0 <= target.box[1] - box[3] <= 24:
+                    if target_page == number and 0 <= target.box[1] - box[3] <= 24:  # noqa: SIM102 (조건 단계를 나눠 두는 편이 읽기 쉽다)
                         if min(box[2], target.box[2]) > max(box[0], target.box[0]):
                             target.grid.title = item.text.strip()     # 표시는 표를 낼 때 단다
                             continue
@@ -468,11 +506,14 @@ class PdfParser(FormatParser):
                     recovered_page, table = pending.popleft()
                     emit_pdf_grid(table.grid, recovered_page, table.box, path_now)
                 if isinstance(item, TextItem) and (content := _squash(item.text)) and any(
-                    box_contains(table.box, box)
-                    and content in _squash(plain(" ".join(grid_texts(table.grid))))
-                    for table in recovered.get(number, ())
+                    box_contains(table_box, box) and content in table_text()
+                    for table_box, table_text in (
+                        *((table.box, lambda table=table: _squash(plain(" ".join(grid_texts(table.grid)))))
+                          for table in recovered.get(number, ())),
+                        *emitted_tables.get(number, ()),
+                    )
                 ):
-                    continue
+                    continue    # 표로 이미 낸 글자 (Docling이 표 안 글자를 따로 한 번 더 주는 경우)
 
             location = Location(page=page)
 
@@ -484,21 +525,20 @@ class PdfParser(FormatParser):
                     with closing(pdf[number - 1]) as pdf_page:
                         grid = grid_from_docling(item, pdf_page, chars)
                         try:
-                            grid = repair_grid(grid, pdf_page, box, chars, lambda: model_tables(number))
-                        except Exception as exc:
-                            warnings.append(f"PDF 표 구조 보완 실패 (page={number}): {exc}")
+                            grid = repair_grid(grid, pdf_page, box, chars, lambda: model_tables(number))  # noqa: B023 (같은 반복 안에서 바로 호출된다)
+                        except Exception:
+                            logger.exception("PDF 표 구조 보완 실패 (page=%s)", number)
+                            warnings.append(f"PDF 표 구조 보완 실패 (page={number})")
                     grid.title = _caption_text(item, doc) or captions.get(item.self_ref, "")
+                    unresolved = restore_cell_text(grid, box, chars)
                     emit_pdf_grid(grid, number, box, path_now)
-                    # 표 인식이 빠뜨린 글자는 버리지 않고 따로 남긴다.
-                    kept = _squash(plain("".join(grid_texts(grid))))
-                    lost = [
-                        word["text"] for word in words(chars)
-                        if contains(box, center(word)) and _squash(word["text"]) not in kept
-                    ]
-                    if lost:
-                        warnings.append(f"표 인식에서 빠진 글자를 별도 문단으로 남김 (page={number}): {len(lost)}개")
+                    table_text = _squash(plain(" ".join(grid_texts(grid))))
+                    emitted_tables[number].append((box, lambda text=table_text: text))
+                    if unresolved:
+                        warnings.append(f"표 셀에 배정하지 못한 단어를 별도 문단으로 남김 (page={number}): {len(unresolved)}개")
                         blocks.append(Block(
-                            BlockKind.PARAGRAPH, Location(page=number), mark_text(" ".join(lost), chars_in(box, chars)),
+                            BlockKind.PARAGRAPH, Location(page=number),
+                            mark_text(" ".join(word["text"] for word in unresolved), chars_in(box, chars)),
                             heading_path=path_now,
                         ))
                 continue
@@ -523,7 +563,9 @@ class PdfParser(FormatParser):
                 blocks.append(Block(BlockKind.HEADING, location, text, heading_path=tuple(heading_stack)))
             # ── 목록 항목 ──
             elif isinstance(item, ListItem):
-                blocks.append(Block(BlockKind.LIST_ITEM, location, text, heading_path=path_now))
+                parent = item.parent.resolve(doc) if item.parent is not None else None
+                list_id = parent.self_ref if isinstance(parent, ListGroup) else None
+                blocks.append(Block(BlockKind.LIST_ITEM, location, text, heading_path=path_now, list_id=list_id))
             # ── 일반 텍스트 ──
             elif item.label not in _SKIP_LABELS:
                 blocks.append(Block(BlockKind.PARAGRAPH, location, text, heading_path=path_now))

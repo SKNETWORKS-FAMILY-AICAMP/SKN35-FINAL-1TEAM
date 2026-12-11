@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
+import { MIN_PASSWORD_LENGTH } from '../api/auth'
 import { ApiError } from '../api/client'
 import { useLogin } from '../hooks/useAuth'
 import SignupForm, { type SignupKind } from './SignupForm'
@@ -46,18 +47,29 @@ const FEATURES = [
   },
 ]
 
-// MSW 전체 목업 모드에서만 노출하는 테스트 계정 (src/mocks/data.ts 와 같은 값)
-const SHOW_DEMO_ACCOUNTS = import.meta.env.DEV && import.meta.env.VITE_API_MOCKING === 'all'
+// 로그인 화면 하단의 테스트 계정 버튼. 전체 목업이면 src/mocks/data.ts 계정, 아니면 실제 DB 계정
+// TODO: 발표·시연이 끝나면 운영 화면에서는 숨기기 (비밀번호가 화면에 그대로 채워진다)
+const IS_FULL_MOCK = import.meta.env.DEV && import.meta.env.VITE_API_MOCKING === 'all'
 const DEMO_PASSWORD = 'brain2026!'
-const DEMO_ACCOUNTS = [
+const MOCK_ACCOUNTS = [
   { email: 'minjun.kim@hedy.co.kr', name: '김민준', team: 'PMO', role: 'PM' },
   { email: 'yujin.choi@hedy.co.kr', name: '최유진', team: '기획팀', role: 'PL' },
   { email: 'gildong.hong@hedy.co.kr', name: '홍길동', team: '기획팀', role: '멤버' },
   { email: 'seoyeon.park@hedy.co.kr', name: '박서연', team: '주문·결제 개발', role: '멤버' },
   { email: 'doyun.lee@hedy.co.kr', name: '이도윤', team: '프로젝트 없음', role: 'PL 초대' },
 ]
+// 실제 DB 계정 = docker/postgres/init/03_seed.sql 의 팀 공통 시드. 시드를 바꾸면 같이 고친다
+const DB_ACCOUNTS = [
+  { email: 'admin@hedy.co.kr', name: '관리자', team: '경영지원팀', role: '어드민' },
+  { email: 'minjun.kim@hedy.co.kr', name: '김민준', team: 'PMO', role: 'PM' },
+  { email: 'yujin.choi@hedy.co.kr', name: '최유진', team: '기획팀', role: 'PL' },
+  { email: 'doyun.lee@hedy.co.kr', name: '이도윤', team: '주문·결제 개발', role: 'PL' },
+  { email: 'gildong.hong@hedy.co.kr', name: '홍길동', team: '기획팀', role: '멤버' },
+  { email: 'seoyeon.park@hedy.co.kr', name: '박서연', team: '주문·결제 개발', role: '멤버' },
+  { email: 'guest@hedy.co.kr', name: '게스트', team: '프로젝트 없음', role: '게스트' },
+]
+const DEMO_ACCOUNTS = IS_FULL_MOCK ? MOCK_ACCOUNTS : DB_ACCOUNTS
 
-const MIN_PASSWORD_LENGTH = 6
 
 const inputClass =
   'h-10 w-full rounded-md border border-background-600/70 bg-background-800/50 px-3 text-small text-foreground-100 outline-none transition focus:border-primary-500/60'
@@ -76,7 +88,7 @@ function LoginPage() {
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
     if (!email.includes('@') || password.length < MIN_PASSWORD_LENGTH) {
-      setError('회사 이메일과 6자 이상의 비밀번호를 입력해 주세요.')
+      setError(`회사 이메일과 ${MIN_PASSWORD_LENGTH}자 이상의 비밀번호를 입력해 주세요.`)
       return
     }
     setError('')
@@ -236,7 +248,7 @@ function LoginPage() {
             </form>
           )}
 
-          {SHOW_DEMO_ACCOUNTS && (
+          {DEMO_ACCOUNTS.length > 0 && (
             <div className="mt-5">
               <p className="text-caption uppercase tracking-[0.18em] text-foreground-600">
                 데모 계정

@@ -1,12 +1,16 @@
 import { useQuery } from '@tanstack/react-query'
-import { useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 
 import { organizationQueries } from '../../api/organizations'
 import type { TeamCreateFromInvitation } from '../../api/project'
+import KeywordInput from '../../components/KeywordInput'
+import { withPendingKeyword } from '../../components/keywords'
+import SelectBox from '../../components/SelectBox'
+import UserMetaBadges from '../../components/UserMetaBadges'
+import { useUserSearch } from '../../hooks/useUserSearch'
 
 const MAX_TEAM_NAME = 50
 const MAX_DESCRIPTION = 300
-const MAX_KEYWORDS = 20
 
 // 기획서 4-1 팀 생성 폼 상단의 키워드 예시
 const KEYWORD_EXAMPLES = [
@@ -32,13 +36,29 @@ const inputClass =
 
 interface TeamCreateFormProps {
   myUserId: number
+  // PM·다른 PL·초대 대기 중인 사람은 팀원으로 초대할 수 없다
+  excludedUserIds: number[]
   submitting: boolean
   error: string
   onSubmit: (body: TeamCreateFromInvitation) => void
 }
 
-function TeamCreateForm({ myUserId, submitting, error, onSubmit }: TeamCreateFormProps) {
-  const { data: users = [] } = useQuery(organizationQueries.users())
+function TeamCreateForm({
+  myUserId,
+  excludedUserIds,
+  submitting,
+  error,
+  onSubmit,
+}: TeamCreateFormProps) {
+  const { data: departments = [] } = useQuery(organizationQueries.departments())
+  const [deptFilter, setDeptFilter] = useState('')
+  const [memberKeyword, setMemberKeyword] = useState('')
+  // 이름·이메일·부서 조건으로 서버에서 찾는다
+  const {
+    users,
+    isPending: searching,
+    truncated,
+  } = useUserSearch({ keyword: memberKeyword, deptFilter })
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [keywordInput, setKeywordInput] = useState('')
@@ -46,23 +66,9 @@ function TeamCreateForm({ myUserId, submitting, error, onSubmit }: TeamCreateFor
   const [memberIds, setMemberIds] = useState<number[]>([])
   const [formError, setFormError] = useState('')
 
-  const addKeywords = (raw: string) => {
-    const next = raw
-      .split(',')
-      .map((k) => k.trim())
-      .filter((k) => k && !keywords.includes(k))
-    if (next.length) setKeywords((prev) => [...prev, ...next].slice(0, MAX_KEYWORDS))
-    setKeywordInput('')
-  }
-
-  const handleKeywordKey = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter' || e.key === ',') {
-      e.preventDefault()
-      addKeywords(keywordInput)
-    } else if (e.key === 'Backspace' && !keywordInput && keywords.length) {
-      setKeywords((prev) => prev.slice(0, -1))
-    }
-  }
+  const candidates = users.filter(
+    (u) => u.user_id !== myUserId && !excludedUserIds.includes(u.user_id),
+  )
 
   const toggleMember = (userId: number) =>
     setMemberIds((prev) =>
@@ -71,7 +77,7 @@ function TeamCreateForm({ myUserId, submitting, error, onSubmit }: TeamCreateFor
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
-    const allKeywords = keywordInput.trim() ? [...keywords, keywordInput.trim()] : keywords
+    const allKeywords = withPendingKeyword(keywords, keywordInput)
     if (!name.trim()) {
       setFormError('팀 이름을 입력해 주세요.')
       return
@@ -136,58 +142,81 @@ function TeamCreateForm({ myUserId, submitting, error, onSubmit }: TeamCreateFor
         <span className="mb-1.5 block text-small text-foreground-500">
           키워드 <span className="text-foreground-600">(Enter 또는 쉼표로 추가, 작업 중에도 수정 가능)</span>
         </span>
-        <div className="flex min-h-10 flex-wrap items-center gap-1.5 rounded-md border border-background-600/70 bg-background-800/50 px-2 py-1.5 focus-within:border-primary-500/60">
-          {keywords.map((k) => (
-            <span
-              key={k}
-              className="flex items-center gap-1 rounded-full border border-primary-500/30 bg-primary-500/10 px-2 py-0.5 text-small text-primary-200"
-            >
-              {k}
-              <button
-                type="button"
-                onClick={() => setKeywords((prev) => prev.filter((x) => x !== k))}
-                aria-label={`${k} 삭제`}
-                className="cursor-pointer text-primary-300 hover:text-foreground-50"
-              >
-                <i className="ri-close-line" />
-              </button>
-            </span>
-          ))}
-          <input
-            value={keywordInput}
-            onChange={(e) => setKeywordInput(e.target.value)}
-            onKeyDown={handleKeywordKey}
-            onBlur={() => keywordInput.trim() && addKeywords(keywordInput)}
-            placeholder={keywords.length ? '' : '결제, 주문, calcShippingFee'}
-            className="h-7 min-w-[140px] flex-1 bg-transparent px-1 text-body text-foreground-100 outline-none placeholder:text-foreground-600"
-          />
-        </div>
+        <KeywordInput
+          keywords={keywords}
+          input={keywordInput}
+          onKeywordsChange={setKeywords}
+          onInputChange={setKeywordInput}
+        />
       </div>
 
       <div>
-        <span className="mb-1.5 block text-small text-foreground-500">
-          멤버 초대 <span className="text-foreground-600">(팀을 만들면 초대가 갑니다)</span>
-        </span>
+        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-small text-foreground-500">
+            멤버 초대 <span className="text-foreground-600">(팀을 만들면 초대가 갑니다)</span>
+          </span>
+          {/* 고른 멤버는 필터·검색을 바꿔도 그대로 남는다 */}
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              value={memberKeyword}
+              onChange={(e) => setMemberKeyword(e.target.value)}
+              placeholder="이름 또는 이메일 검색"
+              aria-label="멤버 검색"
+              className="h-8 w-44 rounded-md border border-background-600/70 bg-background-800/50 px-3 text-small text-foreground-100 outline-none transition placeholder:text-foreground-600 focus:border-primary-500/60"
+            />
+            <SelectBox
+              compact
+              wrapperClassName="block w-40"
+              value={deptFilter}
+              onChange={(e) => setDeptFilter(e.target.value)}
+              aria-label="부서 필터"
+            >
+              <option value="">전체 부서</option>
+              {departments.map((d) => (
+                <option key={d.dept_id} value={d.dept_id}>
+                  {d.name}
+                </option>
+              ))}
+              <option value="none">부서 없음</option>
+            </SelectBox>
+          </div>
+        </div>
         <ul className="max-h-[220px] divide-y divide-background-700/60 overflow-y-auto rounded-md border border-background-700/70">
-          {users
-            .filter((u) => u.user_id !== myUserId)
-            .map((u) => (
-              <li key={u.user_id}>
-                <label className="flex cursor-pointer items-center gap-3 px-3 py-2.5 hover:bg-background-800/50">
-                  <input
-                    type="checkbox"
-                    checked={memberIds.includes(u.user_id)}
-                    onChange={() => toggleMember(u.user_id)}
-                    className="h-4 w-4 cursor-pointer accent-primary-500"
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-body text-foreground-100">{u.name}</span>
-                    <span className="block truncate text-caption text-foreground-500">{u.email}</span>
-                  </span>
-                </label>
-              </li>
-            ))}
+          {candidates.length === 0 && (
+            <li className="px-3 py-4 text-center text-small text-foreground-500">
+              {searching
+                ? '직원을 찾는 중…'
+                : deptFilter || memberKeyword.trim()
+                  ? '조건에 맞는 초대 가능한 직원이 없습니다.'
+                  : '초대할 수 있는 직원이 없습니다.'}
+            </li>
+          )}
+          {candidates.map((u) => (
+            <li key={u.user_id}>
+              <label className="flex cursor-pointer items-center gap-3 px-3 py-2.5 hover:bg-background-800/50">
+                <input
+                  type="checkbox"
+                  checked={memberIds.includes(u.user_id)}
+                  onChange={() => toggleMember(u.user_id)}
+                  className="h-4 w-4 cursor-pointer accent-primary-500"
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-body text-foreground-100">{u.name}</span>
+                  <span className="block truncate text-caption text-foreground-500">{u.email}</span>
+                </span>
+                <UserMetaBadges user={u} />
+              </label>
+            </li>
+          ))}
         </ul>
+        {truncated && (
+          <p className="mt-1.5 text-caption text-foreground-500">
+            결과가 많아 일부만 보입니다. 이름이나 이메일을 더 입력해 주세요.
+          </p>
+        )}
+        {memberIds.length > 0 && (
+          <p className="mt-1.5 text-caption text-foreground-400">{memberIds.length}명 선택됨</p>
+        )}
       </div>
 
       {(formError || error) && (

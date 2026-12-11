@@ -15,7 +15,8 @@ build/
 .mypy_cache/
 .coverage
 htmlcov/
-storage/
+# 업로드·HEAD 파일 저장 폴더만 제외 (backend/app/storage 코드 폴더는 커밋 대상)
+/backend/storage/
 
 # ---------- Node / frontend ----------
 node_modules/
@@ -53,3 +54,6 @@ Thumbs.db
 # CLAUDE.md는 각자 로컬에서만 사용 (Linux는 대소문자 구분하므로 둘 다 적음)
 CLAUDE.md
 claude.md
+
+# 판정 평가 결과 (backend/tools/eval_judge.py)
+/backend/tools/eval_runs/

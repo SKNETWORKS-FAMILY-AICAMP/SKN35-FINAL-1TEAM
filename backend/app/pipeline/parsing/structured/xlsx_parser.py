@@ -8,6 +8,7 @@ from dataclasses import replace
 from itertools import count
 
 from app.pipeline.models import Block, BlockKind, Location
+
 from .base import FormatParser
 from .table_grid import structured_blocks
 from .xlsx_tables import read_workbook
@@ -28,7 +29,7 @@ class XlsxParser(FormatParser):
         sequence = count()
         headings = {}
         for part in parts:
-            location = Location(sheet=part.sheet, row=part.row)
+            location = Location(sheet=part.sheet, row=part.row, sheet_number=part.sheet_number)
             if part.grid is None:
                 kind = BlockKind.HEADING if part.is_heading else BlockKind.PARAGRAPH
                 if part.is_heading:

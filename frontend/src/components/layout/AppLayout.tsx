@@ -1,11 +1,17 @@
+import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Navigate, Outlet, useLocation } from 'react-router'
 
+import { authQueries } from '../../api/auth'
 import { useLogout, useSession } from '../../hooks/useAuth'
 import { useApplyTheme } from '../../hooks/useTheme'
 import Header from './Header'
 import NoProjectScreen from './NoProjectScreen'
 import Sidebar from './Sidebar'
+import StandaloneShell from './StandaloneShell'
+
+// 참여 중인 프로젝트가 없어도 열려야 하는 화면 (사이드바는 프로젝트가 있어야 그린다)
+const NO_PROJECT_PATHS = ['/admin']
 
 function AppLayout() {
   const location = useLocation()
@@ -13,12 +19,21 @@ function AppLayout() {
 
   const session = useSession()
   const logout = useLogout()
+  const { data: me } = useQuery(authQueries.me())
   useApplyTheme()
 
   if (session.unauthenticated) {
     return <Navigate to="/login" replace state={{ from: location.pathname }} />
   }
   if (session.noProject) {
+    // 프로젝트가 없는 ADMIN 도 회사 관리는 열 수 있게 사이드바 없는 틀로 보여 준다
+    if (me && NO_PROJECT_PATHS.some((path) => location.pathname.startsWith(path))) {
+      return (
+        <StandaloneShell userName={me.name} onLogout={logout} width="max-w-[1120px]">
+          <Outlet />
+        </StandaloneShell>
+      )
+    }
     return <NoProjectScreen onLogout={logout} />
   }
   if (!session.ready) return null

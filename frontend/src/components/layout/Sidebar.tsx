@@ -173,6 +173,22 @@ function Sidebar({ onNavigate }: SidebarProps) {
               <span className="flex-1 whitespace-nowrap">조직 관리</span>
             </NavLink>
           </li>
+          {user.user_type === 'ADMIN' && (
+            <li>
+              <NavLink
+                to="/admin"
+                onClick={onNavigate}
+                className={({ isActive }) =>
+                  `flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2.5 text-lead transition ${isActive ? 'bg-primary-500/10 text-primary-200' : 'text-foreground-300 hover:bg-background-800/70 hover:text-foreground-100'}`
+                }
+              >
+                <span className="flex h-5 w-5 items-center justify-center">
+                  <i className="ri-building-line text-subtitle" />
+                </span>
+                <span className="flex-1 whitespace-nowrap">회사 관리</span>
+              </NavLink>
+            </li>
+          )}
           {can.viewAudit && (
             <li>
               <NavLink

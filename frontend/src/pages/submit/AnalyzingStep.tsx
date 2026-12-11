@@ -9,10 +9,6 @@ const STEP_STYLE = {
     row: 'border-primary-500/40 bg-primary-500/[0.06] shadow-glow',
     icon: 'bg-primary-500/20 text-primary-300',
   },
-  failed: {
-    row: 'border-red-500/40 bg-red-500/[0.06]',
-    icon: 'bg-red-500/15 text-red-300',
-  },
   idle: {
     row: 'border-background-800/80',
     icon: 'bg-background-700/60 text-foreground-600',
@@ -21,7 +17,8 @@ const STEP_STYLE = {
 
 type StepState = keyof typeof STEP_STYLE
 
-// 백엔드 상태는 PENDING → RUNNING → COMPLETED / FAILED 넷뿐이라, 화면 단계도 그에 맞춘다
+// 백엔드 상태는 PENDING → RUNNING → COMPLETED / FAILED 넷뿐이라, 화면 단계도 그에 맞춘다.
+// FAILED 는 SubmitPage 가 잠깐 뒤 업로드 화면으로 돌려보내므로 여기서는 진행 중처럼 보인다
 const STATUS_ORDER: Record<AnalysisStatus, number> = {
   PENDING: 1,
   RUNNING: 2,
@@ -34,8 +31,6 @@ interface AnalyzingStepProps {
   compareLabel: string
   isNewDocument: boolean
   analysis: VersionAnalysis | undefined
-  requestError: string
-  onRetry: () => void
 }
 
 function AnalyzingStep({
@@ -43,15 +38,12 @@ function AnalyzingStep({
   compareLabel,
   isNewDocument,
   analysis,
-  requestError,
-  onRetry,
 }: AnalyzingStepProps) {
   const status = analysis?.status ?? 'PENDING'
-  const failed = status === 'FAILED' || !!requestError
   const reached = STATUS_ORDER[status]
 
   const steps = [
-    { label: '파일 업로드', detail: '원본 저장 · 승인자 지정' },
+    { label: '파일 업로드', detail: '가드레일 통과 · 문서 미리 읽기' },
     { label: '분석 대기', detail: '분석 작업 순서를 기다리는 중' },
     {
       label: isNewDocument ? '문서 읽기' : '문서 읽기 · HEAD와 비교',
@@ -63,25 +55,19 @@ function AnalyzingStep({
 
   const stateOf = (i: number): StepState => {
     if (i === 0 || i < reached) return 'done'
-    if (i === reached) return failed ? 'failed' : 'active'
+    if (i === reached) return 'active'
     return 'idle'
   }
 
   return (
     <section className="panel mx-auto max-w-2xl p-6 md:p-8">
       <div className="flex items-center gap-3">
-        <span
-          className={`flex h-10 w-10 items-center justify-center rounded-full border ${failed ? 'border-red-500/40 bg-red-500/10 text-red-300' : 'border-primary-500/40 bg-primary-500/10 text-primary-300'}`}
-        >
-          <i
-            className={
-              failed ? 'ri-error-warning-line text-lg' : 'ri-loader-4-line animate-spin text-lg'
-            }
-          />
+        <span className="flex h-10 w-10 items-center justify-center rounded-full border border-primary-500/40 bg-primary-500/10 text-primary-300">
+          <i className="ri-loader-4-line animate-spin text-lg" />
         </span>
         <div className="min-w-0">
           <h2 className="text-title text-foreground-50">
-            {failed ? '분석에 실패했어요' : '변경 내용을 분석하고 있어요'}
+            변경 내용을 분석하고 있어요
           </h2>
           <p className="mt-0.5 text-small text-foreground-500">
             {fileName} · {compareLabel}
@@ -104,8 +90,6 @@ function AnalyzingStep({
                   <i className="ri-check-line text-body" />
                 ) : state === 'active' ? (
                   <i className="ri-loader-4-line animate-spin text-body" />
-                ) : state === 'failed' ? (
-                  <i className="ri-close-line text-body" />
                 ) : (
                   <span className="h-1.5 w-1.5 rounded-full bg-current" />
                 )}
@@ -124,27 +108,7 @@ function AnalyzingStep({
         })}
       </div>
 
-      {failed ? (
-        <>
-          <p
-            role="alert"
-            className="mt-5 rounded-md border border-red-500/30 bg-red-500/[0.07] px-3 py-2.5 text-small leading-relaxed text-red-200"
-          >
-            {requestError || analysis?.error || '문서를 읽지 못했습니다. 파일을 확인해 주세요.'}
-          </p>
-          <button
-            type="button"
-            onClick={onRetry}
-            className="mt-4 flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-600/80 px-4 text-body text-foreground-200 transition hover:bg-background-800/60"
-          >
-            <i className="ri-arrow-left-line text-body" /> 다시 제출하기
-          </button>
-        </>
-      ) : (
-        <p className="mt-5 text-caption text-foreground-500">
-          보통 몇 초에서 30초 정도 걸립니다.
-        </p>
-      )}
+      <p className="mt-5 text-caption text-foreground-500">보통 몇 초에서 30초 정도 걸립니다.</p>
     </section>
   )
 }

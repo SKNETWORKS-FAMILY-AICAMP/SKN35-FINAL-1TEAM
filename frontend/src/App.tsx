@@ -3,6 +3,8 @@ import { RouterProvider } from 'react-router/dom'
 
 import AppLayout from './components/layout/AppLayout'
 import StandaloneLayout from './components/layout/StandaloneLayout'
+import AccountInvitationPage from './pages/AccountInvitationPage'
+import AdminPage from './pages/admin/AdminPage'
 import AssistantPage from './pages/AssistantPage'
 import AuditLogPage from './pages/AuditLogPage'
 import DashboardPage from './pages/DashboardPage'
@@ -21,6 +23,8 @@ import SubmitPage from './pages/submit/SubmitPage'
 const router = createBrowserRouter([
   { path: '/', element: <LandingPage /> },
   { path: '/login', element: <LoginPage /> },
+  // 엑셀로 등록된 직원이 초대 메일 링크로 비밀번호를 정하는 화면 (로그인 전)
+  { path: '/account-invitation', element: <AccountInvitationPage /> },
   {
     element: <AppLayout />,
     children: [
@@ -28,11 +32,14 @@ const router = createBrowserRouter([
       { path: '/overview', element: <OverviewPage /> },
       { path: '/documents', element: <DocumentsPage /> },
       { path: '/documents/:docId', element: <DocumentReviewPage /> },
+      { path: '/versions/:versionId', element: <DocumentReviewPage /> },
       { path: '/submit', element: <SubmitPage /> },
       { path: '/notifications', element: <NotificationsPage /> },
       { path: '/assistant', element: <AssistantPage /> },
       { path: '/settings', element: <SettingsPage /> },
       { path: '/audit', element: <AuditLogPage /> },
+      // 프로젝트가 없는 ADMIN 은 AppLayout 이 사이드바 없는 틀로 보여 준다
+      { path: '/admin', element: <AdminPage /> },
     ],
   },
   // 참여 중인 프로젝트가 없어도 열려야 하는 화면

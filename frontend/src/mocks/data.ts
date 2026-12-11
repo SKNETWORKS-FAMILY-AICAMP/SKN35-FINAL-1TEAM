@@ -2,8 +2,10 @@ import type { AssistantAnswer } from '../api/assistant'
 import type {
   ChangeRequest,
   ChangeRow,
+  ChangeView,
   DocumentReview,
   DocumentSummary,
+  DocumentSummaryResponse,
   ParagraphDiff,
   Scope,
 } from '../api/documents'
@@ -12,7 +14,7 @@ import type { ConfirmedChange, ReceivedNotification, SentChange } from '../api/n
 import type { CompanyUser } from '../api/organizations'
 import type {
   Invitation,
-  PendingApproval,
+  PendingApprovalResponse,
   Project,
   ProjectMember,
   ProjectMetric,
@@ -28,6 +30,7 @@ export const accounts: (CompanyUser & { password: string })[] = [
     name: '홍길동',
     email: 'gildong.hong@hedy.co.kr',
     user_type: 'LIMITED',
+    status: 'ACTIVE',
     password: 'brain2026!',
   },
   {
@@ -36,6 +39,7 @@ export const accounts: (CompanyUser & { password: string })[] = [
     name: '김민준',
     email: 'minjun.kim@hedy.co.kr',
     user_type: 'MANAGER',
+    status: 'ACTIVE',
     password: 'brain2026!',
   },
   {
@@ -44,6 +48,7 @@ export const accounts: (CompanyUser & { password: string })[] = [
     name: '박서연',
     email: 'seoyeon.park@hedy.co.kr',
     user_type: 'LIMITED',
+    status: 'ACTIVE',
     password: 'brain2026!',
   },
   {
@@ -52,6 +57,7 @@ export const accounts: (CompanyUser & { password: string })[] = [
     name: '최유진',
     email: 'yujin.choi@hedy.co.kr',
     user_type: 'LIMITED',
+    status: 'ACTIVE',
     password: 'brain2026!',
   },
   // 프로젝트에 아직 없고 PL 초대만 받은 직원 (초대 수락 → 팀 생성 흐름 확인용)
@@ -61,6 +67,7 @@ export const accounts: (CompanyUser & { password: string })[] = [
     name: '이도윤',
     email: 'doyun.lee@hedy.co.kr',
     user_type: 'LIMITED',
+    status: 'ACTIVE',
     password: 'brain2026!',
   },
   {
@@ -69,6 +76,7 @@ export const accounts: (CompanyUser & { password: string })[] = [
     name: '정하늘',
     email: 'haneul.jung@hedy.co.kr',
     user_type: 'LIMITED',
+    status: 'ACTIVE',
     password: 'brain2026!',
   },
 ]
@@ -93,8 +101,9 @@ export const projectTeams: ProjectTeam[] = SHOP_TEAMS.map((name, i) => ({
   project_team_id: i + 1,
   project_id: 1,
   name,
-  team_leader: null,
-  team_leader_name: null,
+  description: null,
+  keywords: [],
+  pls: [],
   member_count: 0,
 }))
 
@@ -111,15 +120,13 @@ export const projectMembers: (Omit<ProjectMember, 'name' | 'email'> & { project_
     project_team_id: 1,
     user_id: 1,
     role: 'MEMBER',
-    is_approval: 'N',
   },
   {
     project_member_id: 2,
     project_id: 1,
     project_team_id: 7,
     user_id: 2,
-    role: 'OWNER',
-    is_approval: 'Y',
+    role: 'PM',
   },
   {
     project_member_id: 3,
@@ -127,15 +134,13 @@ export const projectMembers: (Omit<ProjectMember, 'name' | 'email'> & { project_
     project_team_id: 3,
     user_id: 3,
     role: 'MEMBER',
-    is_approval: 'N',
   },
   {
     project_member_id: 5,
     project_id: 1,
     project_team_id: 1,
     user_id: 4,
-    role: 'LEADER',
-    is_approval: 'Y',
+    role: 'PL',
   },
   {
     project_member_id: 4,
@@ -143,7 +148,6 @@ export const projectMembers: (Omit<ProjectMember, 'name' | 'email'> & { project_
     project_team_id: 1,
     user_id: 1,
     role: 'MEMBER',
-    is_approval: 'N',
   },
 ]
 
@@ -269,7 +273,7 @@ const mockDocuments: MockDocument[] = [
 ]
 
 // GET /documents?project_id= 목업 = backend DocumentSummary 목록 (승인된 HEAD 가 있는 문서만)
-export const documents: DocumentSummary[] = mockDocuments
+export const documents: DocumentSummaryResponse[] = mockDocuments
   .filter((d) => d.head_version_id != null)
   .map((d) => ({
     id: String(d.document_id),
@@ -368,86 +372,136 @@ export const confirmedChanges: ConfirmedChange[] = [
   },
 ]
 
-export const pendingApprovals: PendingApproval[] = [
+// GET /documents/approval-request/{project_id} 응답 모양 (backend PendingApprovalRequest)
+export const pendingApprovals: PendingApprovalResponse[] = [
   {
-    id: 'ap-1',
-    docId: '2',
-    doc: 'UI 가이드',
-    version: 'v5',
+    approval_id: 11,
+    version_id: 21,
+    name: 'UI 가이드',
+    version_number: null,
     submitter: '홍길동',
     team: '디자인&퍼블리싱',
-    time: '2시간 전',
+    requested_at: '2026-11-24T07:10:00+09:00',
+    is_self_approval: 'N',
   },
   {
-    id: 'ap-2',
-    docId: '4',
-    doc: '주문 테이블 정의서',
-    version: 'v2',
+    approval_id: 12,
+    version_id: 22,
+    name: '주문 테이블 정의서',
+    version_number: null,
     submitter: '홍길동',
     team: '공통기술·데이터',
-    time: '어제 20:15',
+    requested_at: '2026-11-23T20:15:00+09:00',
+    is_self_approval: 'N',
   },
 ]
 
-function unchanged(id: string, index: number, text: string): ParagraphDiff {
+// 변경 보기 목업 = backend/app/pipeline/diff/view.py change_view() 결과 모양 (바뀐 문단 + 앞뒤 1문단)
+const SECTION = '4. 주문·배송 정책'
+
+function context(id: string, location: string, text: string): ParagraphDiff {
   return {
     id,
     type: 'unchanged',
-    before: text,
+    before: null,
     after: text,
-    author: null,
-    version: null,
-    location: { index },
+    location,
+    moved_from: null,
+    trivial: false,
+    segments: [],
+    cells: [],
   }
 }
 
-export const reviewParagraphs: ParagraphDiff[] = [
-  unchanged('p1', 1, '4. 주문·배송 정책'),
-  unchanged('p2', 2, 'FR-011 주문 취소 — 결제 완료 후 24시간 이내에는 고객이 직접 취소할 수 있다.'),
-  {
-    id: 'p3',
-    type: 'modified',
-    before: 'FR-012 무료배송 기준 금액: 50,000원 이상',
-    after: 'FR-012 무료배송 기준 금액: 70,000원 이상',
-    author: '홍길동',
-    version: 'v2',
-    location: { index: 3 },
-  },
-  {
-    id: 'p4',
-    type: 'modified',
-    before: '상품 상세·장바구니 안내 문구 — “5만 원 이상 무료배송”',
-    after: '상품 상세·장바구니 안내 문구 — “7만 원 이상 무료배송”',
-    author: '홍길동',
-    version: 'v2',
-    location: { index: 4 },
-  },
-  {
-    id: 'p5',
-    type: 'added',
-    before: null,
-    after:
-      '변경된 기준은 12월 1일 주문부터 적용한다. 11월 30일 이전에 생성된 주문에는 기존 5만 원 기준이 유지된다.',
-    author: '홍길동',
-    version: 'v2',
-    location: { index: 5 },
-  },
-  unchanged(
-    'p6',
-    6,
-    'FR-013 도서산간 배송비 — 제주 및 도서산간 지역은 추가 배송비 5,000원을 부과한다.',
-  ),
-  unchanged(
-    'p7',
-    7,
-    'FR-014 배송비 표시 — 결제 화면에서 상품 금액, 배송비, 최종 결제 금액을 분리해 표시한다.',
-  ),
-  unchanged(
-    'p8',
-    8,
-    'FR-015 반품 배송비 — 단순 변심 반품 시 왕복 배송비 6,000원을 고객이 부담한다. (11.21 다른 제출자 반영분)',
-  ),
-]
+const changedBy = { author: '홍길동', version: 'v2' }
+
+export const reviewView: ChangeView = {
+  hunks: [
+    {
+      skipped: 3,
+      paragraphs: [
+        context(
+          'n4',
+          `${SECTION} > FR-011 주문 취소 > 문단1`,
+          'FR-011 주문 취소 — 결제 완료 후 24시간 이내에는 고객이 직접 취소할 수 있다.',
+        ),
+        {
+          id: 'n5',
+          type: 'modified',
+          before: 'FR-012 무료배송 기준 금액: 50,000원 이상',
+          after: 'FR-012 무료배송 기준 금액: 70,000원 이상',
+          location: `${SECTION} > FR-012 무료배송 기준 > 문단1`,
+          moved_from: null,
+          trivial: false,
+          segments: [
+            { op: 'equal', old: 'FR-012 무료배송 기준 금액: ', new: 'FR-012 무료배송 기준 금액: ' },
+            { op: 'replace', old: '5', new: '7' },
+            { op: 'equal', old: '0,000원 이상', new: '0,000원 이상' },
+          ],
+          cells: [],
+          ...changedBy,
+        },
+        {
+          id: 'n6',
+          type: 'modified',
+          before: '상품 상세·장바구니 안내 문구 — “5만 원 이상 무료배송”',
+          after: '상품 상세·장바구니 안내 문구 — “7만 원 이상 무료배송”',
+          location: `${SECTION} > FR-012 무료배송 기준 > 문단2`,
+          moved_from: null,
+          trivial: false,
+          segments: [
+            { op: 'equal', old: '상품 상세·장바구니 안내 문구 — “', new: '상품 상세·장바구니 안내 문구 — “' },
+            { op: 'replace', old: '5', new: '7' },
+            { op: 'equal', old: '만 원 이상 무료배송”', new: '만 원 이상 무료배송”' },
+          ],
+          cells: [],
+          ...changedBy,
+        },
+        {
+          id: 'n7',
+          type: 'added',
+          before: null,
+          after:
+            '변경된 기준은 12월 1일 주문부터 적용한다. 11월 30일 이전에 생성된 주문에는 기존 5만 원 기준이 유지된다.',
+          location: `${SECTION} > FR-012 무료배송 기준 > 문단3`,
+          moved_from: null,
+          trivial: false,
+          segments: [],
+          cells: [],
+          ...changedBy,
+        },
+        context(
+          'n8',
+          `${SECTION} > FR-013 도서산간 배송비 > 문단1`,
+          'FR-013 도서산간 배송비 — 제주 및 도서산간 지역은 추가 배송비 5,000원을 부과한다.',
+        ),
+      ],
+    },
+    {
+      skipped: 6,
+      paragraphs: [
+        context('n15', `${SECTION} > 표 2 배송비 기준`, '구분: 도서  |  기준 금액: 10,000  |  배송비: 2,500'),
+        {
+          id: 'n16',
+          type: 'modified',
+          before: '구분: 일반  |  기준 금액: 50,000  |  배송비: 3,000',
+          after: '구분: 일반  |  기준 금액: 70,000  |  배송비: 3,000',
+          location: `${SECTION} > 표 2 배송비 기준 > 일반`,
+          moved_from: null,
+          trivial: false,
+          segments: [
+            { op: 'equal', old: '구분: 일반  |  기준 금액: ', new: '구분: 일반  |  기준 금액: ' },
+            { op: 'replace', old: '5', new: '7' },
+            { op: 'equal', old: '0,000  |  배송비: 3,000', new: '0,000  |  배송비: 3,000' },
+          ],
+          cells: [{ column: '기준 금액', old: '50,000', new: '70,000' }],
+          ...changedBy,
+        },
+      ],
+    },
+  ],
+  skipped_after: 9,
+}
 
 export const documentReview: DocumentReview = {
   id: '1',
@@ -457,6 +511,8 @@ export const documentReview: DocumentReview = {
   submitter: '홍길동',
   status: 'PENDING',
   approver: '최유진',
+  approvalId: 1,
+  analysisId: 1,
   approvalPolicy: 'REQUIRED',
   fileName: '요구사항정의서_v2.docx',
   headVersion: 'v1',
@@ -474,13 +530,9 @@ export const documentReview: DocumentReview = {
     message:
       'HEAD 덮어쓰기 1곳 감지: 다른 사람이 먼저 고친 FR-015 반품 배송비 문단이 이 파일에 없습니다. 그대로 반영하면 그 변경이 사라집니다.',
   },
+  pii: { total: 2, by_type: { PHONE: 1, ACCOUNT: 1 } },
   parser: { engine: 'Docling', paragraphCount: 8 },
-  paragraphs: reviewParagraphs,
-  changeItems: [
-    { paragraphId: 'p3', type: '수정', label: 'FR-012 무료배송 기준 50,000원 → 70,000원' },
-    { paragraphId: 'p4', type: '수정', label: "안내 문구 '7만 원 이상 무료배송'으로 변경" },
-    { paragraphId: 'p5', type: '추가', label: '12월 1일 주문부터 적용 명시' },
-  ],
+  view: reviewView,
   teams: [
     {
       name: '디자인&퍼블리싱',
@@ -554,32 +606,6 @@ export const receivedNotifications: (ReceivedNotification & { toUserId?: number 
     overdue: false,
     summary: ['FR-012 적용 시점에 예약 주문 기준이 빠져 있어요. 결제 시점 기준인지 확인 부탁드립니다.'],
     targetTeams: [],
-  },
-  {
-    id: 'ntf-upd-1',
-    kind: 'UPDATE',
-    docId: '2',
-    doc: 'UI 가이드',
-    version: 'v4',
-    time: '어제 16:40',
-    from: '홍길동 · 디자인&퍼블리싱',
-    unread: true,
-    overdue: false,
-    summary: ['장바구니 무료배송 배지 위치가 결제 버튼 위로 이동했습니다.'],
-    targetTeams: ['PMO'],
-  },
-  {
-    id: 'ntf-upd-2',
-    kind: 'UPDATE',
-    docId: '5',
-    doc: 'QA 테스트 케이스',
-    version: 'v5',
-    time: '3일 전',
-    from: '최유진 · QA',
-    unread: false,
-    overdue: false,
-    summary: ['승인 생략 문서 · 무료배송 경계값 케이스 4건이 바로 반영되었습니다.'],
-    targetTeams: ['PMO'],
   },
   {
     id: 'ntf-1',
@@ -732,6 +758,15 @@ export const analysisChanges: ChangeRow[] = [
   },
 ]
 
+// 파일명에 "개인정보"가 들어간 제출의 추가 변경 행: 개인정보는 pipeline이 가린 토큰으로 내려온다
+export const analysisPiiChange: ChangeRow = {
+  유형: '수정',
+  위치: '1. 개요 · 담당자 표 · 2행',
+  항목: '연락처',
+  '이전 값': '배송 문의 담당 [PHONE_3f9a01c2] (주민번호 [RRN_7fdc0c26] 확인 후 처리)',
+  '이후 값': '배송 문의 담당 [PHONE_b81e44d0] (주민번호 [RRN_7fdc0c26] 확인 후 처리)',
+}
+
 export const impactCandidates: ImpactCandidate[] = [
   {
     name: '디자인&퍼블리싱',
@@ -830,6 +865,7 @@ export const invitations: Invitation[] = [
     invitee_user_id: 5,
     invitee_name: '이도윤',
     created_at: '2026-12-01T10:00:00+09:00',
+    excluded_user_ids: [],
   },
 ]
 
@@ -870,12 +906,6 @@ export const projectOverview: ProjectOverview = {
     { id: '3', name: '배송비 계산 API 명세서', team: '주문·결제 개발', head_version: 2, approval_policy: 'REQUIRED', state: 'HEAD', approver: null, updated_at: '2026-11-22T14:05:00+09:00', read_counts: [{ team: '주문·결제 개발', read: 2, total: 4 }, { team: '공통기술·데이터', read: 2, total: 2 }] },
     { id: '4', name: '주문 테이블 정의서', team: '공통기술·데이터', head_version: 1, approval_policy: 'REQUIRED', state: 'PENDING_APPROVAL', approver: '김민준', updated_at: '2026-11-20T11:12:00+09:00', read_counts: [] },
     { id: '5', name: 'QA 테스트 케이스', team: 'QA', head_version: 5, approval_policy: 'SKIP', state: 'HEAD', approver: null, updated_at: '2026-11-24T08:55:00+09:00', read_counts: [{ team: 'QA', read: 4, total: 4 }, { team: '주문·결제 개발', read: 1, total: 4 }] },
-  ],
-  updates: [
-    { id: 'u1', doc_id: '1', doc: '요구사항정의서', version: 'v2', time: '30분 전', kind: 'CHANGE_REQUEST', message: '박서연(주문·결제 개발)이 FR-012 적용 시점 확인을 요청했습니다.' },
-    { id: 'u2', doc_id: '2', doc: 'UI 가이드', version: 'v4', time: '어제 16:40', kind: 'APPROVED', message: '장바구니 무료배송 배지 위치가 결제 버튼 위로 이동했습니다.' },
-    { id: 'u3', doc_id: '5', doc: 'QA 테스트 케이스', version: 'v5', time: '3일 전', kind: 'AUTO_MINOR', message: '오타 2곳이 경미한 변경으로 자동 반영되었습니다.' },
-    { id: 'u4', doc_id: '3', doc: '배송비 계산 API 명세서', version: 'v2', time: '11.22', kind: 'APPROVED', message: '도서산간 추가 배송비가 3,000원에서 5,000원으로 바뀌었습니다.' },
   ],
 }
 

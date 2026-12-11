@@ -17,7 +17,17 @@ from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from enum import Enum
 
-from app.pipeline.models import Block, BlockKind, Location, ParsedDocument
+from app.pipeline.models import (
+    ROW_AFTER,
+    ROW_BEFORE,
+    ROW_ITEM,
+    ROW_LOCATION,
+    ROW_TYPE,
+    Block,
+    BlockKind,
+    Location,
+    ParsedDocument,
+)
 from app.pipeline.normalizing.normalize import (
     content_key,
     finalize_blocks,
@@ -105,8 +115,23 @@ class DocumentDiff:
 
 # ───────────── 내부 도우미 ─────────────
 
-def _refs(doc: ParsedDocument) -> list[ParagraphRef]:
-    """노이즈를 뺀 비교 단위 목록"""
+def paragraph_refs(doc: ParsedDocument) -> list[ParagraphRef]:
+    """노이즈를 뺀 비교 단위 목록 (diff·엔티티 추출이 같은 문단·위치 기준을 쓰도록 공개).
+
+    문서마다 한 번만 만든다 (인젝션 검사·diff·변경 보기·엔티티 추출·청킹이 같은 문서로 부른다).
+    돌려주는 목록은 매번 새 list라 고쳐도 캐시는 그대로다."""
+    cached = doc.__dict__.get(_REFS_CACHE)
+    if cached is None:
+        cached = tuple(_build_paragraph_refs(doc))
+        object.__setattr__(doc, _REFS_CACHE, cached)  # frozen이라 우회해 붙인다 (asdict·==에는 안 나옴)
+    return list(cached)
+
+
+# paragraph_refs 결과를 ParsedDocument에 붙여 두는 속성 이름 (dataclass 필드가 아니다)
+_REFS_CACHE = "_paragraph_refs_cache"
+
+
+def _build_paragraph_refs(doc: ParsedDocument) -> list[ParagraphRef]:
     out = []
     section, count = None, 0
     for p in finalize_blocks(doc):
@@ -239,7 +264,7 @@ def _pair_similar(olds: list[ParagraphRef], news: list[ParagraphRef]) -> tuple[l
 
 def diff_documents(old: ParsedDocument, new: ParsedDocument) -> DocumentDiff:
     """이전 버전(old, 보통 HEAD) → 새 파일(new)의 문단 변경."""
-    a, b = _refs(old), _refs(new)
+    a, b = paragraph_refs(old), paragraph_refs(new)
     unstable = old.source_format in _UNSTABLE_ORDER or new.source_format in _UNSTABLE_ORDER
     warnings = []
     if old.source_format != new.source_format:
@@ -340,7 +365,9 @@ def cell_changes(old: ParagraphRef | None, new: ParagraphRef | None) -> tuple[Ce
     b = _column_values(new) if new else {}
     names = list(dict.fromkeys([*(old.table_columns if old else ()), *(new.table_columns if new else ())]))
     # 행 키(첫 열)가 바뀌면 다른 행이 된 것 → 값이 같은 칸도 모두 낸다 (예: '5,000만원 이상' 구간 → '1억원 이상')
-    key_changed = bool(old and new and names and normalize_text(a.get(names[0], "")) != normalize_text(b.get(names[0], "")))
+    # 띄어쓰기·문장 부호만 다르면('인 수' → '인수') 같은 행이다. 그 칸만 표현 수정으로 낸다.
+    key_changed = bool(old and new and names and content_key(normalize_text(a.get(names[0], "")))
+                       != content_key(normalize_text(b.get(names[0], ""))))
     any_ref = new or old
     return tuple(
         CellChange(_column_name(any_ref, name), a.get(name, ""), b.get(name, ""))
@@ -439,9 +466,9 @@ def to_rows(result: DocumentDiff, *, include_meta: bool = True) -> list[dict[str
         if not include_meta and ref.meta:
             continue
         kind = labels[c.type] + (" (표현 수정)" if c.trivial else "")
-        common = {"유형": kind, "위치": location_label(ref)}
+        common = {ROW_TYPE: kind, ROW_LOCATION: location_label(ref)}
         if c.cells and c.type != ChangeType.MOVED:
-            rows.extend({**common, "항목": cell.column, "이전 값": cell.old, "이후 값": cell.new} for cell in c.cells)
+            rows.extend({**common, ROW_ITEM: cell.column, ROW_BEFORE: cell.old, ROW_AFTER: cell.new} for cell in c.cells)
         else:
-            rows.append({**common, "항목": "", "이전 값": c.old.text if c.old else "", "이후 값": c.new.text if c.new else ""})
+            rows.append({**common, ROW_ITEM: "", ROW_BEFORE: c.old.text if c.old else "", ROW_AFTER: c.new.text if c.new else ""})
     return rows

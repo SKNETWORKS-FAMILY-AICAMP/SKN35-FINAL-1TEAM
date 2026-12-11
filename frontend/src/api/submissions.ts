@@ -18,10 +18,13 @@ export interface ImpactCandidate {
 }
 
 // LLM 영향 팀 판정 + 3줄 요약 (분석 COMPLETED 뒤에 조회) = backend DocumentImpactResult
+// 워커가 요약(몇 초)과 판정(~30초)을 따로 채운다. 보통 요약이 먼저 온다
 export interface ImpactSuggestion {
   summary: string[]
+  summaryReady: boolean
   impactTeams: ImpactCandidate[]
-  placeholder: boolean // 판정 모듈 연결 전에는 true (빈 목록)
+  teamsReady: boolean
+  placeholder: boolean // 둘 중 하나라도 안 끝났으면 true (그동안 계속 조회)
 }
 
 export interface ApprovalRequestBody {
@@ -47,10 +50,14 @@ export function requestApproval(versionId: number, body: ApprovalRequestBody) {
   })
 }
 
+const IMPACT_POLL_MS = 2000
+
 export const submissionQueries = {
   impact: (versionId: number) =>
     queryOptions({
       queryKey: ['documents', 'versions', versionId, 'impact'],
       queryFn: () => request<ImpactSuggestion>(`/documents/document-analysis/impact/${versionId}`),
+      // 워커가 분석 뒤에 판정·요약을 채운다. 채우기 전(placeholder)에는 다시 조회한다
+      refetchInterval: (query) => (query.state.data?.placeholder === false ? false : IMPACT_POLL_MS),
     }),
 }

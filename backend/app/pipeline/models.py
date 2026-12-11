@@ -36,6 +36,7 @@ class Location:
     parent_table_cell_end: str | None = None    # 안쪽 표의 병합 셀의 마지막 행
     table_row: int | None = None  # DOCX 표의 원본 행 번호
     table_end_row: int | None = None
+    sheet_number: int | None = None  # 1-based workbook order, including skipped sheets
 
     @property
     def table_key(self) -> tuple[int | None, int | None, str | None, int | None]:
@@ -65,6 +66,7 @@ class Block:
     table_number: int | None = None     # 표 번호
     table_column_spans: tuple[tuple[int, int], ...] = ()  # 원본 격자의 [시작, 끝) 열
     table_cells: tuple[TableCell, ...] = ()     # 개별 셀의 원본 주소와 값
+    list_id: str | None = None  # 문서 내 목록 식별자
 
 
 @dataclass(frozen=True)
@@ -108,7 +110,20 @@ class Paragraph:
 
 @dataclass(frozen=True)
 class Entity:
-    """문단에서 찾은 요구사항 번호·화면 번호·API명 (12단계)."""
-    paragraph_order: int             # 속한 문단의 order
-    kind: str                        # "REQ" | "SCR" | "API"
-    value: str                       # 정규화된 값 (예: "REQ-023")
+    """문서에서 찾은 산출물 ID 하나와 그 자리 (CHG-02, pipeline/entities/extract.py).
+    같은 ID가 여러 문단에 나오면 문단마다 하나씩 (수정 후보 위치를 보여 주려고)."""
+    id: str                          # 매칭 키: "SFR-012", "TB_ORDER", "TB_ORDER.DLV_FEE", "/api/v1/orders"
+    kind: str                        # 접두어 "SFR"·"IF"… 또는 "TB" | "COLUMN" | "API"
+    group: str                       # 요구사항 | 프로세스 | 화면 | 인터페이스 | 테이블 | UI | 테스트 | API
+    role: str                        # "define"(제목·표 행 키에 있음 = 이 문서가 정의) | "mention"(참조)
+    block_order: int                 # ParsedDocument.blocks 위치 (원문 문단을 찾아감)
+    location: str                    # 화면용 위치 (diff 위치 표시와 같은 형식, 예: "3. 주문 API > IF-021")
+    from_range: bool = False         # 'IF-025 ~ IF-031'을 펼쳐서 얻은 중간 번호 (글자로는 안 나옴)
+
+
+# 변경 행(diff.to_rows) 열 이름. 정답 시트와 같은 한국어 키이고, 분석 기록·API 응답·판정·요약 입력이 모두 이 키로 읽는다
+ROW_TYPE = "유형"        # 추가 | 삭제 | 수정 | 이동, 표현만 바뀌면 "수정 (표현 수정)"
+ROW_LOCATION = "위치"
+ROW_ITEM = "항목"        # 표의 열 이름 (문단이면 "")
+ROW_BEFORE = "이전 값"
+ROW_AFTER = "이후 값"

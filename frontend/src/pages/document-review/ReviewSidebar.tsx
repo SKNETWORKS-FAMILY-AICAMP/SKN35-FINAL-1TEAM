@@ -1,4 +1,9 @@
-import { APPROVAL_POLICY_LABEL, type ChangeItem, type DocumentReview } from '../../api/documents'
+import {
+  APPROVAL_POLICY_LABEL,
+  changeItemsOf,
+  type ChangeItem,
+  type DocumentReview,
+} from '../../api/documents'
 import Badge from '../../components/Badge'
 import type { ApprovalStatus } from './ApprovalPanel'
 
@@ -44,8 +49,9 @@ interface ReviewSidebarProps {
 }
 
 function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSidebarProps) {
+  const changeItems = changeItemsOf(review.view)
   const counts = Object.fromEntries(
-    CHANGE_TYPES.map((type) => [type, review.changeItems.filter((c) => c.type === type).length]),
+    CHANGE_TYPES.map((type) => [type, changeItems.filter((c) => c.type === type).length]),
   ) as Record<ChangeItem['type'], number>
   const doneCount = review.teams.filter((t) => t.state === 'done').length
   const status = APPROVAL_STATUS[approvalStatus]
@@ -56,7 +62,7 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
         <div className="flex items-center justify-between">
           <h2 className="text-subtitle font-medium text-foreground-50">변경 요약</h2>
           <span className="text-caption uppercase tracking-[0.14em] text-foreground-600">
-            총 {review.changeItems.length}건
+            총 {changeItems.length}건
           </span>
         </div>
         <div className="mt-3 grid grid-cols-3 gap-2">
@@ -73,7 +79,7 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
           ))}
         </div>
         <ul className="mt-3 space-y-1">
-          {review.changeItems.map((item) => (
+          {changeItems.map((item) => (
             <li key={item.paragraphId}>
               <button
                 type="button"
@@ -147,7 +153,7 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
           ))}
         </ul>
         <p className="mt-2.5 text-caption leading-relaxed text-foreground-600">
-          팀원이 작업 필요·작업 없음 중 하나를 누르면 읽음 수가 올라갑니다. 2일 동안 응답이 없으면 리마인드가 갑니다.
+          팀원이 작업 필요·작업 불필요 중 하나를 누르면 읽음 수가 올라갑니다. 2일 동안 응답이 없으면 리마인드가 갑니다.
         </p>
       </div>
 

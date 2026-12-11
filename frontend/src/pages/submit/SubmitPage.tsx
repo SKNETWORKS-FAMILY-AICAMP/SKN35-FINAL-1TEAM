@@ -1,9 +1,9 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
-import { Link, useLocation } from 'react-router'
+import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router'
 
 import { errorMessage } from '../../api/client'
-import { documentQueries, startDocumentAnalysis } from '../../api/documents'
+import { documentQueries, startDocumentAnalysis, uploadDocumentFile } from '../../api/documents'
 import { projectQueries } from '../../api/project'
 import {
   requestApproval,
@@ -18,6 +18,9 @@ import ReviewStep from './ReviewStep'
 import UploadStep from './UploadStep'
 
 const STEPS = ['업로드', '변경 분석', '영향 팀 확인', '승인 요청']
+
+// 분석이 실패하면 이만큼은 분석 화면을 보여 준 뒤 업로드 화면으로 돌아간다 (바로 튕기면 눌렀는지 모른다)
+const MIN_ANALYZING_MS = 1500
 
 const STEP_BADGE = {
   done: 'border-accent-500/40 bg-accent-500/15 text-accent-300',
@@ -52,12 +55,14 @@ function Stepper({ current }: { current: number }) {
 
 function SubmitPage() {
   const { user, project, can } = useCurrentUser()
-  // 검토 화면의 "제출 수정"에서 오면 그 문서를 미리 고른다
-  const location = useLocation()
-  const editingDocumentId = (location.state as { documentId?: string } | null)?.documentId
   const [file, setFile] = useState<File | null>(null)
+  // 파일을 고르자마자 올려 받은 ID. 서버는 이때부터 파싱·마스킹·인젝션 검사를 미리 한다
+  const [uploadId, setUploadId] = useState<string | null>(null)
+  // 분석 실패 문구. 업로드 화면으로 돌아가 위에 보여 준다 (AI 지시로 보이는 문장, 읽을 수 없는 파일 등)
+  const [failure, setFailure] = useState('')
+  const startedAt = useRef(0)
   const [mode, setMode] = useState<SubmissionMode>('existing')
-  const [documentId, setDocumentId] = useState<string | null>(editingDocumentId ?? null)
+  const [documentId, setDocumentId] = useState<string | null>(null)
   // 분석 시작 응답의 version_id (Redis 임시 ID). 분석 결과·영향 팀·승인 요청을 이 값으로 부른다
   const [versionId, setVersionId] = useState<number | null>(null)
   const [approvalSent, setApprovalSent] = useState<{ teamCount: number } | null>(null)
@@ -90,12 +95,31 @@ function SubmitPage() {
   const approverMemberId =
     approvalMode === 'approver' ? selectedApprover?.project_member_id : myMemberId
 
+  const upload = useMutation({
+    mutationFn: (target: File) => uploadDocumentFile(target, project.project_id),
+  })
+
+  // 파일을 바꾸면 이전 업로드·실패 문구는 버리고 새로 올린다.
+  // mutate 에 준 콜백은 마지막 호출에만 불리므로, 파일을 빨리 바꿔도 이전 파일의 ID 가 들어오지 않는다
+  const changeFile = (next: File | null) => {
+    setFile(next)
+    setUploadId(null)
+    setFailure('')
+    upload.reset()
+    if (next) {
+      upload.mutate(next, {
+        onSuccess: (uploaded) => setUploadId(uploaded.upload_id),
+        onError: () => setFile(null), // 가드레일에 걸린 파일은 내려 두고 사유만 보여 준다
+      })
+    }
+  }
+
   const create = useMutation({
-    mutationFn: async (target: File) => {
+    mutationFn: async (target: string) => {
       if (!project.my_project_team_id) throw new Error('소속 팀이 없어 제출할 수 없습니다.')
       if (!approverMemberId) throw new Error('승인자를 선택해 주세요.')
       return startDocumentAnalysis({
-        file: target,
+        uploadId: target,
         projectId: project.project_id,
         projectTeamId: project.my_project_team_id,
         approverMemberId,
@@ -103,7 +127,11 @@ function SubmitPage() {
         baseVersionId: selectedDoc?.headVersionId,
       })
     },
-    onSuccess: (uploaded) => setVersionId(uploaded.version_id),
+    onMutate: () => {
+      startedAt.current = Date.now()
+      setFailure('')
+    },
+    onSuccess: (started) => setVersionId(started.version_id),
   })
 
   const { data: analysis, error: analysisError } = useQuery({
@@ -111,6 +139,10 @@ function SubmitPage() {
     enabled: versionId != null,
   })
   const analysisDone = analysis?.status === 'COMPLETED'
+  const analysisFailed = analysis?.status === 'FAILED' || analysisError != null
+  const failureMessage = analysisError
+    ? errorMessage(analysisError, '분석 상태를 불러오지 못했습니다.')
+    : (analysis?.error ?? '문서를 읽지 못했습니다. 파일을 확인해 주세요.')
 
   // 영향 팀 판정·3줄 요약은 분석이 끝난 뒤에 조회한다
   const impact = useQuery({
@@ -130,11 +162,29 @@ function SubmitPage() {
     approval.reset()
   }
 
-  // 실패했거나 제출을 마쳤으면 파일도 비워서 업로드 영역부터 다시 시작한다
+  // 제출을 마쳤으면 파일도 비워서 업로드 영역부터 다시 시작한다
   const startOver = () => {
     restart()
-    setFile(null)
+    changeFile(null)
   }
+
+  // 분석이 실패하면 잠깐(MIN_ANALYZING_MS) 분석 화면을 보여 준 뒤 업로드 화면으로 돌아간다.
+  // 파일은 고쳐서 다시 올려야 하므로 비우고, 문서·승인자 선택은 그대로 둔다
+  const resetCreate = create.reset
+  const resetUpload = upload.reset
+  useEffect(() => {
+    if (!analysisFailed) return
+    const wait = Math.max(0, MIN_ANALYZING_MS - (Date.now() - startedAt.current))
+    const timer = setTimeout(() => {
+      setFailure(failureMessage)
+      setVersionId(null)
+      resetCreate()
+      setFile(null)
+      setUploadId(null)
+      resetUpload()
+    }, wait)
+    return () => clearTimeout(timer)
+  }, [analysisFailed, failureMessage, resetCreate, resetUpload])
 
   const currentStep = approvalSent ? 3 : analysisDone ? 2 : versionId != null ? 1 : 0
 
@@ -164,13 +214,17 @@ function SubmitPage() {
           approvers={approvers}
           approverId={selectedApprover?.project_member_id ?? null}
           approvalMode={approvalMode}
+          uploading={upload.isPending}
+          uploaded={uploadId != null}
+          uploadError={upload.error ? errorMessage(upload.error, '파일을 올리지 못했습니다.') : ''}
+          failure={failure}
           submitting={create.isPending}
           error={create.error?.message ?? ''}
-          onFileChange={setFile}
+          onFileChange={changeFile}
           onModeChange={setMode}
           onDocumentChange={setDocumentId}
           onApproverChange={setApproverId}
-          onStart={() => file && create.mutate(file)}
+          onStart={() => uploadId && create.mutate(uploadId)}
         />
       )}
 
@@ -182,8 +236,6 @@ function SubmitPage() {
           }
           isNewDocument={!selectedDoc}
           analysis={analysis}
-          requestError={analysisError ? errorMessage(analysisError, '분석 상태를 불러오지 못했습니다.') : ''}
-          onRetry={startOver}
         />
       )}
 
@@ -208,7 +260,7 @@ function SubmitPage() {
             <i className="ri-checkbox-circle-line text-xl" />
           </span>
           <h2 className="mt-4 text-heading text-foreground-50">
-            승인 요청을 보냈습니다
+            {approvalMode === 'approver' ? '승인 요청을 보냈습니다' : 'HEAD에 반영했습니다'}
           </h2>
           <p className="mt-1.5 text-body leading-relaxed text-foreground-400">
             {selectedDoc ? `${selectedDoc.name} v${selectedDoc.version + 1}` : file?.name} · 알림

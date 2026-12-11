@@ -1,6 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { useNavigate } from 'react-router'
 
 import { errorMessage } from '../../api/client'
 import {
@@ -20,9 +19,8 @@ interface SubmitterPanelProps {
   onNotify: (message: string) => void
 }
 
-// 제출 뒤 승인 대기 중에도 승인권자를 바꾸거나, 제출을 수정·취소할 수 있다 (기획서 4-1 "PM이 없을 때")
+// 제출 뒤 승인 대기 중에도 승인권자를 바꾸거나 제출을 취소할 수 있다 (기획서 4-1 "PM이 없을 때"). 제출 수정은 없다: 취소 후 다시 제출
 function SubmitterPanel({ review, onNotify }: SubmitterPanelProps) {
-  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { project } = useCurrentUser()
   const { data: candidates } = useQuery(projectQueries.approvers(project.project_id))
@@ -34,7 +32,7 @@ function SubmitterPanel({ review, onNotify }: SubmitterPanelProps) {
     queryClient.invalidateQueries({ queryKey: documentQueries.review(review.id).queryKey })
 
   const changeMutation = useMutation({
-    mutationFn: () => changeApprover(review.id, Number(approverId)),
+    mutationFn: () => changeApprover(review.approvalId, Number(approverId)),
     onSuccess: () => {
       refresh()
       setApproverId('')
@@ -44,7 +42,7 @@ function SubmitterPanel({ review, onNotify }: SubmitterPanelProps) {
   })
 
   const cancelMutation = useMutation({
-    mutationFn: () => cancelSubmission(review.id),
+    mutationFn: () => cancelSubmission(review.approvalId),
     onSuccess: () => {
       refresh()
       setCancelOpen(false)
@@ -60,7 +58,7 @@ function SubmitterPanel({ review, onNotify }: SubmitterPanelProps) {
       <section className="panel p-5 md:p-6">
         <h2 className="text-title font-medium text-foreground-50">내 제출</h2>
         <p className="mt-2 text-body text-foreground-400">
-          {review.status === 'CANCELLED'
+          {review.status === 'CANCELED'
             ? '제출을 취소했습니다. 다시 올리려면 변경 제출에서 새로 제출하세요.'
             : review.status === 'REJECTED'
               ? '반려된 제출입니다. 사유를 확인하고 처음부터 다시 제출하세요.'
@@ -76,7 +74,7 @@ function SubmitterPanel({ review, onNotify }: SubmitterPanelProps) {
         <div>
           <h2 className="text-title font-medium text-foreground-50">내 제출</h2>
           <p className="mt-1 text-small text-foreground-500">
-            승인 대기 중입니다. 승인권자가 자리를 비웠으면 바꾸고, 내용을 고쳐야 하면 다시 올리세요.
+            승인 대기 중입니다. 승인권자가 자리를 비웠으면 바꾸고, 내용을 고쳐야 하면 제출을 취소하고 다시 올리세요.
           </p>
         </div>
         <Badge tone="warning" icon="ri-time-line">
@@ -99,7 +97,7 @@ function SubmitterPanel({ review, onNotify }: SubmitterPanelProps) {
               >
                 <option value="">다른 승인권자 선택</option>
                 {approvers.map((a) => (
-                  <option key={a.project_member_id} value={a.project_member_id}>
+                  <option key={a.project_member_id} value={a.user_id}>
                     {a.name} · {a.is_pm ? 'PM' : 'PL'}
                   </option>
                 ))}
@@ -119,13 +117,6 @@ function SubmitterPanel({ review, onNotify }: SubmitterPanelProps) {
         </div>
 
         <div className="flex flex-col gap-2 rounded-md border border-background-700/70 bg-background-900/40 p-3.5">
-          <button
-            type="button"
-            onClick={() => navigate('/submit', { state: { documentId: review.id } })}
-            className="flex h-10 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-background-600/80 text-body text-foreground-200 transition hover:border-primary-500/40 hover:text-primary-200"
-          >
-            <i className="ri-edit-line text-subtitle" /> 제출 수정
-          </button>
           <button
             type="button"
             onClick={() => setCancelOpen(true)}

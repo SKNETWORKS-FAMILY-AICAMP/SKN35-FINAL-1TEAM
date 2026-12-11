@@ -2,35 +2,44 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 
 import { errorMessage } from '../../api/client'
-import { organizationQueries } from '../../api/organizations'
 import {
   addProjectMembers,
   PROJECT_ROLE_LABEL,
   projectQueries,
-  type ProjectMemberCreateItem,
+  type AssignableRole,
 } from '../../api/project'
 import SelectBox from '../../components/SelectBox'
 import { useCurrentUser } from '../../hooks/useAuth'
-import { submitClass } from './formStyles'
+import { useUserSearch } from '../../hooks/useUserSearch'
+import { inputClass, submitClass } from './formStyles'
 
-type AddableRole = ProjectMemberCreateItem['role']
+interface AddMemberFormProps {
+  // 팀 상세에서 열면 그 팀으로 고정한다
+  teamId?: number
+  onAdded?: () => void
+}
 
-function AddMemberForm() {
+function AddMemberForm({ teamId: fixedTeamId, onAdded }: AddMemberFormProps) {
   const queryClient = useQueryClient()
   const { project, teams } = useCurrentUser()
-  const { data: users = [] } = useQuery(organizationQueries.users())
   const { data: members = [] } = useQuery(projectQueries.members(project.project_id))
-  const isOwner = project.my_role === 'OWNER'
+  const isPM = project.my_role === 'PM'
 
-  // OWNER 는 모든 팀, LEADER 는 자기 팀에만 추가할 수 있다
-  const teamOptions = isOwner
-    ? teams
-    : teams.filter((t) => t.project_team_id === project.my_project_team_id)
+  // PM 은 모든 팀, PL 은 자기 팀에만 추가할 수 있다
+  const teamOptions = (
+    isPM ? teams : teams.filter((t) => t.project_team_id === project.my_project_team_id)
+  ).filter((t) => fixedTeamId === undefined || t.project_team_id === fixedTeamId)
 
   const [teamId, setTeamId] = useState('')
   const [userId, setUserId] = useState('')
-  const [role, setRole] = useState<AddableRole>('MEMBER')
-  const [isApproval, setIsApproval] = useState(false)
+  const [keyword, setKeyword] = useState('')
+  // 이름·이메일로 서버에서 찾는다
+  const {
+    users,
+    isPending: usersLoading,
+    truncated,
+  } = useUserSearch({ keyword, deptFilter: '' })
+  const [role, setRole] = useState<AssignableRole>('MEMBER')
   const [error, setError] = useState('')
 
   const selectedTeamId =
@@ -45,15 +54,13 @@ function AddMemberForm() {
           user_id: Number(userId),
           project_team_id: Number(selectedTeamId),
           role,
-          // 승인권자는 LEADER 만 지정할 수 있다
-          is_approval: role === 'LEADER' && isApproval ? 'Y' : 'N',
         },
       ]),
     onSuccess: () => {
       setUserId('')
       setRole('MEMBER')
-      setIsApproval(false)
       queryClient.invalidateQueries({ queryKey: ['projects', project.project_id] })
+      onAdded?.()
     },
     onError: (err) =>
       setError(errorMessage(err, '멤버를 추가하지 못했습니다. 잠시 후 다시 시도해 주세요.')),
@@ -79,26 +86,42 @@ function AddMemberForm() {
 
   return (
     <form onSubmit={handleSubmit} className="space-y-3" noValidate>
-      <label className="block">
-        <span className="mb-1.5 block text-small text-foreground-500">팀</span>
-        <SelectBox
-          value={selectedTeamId}
-          onChange={(e) => setTeamId(e.target.value)}
-          disabled={teamOptions.length === 1}
-        >
-          <option value="">팀 선택</option>
-          {teamOptions.map((t) => (
-            <option key={t.project_team_id} value={t.project_team_id}>
-              {t.name}
-            </option>
-          ))}
-        </SelectBox>
-      </label>
+      {fixedTeamId === undefined && (
+        <label className="block">
+          <span className="mb-1.5 block text-small text-foreground-500">팀</span>
+          <SelectBox
+            value={selectedTeamId}
+            onChange={(e) => setTeamId(e.target.value)}
+            disabled={teamOptions.length === 1}
+          >
+            <option value="">팀 선택</option>
+            {teamOptions.map((t) => (
+              <option key={t.project_team_id} value={t.project_team_id}>
+                {t.name}
+              </option>
+            ))}
+          </SelectBox>
+        </label>
+      )}
       <label className="block">
         <span className="mb-1.5 block text-small text-foreground-500">직원</span>
+        <input
+          value={keyword}
+          onChange={(e) => {
+            setKeyword(e.target.value)
+            setUserId('')
+          }}
+          placeholder="이름 또는 이메일로 찾기"
+          aria-label="직원 검색"
+          className={`${inputClass} mb-2`}
+        />
         <SelectBox value={userId} onChange={(e) => setUserId(e.target.value)}>
           <option value="">
-            {candidates.length === 0 ? '추가할 수 있는 직원이 없습니다' : '직원 선택'}
+            {usersLoading
+              ? '직원 목록을 불러오는 중…'
+              : candidates.length === 0
+                ? '추가할 수 있는 직원이 없습니다'
+                : '직원 선택'}
           </option>
           {candidates.map((u) => (
             <option key={u.user_id} value={u.user_id}>
@@ -106,37 +129,29 @@ function AddMemberForm() {
             </option>
           ))}
         </SelectBox>
+        {truncated && (
+          <span className="mt-1.5 block text-caption text-foreground-500">
+            결과가 많아 일부만 보입니다. 이름이나 이메일을 더 입력해 주세요.
+          </span>
+        )}
       </label>
-      {isOwner && (
-        <div className="flex flex-wrap items-center gap-4">
-          {(['MEMBER', 'LEADER'] as const).map((r) => (
-            <label
-              key={r}
-              className="flex cursor-pointer items-center gap-2 text-body text-foreground-300"
-            >
-              <input
-                type="radio"
-                name="member-role"
-                checked={role === r}
-                onChange={() => setRole(r)}
-                className="h-4 w-4 cursor-pointer accent-primary-500"
-              />
-              {PROJECT_ROLE_LABEL[r]}
-            </label>
-          ))}
-          {role === 'LEADER' && (
-            <label className="flex cursor-pointer items-center gap-2 text-body text-foreground-300">
-              <input
-                type="checkbox"
-                checked={isApproval}
-                onChange={(e) => setIsApproval(e.target.checked)}
-                className="h-4 w-4 cursor-pointer accent-primary-500"
-              />
-              승인권자로 지정
-            </label>
-          )}
-        </div>
-      )}
+      <div className="flex flex-wrap items-center gap-4">
+        {(['MEMBER', 'PL'] as const).map((r) => (
+          <label
+            key={r}
+            className="flex cursor-pointer items-center gap-2 text-body text-foreground-300"
+          >
+            <input
+              type="radio"
+              name="member-role"
+              checked={role === r}
+              onChange={() => setRole(r)}
+              className="h-4 w-4 cursor-pointer accent-primary-500"
+            />
+            {PROJECT_ROLE_LABEL[r]}
+          </label>
+        ))}
+      </div>
       {error && <p className="text-small text-red-300">{error}</p>}
       <button type="submit" disabled={mutation.isPending} className={`${submitClass} w-full`}>
         {mutation.isPending ? '추가하는 중…' : '멤버 추가'}

@@ -5,29 +5,51 @@ import { request } from './client'
 export type Scope = '사내 공개' | '프로젝트 내부' | '팀 내부' | '외부 공유'
 export type FileExt = 'DOCX' | 'PPTX' | 'XLSX' | 'MD' | 'PDF' | 'HWP' | 'HWPX' | 'TXT'
 
-// backend/app/pipeline/models.py 의 Location 과 같은 모양
-export interface Location {
-  page?: number | null
-  slide?: number | null
-  sheet?: string | null
-  row?: number | null
-  index?: number | null
+// 변경 보기 (CHG-06) = backend/app/pipeline/diff/view.py 의 ChangeView.
+// 문서 전체가 아니라 바뀐 문단 + 앞뒤 1문단(문맥)만 온다. 문서 전체는 원본 다운로드로 본다
+export type DiffType = 'unchanged' | 'added' | 'removed' | 'modified' | 'moved'
+
+// 문단 안 바뀐 구간 (강조용). equal 은 그대로인 부분
+export interface DiffSegment {
+  op: 'equal' | 'insert' | 'delete' | 'replace'
+  old: string
+  new: string
 }
 
-export type DiffType = 'unchanged' | 'added' | 'removed' | 'modified'
+// 표 행이면 바뀐 칸
+export interface CellChange {
+  column: string
+  old: string
+  new: string
+}
 
 export interface ParagraphDiff {
-  id: string
-  type: DiffType
-  before: string | null
-  after: string | null
-  author: string | null
-  version: string | null
-  location: Location
+  id: string // "n12" 새 문서 문단 · "o7" 삭제된 문단 (화면 이동 앵커로도 쓴다)
+  type: DiffType // unchanged 는 앞뒤 문맥 문단
+  before: string | null // 이전 글 (추가·문맥이면 null)
+  after: string | null // 이후 글 (삭제면 null)
+  location: string // "4. 주문·배송 정책 > FR-012 무료배송 기준 > 문단3"
+  moved_from: string | null // 이동이면 이전 위치
+  trivial: boolean // 문장 부호·띄어쓰기만 다름 (표현 수정)
+  segments: DiffSegment[]
+  cells: CellChange[]
+  // 백엔드가 채운다: 그 버전 제출자·버전 (바뀐 문단만)
+  author?: string | null
+  version?: string | null
+}
+
+export interface DiffHunk {
+  skipped: number // 이 묶음 앞에서 생략한 바뀌지 않은 문단 수
+  paragraphs: ParagraphDiff[]
+}
+
+export interface ChangeView {
+  hunks: DiffHunk[]
+  skipped_after: number
 }
 
 // 기획서 5-1: 읽음 표시 용도. 어느 쪽을 눌러도 팀별 읽음 카운트가 올라간다
-export type TeamResponse = '작업 필요' | '작업 없음'
+export type TeamResponse = '작업 필요' | '작업 불필요'
 
 // 문서별 승인 설정. 생략 문서는 제출하면 바로 HEAD 에 반영된다 (PM·PL 이 지정)
 export type ApprovalPolicy = 'REQUIRED' | 'SKIP'
@@ -54,6 +76,35 @@ export interface ChangeItem {
   label: string
 }
 
+const CHANGE_ITEM_TYPE: Record<Exclude<DiffType, 'unchanged'>, ChangeItem['type']> = {
+  added: '추가',
+  removed: '삭제',
+  modified: '수정',
+  moved: '수정',
+}
+
+const LABEL_MAX = 48
+
+function clip(text: string) {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length > LABEL_MAX ? `${flat.slice(0, LABEL_MAX)}…` : flat
+}
+
+// 사이드바 "변경 요약"·변경 요청 창의 한 줄: 표 행이면 바뀐 첫 칸, 아니면 문단 앞부분
+export function changeItemsOf(view: ChangeView): ChangeItem[] {
+  return view.hunks.flatMap((hunk) =>
+    hunk.paragraphs.flatMap((p) => {
+      if (p.type === 'unchanged') return []
+      const cell = p.cells.find((c) => c.old !== c.new)
+      const detail = cell
+        ? `${cell.column} ${cell.old || '(없음)'} → ${cell.new || '(없음)'}`
+        : clip((p.type === 'removed' ? p.before : p.after) ?? '')
+      const label = p.type === 'moved' ? `(이동) ${detail}` : detail
+      return [{ paragraphId: p.id, type: CHANGE_ITEM_TYPE[p.type], label: clip(label) }]
+    }),
+  )
+}
+
 // GET /documents?project_id= 한 줄 = backend/app/documents/schemas.py 의 DocumentSummary
 // (백엔드가 화면용 이름으로 돌려준다. updatedAt 은 ISO, size 는 "1,234 B" → 화면에서 바꿔 쓴다)
 export interface DocumentSummary {
@@ -65,7 +116,8 @@ export interface DocumentSummary {
   owner: string
   version: number
   scope: Scope
-  updatedAt: string
+  updatedAt: string // 화면 표시용 "MM.DD HH:mm"
+  updatedAtTime: number // 정렬·기간 계산용 (ms). 백엔드 updatedAt 을 그대로 읽은 값
   changes: number
   pending: boolean
   summary: string
@@ -74,9 +126,12 @@ export interface DocumentSummary {
   approvalPolicy?: ApprovalPolicy // 백엔드 응답에 아직 없음. 없으면 승인 필수로 본다
 }
 
+// GET /documents 응답 그대로 (updatedAtTime 은 화면용으로 프론트에서 붙인다)
+export type DocumentSummaryResponse = Omit<DocumentSummary, 'updatedAtTime'>
+
 const pad = (n: number) => String(n).padStart(2, '0')
 
-function formatDateTime(iso: string) {
+export function formatDateTime(iso: string) {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
   return `${pad(d.getMonth() + 1)}.${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
@@ -94,11 +149,12 @@ function readableSize(size: string) {
   return size && Number.isFinite(bytes) ? formatFileSize(bytes) : size
 }
 
-function toDisplay(doc: DocumentSummary): DocumentSummary {
+function toDisplay(doc: DocumentSummaryResponse): DocumentSummary {
   return {
     ...doc,
     ext: doc.ext.toUpperCase() as FileExt,
     updatedAt: formatDateTime(doc.updatedAt),
+    updatedAtTime: new Date(doc.updatedAt).getTime() || 0,
     size: readableSize(doc.size),
   }
 }
@@ -119,14 +175,28 @@ export interface ChangeRow {
 export interface VersionAnalysis {
   version_id: number
   status: AnalysisStatus
-  error: string | null // FAILED 일 때 ParseError 안내 문구
+  error: string | null // FAILED 일 때 안내 문구 (파일을 못 읽음, AI 지시로 보이는 문장 등). 업로드 화면에 그대로 보여 준다
   parser: { name: string; version: string } | null
   changes: ChangeRow[] // 새 문서는 []
   overwrite: { count: number; message: string } | null // 새 문서·덮어쓰기 없음이면 null
   placeholder: boolean // 백엔드가 아직 실제 분석 없이 빈 결과를 줄 때 true
+  // 아래 셋은 백엔드 스키마에 추가 요청 중 (없으면 빈 값으로 본다)
+  warnings?: string[] // 파싱 경고 (스캔본 의심 쪽, 병합 셀 등)
+  pii?: PiiSummary // 가린 개인정보 (SEC-01·03, APV-07)
+  view?: ChangeView | null // 변경 보기 묶음 (새 문서면 null). 승인 때 버전과 함께 저장돼 변경 보기 화면에 쓰인다
+  // AI 지시로 보이는 문장(SUB-03)은 표시하지 않고 분석 실패(FAILED + error)로 온다
 }
 
-export type SubmissionStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED'
+// 개인정보 종류. 화면에는 [PHONE_1a2b3c4d] 같은 토큰으로 나온다 (같은 값은 같은 토큰)
+export type PiiType = 'RRN' | 'PHONE' | 'ACCOUNT' | 'ADDRESS'
+
+export interface PiiSummary {
+  total: number // 문서 안 서로 다른 값 수
+  by_type: Partial<Record<PiiType, number>>
+}
+
+// 백엔드 ApprovalStatus 그대로 (CANCELED는 L 하나)
+export type SubmissionStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELED'
 
 export interface DocumentReview {
   id: string
@@ -136,6 +206,8 @@ export interface DocumentReview {
   submitter: string
   status: SubmissionStatus
   approver: string // 현재 승인권자 (자기 승인이면 제출자와 같다)
+  approvalId: number // document_approval.approval_id. 승인·반려 요청에 쓴다
+  analysisId: number // 제출 때 쓴 분석 임시 ID (analysis_version_id). 제출 취소·승인권자 변경은 approvalId를 쓴다
   approvalPolicy: ApprovalPolicy
   fileName: string
   headVersion: string
@@ -149,10 +221,96 @@ export interface DocumentReview {
   summary: string[]
   verification: { passed: boolean; rewrites: number; checkedAt: string; agent: string }
   overwrite: { count: number; message: string }
+  pii?: PiiSummary // 승인 화면 "개인정보 N건 감지" (APV-07)
   parser: { engine: string; paragraphCount: number }
-  paragraphs: ParagraphDiff[]
-  changeItems: ChangeItem[]
+  view: ChangeView // 변경 보기 (CHG-06). 사이드바 변경 목록은 changeItemsOf(view)로 만든다
   teams: ImpactTeamStatus[]
+}
+
+// GET /documents/document-version/{version_id} = backend DocumentVersionAnalysisResult
+// DB 버전 하나의 문서·파일·승인 정보와 승인 요청 때 저장한 분석 결과 (Redis·원본 파일 없이 읽는다)
+export type DocumentGrade = 'COMPANY_PUBLIC' | 'PROJECT_PRIVATE' | 'TEAM_PRIVATE' | 'EXTERNAL_SHARED'
+
+export const GRADE_TO_SCOPE: Record<DocumentGrade, Scope> = {
+  COMPANY_PUBLIC: '사내 공개',
+  PROJECT_PRIVATE: '프로젝트 내부',
+  TEAM_PRIVATE: '팀 내부',
+  EXTERNAL_SHARED: '외부 공유',
+}
+
+export interface VersionDetail {
+  version_id: number
+  document_id: number
+  analysis_version_id: number | null
+  name: string
+  team: string // 팀 없는 문서는 "PM 문서"
+  document_grade: DocumentGrade
+  head_version_number: number | null
+  base_version_number: number | null
+  version_number: number | null // 승인 전에는 null
+  approval_id: number | null
+  approval_status: SubmissionStatus | null
+  submitter: string
+  approver: string | null // 승인권자를 바꿨으면 바뀐 이름
+  requested_at: string | null
+  need_approval: 'Y' | 'N'
+  is_self_approval: 'Y' | 'N' | null
+  approval_mode: 'SKIP' | 'SELF' | 'NORMAL' | null
+  reject_reason: string | null
+  original_filename: string | null
+  file_ext: string | null // 점 없는 대문자. 예: "PDF"
+  file_size: number | null // 바이트
+  status: AnalysisStatus
+  error: string | null
+  summary: string[]
+  parser: { name: string; version: string } | null
+  changes: ChangeRow[]
+  view: ChangeView | null
+  overwrite: { count: number; message: string } | null
+  warnings: string[]
+  pii: PiiSummary | null
+  placeholder: boolean
+}
+
+const versionLabel = (n: number | null | undefined) => (n != null ? `v${n}` : '')
+
+const EMPTY_VIEW: ChangeView = { hunks: [], skipped_after: 0 }
+
+// 승인 화면 모양으로 바꾼다. 버전 API에 없는 값(팀별 확인, 요약 검증, 줄 수 등)은 extra(목업 검토 데이터)에서 가져오고,
+// 그것도 없으면 빈 값으로 둔다
+export function reviewFromVersion(detail: VersionDetail, extra?: DocumentReview): DocumentReview {
+  return {
+    teams: [],
+    verification: { passed: false, rewrites: 0, checkedAt: '', agent: '' },
+    lines: 0,
+    owner: detail.team,
+    analysisId: detail.analysis_version_id ?? 0,
+    ...extra,
+    id: String(detail.document_id),
+    name: detail.name,
+    team: detail.team,
+    submitter: detail.submitter,
+    status: detail.approval_status ?? 'PENDING',
+    approver: detail.approver ?? '',
+    approvalId: detail.approval_id ?? 0,
+    approvalPolicy: detail.need_approval === 'N' ? 'SKIP' : 'REQUIRED',
+    fileName: detail.original_filename ?? '',
+    headVersion: versionLabel(detail.head_version_number) || '없음',
+    candidateVersion: versionLabel(detail.version_number) || '새 버전',
+    baseVersion: versionLabel(detail.base_version_number) || '없음',
+    submittedAt: detail.requested_at ? formatDateTime(detail.requested_at) : '',
+    scope: GRADE_TO_SCOPE[detail.document_grade],
+    ext: (detail.file_ext ?? '') as FileExt,
+    size: formatFileSize(detail.file_size),
+    summary: detail.summary,
+    overwrite: detail.overwrite ?? { count: 0, message: '' },
+    pii: detail.pii ?? undefined,
+    parser: {
+      engine: detail.parser ? `${detail.parser.name} ${detail.parser.version}` : (extra?.parser.engine ?? ''),
+      paragraphCount: extra?.parser.paragraphCount ?? 0,
+    },
+    view: detail.view ?? extra?.view ?? EMPTY_VIEW,
+  }
 }
 
 const ANALYSIS_POLL_MS = 1000
@@ -162,7 +320,9 @@ export const documentQueries = {
     queryOptions({
       queryKey: ['documents', { projectId }],
       queryFn: async () => {
-        const documents = await request<DocumentSummary[]>(`/documents?project_id=${projectId}`)
+        const documents = await request<DocumentSummaryResponse[]>(
+          `/documents?project_id=${projectId}`,
+        )
         return documents.map(toDisplay)
       },
       enabled: projectId > 0,
@@ -182,16 +342,26 @@ export const documentQueries = {
       queryKey: ['documents', docId, 'review'],
       queryFn: () => request<DocumentReview>(`/documents/${docId}/review`),
     }),
+  // 승인 대기 목록 등 version_id만 아는 곳에서 연다 (/versions/:versionId)
+  version: (versionId: number) =>
+    queryOptions({
+      queryKey: ['documents', 'versions', versionId, 'detail'],
+      queryFn: () => request<VersionDetail>(`/documents/document-version/${versionId}`),
+      enabled: versionId > 0,
+    }),
 }
 
-export function approveDocument(docId: string) {
-  return request<void>(`/documents/${docId}/approve`, { method: 'POST' })
-}
-
-export function rejectDocument(docId: string, reason: string) {
-  return request<void>(`/documents/${docId}/reject`, {
+export function approveDocument(approvalId: number) {
+  return request<void>('/documents/approve-document', {
     method: 'POST',
-    body: JSON.stringify({ reason }),
+    body: JSON.stringify({ approval_id: approvalId }),
+  })
+}
+
+export function rejectDocument(approvalId: number, reason: string) {
+  return request<void>('/documents/reject-document', {
+    method: 'POST',
+    body: JSON.stringify({ approval_id: approvalId, reject_reason: reason }),
   })
 }
 
@@ -217,7 +387,7 @@ export interface DocumentAnalysisStartResponse {
 }
 
 export interface StartAnalysisBody {
-  file: File
+  uploadId: string // uploadDocumentFile 응답의 upload_id (파일은 미리 올려 둔다)
   projectId: number
   projectTeamId: number
   approverMemberId: number // 승인자의 project_member_id
@@ -226,10 +396,11 @@ export interface StartAnalysisBody {
   baseVersionId?: number
 }
 
-// 파일을 올리고 분석을 시작한다. DB 에는 승인 요청(approval-request) 때 처음 저장된다
+// 미리 올려 둔 파일로 HEAD 비교·영향 팀 판정을 시작한다. DB 에는 승인 요청(approval-request) 때 처음 저장된다.
+// 업로드 뒤 준비 작업(파싱·마스킹·인젝션 검사)이 실패했으면 결과가 FAILED + error 로 온다
 export function startDocumentAnalysis(body: StartAnalysisBody) {
   const form = new FormData()
-  form.append('file', body.file)
+  form.append('upload_id', body.uploadId)
   form.append('project_id', String(body.projectId))
   form.append('project_team_id', String(body.projectTeamId))
   form.append('to_user_id', String(body.approverMemberId))
@@ -243,27 +414,57 @@ export function startDocumentAnalysis(body: StartAnalysisBody) {
   })
 }
 
-// ---- 아래는 백엔드 미구현 (MSW 목업)
+// POST /documents/upload-document 응답. 가드레일(형식·크기·매크로·악성 파일)을 통과하면 바로 돌아오고,
+// 파싱·개인정보 마스킹·인젝션 검사는 뒤에서(Celery) 이어서 한다. 걸리면 400 + detail
+export interface UploadResponse {
+  upload_id: string
+  original_filename: string
+  file_size: number
+}
+
+// 파일을 고르자마자 올린다. 사용자가 문서·승인자를 고르는 동안 서버가 미리 읽어 두어 분석 대기 시간을 줄인다
+export function uploadDocumentFile(file: File, projectId: number) {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('project_id', String(projectId))
+  return request<UploadResponse>('/documents/upload-document', { method: 'POST', body: form })
+}
 
 // 문서별 "승인 필수 / 승인 생략" 지정: PM, 그 문서 소유 팀 PL
 export function setApprovalPolicy(docId: string, policy: ApprovalPolicy) {
-  return request<void>(`/documents/${docId}/approval-policy`, {
+  return request<void>(`/documents/approval-policy/${docId}`, {
     method: 'PATCH',
     body: JSON.stringify({ policy }),
   })
 }
 
-// 제출 뒤에도 승인권자 변경·취소 가능 (승인 대기 중 부재 대응, 기획서 4-1)
-export function changeApprover(docId: string, approverMemberId: number) {
-  return request<void>(`/documents/${docId}/submission`, {
+// 승인 대기 중인 제출 취소. 경로의 ID는 승인 요청 ID (document_approval.approval_id)
+export function cancelSubmission(approvalId: number) {
+  return request<void>(`/documents/approval-request/${approvalId}`, { method: 'DELETE' })
+}
+
+// PATCH /documents/approval-request/{approval_id} 응답 = backend ApprovalApproverUpdateResponse
+export interface ApproverChangeResponse {
+  approval_id: number
+  version_id: number
+  user_id: number // 제출자
+  to_user_id: number // 새 승인권자의 project_member_id
+  status: SubmissionStatus
+  is_self_approval: 'Y' | 'N'
+  approval_mode: 'SKIP' | 'SELF' | 'NORMAL'
+  version_number: number | null
+}
+
+// 제출 뒤에도 승인권자 변경 가능 (승인 대기 중 부재 대응, 기획서 4-1). 제출 내용 수정은 없다: 취소 후 다시 제출
+// 새 승인권자는 user_id로 보낸다 (project_member_id가 아니다)
+export function changeApprover(approvalId: number, approverUserId: number) {
+  return request<ApproverChangeResponse>(`/documents/approval-request/${approvalId}`, {
     method: 'PATCH',
-    body: JSON.stringify({ approver_member_id: approverMemberId }),
+    body: JSON.stringify({ user_id: approverUserId }),
   })
 }
 
-export function cancelSubmission(docId: string) {
-  return request<void>(`/documents/${docId}/submission`, { method: 'DELETE' })
-}
+// ---- 아래는 백엔드 미구현 (MSW 목업)
 
 // 승인권자도 영향 팀을 추가·제외할 수 있다. 바꾼 기록은 추론 로그에 남아 다음 판정에 쓰인다
 export function updateImpactTeams(docId: string, teams: string[], reason: string) {

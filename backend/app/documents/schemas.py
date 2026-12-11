@@ -4,22 +4,31 @@ from typing import Annotated, Literal
 from fastapi import File, Form, UploadFile
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from app.core.enums import ApprovalStatus, DocumentGrade
+from app.core.enums import (
+    YN,
+    AnalysisStatus,
+    ApprovalMode,
+    ApprovalStatus,
+    DocumentGrade,
+)
+from app.pipeline.models import ROW_AFTER, ROW_BEFORE, ROW_ITEM, ROW_LOCATION, ROW_TYPE
 
 
 class DocumentAnalysisRequest(BaseModel):
-    file: UploadFile
+    file: UploadFile | None = None
+    upload_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     project_id: int = Field(gt=0)
-    project_team_id: int = Field(gt=0)
+    project_team_id: int | None = Field(default=None, gt=0)
     to_user_id: int = Field(gt=0, description="승인자의 project_member_id")
     document_id: int | None = Field(default=None, gt=0)
     base_version_id: int | None = Field(default=None, gt=0)
     name: str | None = Field(default=None, min_length=1, max_length=255)
-    change_note: str | None = None
     document_grade: DocumentGrade = DocumentGrade.PROJECT_PRIVATE
 
     @model_validator(mode="after")
     def validate_base(self):
+        if (self.file is None) == (self.upload_id is None):
+            raise ValueError("file 또는 upload_id 중 하나를 지정해주세요.")
         if (self.document_id is None) != (self.base_version_id is None):
             raise ValueError("document_id와 base_version_id를 함께 지정해주세요.")
         return self
@@ -27,14 +36,14 @@ class DocumentAnalysisRequest(BaseModel):
     @classmethod
     def as_form(
         cls,
-        file: Annotated[UploadFile, File()],
         project_id: Annotated[int, Form(gt=0)],
-        project_team_id: Annotated[int, Form(gt=0)],
         to_user_id: Annotated[int, Form(gt=0)],
+        file: Annotated[UploadFile | None, File()] = None,
+        upload_id: Annotated[str | None, Form()] = None,
+        project_team_id: Annotated[int | None, Form(gt=0)] = None,
         document_id: Annotated[int | None, Form(gt=0)] = None,
         base_version_id: Annotated[int | None, Form(gt=0)] = None,
         name: Annotated[str | None, Form(min_length=1, max_length=255)] = None,
-        change_note: Annotated[str | None, Form()] = None,
         document_grade: Annotated[
             DocumentGrade, Form()
         ] = DocumentGrade.PROJECT_PRIVATE,
@@ -46,20 +55,23 @@ class DocumentAnalysisRequest(BaseModel):
         try:
             return cls(
                 file=file,
+                upload_id=upload_id,
                 project_id=project_id,
                 project_team_id=project_team_id,
                 to_user_id=to_user_id,
                 document_id=document_id,
                 base_version_id=base_version_id,
                 name=name,
-                change_note=change_note,
                 document_grade=document_grade,
             )
         except ValidationError as exc:
             raise RequestValidationError(exc.errors()) from exc
 
 
-AnalysisStatus = Literal["PENDING", "RUNNING", "COMPLETED", "FAILED"]
+class DocumentUploadResponse(BaseModel):
+    upload_id: str
+    original_filename: str
+    file_size: int
 
 
 class DocumentAnalysisStartResponse(BaseModel):
@@ -85,17 +97,56 @@ class ParserInfo(BaseModel):
 
 
 class ChangeRow(BaseModel):
-    # frontend ChangeRow 및 diff.to_rows의 JSON 키와 일치한다.
-    change_type: str = Field(alias="유형")
-    location: str = Field(alias="위치")
-    item: str = Field(alias="항목")
-    before: str = Field(alias="이전 값")
-    after: str = Field(alias="이후 값")
+    # frontend ChangeRow 및 diff.to_rows의 JSON 키와 일치한다 (키는 pipeline/models.py ROW_*).
+    change_type: str = Field(alias=ROW_TYPE)
+    location: str = Field(alias=ROW_LOCATION)
+    item: str = Field(alias=ROW_ITEM)
+    before: str = Field(alias=ROW_BEFORE)
+    after: str = Field(alias=ROW_AFTER)
 
 
 class OverwriteInfo(BaseModel):
     count: int
     message: str
+
+
+class DiffSegment(BaseModel):
+    op: Literal["equal", "insert", "delete", "replace"]
+    old: str
+    new: str
+
+
+class CellChange(BaseModel):
+    column: str
+    old: str
+    new: str
+
+
+class ViewParagraph(BaseModel):
+    id: str
+    type: Literal["unchanged", "added", "removed", "modified", "moved"]
+    before: str | None
+    after: str | None
+    location: str
+    moved_from: str | None = None
+    trivial: bool = False
+    segments: list[DiffSegment] = Field(default_factory=list)
+    cells: list[CellChange] = Field(default_factory=list)
+
+
+class ViewHunk(BaseModel):
+    skipped: int = Field(ge=0)
+    paragraphs: list[ViewParagraph]
+
+
+class ChangeView(BaseModel):
+    hunks: list[ViewHunk]
+    skipped_after: int = Field(ge=0)
+
+
+class PiiSummary(BaseModel):
+    total: int = Field(ge=0)
+    by_type: dict[str, int] = Field(default_factory=dict)
 
 
 class DocumentAnalysisResult(BaseModel):
@@ -105,7 +156,36 @@ class DocumentAnalysisResult(BaseModel):
     parser: ParserInfo | None = None
     changes: list[ChangeRow] = Field(default_factory=list)
     overwrite: OverwriteInfo | None = None
+    view: ChangeView | None = None
+    warnings: list[str] = Field(default_factory=list)
+    pii: PiiSummary | None = None
     placeholder: bool = True
+
+
+class DocumentVersionAnalysisResult(DocumentAnalysisResult):
+    """DB version_id 기준 문서 상세 및 저장된 분석 결과."""
+
+    document_id: int
+    analysis_version_id: int | None = None
+    approval_id: int | None = None
+    approval_status: ApprovalStatus | None = None
+    summary: list[str] = Field(default_factory=list)
+    name: str
+    team: str = Field(description="문서 소유 팀 이름. 팀 없는 문서는 'PM 문서'")
+    submitter: str
+    approver: str | None
+    requested_at: datetime | None = Field(description="승인 요청 생성 시각 (approval.created_at)")
+    head_version_number: int | None = Field(description="현재 HEAD의 확정 버전 번호")
+    base_version_number: int | None = Field(description="조회한 버전의 기준 버전 번호")
+    version_number: int | None = Field(description="조회한 버전의 확정 번호. 승인 전에는 null")
+    document_grade: DocumentGrade
+    original_filename: str | None = Field(description="원본 파일명. 저장 정보가 없으면 저장 경로의 파일명으로 대체")
+    file_ext: str | None = Field(description="점 없는 대문자 확장자. 확장자가 없으면 빈 문자열")
+    file_size: int | None = Field(ge=0, description="파일 크기 (바이트). 저장 정보가 없으면 null")
+    need_approval: YN
+    is_self_approval: YN | None
+    approval_mode: ApprovalMode | None
+    reject_reason: str | None
 
 
 class ImpactCandidate(BaseModel):
@@ -116,9 +196,21 @@ class ImpactCandidate(BaseModel):
 
 
 class DocumentImpactResult(BaseModel):
+    """워커가 3줄 요약(impact.summarize)과 영향 팀 판정(impact.judge)을 따로 채운다. 요약이 보통 먼저 끝난다."""
+
     summary: list[str] = Field(default_factory=list)
+    summaryReady: bool = False
     impactTeams: list[ImpactCandidate] = Field(default_factory=list)
-    placeholder: bool = True
+    teamsReady: bool = False
+    placeholder: bool = Field(default=True, description="요약·판정 중 하나라도 안 끝났으면 true")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _ready_from_placeholder(cls, data):
+        # 나누기 전 기록(summaryReady·teamsReady 없음): 다 끝났으면 둘 다 끝난 것으로 본다
+        if isinstance(data, dict) and data.get("placeholder") is False:
+            data = {"summaryReady": True, "teamsReady": True, **data}
+        return data
 
 
 class ApprovalRequest(BaseModel):
@@ -134,6 +226,41 @@ class ApprovalRequestResponse(BaseModel):
     approval_id: int
     version_number: int | None = None
     status: ApprovalStatus
+    is_self_approval: YN = YN.N
+    approval_mode: ApprovalMode = ApprovalMode.NORMAL
+
+
+class PendingApprovalRequest(BaseModel):
+    approval_id: int
+    version_id: int
+    name: str
+    version_number: int | None = Field(description="승인 시 확정되며 대기 중에는 null")
+    submitter: str
+    team: str
+    requested_at: datetime
+    is_self_approval: YN
+
+
+class ApprovalApproverUpdateRequest(BaseModel):
+    user_id: int = Field(gt=0, description="새 승인권자의 사용자 ID (project_member_id가 아님)")
+
+
+class ApprovalApproverUpdateResponse(BaseModel):
+    approval_id: int
+    version_id: int
+    user_id: int
+    to_user_id: int = Field(description="새 승인권자의 project_member_id")
+    status: ApprovalStatus
+    is_self_approval: YN
+    approval_mode: ApprovalMode
+    version_number: int | None
+
+
+ApprovalPolicy = Literal["REQUIRED", "SKIP"]
+
+
+class DocumentApprovalPolicyRequest(BaseModel):
+    policy: ApprovalPolicy
 
 
 class DocumentSummary(BaseModel):
@@ -151,6 +278,8 @@ class DocumentSummary(BaseModel):
     size: str
     documentId: int
     headVersionId: int
+    projectTeamId: int | None = None
+    approvalPolicy: ApprovalPolicy = "REQUIRED"
 
 
 class DocumentApproveRequest(BaseModel):

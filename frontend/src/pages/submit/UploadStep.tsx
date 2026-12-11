@@ -41,6 +41,10 @@ interface UploadStepProps {
   approvers: Approver[]
   approverId: number | null
   approvalMode: ApprovalMode
+  uploading: boolean // 파일을 고르자마자 올리는 중
+  uploaded: boolean // 가드레일 통과, upload_id 받음
+  uploadError: string // 가드레일에 걸린 사유 (파일은 내려 둔다)
+  failure: string // 분석 실패로 돌아왔을 때의 사유 (AI 지시로 보이는 문장 등)
   submitting: boolean
   error: string
   onFileChange: (file: File | null) => void
@@ -90,6 +94,10 @@ function UploadStep({
   approvers,
   approverId,
   approvalMode,
+  uploading,
+  uploaded,
+  uploadError,
+  failure,
   submitting,
   error,
   onFileChange,
@@ -122,6 +130,22 @@ function UploadStep({
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_330px]">
       <section className="panel p-4 md:p-5">
+        {failure && (
+          <div
+            role="alert"
+            className="mb-4 flex items-start gap-2.5 rounded-md border border-red-500/30 bg-red-500/[0.07] px-3.5 py-3"
+          >
+            <i className="ri-error-warning-line mt-0.5 text-subtitle text-red-300" />
+            <div className="min-w-0">
+              <p className="text-lead font-medium text-red-200">분석하지 못했습니다</p>
+              <p className="mt-0.5 text-small leading-relaxed text-red-200/90">{failure}</p>
+              <p className="mt-1 text-caption text-foreground-400">
+                파일을 고친 뒤 다시 올려 주세요. 문서·승인자 선택은 그대로 남아 있습니다.
+              </p>
+            </div>
+          </div>
+        )}
+
         {file ? (
           <div className="flex items-center gap-3 rounded-lg border border-background-600/70 bg-background-800/40 px-4 py-5 md:px-5">
             <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-background-600/70 bg-background-900/60 text-title text-primary-300">
@@ -133,9 +157,15 @@ function UploadStep({
                 <span className="whitespace-nowrap">
                   {ext.toUpperCase()} · {formatSize(file.size)}
                 </span>
-                <span className="inline-flex items-center gap-1 whitespace-nowrap text-accent-400">
-                  <i className="ri-checkbox-circle-line" aria-hidden /> 업로드 준비됨
-                </span>
+                {uploaded ? (
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap text-accent-400">
+                    <i className="ri-checkbox-circle-line" aria-hidden /> 업로드 완료
+                  </span>
+                ) : uploading ? (
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap text-primary-300">
+                    <i className="ri-loader-4-line animate-spin" aria-hidden /> 올리는 중
+                  </span>
+                ) : null}
               </p>
             </div>
             <button
@@ -181,9 +211,10 @@ function UploadStep({
           </div>
         )}
 
-        {fileError && (
-          <p className="mt-3 flex items-center gap-1.5 text-small text-red-300">
-            <i className="ri-error-warning-line text-body" /> {fileError}
+        {(fileError || uploadError) && (
+          <p className="mt-3 flex items-start gap-1.5 text-small leading-relaxed text-red-300">
+            <i className="ri-error-warning-line mt-0.5 text-body" />
+            {fileError || `올릴 수 없는 파일입니다. ${uploadError}`}
           </p>
         )}
 
@@ -284,7 +315,7 @@ function UploadStep({
         <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-background-700/60 pt-4">
           {error ? (
             <p className="flex items-center gap-1 text-caption text-red-300">
-              <i className="ri-error-warning-line" /> 업로드에 실패했습니다. {error}
+              <i className="ri-error-warning-line" /> 분석을 시작하지 못했습니다. {error}
             </p>
           ) : (
             <p className="flex items-center gap-1 text-caption text-foreground-600">
@@ -294,11 +325,11 @@ function UploadStep({
           )}
           <button
             type="button"
-            disabled={!file || (approvalMode === 'approver' && !approverId) || submitting}
+            disabled={!uploaded || (approvalMode === 'approver' && !approverId) || submitting}
             onClick={onStart}
             className="ml-auto flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-foreground-50 px-4 text-body font-medium text-background-950 transition hover:bg-foreground-100 disabled:cursor-not-allowed disabled:opacity-40"
           >
-            {submitting ? '업로드 중' : '분석 시작'}{' '}
+            {submitting ? '시작하는 중' : uploading ? '파일 올리는 중' : '분석 시작'}{' '}
             <i className="ri-arrow-right-line text-body" />
           </button>
         </div>

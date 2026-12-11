@@ -81,3 +81,16 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   return res.json() as Promise<T>
 }
+
+// 파일 다운로드용: 본문을 Blob 으로 받는다 (401 이면 request 와 같이 한 번 재발급 후 재시도)
+export async function requestBlob(path: string, init?: RequestInit): Promise<Blob> {
+  let res = await send(path, init)
+
+  if (res.status === 401 && (await refreshAccessToken())) {
+    res = await send(path, init)
+  }
+  if (!res.ok) {
+    throw await toApiError(res)
+  }
+  return res.blob()
+}
