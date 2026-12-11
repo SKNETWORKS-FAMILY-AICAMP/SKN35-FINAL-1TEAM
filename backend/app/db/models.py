@@ -2,9 +2,10 @@
 from app.documents.models import (  # noqa: F401
     Document,
     DocumentApproval,
-    DocumentVersion,
     DocumentChunk,
+    DocumentVersion,
 )
+from app.mcp_tokens.models import MCPPersonalToken  # noqa: F401
 from app.notifications.models import Notification  # noqa: F401
 from app.organizations.models import Company, Department, User  # noqa: F401
 from app.projects.models import (  # noqa: F401

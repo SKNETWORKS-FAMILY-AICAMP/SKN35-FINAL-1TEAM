@@ -2,6 +2,7 @@ from fastapi import APIRouter
 
 from app.auth.router import router as auth_router
 from app.documents.router import router as documents_router
+from app.mcp_tokens.router import router as mcp_tokens_router
 from app.notifications.router import router as notifications_router
 from app.organizations.router import router as organizations_router
 from app.organizations.router import users_router
@@ -16,3 +17,4 @@ api_router.include_router(projects_router)
 api_router.include_router(invitations_router)
 api_router.include_router(documents_router)
 api_router.include_router(notifications_router)
+api_router.include_router(mcp_tokens_router)
