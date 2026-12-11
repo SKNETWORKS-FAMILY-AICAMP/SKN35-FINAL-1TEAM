@@ -45,5 +45,16 @@ services:
       timeout: 3s
       retries: 10
 
+  # clamd - 바이러스 검사용. DB를 볼륨에 보관해 매번 다시 받지 않도록 함
+  clamd:
+    image: clamav/clamav:stable
+    container_name: clamd
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3310:3310"
+    volumes:
+      - clamav_db:/var/lib/clamav   # 바이러스 DB 보관 (매번 다시 안 받게)
+
 volumes:
   pgdata:
+  clamav_db:
