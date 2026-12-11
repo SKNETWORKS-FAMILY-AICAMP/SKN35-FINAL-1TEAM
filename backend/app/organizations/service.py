@@ -1,5 +1,8 @@
 import logging
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
+import anyio
 from redis.asyncio import Redis
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,6 +35,8 @@ from app.organizations.schemas import (
 )
 from app.projects import repository as project_repo
 from app.projects.models import ProjectMemberRole
+from app.safety.guardrails.doc_guard.file_guard import check_file
+from app.safety.guardrails.virus import make_scanner
 
 logger = logging.getLogger(__name__)
 
@@ -363,26 +368,36 @@ async def get_user_import_template(db: AsyncSession, current_user: User) -> byte
     return rules.build_import_template([d.name for d in departments])
 
 
-# 엑셀 일괄 등록 공통: ADMIN 확인 → 파일 읽기 → 행마다 검증
+def _check_and_read_import(filename: str, content: bytes) -> list[rules.ImportRow]:
+    scanner = make_scanner(settings.CLAMAV_ENABLED, settings.CLAMAV_HOST, settings.CLAMAV_PORT)
+    with TemporaryDirectory(prefix="employee-import-") as directory:
+        path = Path(directory) / "employees.xlsx"
+        path.write_bytes(content)
+        check_file(path, filename, scanner, max_size=rules.MAX_IMPORT_FILE_BYTES)
+    return rules.read_import_file(content)
+
+
+# 엑셀 일괄 등록 공통: ADMIN 확인 → 파일 검사·읽기 → 행마다 검증
 async def _read_user_import(
     db: AsyncSession, current_user: User, filename: str | None, content: bytes
 ) -> tuple[Company, list[rules.ImportRow], dict[str, int]]:
     if current_user.user_type != UserLevel.ADMIN:
         raise ForbiddenError("직원을 등록할 권한이 없습니다.")
 
-    if not (filename or "").lower().endswith(".xlsx"):
+    if not filename or Path(filename).suffix.lower() != ".xlsx":
         raise AppError("엑셀(.xlsx) 파일만 올릴 수 있습니다.")
 
     if len(content) > rules.MAX_IMPORT_FILE_BYTES:
         raise ContentTooLargeError("파일은 5MB 이하만 올릴 수 있습니다.")
 
-    company = await get_my_company(db, current_user)
-
     try:
-        rows = rules.read_import_file(content)
+        rows = await anyio.to_thread.run_sync(_check_and_read_import, filename, content)
     except rules.ImportFileError as e:
         raise AppError(str(e)) from None
+    except OSError as exc:
+        raise ServiceUnavailableError("직원 파일을 검사할 수 없습니다.") from exc
 
+    company = await get_my_company(db, current_user)
     departments = await org_repo.get_company_departments(db, company.company_id)
     dept_ids_by_name = {d.name: d.dept_id for d in departments}
 

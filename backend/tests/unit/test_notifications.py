@@ -613,7 +613,7 @@ async def test_approval_request_notification_is_atomic_and_retry_does_not_duplic
         AsyncMock(return_value=(None, member, approver)),
     )
     project_repo = document_service.project_repo
-    monkeypatch.setattr(project_repo, "get_member", AsyncMock(return_value=member))
+    monkeypatch.setattr(project_repo, "get_project_member", AsyncMock(return_value=member))
     monkeypatch.setattr(
         project_repo, "get_project_teams", AsyncMock(return_value=[SimpleNamespace(name="team", project_team_id=3)])
     )

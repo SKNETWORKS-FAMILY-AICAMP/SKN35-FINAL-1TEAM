@@ -1,3 +1,7 @@
+from sqlalchemy import delete, exists, func, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
+
 from app.core.enums import YN
 from app.organizations.models import User
 from app.projects.models import (
@@ -7,9 +11,6 @@ from app.projects.models import (
     ProjectMemberRole,
     ProjectTeam,
 )
-from sqlalchemy import delete, exists, func, or_, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 
 # 프로젝트 행 생성 후 반환
@@ -29,35 +30,14 @@ async def create_project_members(
     return members
 
 
-async def get_project(db: AsyncSession, project_id: int):
-    return await db.get(Project, project_id)
-
-
-async def get_member(db: AsyncSession, project_id: int, user_id: int):
-    return await db.scalar(
-        select(ProjectMember).where(
-            ProjectMember.project_id == project_id,
-            ProjectMember.user_id == user_id,
+async def get_project_teams(db: AsyncSession, project_id: int) -> list[ProjectTeam]:
+    result = await db.scalars(
+        select(ProjectTeam).where(
+            ProjectTeam.project_id == project_id,
+            ProjectTeam.is_deleted == YN.N,
         )
     )
-
-
-async def get_approver(db: AsyncSession, member_id: int):
-    return await db.get(ProjectMember, member_id)
-
-
-async def get_team(db: AsyncSession, team_id: int):
-    return await db.get(ProjectTeam, team_id)
-
-
-async def get_project_teams(db: AsyncSession, project_id: int):
-    return (
-        await db.scalars(
-            select(ProjectTeam).where(
-                ProjectTeam.project_id == project_id,
-            )
-        )
-    ).all()
+    return list(result)
 
 
 # 해당 회사에 속한 프로젝트 조회

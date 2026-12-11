@@ -2,6 +2,9 @@ import logging
 from collections.abc import Awaitable
 from datetime import UTC, datetime
 
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.auth import mailer
 from app.core.enums import YN
 from app.core.exceptions import (
@@ -37,8 +40,6 @@ from app.projects.schemas import (
     ProjectTeamUpdateRequest,
     ProjectUpdateRequest,
 )
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +76,7 @@ async def add_project_members(
     project_id: int,
     body: ProjectMembersCreateRequest,
 ) -> list[ProjectMember]:
-    project, requester = await _get_my_project(db, current_user, project_id)
+    project, requester = await get_my_project(db, current_user, project_id)
     _ensure_project_open(project)
 
     if requester.role == ProjectMemberRole.MEMBER:
@@ -122,7 +123,7 @@ async def add_project_members(
 
 
 # 내가 멤버인 프로젝트와 내 멤버 정보 조회, 아니면 404 (PM도 팀 없는 멤버)
-async def _get_my_project(
+async def get_my_project(
     db: AsyncSession, current_user: User, project_id: int
 ) -> tuple[Project, ProjectMember]:
     if current_user.company_id is None:
@@ -179,7 +180,7 @@ async def _save_members(
 async def _get_pm_project(
     db: AsyncSession, current_user: User, project_id: int
 ) -> tuple[Project, ProjectMember]:
-    project, member = await _get_my_project(db, current_user, project_id)
+    project, member = await get_my_project(db, current_user, project_id)
 
     if not is_pm(member):
         raise ForbiddenError("프로젝트 PM만 할 수 있습니다.")
@@ -214,7 +215,7 @@ async def get_my_projects(
 async def get_project_detail(
     db: AsyncSession, current_user: User, project_id: int
 ) -> ProjectDetailResponse:
-    project, member = await _get_my_project(db, current_user, project_id)
+    project, member = await get_my_project(db, current_user, project_id)
 
     return ProjectDetailResponse(
         project_id=project.project_id,
@@ -332,7 +333,7 @@ async def update_project_pm(
 async def get_project_members(
     db: AsyncSession, current_user: User, project_id: int
 ) -> list[ProjectMemberDetail]:
-    await _get_my_project(db, current_user, project_id)
+    await get_my_project(db, current_user, project_id)
     rows = await project_repo.get_project_members_with_users(db, project_id)
 
     return [_to_member_detail(member, user) for member, user in rows]
@@ -348,7 +349,7 @@ async def update_project_member(
     project_member_id: int,
     body: ProjectMemberUpdateRequest,
 ) -> ProjectMemberDetail:
-    _, requester = await _get_my_project(db, current_user, project_id)
+    _, requester = await get_my_project(db, current_user, project_id)
 
     if requester.role == ProjectMemberRole.MEMBER:
         raise ForbiddenError("프로젝트 멤버를 변경할 권한이 없습니다.")
@@ -390,7 +391,7 @@ async def update_project_member(
 async def delete_project_member(
     db: AsyncSession, current_user: User, project_id: int, project_member_id: int
 ) -> None:
-    _, requester = await _get_my_project(db, current_user, project_id)
+    _, requester = await get_my_project(db, current_user, project_id)
 
     if requester.role == ProjectMemberRole.MEMBER:
         raise ForbiddenError("프로젝트 멤버를 삭제할 권한이 없습니다.")
@@ -424,7 +425,7 @@ async def delete_project_member(
 async def get_project_teams(
     db: AsyncSession, current_user: User, project_id: int
 ) -> list[ProjectTeamResponse]:
-    await _get_my_project(db, current_user, project_id)
+    await get_my_project(db, current_user, project_id)
 
     return await _get_team_responses(db, project_id)
 
@@ -437,7 +438,7 @@ async def update_project_team(
     project_team_id: int,
     body: ProjectTeamUpdateRequest,
 ) -> ProjectTeamResponse:
-    _, requester = await _get_my_project(db, current_user, project_id)
+    _, requester = await get_my_project(db, current_user, project_id)
 
     team = await project_repo.get_project_team(db, project_id, project_team_id)
     if team is None:
@@ -521,7 +522,7 @@ async def invite_pls(
 async def get_project_invitations(
     db: AsyncSession, current_user: User, project_id: int
 ) -> list[InvitationResponse]:
-    _, member = await _get_my_project(db, current_user, project_id)
+    _, member = await get_my_project(db, current_user, project_id)
 
     if is_pm(member):
         return await _get_invitation_responses(db, current_user, project_id=project_id)
@@ -544,7 +545,7 @@ async def get_project_invitations(
 async def cancel_project_invitation(
     db: AsyncSession, current_user: User, project_id: int, invitation_id: int
 ) -> None:
-    _, requester = await _get_my_project(db, current_user, project_id)
+    _, requester = await get_my_project(db, current_user, project_id)
 
     if requester.role == ProjectMemberRole.MEMBER:
         raise ForbiddenError("초대를 취소할 권한이 없습니다.")
@@ -810,7 +811,7 @@ def is_pm(member: ProjectMember | None) -> bool:
 def can_upload(
     project: Project, member: ProjectMember, project_team_id: int | None
 ) -> bool:
-    if member.project_id != project.project_id:
+    if member.is_deleted == YN.Y or member.project_id != project.project_id:
         return False
 
     if is_pm(member):
@@ -826,7 +827,8 @@ def can_approve(
     project: Project, approver: ProjectMember, submitter: ProjectMember
 ) -> bool:
     if (
-        approver.project_id != project.project_id
+        approver.is_deleted == YN.Y
+        or approver.project_id != project.project_id
         or submitter.project_id != project.project_id
     ):
         return False
@@ -847,7 +849,7 @@ def can_approve(
 async def get_approver_candidates(
     db: AsyncSession, current_user: User, project_id: int
 ) -> ApproverListResponse:
-    _, member = await _get_my_project(db, current_user, project_id)
+    _, member = await get_my_project(db, current_user, project_id)
 
     if member.role != ProjectMemberRole.MEMBER:
         return ApproverListResponse(self_approval=True, approvers=[])
