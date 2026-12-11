@@ -18,6 +18,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.config import EMBEDDING_DIM
 from app.core.enums import YN, ApprovalMode, ApprovalStatus, DocumentGrade
 from app.db.base import Base
 
@@ -140,32 +141,31 @@ class DocumentChunk(Base):
     __tablename__ = "document_chunk"
     __table_args__ = (
         # 작업이 두 번 돌아도(acks_late) 같은 청크가 중복으로 쌓이지 않게 한다
-        UniqueConstraint("version_id", "chunk_idx", "model", name="uq_chunk_version_idx_model"),
-        # 임베딩 재사용 조회: 같은 (모델, 설정, 입력 해시)의 기존 벡터를 찾는다
-        Index("ix_chunk_reuse", "model", "configuration", "input_hash"),
+        UniqueConstraint("version_id", "chunk_idx", name="uq_chunk_version_idx"),
+        # 임베딩 재사용 조회: 같은 (모델 리비전, 본문 해시)의 기존 벡터를 찾는다
+        Index("ix_chunk_reuse", "model_revision", "text_hash"),
     )
 
     chunk_id: Mapped[int] = mapped_column(primary_key=True)
     version_id: Mapped[int] = mapped_column(ForeignKey("document_version.version_id", ondelete="CASCADE"))
     # 버전 안에서의 청크 순번 (0부터)
     chunk_idx: Mapped[int] = mapped_column(Integer)
+    # 상위 제목 경로 (예: API 목록 > 로그인)
+    heading: Mapped[str | None] = mapped_column(Text)
     # 제목과 본문을 합친 청크 텍스트 (마스킹 후)
     text: Mapped[str] = mapped_column(Text)
-    # 청크 텍스트의 sha256 (Chunk.hash)
-    text_hash: Mapped[str] = mapped_column(String(64))
     # 챗봇 출처 표시용: 청크를 이룬 문단의 해시·위치·오프셋 목록
-    sources: Mapped[list[dict]] = mapped_column(
-        JSON().with_variant(JSONB(), "postgresql"), default=list, server_default="[]"
+    # SQLAlchemy가 metadata라는 속성 이름을 예약해 파이썬 이름만 다르다
+    chunk_metadata: Mapped[list[dict]] = mapped_column(
+        "metadata", JSON().with_variant(JSONB(), "postgresql"), default=list, server_default="[]"
     )
-    # 이 벡터를 만든 모델 이름 (예: bge-m3)
-    model: Mapped[str] = mapped_column(String(50))
-    # 벡터가 달라지는 조건 (모델 리비전·차원·정규화). 하나라도 다르면 재사용하지 않는다
-    configuration: Mapped[str] = mapped_column(String(200))
-    # 청크를 만든 파싱 코드·마스킹 키의 해시. 바뀌면 그 버전을 다시 임베딩한다
-    pipeline_signature: Mapped[str] = mapped_column(String(64))
-    # 모델에 넣은 최종 입력 문자열의 sha256. 재사용 판단의 열쇠 (text_hash와 다를 수 있다: 모델별 접두어)
-    input_hash: Mapped[str] = mapped_column(String(64))
-    # 차원을 고정하지 않는다: 모델마다 길이가 다르다 (bge-m3 1024, embeddinggemma 768, OpenAI 1536).
-    # 검색은 model 조건과 함께, 해당 모델 차원으로 캐스팅해서 한다 (tools/add_document_chunk.sql의 모델별 인덱스 참고)
-    embedding: Mapped[list[float]] = mapped_column(Vector())
+    embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIM))
+    # 청크 텍스트의 sha256 (Chunk.hash). 임베딩 재사용 판단의 열쇠
+    text_hash: Mapped[str] = mapped_column(String(64))
+    # 벡터를 만든 모델의 커밋 해시. 다르면 재사용하지 않고 다시 임베딩한다
+    model_revision: Mapped[str] = mapped_column(String(64))
+    # 아래 셋 중 하나라도 바뀌면 그 버전을 다시 적재한다: 파싱 코드, 청킹 코드, 마스킹 키(원문 아닌 HMAC)
+    parser_hash: Mapped[str] = mapped_column(String(64))
+    chunker_hash: Mapped[str] = mapped_column(String(64))
+    mask_key_hash: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

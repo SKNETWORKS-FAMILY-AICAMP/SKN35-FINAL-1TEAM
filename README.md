@@ -146,7 +146,7 @@ flowchart TB
     subgraph Exec["실행 — 시키는 일만 한다"]
         CEL[Celery 워커<br/>추출 → 비교 → 영향 팀 판정<br/>승인 후 임베딩]
         LG[LangGraph<br/>챗봇·MCP 질의 응답<br/>요약·검증 에이전트]
-        INT[Intelligence<br/>bge-m3 · 판정 LLM · 생성 LLM]
+        INT[Intelligence<br/>EmbeddingGemma · 판정 LLM · 생성 LLM]
         SAFE[Safety<br/>PII 마스킹 · 권한 필터 검색<br/>출처 없으면 답변 안 함]
     end
 
@@ -201,7 +201,7 @@ flowchart TB
 | 저장소      | AWS S3 (버전 관리 + 수명 주기 규칙 + 서버 측 암호화)                               |
 | 문서 추출   | Docling (+ HWPX 전용 파서)                                                         |
 | 에이전트    | LangGraph                                                                          |
-| 임베딩      | bge-m3 (자체 서버 실행) · OpenAI · EmbeddingGemma 3종 비교 후 1개 채택             |
+| 임베딩      | EmbeddingGemma (자체 서버 실행)                                                   |
 | AI 판정     | 플래그십 LLM, 경량 LLM(GPT-6 Luna · Decisions API), scikit-learn 경량 ML           |
 | AI 추적     | Langfuse (자체 호스팅)                                                             |
 | MCP         | Python MCP SDK                                                                     |
@@ -392,9 +392,9 @@ uv run celery -A app.worker.celery_app worker -Q embedding -c 1 -l info
 uv run celery -A app.worker.celery_app beat -l info
 ```
 
-`EMBEDDING_MODELS`에 사용할 모델을 지정할 수 있습니다. 비워 두면 로컬 모델(bge-m3, EmbeddingGemma)만 쓰고, 문서가 외부로 나가는 OpenAI 모델은 직접 적었을 때만 씁니다. 임베딩 큐(`-Q embedding`)를 구독하는 워커가 있어야 승인 후 임베딩이 실행됩니다. EmbeddingGemma에는 Hugging Face 접근 권한이 필요하고, OpenAI 모델에는 `OPENAI_API_KEY`가 필요합니다. 로컬 모델의 변경은 체크포인트 커밋으로 추적합니다. OpenAI가 관리하는 모델의 교체를 적용할 때는 `EMBEDDING_REVISIONS`에서 해당 모델의 캐시 버전을 갱신합니다.
+임베딩 모델은 EmbeddingGemma 하나입니다. Hugging Face 접근 권한이 필요하고, 임베딩 큐(`-Q embedding`)를 구독하는 워커가 있어야 승인 후 임베딩이 실행됩니다. 모델 변경은 체크포인트 커밋으로 추적하며 `EMBEDDING_REVISION`으로 고정할 수 있습니다.
 
-청크 출처의 `original_span`은 승인 파일을 파싱한 원문 블록 또는 셀 기준의 문자 범위입니다. `prepared_span`은 마스킹된 파싱본 기준입니다. XLSX 출처의 `sheet_number`는 숨김·빈 시트를 포함한 통합 문서 내 순번입니다. 적재된 적이 있는 과거 승인본도 정기 재적재에서 원본 출처 좌표를 복원합니다.
+청크 출처의 `original_span`은 승인 파일을 파싱한 원문 블록 또는 셀 기준의 문자 범위입니다. `masked_span`은 마스킹된 파싱본 기준입니다. XLSX 출처의 `location.sheet_number`는 숨김·빈 시트를 포함한 통합 문서 내 순번입니다. 적재된 적이 있는 과거 승인본도 정기 재적재에서 원본 출처 좌표를 복원합니다.
 
 ### 3. 프론트엔드
 

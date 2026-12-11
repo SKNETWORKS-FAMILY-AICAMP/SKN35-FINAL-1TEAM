@@ -17,7 +17,7 @@ def test_recovery_advances_past_cooldowns_and_releases_failed_publication(monkey
 
     monkeypatch.setattr(embedding, "MISSING_BATCH", 3)
     monkeypatch.setattr(embedding, "get_sync_redis", lambda: redis)
-    monkeypatch.setattr(embedding, "_model_specs", dict)
+    monkeypatch.setattr(embedding, "model_revision", lambda: "r")
     monkeypatch.setattr(embedding, "_missing_versions", missing)
     monkeypatch.setattr(embedding.embed_version, "delay", publish)
     redis.set("documents:embed_requested:1", 1, ex=60)
