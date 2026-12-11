@@ -1,0 +1,201 @@
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
+
+import pytest
+from sqlalchemy import update
+from sqlalchemy.exc import OperationalError
+
+from app.core import security
+from app.core.enums import YN
+from app.mcp.middleware import MCPAuthMiddleware
+from app.mcp.server import mcp_app
+from app.mcp_tokens.models import MCPPersonalToken
+from app.organizations.models import User, UserStatus
+
+
+def rpc(connection, method="tools/list", params=None, *, token=True, headers=None):
+    request_headers = {
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2025-11-25",
+    }
+    if token:
+        request_headers["Authorization"] = f"Bearer {connection.token}"
+    request_headers.update(headers or {})
+    return connection.client.post(
+        "/mcp/",
+        headers=request_headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": params or {},
+        },
+    )
+
+
+def test_initialize_reaches_actual_sdk_with_pat(connection):
+    response = rpc(
+        connection,
+        "initialize",
+        {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": {"name": "test-client", "version": "1.0"},
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["result"]["serverInfo"]["name"] == "Heady"
+    assert "Mcp-Session-Id" not in response.headers
+
+
+def test_tools_list_exposes_only_read_only_whoami(connection):
+    response = rpc(connection)
+    assert response.status_code == 200
+    tools = response.json()["result"]["tools"]
+    assert [tool["name"] for tool in tools] == ["whoami"]
+    assert tools[0]["inputSchema"].get("properties", {}) == {}
+    assert tools[0]["annotations"]["readOnlyHint"] is True
+
+
+def test_whoami_returns_only_authenticated_identity(connection):
+    response = rpc(connection, "tools/call", {"name": "whoami", "arguments": {}})
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert result.get("isError", False) is False
+    assert result["structuredContent"] == {
+        "user_id": 7,
+        "company_id": 3,
+        "user_type": "LIMITED",
+    }
+    assert connection.token not in response.text
+    assert "test-password-hash" not in response.text
+    assert "@example.test" not in response.text
+
+
+@pytest.mark.parametrize("method", ["initialize", "tools/list", "tools/call"])
+def test_all_rpc_methods_require_pat(connection, method):
+    response = rpc(connection, method, token=False)
+    assert response.status_code == 401
+    assert response.headers["WWW-Authenticate"] == "Bearer"
+
+
+@pytest.mark.parametrize("method", ["get", "delete", "options"])
+def test_other_http_methods_require_pat(connection, method):
+    assert getattr(connection.client, method)("/mcp/").status_code == 401
+
+
+def test_tokens_in_query_cookie_and_rpc_arguments_are_not_accepted(connection):
+    response = connection.client.post(
+        f"/mcp/?access_token={connection.token}",
+        headers={"Cookie": f"access_token={connection.token}"},
+        json={"token": connection.token, "user_id": 7},
+    )
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize("kind", ["access", "refresh"])
+def test_web_jwts_cannot_be_used_as_mcp_credentials(connection, kind):
+    connection.token = (
+        connection.web_token if kind == "access" else security.create_refresh_token(7)
+    )
+    assert rpc(connection).status_code == 401
+
+
+@pytest.mark.parametrize("state", ["expired", "revoked", "deleted-user", "invited"])
+def test_state_changes_take_effect_on_next_request(connection, state):
+    assert rpc(connection).status_code == 200
+    database = connection.database
+    if state in {"expired", "revoked"}:
+        values = (
+            {"expires_at": datetime.now(UTC) - timedelta(seconds=1)}
+            if state == "expired"
+            else {"revoked_at": datetime.now(UTC)}
+        )
+        database.session.execute(
+            update(MCPPersonalToken)
+            .where(MCPPersonalToken.token_id == connection.token_id)
+            .values(**values)
+        )
+    else:
+        values = (
+            {"is_deleted": YN.Y}
+            if state == "deleted-user"
+            else {"status": UserStatus.INVITED}
+        )
+        database.session.execute(update(User).where(User.user_id == 7).values(**values))
+    database.session.commit()
+    assert rpc(connection).status_code == (403 if state == "invited" else 401)
+
+
+def test_separate_pat_resolves_its_own_user(connection):
+    first = rpc(connection, "tools/call", {"name": "whoami"})
+    connection.token, _ = connection.database.issue_token(user_id=9, company_id=4)
+    second = rpc(connection, "tools/call", {"name": "whoami"})
+    assert first.json()["result"]["structuredContent"]["user_id"] == 7
+    assert second.json()["result"]["structuredContent"] == {
+        "user_id": 9,
+        "company_id": 4,
+        "user_type": "LIMITED",
+    }
+
+
+def test_missing_scope_is_forbidden(connection):
+    connection.token, _ = connection.database.issue_token(scopes=["documents:read"])
+    assert rpc(connection).status_code == 403
+
+
+@pytest.mark.parametrize("phase", ["lookup", "commit"])
+def test_database_failure_fails_closed(connection, monkeypatch, phase):
+    error = OperationalError("private-statement", {}, Exception("private-db-error"))
+    if phase == "lookup":
+        monkeypatch.setattr(
+            "app.mcp.auth.token_repo.get_token_by_hash", AsyncMock(side_effect=error)
+        )
+    else:
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def failed_commit():
+            async with connection.database.sessions() as db:
+                db.commit = AsyncMock(side_effect=error)
+                yield db
+
+        monkeypatch.setattr(mcp_app, "session_factory", failed_commit)
+    response = rpc(connection)
+    assert response.status_code == 503
+    assert "private" not in response.text
+
+
+def test_host_and_origin_protection_remain_enabled(connection):
+    assert rpc(connection, headers={"Host": "untrusted.example"}).status_code == 421
+    assert (
+        rpc(connection, headers={"Origin": "https://untrusted.example"}).status_code
+        == 403
+    )
+
+
+def test_existing_swagger_and_cors_still_work(connection):
+    assert connection.client.get("/docs").status_code == 200
+    if security.settings.CORS_ORIGINS:
+        response = connection.client.options(
+            "/mcp/",
+            headers={
+                "Origin": security.settings.CORS_ORIGINS[0],
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "Authorization,Content-Type,MCP-Protocol-Version",
+            },
+        )
+        assert response.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_non_http_lifespan_and_websocket_handling():
+    child, receive, send = AsyncMock(), AsyncMock(), AsyncMock()
+    middleware = MCPAuthMiddleware(child)
+    scope = {"type": "lifespan"}
+    await middleware(scope, receive, send)
+    child.assert_awaited_once_with(scope, receive, send)
+    child.reset_mock()
+    await middleware({"type": "websocket"}, receive, send)
+    child.assert_not_awaited()
+    send.assert_awaited_once_with({"type": "websocket.close", "code": 1008})

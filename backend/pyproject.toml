@@ -35,6 +35,7 @@ dependencies = [
     "pgvector>=0.5.1",
     "torch",
     "torchvision",
+    "mcp>=2.3.0",
 ]
 
 [dependency-groups]
