@@ -109,8 +109,10 @@ async def get_version_analysis(
 @router.get(
     "/document-analysis/impact/{version_id}", response_model=DocumentImpactResult
 )
-async def get_document_impact_result(version_id: AnalysisId, current_user: CurrentUser):
-    return await service.get_document_impact_result(version_id, current_user)
+async def get_document_impact_result(
+    version_id: AnalysisId, db: SessionDep, current_user: CurrentUser
+):
+    return await service.get_document_impact_result(db, version_id, current_user)
 
 
 # 문서 승인 요청 전송 api

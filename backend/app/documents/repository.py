@@ -57,15 +57,17 @@ async def list_pending_approval_requests(db: AsyncSession, project_id: int, user
 
 
 async def list_team_head_versions(db: AsyncSession, project_id: int):
-    """영향 팀 판정 재료: 프로젝트에서 팀이 소유한 HEAD 버전 (삭제된 문서·팀 없는 문서 제외)."""
+    """영향 팀 판정 재료: 프로젝트에서 팀이 소유한 HEAD 버전 (삭제된 문서·삭제된 팀·팀 없는 문서 제외)."""
     return (
         await db.scalars(
             select(DocumentVersion)
             .join(Document, Document.head_version_id == DocumentVersion.version_id)
+            .join(ProjectTeam, ProjectTeam.project_team_id == DocumentVersion.project_team_id)
             .where(
                 Document.project_id == project_id,
                 Document.is_deleted == YN.N,
-                DocumentVersion.project_team_id.is_not(None),
+                ProjectTeam.project_id == project_id,
+                ProjectTeam.is_deleted == YN.N,
                 DocumentVersion.s3_path.is_not(None),
             )
             .order_by(DocumentVersion.version_id)
@@ -120,6 +122,7 @@ async def list_head_documents(db: AsyncSession, user: User, project_id: int):
                 Document.project_id == project_id,
                 Project.company_id == user.company_id,
                 ProjectMember.user_id == user.user_id,
+                ProjectMember.is_deleted == YN.N,
                 Document.is_deleted == YN.N,
                 or_(
                     DocumentVersion.document_grade != DocumentGrade.TEAM_PRIVATE,

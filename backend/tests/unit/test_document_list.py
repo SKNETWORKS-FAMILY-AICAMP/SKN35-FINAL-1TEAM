@@ -107,17 +107,17 @@ async def test_project_filter_and_document_visibility(database):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["missing", "other_company", "nonmember"])
-async def test_inaccessible_project_is_not_found(monkeypatch, case):
-    user = SimpleNamespace(user_id=1, company_id=1)
-    project = None if case == "missing" else SimpleNamespace(
-        company_id=2 if case == "other_company" else 1,
-    )
-    monkeypatch.setattr(service.project_repo, "get_project", AsyncMock(return_value=project))
-    monkeypatch.setattr(service.project_repo, "get_member", AsyncMock(return_value=None))
+async def test_inaccessible_project_is_not_found(database, monkeypatch, case):
+    db, user = database
+    project_id = 99 if case == "missing" else 1
+    if case == "other_company":
+        user = SimpleNamespace(user_id=1, company_id=2)
+    elif case == "nonmember":
+        user = SimpleNamespace(user_id=99, company_id=1)
     query = AsyncMock()
     monkeypatch.setattr(repository, "list_head_documents", query)
     with pytest.raises(NotFoundError):
-        await service.list_documents(object(), user, 1)
+        await service.list_documents(db, user, project_id)
     query.assert_not_awaited()
 
 

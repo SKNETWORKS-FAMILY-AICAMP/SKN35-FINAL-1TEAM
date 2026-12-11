@@ -80,10 +80,13 @@ async def submission(monkeypatch, tmp_path):
     async def member_for_user(db, project_id, user_id):
         return SimpleNamespace(project_member_id=10 if user_id == 1 else 99, is_deleted=YN.N)
 
-    monkeypatch.setattr(
-        service.project_repo, "get_project", AsyncMock(return_value=SimpleNamespace(company_id=1))
-    )
-    monkeypatch.setattr(service.project_repo, "get_member", member_for_user)
+    async def company_project(db, project_id, company_id):
+        if company_id == 1 and project_id == document.project_id:
+            return SimpleNamespace(company_id=1, project_id=project_id)
+        return None
+
+    monkeypatch.setattr(service.project_repo, "get_company_project", company_project)
+    monkeypatch.setattr(service.project_repo, "get_project_member", member_for_user)
     db = SimpleNamespace(flush=AsyncMock(), commit=AsyncMock(), rollback=AsyncMock())
     yield SimpleNamespace(
         redis=redis,
