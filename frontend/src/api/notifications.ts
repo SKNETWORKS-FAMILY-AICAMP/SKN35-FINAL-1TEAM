@@ -75,6 +75,7 @@ export interface ReceivedNotification {
   id: string
   kind: NotificationKind
   href: string // 알림이 가리키는 제출 버전 화면
+  versionId: number
   docId?: string // 백엔드 알림에는 document_id 가 없다 (변경 요청 대화상자용)
   title: string
   time: string
@@ -110,6 +111,7 @@ export function toReceived(n: NotificationResponse): ReceivedNotification {
     id: String(n.notification_id),
     kind: KIND_BY_TYPE[n.type],
     href: `/versions/${n.version_id}`,
+    versionId: n.version_id,
     title: n.title,
     time: formatDateTime(n.created_at),
     unread,

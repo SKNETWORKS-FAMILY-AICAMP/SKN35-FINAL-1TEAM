@@ -16,7 +16,7 @@ import Badge, { type BadgeTone } from '../components/Badge'
 import ChangeRequestDialog from '../components/ChangeRequestDialog'
 import Toast from '../components/Toast'
 import { useCurrentUser } from '../hooks/useAuth'
-import { useReadOnOpen } from '../hooks/useReadOnOpen'
+import { useMarkNotificationRead } from '../hooks/useNotificationRead'
 import { useToast } from '../hooks/useToast'
 
 type Tab = 'received' | 'sent'
@@ -161,8 +161,8 @@ function NotificationsPage() {
     },
   })
 
-  // 승인 결과 알림은 열어 보거나 확인을 누르면 읽음이 된다
-  const { markRead, readOnOpen } = useReadOnOpen()
+  // 승인 결과 알림은 확인을 누르거나 버전 화면을 열면(useReadResultsOnVisit) 읽음이 된다
+  const markRead = useMarkNotificationRead()
 
   const unreadCount = received.filter((n) => n.unread).length
   const stats = tab === 'received' ? receivedStats(received) : sentStats(sent)
@@ -226,7 +226,6 @@ function NotificationsPage() {
                       <Badge tone={KIND_TONE[n.kind]}>{NOTIFICATION_KIND_LABEL[n.kind]}</Badge>
                       <Link
                         to={n.href}
-                        onClick={() => readOnOpen(n)}
                         className="cursor-pointer text-subtitle font-medium text-foreground-50 transition hover:text-primary-300"
                       >
                         {n.title}
@@ -247,7 +246,6 @@ function NotificationsPage() {
               <div className="mt-3.5 flex flex-wrap items-center gap-2 border-t border-background-700/60 pt-3">
                 <Link
                   to={n.href}
-                  onClick={() => readOnOpen(n)}
                   className="flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-background-600/80 px-2.5 py-1.5 text-small text-foreground-200 transition hover:border-primary-500/40 hover:text-primary-200"
                 >
                   <i className="ri-contrast-drop-2-line text-lead" /> 변경 보기
