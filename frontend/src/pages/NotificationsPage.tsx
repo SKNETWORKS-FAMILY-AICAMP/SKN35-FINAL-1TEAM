@@ -26,6 +26,7 @@ const KIND_TONE: Record<NotificationKind, BadgeTone> = {
   CHANGE: 'primary',
   NEW_DOCUMENT: 'primary',
   APPROVAL_REQUEST: 'warning',
+  APPROVAL_RESULT: 'accent',
   CHANGE_REQUEST: 'warning',
 }
 
@@ -192,29 +193,19 @@ function NotificationsPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge tone={KIND_TONE[n.kind]}>{NOTIFICATION_KIND_LABEL[n.kind]}</Badge>
                       <Link
-                        to={`/documents/${n.docId}`}
+                        to={n.href}
                         className="cursor-pointer text-subtitle font-medium text-foreground-50 transition hover:text-primary-300"
                       >
-                        {n.doc}
+                        {n.title}
                       </Link>
-                      <span className="rounded-sm border border-primary-500/30 bg-primary-500/10 px-1.5 py-0.5 text-caption text-primary-300">
-                        HEAD {n.version}
-                      </span>
                       {n.overdue && (
                         <Badge tone="warning" icon="ri-alarm-warning-line">
-                          리마인드 발송됨
+                          2일 경과
                         </Badge>
                       )}
                     </div>
-                    <p className="mt-1 text-caption text-foreground-500">
-                      {n.from} · {n.time}
-                    </p>
+                    <p className="mt-1 text-caption text-foreground-500">{n.time}</p>
                   </div>
-                </div>
-                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                  {n.targetTeams.map((team) => (
-                    <Badge key={team}>{team}</Badge>
-                  ))}
                 </div>
               </div>
 
@@ -222,19 +213,13 @@ function NotificationsPage() {
 
               <div className="mt-3.5 flex flex-wrap items-center gap-2 border-t border-background-700/60 pt-3">
                 <Link
-                  to={`/documents/${n.docId}`}
+                  to={n.href}
                   className="flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-background-600/80 px-2.5 py-1.5 text-small text-foreground-200 transition hover:border-primary-500/40 hover:text-primary-200"
                 >
                   <i className="ri-contrast-drop-2-line text-lead" /> 변경 보기
                 </Link>
-                {/* TODO: 원본 다운로드 API 연결 */}
-                <button
-                  type="button"
-                  className="flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-background-600/80 px-2.5 py-1.5 text-small text-foreground-300 transition hover:border-background-500 hover:text-foreground-50"
-                >
-                  <i className="ri-download-2-line text-lead" /> 원본
-                </button>
-                {NEEDS_RESPONSE.includes(n.kind) && (
+                {/* 변경 요청 대화상자는 문서 ID 가 필요하다. 백엔드 알림에 document_id 가 오면 열린다 */}
+                {NEEDS_RESPONSE.includes(n.kind) && n.docId && (
                   <button
                     type="button"
                     onClick={() => setRequestTarget(n)}
@@ -245,7 +230,7 @@ function NotificationsPage() {
                 )}
                 {n.kind === 'APPROVAL_REQUEST' ? (
                   <Link
-                    to={`/documents/${n.docId}`}
+                    to={n.href}
                     className="ml-auto h-7 cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 px-3 py-1 text-small font-medium text-background-950 transition hover:bg-foreground-100"
                   >
                     승인하러 가기
@@ -271,7 +256,7 @@ function NotificationsPage() {
                   </div>
                 ) : (
                   <p className="ml-auto flex items-center gap-1 text-caption text-accent-400">
-                    <i className="ri-check-double-line" /> 응답 완료
+                    <i className="ri-check-double-line" /> {n.response ?? '응답'} 완료
                   </p>
                 )}
               </div>
@@ -363,8 +348,8 @@ function NotificationsPage() {
 
       {requestTarget && (
         <ChangeRequestDialog
-          docId={requestTarget.docId}
-          docName={`${requestTarget.doc} ${requestTarget.version}`}
+          docId={requestTarget.docId ?? ''}
+          docName={requestTarget.title}
           paragraphs={[]}
           onClose={() => setRequestTarget(null)}
           onSent={() => {

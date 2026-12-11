@@ -16,7 +16,8 @@ export default defineConfig(({ mode }) => {
     server: {
       // 같은 출처로 요청해야 refresh 쿠키(HttpOnly)가 함께 전달된다
       proxy: {
-        '/api': env.VITE_API_PROXY_TARGET || 'http://localhost:8000',
+        // ws: 알림 웹소켓(/api/v1/notifications/ws)도 같은 백엔드로 넘긴다
+        '/api': { target: env.VITE_API_PROXY_TARGET || 'http://localhost:8000', ws: true },
       },
     },
   }
