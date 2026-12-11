@@ -43,6 +43,12 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+  
+  clamd:
+    image: clamav/clamav:stable
+    restart: unless-stopped
+    volumes:
+      - clamav_db:/var/lib/clamav
 
   backend:
     build: ./backend
@@ -55,6 +61,9 @@ services:
       POSTGRES_PORT: "5432"
       REDIS_URL: redis://redis:6379/0
       KORDOC_CLI: /opt/kordoc/dist/cli.js
+      CLAMAV_ENABLED: "true"
+      CLAMAV_HOST: clamd
+      CLAMAV_PORT: "3310"
     volumes:
       - storage:/app/storage        # 업로드·HEAD 파일 (재배포해도 유지)
       - model_cache:/root/.cache    # docling 모델 다운로드 캐시
@@ -64,6 +73,8 @@ services:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      clamd:
         condition: service_healthy
 
   # Celery 워커는 큐마다 하나씩 띄운다. 둘 다 backend와 같은 이미지·설정을 쓴다.
@@ -151,3 +162,4 @@ volumes:
   pgdata:
   storage:
   model_cache:
+  clamav_db:

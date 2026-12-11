@@ -7,15 +7,14 @@ from __future__ import annotations
 import re
 from array import array
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import asdict, dataclass, replace
 from difflib import SequenceMatcher
 
 # 유니코드 문자 묶음을 찾고 모델별 토크나이저를 불러온다.
 import regex
 
 # 프로젝트 공용 문서 모델과 문단 추적, 엔티티 추출, 정규화·마스킹 도구를 사용한다.
-from app.core.enums import DocumentGrade
 from app.pipeline.diff.diff import ParagraphRef, paragraph_refs
 from app.pipeline.entities.extract import extract_entities, find_ids
 from app.pipeline.models import BlockKind, Location, ParsedDocument
@@ -29,9 +28,6 @@ from app.pipeline.chunking.hashing import embedding_input_hash
 
 TARGET_TOKENS = 512  # 여러 문단·행을 한 청크에 묶는 목표
 MAX_TOKENS = 1024  # 문단·행 하나를 유지할 수 있는 최종 임베딩 입력 상한
-
-# 모델별 최대 입력 길이이며 공통 상한은 최솟값 이하여야 한다.
-MODEL_LIMITS = {"bge-m3": 8192, "embeddinggemma": 2048, "text-embedding-3-small": 8191}
 
 # 문자열을 받아 토큰 수를 반환하는 함수의 타입이다.
 TokenCounter = Callable[[str], int]
@@ -57,45 +53,30 @@ _NAME_VALUE = r"(?:[가-힣]{2,5}|[A-Za-z]+(?:[ '-][A-Za-z]+){0,4})"
 # 라벨 뒤 콜론이나 등호로 입력된 이름을 name 그룹으로 읽는다.
 _LABELED_NAME = re.compile(rf"(?<!\w){_NAME_LABEL}\s*[:=]\s*(?P<name>{_NAME_VALUE})(?=$|[^\w])")
 
-def document_input(model: str, text: str) -> str:
-    """길이 검사와 실제 적재가 같은 입력 포맷을 쓰는 공용 함수."""
-    # 지원 모델을 확인한 뒤 EmbeddingGemma에만 문서 입력 접두어를 붙인다.
-    if model not in MODEL_LIMITS:
-        raise ValueError(f"지원하지 않는 임베딩 모델: {model}")
-    return f"title: none | text: {text}" if model == "embeddinggemma" else text
+def document_input(text: str) -> str:
+    """길이 검사와 실제 적재가 같은 입력 포맷을 쓰는 공용 함수. EmbeddingGemma 문서 접두어를 붙인다."""
+    return f"title: none | text: {text}"
 
 
 @dataclass(frozen=True)
 class ChunkSource:
-    """start/end는 마스킹·정규화된 블록 본문 또는 셀 값의 [start, end) 범위."""
+    """청크 조각의 출처. span은 문단 또는 셀 안에서 센 [시작, 끝) 글자 범위."""
     # 블록 순서, 문단 해시, 동일 해시의 출현 순서로 출처 문단을 식별한다.
     order: int
     paragraph_hash: str
     occurrence: int
     # 문서상의 위치와 정규화·마스킹된 문자열에서의 시작 및 끝 오프셋을 보관한다.
     location: Location
-    start: int
-    end: int
-    # 표는 정규화된 값 기준의 범위. 행·열은 파싱된 블록 내부에서 0부터 센다.
+    # 표의 행·열. 파싱된 블록 내부에서 0부터 센다.
     cell: tuple[int, int] | None = None
-    # PreparedDocument의 마스킹된 블록 또는 셀 문자열에 대한 범위.
-    prepared_span: tuple[int, int] | None = None
-    sheet_number: int | None = None
-    original_span: tuple[int, int] | None = None  # unmasked parsed block or cell, [start, end)
+    masked_span: tuple[int, int] | None = None  # 마스킹된 블록 또는 셀 문자열 기준
+    original_span: tuple[int, int] | None = None  # 마스킹 전 파싱 원문 기준
 
-
-@dataclass(frozen=True)
-class ChunkMetadata:
-    """청크가 속한 문서와 버전의 DB 메타데이터."""
-
-    # 청크가 속한 문서와 버전을 식별한다. 버전 번호는 비어 있을 수 있다.
-    document_id: int
-    version_id: int
-    version_number: int | None
-    # 프로젝트와 선택적 팀 식별자, 문서 등급을 보관한다.
-    project_id: int
-    project_team_id: int | None
-    document_grade: DocumentGrade
+    def to_dict(self) -> dict:
+        """document_chunk.metadata에 저장하는 모양. 값이 없는 항목은 뺀다."""
+        data = asdict(self)
+        data["location"] = {key: value for key, value in data["location"].items() if value is not None}
+        return {key: value for key, value in data.items() if value is not None}
 
 
 @dataclass(frozen=True)
@@ -106,17 +87,8 @@ class Chunk:
     text: str
     hash: str
     sources: tuple[ChunkSource, ...]
-    # 모델별 입력 토큰 수와 선택적으로 전달된 문서 메타데이터다.
-    token_counts: dict[str, int]
-    metadata: ChunkMetadata | None = None
-
-    def input_for(self, model: str) -> str:
-        """인코더에 전달할 마스킹된 최종 문자열."""
-        return document_input(model, self.text)
-
-    def cache_key(self, model: str, configuration: str) -> tuple[str, str, str]:
-        """configuration에 모델 리비전/배포, 차원 등 벡터 설정을 포함한다."""
-        return model, configuration, embedding_input_hash(self.input_for(model))
+    token_count: int  # 문서 접두어를 포함한 모델 입력의 토큰 수
+    heading: str | None = None  # 상위 제목 경로 (text 맨 앞에도 붙어 있다)
 
 
 def _clean(text: str) -> str:
@@ -165,7 +137,7 @@ def _name_pattern(document: ParsedDocument) -> re.Pattern[str] | None:
     return re.compile(rf"(?<![\w\[])({alternatives})(?=(?:은|는|이|가|을|를|의|에게)?(?:$|[^\w\]]))")
 
 
-def _prepared_span(
+def _mapped_span(
     changes: list[tuple[str, int, int, int, int]], start: int, end: int
 ) -> tuple[int, int] | None:
     # 겹치는 변환 구간에서 동일 문자열은 해당 부분으로, 대체 문자열은 원래 범위 전체로 대응시킨다.
@@ -232,40 +204,37 @@ def _split_range(text: str, start: int, end: int, fits: Callable[[str], bool]) -
 
 def build_chunks(
     document: ParsedDocument,
-    counters: Mapping[str, TokenCounter],
+    count_tokens: TokenCounter,
     *,
     mask_key: str,
-    metadata: ChunkMetadata | None = None,
     target: int = TARGET_TOKENS,
     max_tokens: int = MAX_TOKENS,
-    sentence_overlap_tokens: int = 50,
+    sentence_overlap_tokens: int = 0,
     source_is_original: bool = False,
 ) -> list[Chunk]:
     """여러 조각은 target까지 묶고, 단일 문단·행은 max_tokens까지 유지한다.
 
-    두 기준 모두 모델별 프롬프트와 제목을 포함한 최종 입력의 토큰 수에 적용한다.
+    두 기준 모두 모델 프롬프트와 제목을 포함한 최종 입력의 토큰 수에 적용한다.
     """
-    # 마스킹 키, 모델별 카운터, 공통 토큰 예산, 오버랩 값을 검증한다.
+    # 마스킹 키, 토큰 예산, 오버랩 값을 검증한다.
     if not mask_key:
         raise ValueError("개인정보 마스킹 키가 비어 있습니다.")
-    if not counters or not counters.keys() <= MODEL_LIMITS.keys():
-        raise ValueError("지원하는 모델의 토크나이저가 필요합니다.")
-    if not 0 < target <= max_tokens <= min(MODEL_LIMITS[name] for name in counters):
+    if not 0 < target <= max_tokens:
         raise ValueError("토큰 목표·상한을 확인하세요.")
     if sentence_overlap_tokens < 0:
         raise ValueError("문장 오버랩 토큰 수는 음수일 수 없습니다.")
 
     # 모델의 실제 입력 포맷을 적용한 결과를 해당 토크나이저로 센다.
-    def counts(text: str) -> dict[str, int]:
-        return {name: count(document_input(name, text)) for name, count in counters.items()}
+    def count(text: str) -> int:
+        return count_tokens(document_input(text))
 
     # 현재 그룹의 제목과 본문을 줄바꿈으로 연결한다.
     def join(body: str) -> str:
         return "\n".join(part for part in (heading, body) if part)
 
-    # 모델별 토큰 수 중 최댓값으로 공통 상한 충족 여부를 판단한다.
+    # 토큰 상한 충족 여부를 판단한다.
     def fits(body: str) -> bool:
-        return max(counts(join(body)).values()) <= max_tokens
+        return count(join(body)) <= max_tokens
 
     # 마스킹 전 문자열의 위치를 복원할 수 있도록 진입 시점의 블록을 보관한다.
     original_blocks = document.blocks
@@ -292,7 +261,8 @@ def build_chunks(
 
     # 문서를 마스킹한 뒤 메타데이터가 아닌 문단 참조를 모은다.
     document, _ = mask_document(document, mask_key)
-    refs = [ref for ref in paragraph_refs(document) if not ref.meta]
+    all_refs = paragraph_refs(document)
+    refs = [ref for ref in all_refs if not ref.meta]
     # 항목 정의 블록을 미리 찾아 청크를 끊는 데 사용한다.
     item_starts = {
         entity.block_order for entity in extract_entities(document)
@@ -304,12 +274,14 @@ def build_chunks(
         block = document.blocks[ref.order]
         if block.kind is BlockKind.TABLE_TITLE and block.table_number is not None and (title := mask_text(ref.text)):
             titles.setdefault(block.table_number, title)
-    # 본문이 있는 상위 제목 경로를 시트와 슬라이드별로 찾는다.
+    # 본문이나 하위 제목이 있는 제목 경로를 시트와 슬라이드별로 찾는다.
+    # 제목 블록의 경로는 자기 자신으로 끝나므로 상위까지만 센다.
+    # 표지·개정 이력만 있는 제목도 빼야 해서 meta 문단까지 본다.
     parent_sections = {
         (ref.location.sheet, ref.location.slide, ref.heading_path[:depth])
-        for ref in refs
+        for ref in all_refs
         if document.blocks[ref.order].kind not in (BlockKind.TABLE_TITLE, BlockKind.TABLE_HEADER)
-        for depth in range(1, len(ref.heading_path) + 1)
+        for depth in range(1, len(ref.heading_path) + (document.blocks[ref.order].kind is not BlockKind.HEADING))
     }
     # 확정된 결과와 현재 그룹에서 모으는 조각을 별도로 보관한다.
     chunks: list[Chunk] = []
@@ -322,12 +294,12 @@ def build_chunks(
         if pending:
             text = join("\n".join(value for value, _ in pending))
             # 확정 직전에 공통 상한을 다시 검사하고 조각 순서대로 출처를 모은다.
-            token_counts = counts(text)
-            if max(token_counts.values()) > max_tokens:
+            token_count = count(text)
+            if token_count > max_tokens:
                 raise ValueError("청크가 공통 토큰 상한을 초과했습니다.")
             sources = tuple(source for _, piece_sources in pending for source in piece_sources)
-            chunks.append(Chunk(len(chunks), text, embedding_input_hash(text), sources, token_counts,
-                                metadata=metadata))
+            chunks.append(Chunk(len(chunks), text, embedding_input_hash(text), sources, token_count,
+                                heading or None))
             pending.clear()
 
     def append_piece(
@@ -337,7 +309,7 @@ def build_chunks(
     ) -> None:
         # 새 조각을 합치면 목표를 넘는 경우 기존 조각으로 청크를 먼저 확정한다.
         combined = "\n".join([*(text for text, _ in pending), value])
-        if pending and max(counts(join(combined)).values()) > target:
+        if pending and count(join(combined)) > target:
             flush()
             # 이전 문장과 새 조각이 상한 안에 함께 들어가면 이전 문장을 먼저 넣는다.
             if sentence_tail and fits(f"{sentence_tail[0]}\n{value}"):
@@ -355,9 +327,9 @@ def build_chunks(
         if block.kind is BlockKind.HEADING:
             flush()
             group = None
-            title_path = (*path, _clean(ref.text))
-            if (ref.location.sheet, ref.location.slide, title_path) in parent_sections:
+            if (ref.location.sheet, ref.location.slide, path) in parent_sections:
                 continue
+            path = path[:-1]  # 본문 없는 제목은 본문으로 남기고, 접두어에는 상위 제목만 붙인다
         # 새 항목의 정의가 시작되면 앞에서 모은 조각을 확정한다.
         elif ref.order in item_starts:
             flush()
@@ -378,14 +350,14 @@ def build_chunks(
             parts = [part for index, part in enumerate(parts) if part and part not in parts[:index]]
             heading = " > ".join(parts)
             # 매우 긴 제목은 출처에 남기고, 임베딩 접두어에서는 본문 공간을 확보한다.
-            while len(parts) > 1 and max(counts(heading).values()) > target // 2:
+            while len(parts) > 1 and count(heading) > target // 2:
                 parts.pop(0)
                 heading = " > ".join(parts)
             # 남은 제목 하나도 길면 목표의 절반 이내인 마지막 안전한 경계에서 자른다.
-            if heading and max(counts(heading).values()) > target // 2:
+            if heading and count(heading) > target // 2:
                 heading = heading[:_largest_fitting(
                     _atomic_ends(heading),
-                    lambda end, heading=heading: max(counts(heading[:end]).values()) <= target // 2,
+                    lambda end, heading=heading: count(heading[:end]) <= target // 2,
                 ) or 0].rstrip()
 
         # 현재 문단의 조각을 문단 식별자와 원래 파싱 위치에 연결한다.
@@ -397,7 +369,8 @@ def build_chunks(
             cell: tuple[int, int] | None = None, ref: ParagraphRef = ref,
         ) -> ChunkSource:
             sheet_number = ref.location.sheet_number or sheet_numbers.get(ref.location.sheet)
-            location = replace(ref.location, sheet=None) if sheet_number is not None else ref.location
+            location = (replace(ref.location, sheet=None, sheet_number=sheet_number)
+                        if sheet_number is not None else ref.location)
             if cell:
                 # 원본 행 번호에 빈 구간이 있으면 블록 위치와 논리 좌표를 함께 사용한다.
                 # 문서 행 범위가 연속이면 현재 셀의 행으로 위치를 좁힌다.
@@ -408,9 +381,9 @@ def build_chunks(
                 if (location.table_row is not None and location.table_end_row is not None
                         and location.table_end_row - location.table_row + 1 == len(ref.table_rows)):
                     location = replace(location, table_row=location.table_row + cell[0], table_end_row=None)
-            prepared_span = _prepared_span(changes, start, end)
+            masked_span = _mapped_span(changes, start, end)
             original_span = None
-            if source_is_original and prepared_span:
+            if source_is_original and masked_span:
                 if cell not in original_changes:
                     before = raw_block.text if cell is None else raw_block.table_rows[cell[0]][cell[1]] or ""
                     after = block.text if cell is None else block.table_rows[cell[0]][cell[1]] or ""
@@ -418,9 +391,8 @@ def build_chunks(
                         SequenceMatcher(None, before, after).get_opcodes() if before != after else None
                     )
                 mapping = original_changes[cell]
-                original_span = _prepared_span(mapping, *prepared_span) if mapping is not None else prepared_span
-            return ChunkSource(ref.order, ref.hash, ref.occurrence, location, start, end, cell,
-                               prepared_span, sheet_number, original_span)
+                original_span = _mapped_span(mapping, *masked_span) if mapping is not None else masked_span
+            return ChunkSource(ref.order, ref.hash, ref.occurrence, location, cell, masked_span, original_span)
 
         # 위치 복원용 원본 블록을 찾고 표라면 행 단위 처리를 준비한다.
         original = block if source_is_original else raw_block
@@ -465,12 +437,10 @@ def build_chunks(
                         continue
                     prefix = f"{item_prefix}{label}: "
                     # 열 제목이 예산을 많이 쓰면 안전한 경계로 줄이거나 열 번호로 대체한다.
-                    if max(counts(join(prefix)).values()) > target:
+                    if count(join(prefix)) > target:
                         end = _largest_fitting(
                             _atomic_ends(label),
-                            lambda end, label=label: max(
-                                counts(join(f"{item_prefix}{label[:end]}: ")).values()
-                            ) <= target,
+                            lambda end, label=label: count(join(f"{item_prefix}{label[:end]}: ")) <= target,
                         )
                         prefix = item_prefix + (f"{label[:end]}: " if end else f"열 {cell[1] + 1}: ")
                     # 항목 ID와 열 제목 공간을 포함해 계산하고 필요할 때만 셀 값을 나눈다.
@@ -501,7 +471,7 @@ def build_chunks(
         # 긴 본문을 문장 단위로 처리할 수 있도록 문장 끝 위치를 구한다.
         sentence_ends = [match.end() for match in _SENTENCE_END.finditer(text) if match.end() < len(text)]
         # 오버랩 예산에는 제목과 모델 입력 포맷의 토큰을 제외한다.
-        context_counts = counts(join(""))
+        context_count = count(join(""))
         sentence_tail = None
         sentence_start = 0
         for sentence_end in [*sentence_ends, len(text)]:
@@ -519,10 +489,8 @@ def build_chunks(
                     append_piece(fragment, sources, sentence_tail)
                     # 직전 후보를 비우고 짧은 완전한 문장만 다음 오버랩 후보로 기록한다.
                     sentence_tail = None
-                    if whole and sentence_overlap_tokens and not block.kind.is_table and all(
-                        length - context_counts[model] <= sentence_overlap_tokens
-                        for model, length in counts(join(fragment)).items()
-                    ):
+                    if (whole and sentence_overlap_tokens and not block.kind.is_table
+                            and count(join(fragment)) - context_count <= sentence_overlap_tokens):
                         sentence_tail = (fragment, sources)
             sentence_start = sentence_end
     flush()

@@ -49,10 +49,11 @@ from app.intelligence.judge.inputs import (
     build_judge_input,
 )
 from app.intelligence.judge.llm import judge
+from app.intelligence.judge.outline import outline
 from app.intelligence.summary.llm import build_summary_input, summarize
 from app.pipeline.diff.diff import diff_documents, to_rows
 from app.pipeline.entities.extract import extract_entities
-from app.pipeline.models import BlockKind, ParsedDocument
+from app.pipeline.models import ParsedDocument
 from app.storage import get_storage
 from app.worker.celery_app import DEFAULT_QUEUE, celery_app
 from app.worker.parsed_cache import SourceFile, get_prepared
@@ -73,9 +74,6 @@ CONFIDENCE_TO_API = {"높음": "높음", "중간": "보통", "낮음": "낮음"}
 FAILED_REASON = "자동 판정을 하지 못해 놓치지 않도록 영향 있음으로 두었습니다. 직접 확인해 주세요."
 NO_KEY_REASON = "자동 판정이 설정되지 않아 놓치지 않도록 영향 있음으로 두었습니다. 직접 확인해 주세요."
 NO_CHANGE_REASON = "바뀐 내용이 없어 영향이 없습니다."
-# 팀 문서 구조(outline): 제목 몇 개를 이은 글. 길면 문제지가 커지므로 자른다
-OUTLINE_HEADINGS = 15
-OUTLINE_CHARS = 300
 # 새 문서는 비교할 HEAD가 없어 내용 전체가 '추가'다. 판정·요약 입력이 너무 커지지 않게 앞쪽만 쓴다
 NEW_DOCUMENT_ROWS = 80
 # APITimeoutError는 APIConnectionError의 하위라, 작업에서 먼저 잡아 다시 시도하지 않는다
@@ -107,19 +105,6 @@ def with_reasoning(client: openai.OpenAI, model: str, effort: str):
     if not REASONING_MODEL.match(model):
         return client
     return SimpleNamespace(responses=SimpleNamespace(parse=partial(client.responses.parse, reasoning={"effort": effort})))
-
-
-def outline(doc: ParsedDocument) -> str:
-    """문서 구조: 제목을 문서 순서대로 이은 글 (LLM 요약이 아니다, judge/inputs.TeamDocument)."""
-    seen: list[str] = []
-    for block in doc.blocks:
-        title = block.text.strip()
-        if block.kind == BlockKind.HEADING and title and title not in seen:
-            seen.append(title)
-        if len(seen) >= OUTLINE_HEADINGS:
-            break
-    text = ", ".join(seen)
-    return text if len(text) <= OUTLINE_CHARS else text[:OUTLINE_CHARS] + "…"
 
 
 def entity_refs(doc: ParsedDocument) -> tuple[EntityRef, ...]:

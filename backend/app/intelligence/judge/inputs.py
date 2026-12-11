@@ -29,25 +29,12 @@ LLM이 "이 변경 때문에 어느 팀이 산출물·코드를 고쳐야 하나
 
 from __future__ import annotations
 
-import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
 
-# 산출물 ID: 요구사항 → 프로세스(P·BR) → 화면(SCR) → 인터페이스(IF) → 테이블(TB_) → 테스트(TC·DEF), UI 컴포넌트(CMP).
-# 요구사항은 공공 제안요청서 분류(SFR 기능·PER 성능·INR/SIR 인터페이스·DAR 데이터·TER 테스트·SER 보안·QUR 품질·
-# COR 제약·PMR 관리·PSR 지원·ECR 장비). 화면·인터페이스·테이블 ID는 표준이 없어 우리 문서 세트 규칙을 따른다.
-# 변경 기록 번호(CHG-…)는 산출물이 아니므로 넣지 않는다. 앞에 한글이 붙어도 잡히도록 \b 대신 영숫자 경계를 쓴다.
-# ponytail: 접두어 고정 목록. 파이프라인 엔티티 추출(CHG-02)이 나오면 그 결과로 바꾼다.
-_ID_PATTERN = re.compile(
-    r"(?<![A-Za-z0-9_])"
-    r"(?:(?:SFR|PER|INR|SIR|DAR|TER|SER|QUR|COR|PMR|PSR|ECR|P|BR|SCR|IF|TC|CMP|DEF)-\d+(?!\d)|TB_[A-Z0-9_]+)"
-)
-
-
-def extract_ids(*texts: str) -> frozenset[str]:
-    """글에서 산출물 ID를 뽑는다. 예: "SFR-012 무료배송, TB_ORDER.DLV_FEE" → {"SFR-012", "TB_ORDER"}"""
-    return frozenset(match for text in texts for match in _ID_PATTERN.findall(text))
+# 변경 행의 ID는 팀 문서 엔티티(extract_entities)와 같은 규칙으로 뽑아야 공유 엔티티가 맞는다.
+from app.pipeline.entities.extract import extract_ids
 
 
 # ───────────── 재료 1: 변경 문단 + 유형 ─────────────
@@ -103,7 +90,7 @@ class TeamDocument:
     """팀이 소유한 HEAD 문서 하나."""
 
     name: str
-    outline: str                       # 문서 구조: 제목 경로 몇 개를 이은 글 (LLM 요약이 아니다)
+    outline: str                       # 문서 구조: 제목 또는 시트·열 이름을 이은 글 (judge/outline.py, LLM 요약이 아니다)
     entities: tuple[EntityRef, ...] = ()
     team_private: bool = False         # 공개 범위가 '팀 내부'인지
 
