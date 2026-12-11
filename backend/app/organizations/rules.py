@@ -1,12 +1,16 @@
 """직원 엑셀 일괄 등록: 양식 생성·읽기·행 검증 (DB 없이 동작하는 순수 규칙)"""
 
+import zlib
+from contextlib import closing
 from dataclasses import dataclass, field
 from io import BytesIO
+from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.worksheet.datavalidation import DataValidation
+from openpyxl.xml.constants import MAX_ROW
 from pydantic import EmailStr, TypeAdapter, ValidationError
 
 from app.organizations.models import UserLevel
@@ -77,6 +81,7 @@ def build_import_template(dept_names: list[str]) -> bytes:
         "4. 권한은 '일반' 또는 '매니저'입니다. 비워 두면 '일반'으로 등록됩니다.",
         f"5. 한 번에 최대 {MAX_IMPORT_ROWS}명까지 등록할 수 있습니다.",
         "6. 등록된 직원에게는 비밀번호 설정 메일이 발송됩니다.",
+        "7. 수식은 사용할 수 없습니다. 계산 결과를 값으로 붙여 넣어 주세요.",
     ]
     for row, text in enumerate(notes, start=1):
         guide.cell(row=row, column=3, value=text)
@@ -130,47 +135,73 @@ def _parse_level(level: str) -> tuple[UserLevel | None, str | None]:
 # 업로드한 엑셀의 첫 시트를 읽어 행 목록으로 변환 (빈 행은 건너뜀)
 def read_import_file(content: bytes) -> list[ImportRow]:
     try:
-        workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
-    except (BadZipFile, KeyError, OSError, ValueError):
+        with closing(
+            load_workbook(BytesIO(content), read_only=True, data_only=False)
+        ) as workbook:
+            return _read_employee_sheet(workbook.worksheets[0])
+    except ImportFileError:
+        raise
+    except (
+        BadZipFile,
+        EOFError,
+        LookupError,  # 알 수 없는 XML 인코딩, 누락된 시트·ZIP 항목
+        NotImplementedError,  # 지원하지 않는 ZIP 압축 방식
+        OSError,
+        OverflowError,
+        ParseError,
+        SyntaxError,
+        TypeError,
+        ValueError,
+        zlib.error,
+    ) as exc:
         raise ImportFileError(
             "엑셀 파일을 읽을 수 없습니다. .xlsx 파일인지 확인해 주세요."
-        ) from None
+        ) from exc
 
-    try:
-        sheet = workbook.worksheets[0]
-        rows = sheet.iter_rows(values_only=True)
-        header = tuple(_cell_text(value) for value in next(rows, ()))[:4]
 
-        if header != IMPORT_HEADERS:
+def _read_employee_sheet(sheet) -> list[ImportRow]:
+    # 잘못 기록된 시트 범위를 무시하고 엑셀의 행 한도 안에서 실제 데이터를 읽는다.
+    rows = sheet.iter_rows(max_col=len(IMPORT_HEADERS), max_row=MAX_ROW)
+    header = tuple(_cell_text(cell.value) for cell in next(rows, ()))
+
+    if header != IMPORT_HEADERS:
+        raise ImportFileError(
+            "양식이 다릅니다. 샘플 양식을 내려받아 1행 제목을 그대로 두고 작성해 주세요."
+        )
+
+    result: list[ImportRow] = []
+    for row_number, row in enumerate(rows, start=2):
+        cells = [_cell_text(cell.value) for cell in row]
+        if not any(cells):
+            continue
+
+        if len(result) >= MAX_IMPORT_ROWS:
             raise ImportFileError(
-                "양식이 다릅니다. 샘플 양식을 내려받아 1행 제목을 그대로 두고 작성해 주세요."
+                f"한 번에 최대 {MAX_IMPORT_ROWS}명까지 등록할 수 있습니다."
             )
 
-        result: list[ImportRow] = []
-        for row_number, values in enumerate(rows, start=2):
-            cells = [_cell_text(value) for value in (tuple(values) + (None,) * 4)[:4]]
-            if not any(cells):
-                continue
-
-            if len(result) >= MAX_IMPORT_ROWS:
-                raise ImportFileError(
-                    f"한 번에 최대 {MAX_IMPORT_ROWS}명까지 등록할 수 있습니다."
-                )
-
-            name, email, dept_name, level = cells
+        name, email, dept_name, level = cells
+        # 수식의 캐시 유무와 관계없이 수식만 있는 행도 오류로 표시한다.
+        errors = [
+            f"{label} 칸의 수식을 값으로 붙여 넣어 주세요."
+            for label, cell in zip(IMPORT_HEADERS, row, strict=True)
+            if cell.data_type == "f"
+        ]
+        user_type = None
+        if row[3].data_type != "f":
             user_type, level_error = _parse_level(level)
-            result.append(
-                ImportRow(
-                    row_number=row_number,
-                    name=name,
-                    email=email.lower(),
-                    dept_name=dept_name,
-                    user_type=user_type,
-                    errors=[level_error] if level_error else [],
-                )
+            if level_error:
+                errors.append(level_error)
+        result.append(
+            ImportRow(
+                row_number=row_number,
+                name=name,
+                email=email.lower(),
+                dept_name=dept_name,
+                user_type=user_type,
+                errors=errors,
             )
-    finally:
-        workbook.close()
+        )
 
     if not result:
         raise ImportFileError(
@@ -225,5 +256,5 @@ def validate_import_rows(
         elif row.dept_name not in dept_ids_by_name:
             errors.append(f"'{row.dept_name}' 부서가 없습니다.")
 
-        # 권한 오류는 읽을 때 이미 들어 있으므로 뒤에 붙임
+        # 읽을 때 확인한 수식·권한 오류를 뒤에 붙임
         row.errors = errors + row.errors

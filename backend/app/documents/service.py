@@ -57,7 +57,7 @@ from app.notifications import service as notification_service
 from app.notifications.schemas import ImpactNotificationTargets
 from app.organizations.models import User
 from app.projects import repository as project_repo
-from app.projects.service import can_approve, can_upload
+from app.projects.service import can_approve, can_upload, get_my_project
 from app.safety.guardrails.doc_guard.file_guard import check_file
 from app.safety.guardrails.virus import make_scanner
 from app.storage import InvalidStorageKey, get_storage
@@ -117,15 +117,15 @@ async def _validate_submission(
     current_user: User,
 ):
     """분석 시작과 최종 저장 시 권한·기준 HEAD를 각각 확인한다. DB 쓰기는 하지 않는다."""
-    project = await project_repo.get_project(db, project_id)
-    if project is None or project.company_id != current_user.company_id:
+    project = await project_repo.get_company_project(db, project_id, current_user.company_id)
+    if project is None:
         raise NotFoundError("프로젝트를 찾을 수 없습니다.")
-    member = await project_repo.get_member(db, project_id, current_user.user_id)
+    member = await project_repo.get_project_member(db, project_id, current_user.user_id)
     if member is None or not can_upload(project, member, team_id):
         raise ForbiddenError("소속 프로젝트 팀의 문서만 제출할 수 있습니다.")
     if team_id is not None:
-        team = await project_repo.get_team(db, team_id)
-        if team is None or team.project_id != project_id:
+        team = await project_repo.get_project_team(db, project_id, team_id)
+        if team is None:
             raise NotFoundError("프로젝트 팀을 찾을 수 없습니다.")
     elif document_id is None and member.role != ProjectMemberRole.PM:
         raise ForbiddenError("PM만 팀 없이 문서를 제출할 수 있습니다.")
@@ -148,8 +148,8 @@ async def _validate_submission(
         if await doc_repo.has_pending_approval(db, document_id):
             raise ConflictError("이미 승인 대기 중인 버전이 있습니다.")
 
-    approver = await project_repo.get_approver(db, approver_id)
-    if approver is None or approver.project_id != project_id:
+    approver = await project_repo.get_project_member_by_id(db, project_id, approver_id)
+    if approver is None:
         raise NotFoundError("프로젝트 승인자를 찾을 수 없습니다.")
 
     # 프론트는 SKIP도 본인의 멤버 ID를 보낸다. 클라이언트의 역할/모드를 믿지않고 잠근 문서의 DB 정책으로만 승인 생략 여부를 판정한다.
@@ -167,15 +167,22 @@ async def _validate_submission(
 
 def _document_key(key: str, company_id: int, *, area: str | None = None) -> str:
     try:
-        return document_key(key, company_id, area=area,
-                            legacy_local=(settings.STORAGE_BACKEND or "local").strip().lower() == "local")
+        return document_key(
+            key,
+            company_id,
+            area=area,
+            legacy_local=(settings.STORAGE_BACKEND or "local").strip().lower()
+            == "local",
+        )
     except InvalidStorageKey as exc:
         raise AppError("허용되지 않은 문서 저장 경로입니다.") from exc
 
 
 async def _storage_call(method: str, *args):
     try:
-        return await anyio.to_thread.run_sync(lambda: getattr(get_storage(), method)(*args))
+        return await anyio.to_thread.run_sync(
+            lambda: getattr(get_storage(), method)(*args)
+        )
     except FileNotFoundError as exc:
         raise NotFoundError("저장된 문서 파일을 찾을 수 없습니다.") from exc
     except FileExistsError as exc:
@@ -201,7 +208,9 @@ async def _open_storage(key: str):
             await anyio.to_thread.run_sync(lambda: context.__exit__(None, None, None))
 
 
-async def _save_uploaded_file(file: UploadFile, key: str, filename: str) -> tuple[int, str]:
+async def _save_uploaded_file(
+    file: UploadFile, key: str, filename: str
+) -> tuple[int, str]:
     """OS 임시 파일에서 크기·가드레일 검사 후 FileStorage로 영구 저장한다."""
     await file.seek(0)
 
@@ -214,10 +223,14 @@ async def _save_uploaded_file(file: UploadFile, key: str, filename: str) -> tupl
                 while chunk := file.file.read(CHUNK_SIZE):
                     size += len(chunk)
                     if size > MAX_FILE_SIZE:
-                        raise ContentTooLargeError("파일 크기는 50MB를 초과할 수 없습니다.")
+                        raise ContentTooLargeError(
+                            "파일 크기는 50MB를 초과할 수 없습니다."
+                        )
                     digest.update(chunk)
                     output.write(chunk)
-            scanner = make_scanner(settings.CLAMAV_ENABLED, settings.CLAMAV_HOST, settings.CLAMAV_PORT)
+            scanner = make_scanner(
+                settings.CLAMAV_ENABLED, settings.CLAMAV_HOST, settings.CLAMAV_PORT
+            )
             check_file(path, filename, scanner)
             with path.open("rb") as stream:
                 get_storage().save(key, stream)
@@ -246,7 +259,9 @@ async def _verify_file_hash(path: Path, expected_hash: str) -> None:
     except OSError as exc:
         raise ServiceUnavailableError("업로드 파일을 확인할 수 없습니다.") from exc
     if actual != expected_hash:
-        raise ConflictError("분석한 파일과 업로드 원본이 다릅니다. 다시 업로드해주세요.")
+        raise ConflictError(
+            "분석한 파일과 업로드 원본이 다릅니다. 다시 업로드해주세요."
+        )
 
 
 def _submitted_temp_key(record: dict, company_id: int) -> str:
@@ -263,7 +278,9 @@ ENQUEUE_FAILED_MESSAGE = "분석을 시작하지 못했습니다. 잠시 후 다
 async def _send_task(name: str, *args) -> bool:
     """작업을 큐에 넣는다. 브로커(Redis) 호출이 동기라 스레드에서 보낸다. 실패하면 False."""
     try:
-        await anyio.to_thread.run_sync(lambda: celery_app.send_task(name, args=list(args)))
+        await anyio.to_thread.run_sync(
+            lambda: celery_app.send_task(name, args=list(args))
+        )
         return True
     except Exception:
         logger.exception("작업 등록 실패: %s", name)
@@ -274,10 +291,14 @@ async def _run_document_analysis(record: dict) -> DocumentAnalysisResult:
     """분석은 워커가 한다. 여기서는 대기 상태만 만들고, 분석 ID로 기록을 저장한 뒤 _start_analysis_task로 등록한다.
     워커는 기록의 file_path·file_hash(제출 파일)와 head(현재 HEAD)를 읽어 비교하고, 같은 기록의 result를 갱신한다
     (PENDING → RUNNING → COMPLETED/FAILED). 본문 해시는 record["content"]에 넣는다."""
-    return DocumentAnalysisResult(version_id=0, status=AnalysisStatus.PENDING, placeholder=False)
+    return DocumentAnalysisResult(
+        version_id=0, status=AnalysisStatus.PENDING, placeholder=False
+    )
 
 
-async def _head_source(db: AsyncSession, base_version_id: int | None, company_id: int) -> dict | None:
+async def _head_source(
+    db: AsyncSession, base_version_id: int | None, company_id: int
+) -> dict | None:
     """워커가 비교할 HEAD 파일. _validate_submission이 기준 버전 = HEAD를 이미 확인했다. 새 문서면 None."""
     if base_version_id is None:
         return None
@@ -336,7 +357,10 @@ async def _start_analysis_task(version_id: int, record: dict) -> DocumentAnalysi
     if await _send_task(ANALYZE_TASK, version_id):
         return DocumentAnalysisResult.model_validate(record["result"])
     failed = DocumentAnalysisResult(
-        version_id=version_id, status=AnalysisStatus.FAILED, error=ENQUEUE_FAILED_MESSAGE, placeholder=False
+        version_id=version_id,
+        status=AnalysisStatus.FAILED,
+        error=ENQUEUE_FAILED_MESSAGE,
+        placeholder=False,
     )
     record["result"] = failed.model_dump(by_alias=True)
     await _save_analysis(version_id, record)
@@ -358,10 +382,10 @@ async def upload_document_file(
     """파일 검증 후 회사별 temp에 최초 저장하고 upload_id를 발급한다."""
     saved_key = None
     try:
-        project = await project_repo.get_project(db, project_id)
-        if project is None or project.company_id != current_user.company_id:
+        project = await project_repo.get_company_project(db, project_id, current_user.company_id)
+        if project is None:
             raise NotFoundError("프로젝트를 찾을 수 없습니다.")
-        if await project_repo.get_member(db, project_id, current_user.user_id) is None:
+        if await project_repo.get_project_member(db, project_id, current_user.user_id) is None:
             raise ForbiddenError("프로젝트 멤버만 문서를 업로드할 수 있습니다.")
         filename = file.filename
         if (
@@ -387,12 +411,16 @@ async def upload_document_file(
             "file_size": size,
         }
         try:
-            await redis_client.set(upload_key(upload_id), json.dumps(record), ex=UPLOAD_TTL)
+            await redis_client.set(
+                upload_key(upload_id), json.dumps(record), ex=UPLOAD_TTL
+            )
         except RedisError as exc:
             raise ServiceUnavailableError("업로드 정보를 저장할 수 없습니다.") from exc
         # 사용자가 문서·승인자를 고르는 동안 미리 파싱한다. 최적화라 등록에 실패해도 분석 때 워커가 다시 한다
         await _send_task(PREPARE_TASK, key, file_hash)
-        return DocumentUploadResponse(upload_id=upload_id, original_filename=filename, file_size=size)
+        return DocumentUploadResponse(
+            upload_id=upload_id, original_filename=filename, file_size=size
+        )
     except Exception:
         if saved_key is not None:
             await _storage_call("delete", saved_key)
@@ -412,11 +440,16 @@ async def _load_uploaded_file(
     if raw is None:
         raise NotFoundError("업로드 파일이 없거나 만료되었습니다. 다시 업로드해주세요.")
     record = json.loads(raw)
-    if record["company_id"] != current_user.company_id or record["project_id"] != project_id:
+    if (
+        record["company_id"] != current_user.company_id
+        or record["project_id"] != project_id
+    ):
         raise NotFoundError("업로드 파일을 찾을 수 없습니다.")
     if record["user_id"] != current_user.user_id:
         raise ForbiddenError("본인이 업로드한 파일만 제출할 수 있습니다.")
-    record["storage_key"] = _document_key(record["storage_key"], current_user.company_id, area="temp")
+    record["storage_key"] = _document_key(
+        record["storage_key"], current_user.company_id, area="temp"
+    )
     return record
 
 
@@ -438,15 +471,22 @@ async def start_document_analysis(
             body.base_version_id,
             current_user,
         )
-        if body.project_team_id is None and body.document_grade == DocumentGrade.TEAM_PRIVATE:
+        if (
+            body.project_team_id is None
+            and body.document_grade == DocumentGrade.TEAM_PRIVATE
+        ):
             raise AppError("팀 없는 PM 문서는 팀 내부 공개 범위를 사용할 수 없습니다.")
         upload_id = body.upload_id
         if upload_id is None:
-            uploaded = await upload_document_file(db, body.file, body.project_id, current_user)
+            uploaded = await upload_document_file(
+                db, body.file, body.project_id, current_user
+            )
             upload_id = uploaded.upload_id
         upload = await _load_uploaded_file(upload_id, body.project_id, current_user)
         if await doc_repo.get_submission_by_upload_id(db, upload_id) is not None:
-            raise ConflictError("이미 승인 요청에 사용한 파일입니다. 새 파일을 업로드해주세요.")
+            raise ConflictError(
+                "이미 승인 요청에 사용한 파일입니다. 새 파일을 업로드해주세요."
+            )
         original_filename = upload["filename"]
         name = body.name.strip() if body.name is not None else original_filename
         if not name or len(name) > 255:
@@ -470,7 +510,9 @@ async def start_document_analysis(
             "file_size": upload["file_size"],
             "file_hash": upload["file_hash"],
             # 워커가 DB 없이 비교하도록 HEAD 파일을 같이 넣는다. 기준 버전은 HEAD와 같아야 하므로 base는 비운다
-            "head": await _head_source(db, body.base_version_id, current_user.company_id),
+            "head": await _head_source(
+                db, body.base_version_id, current_user.company_id
+            ),
             "base": None,
             "impact_input": await _impact_input(
                 db,
@@ -533,6 +575,7 @@ async def get_document_analysis_result(
         result = await get_version_analysis(db, saved.version_id, current_user)
         return result.model_copy(update={"version_id": version_id})
     record = await _load_owned_analysis(version_id, current_user)
+    await get_my_project(db, current_user, record["project_id"])
     return DocumentAnalysisResult.model_validate(record["result"])
 
 
@@ -543,10 +586,12 @@ async def _readable_version(db: AsyncSession, version_id: int, current_user: Use
     document = await doc_repo.get_document(db, version.document_id)
     if document is None:
         raise NotFoundError("문서를 찾을 수 없습니다.")
-    project = await project_repo.get_project(db, document.project_id)
-    if project is None or project.company_id != current_user.company_id:
+    project = await project_repo.get_company_project(db, document.project_id, current_user.company_id)
+    if project is None:
         raise NotFoundError("문서를 찾을 수 없습니다.")
-    member = await project_repo.get_member(db, document.project_id, current_user.user_id)
+    member = await project_repo.get_project_member(
+        db, document.project_id, current_user.user_id
+    )
     if member is None:
         raise NotFoundError("문서를 찾을 수 없습니다.")
     approval = await doc_repo.get_version_approval(db, version.version_id)
@@ -555,13 +600,20 @@ async def _readable_version(db: AsyncSession, version_id: int, current_user: Use
         and member.project_member_id in (approval.from_user_id, approval.to_user_id)
     )
     if document.is_deleted == YN.Y and not (
-        approval is not None and approval.status == ApprovalStatus.CANCELED and participant
+        approval is not None
+        and approval.status == ApprovalStatus.CANCELED
+        and participant
     ):
         raise NotFoundError("문서를 찾을 수 없습니다.")
-    same_team = version.project_team_id is not None and version.project_team_id == member.project_team_id
+    same_team = (
+        version.project_team_id is not None
+        and version.project_team_id == member.project_team_id
+    )
     published = approval is not None and approval.status == ApprovalStatus.APPROVED
-    if not participant and not same_team and (
-        not published or version.document_grade == DocumentGrade.TEAM_PRIVATE
+    if (
+        not participant
+        and not same_team
+        and (not published or version.document_grade == DocumentGrade.TEAM_PRIVATE)
     ):
         raise ForbiddenError("이 버전의 분석 결과를 열람할 권한이 없습니다.")
     return document, version, approval
@@ -574,60 +626,71 @@ async def get_version_analysis(
     document, version, approval = await _readable_version(db, version_id, current_user)
     if not _has_analysis_snapshot(version.analysis_metadata):
         raise NotFoundError("이 버전에는 저장된 분석 결과가 없습니다.")
-    
+
     metadata = version.analysis_metadata
     detail = await doc_repo.get_version_detail(db, version_id)
     if detail is None:
         raise NotFoundError("문서 버전을 찾을 수 없습니다.")
-    
+
     original_filename = metadata.get("original_filename")
     if original_filename is None and version.s3_path:
         original_filename = PurePosixPath(version.s3_path).name
-        
-    return DocumentVersionAnalysisResult.model_validate({
-        "version_id": version.version_id,
-        "document_id": document.document_id,
-        "analysis_version_id": version.analysis_id,
-        "approval_id": approval.approval_id if approval else None,
-        "approval_status": approval.status if approval else None,
-        "status": AnalysisStatus.COMPLETED,
-        "changes": version.analysis_changes,
-        "view": version.change_view,
-        "summary": version.summary,
-        "name": version.name,
-        "team": detail.team or "PM 문서",
-        "submitter": detail.submitter,
-        "approver": detail.approver,
-        "requested_at": approval.created_at if approval else None,
-        "head_version_number": detail.head_version_number,
-        "base_version_number": detail.base_version_number,
-        "version_number": version.version_number,
-        "document_grade": version.document_grade,
-        "original_filename": original_filename,
-        "file_ext": Path(original_filename).suffix.lstrip(".").upper() if original_filename is not None else None,
-        "file_size": metadata.get("file_size"),
-        "need_approval": document.need_approval,
-        "is_self_approval": approval.is_self_approval if approval else None,
-        "approval_mode": approval.approval_mode if approval else None,
-        "reject_reason": approval.reject_reason if approval else None,
-        "parser": metadata.get("parser"),
-        "overwrite": metadata.get("overwrite"),
-        "warnings": metadata.get("warnings", []),
-        "pii": metadata.get("pii"),
-        "placeholder": metadata.get("placeholder", False),
-    })
+
+    return DocumentVersionAnalysisResult.model_validate(
+        {
+            "version_id": version.version_id,
+            "document_id": document.document_id,
+            "analysis_version_id": version.analysis_id,
+            "approval_id": approval.approval_id if approval else None,
+            "approval_status": approval.status if approval else None,
+            "status": AnalysisStatus.COMPLETED,
+            "changes": version.analysis_changes,
+            "view": version.change_view,
+            "summary": version.summary,
+            "name": version.name,
+            "team": detail.team or "PM 문서",
+            "submitter": detail.submitter,
+            "approver": detail.approver,
+            "requested_at": approval.created_at if approval else None,
+            "head_version_number": detail.head_version_number,
+            "base_version_number": detail.base_version_number,
+            "version_number": version.version_number,
+            "document_grade": version.document_grade,
+            "original_filename": original_filename,
+            "file_ext": Path(original_filename).suffix.lstrip(".").upper()
+            if original_filename is not None
+            else None,
+            "file_size": metadata.get("file_size"),
+            "need_approval": document.need_approval,
+            "is_self_approval": approval.is_self_approval if approval else None,
+            "approval_mode": approval.approval_mode if approval else None,
+            "reject_reason": approval.reject_reason if approval else None,
+            "parser": metadata.get("parser"),
+            "overwrite": metadata.get("overwrite"),
+            "warnings": metadata.get("warnings", []),
+            "pii": metadata.get("pii"),
+            "placeholder": metadata.get("placeholder", False),
+        }
+    )
 
 
 def _final_summary(record: dict, body: ApprovalRequest) -> list[str]:
     # 공백뿐인 수정본은 수정하지 않은 것으로 보고 AI 요약을 유지한다.
-    override = [line.strip() for line in body.summaryOverride.splitlines() if line.strip()]
+    override = [
+        line.strip() for line in body.summaryOverride.splitlines() if line.strip()
+    ]
     if override:
         return override
-    return [line.strip() for line in record.get("impact", {}).get("summary", []) if line.strip()]
+    return [
+        line.strip()
+        for line in record.get("impact", {}).get("summary", [])
+        if line.strip()
+    ]
 
 
-async def get_document_impact_result(version_id: int, current_user: User):
+async def get_document_impact_result(db: AsyncSession, version_id: int, current_user: User):
     record = await _load_owned_analysis(version_id, current_user)
+    await get_my_project(db, current_user, record["project_id"])
     if record["result"]["status"] != AnalysisStatus.COMPLETED:
         raise ConflictError("문서 분석이 완료된 후 영향 팀 결과를 조회해주세요.")
     return DocumentImpactResult.model_validate(record["impact"])
@@ -655,7 +718,7 @@ async def request_document_approval(
         )
         if existing is not None:
             document, version, approval = existing
-            member = await project_repo.get_member(
+            member = await project_repo.get_project_member(
                 db, document.project_id, current_user.user_id
             )
             if member is None or version.upload_user != member.project_member_id:
@@ -676,8 +739,13 @@ async def request_document_approval(
             upload_id = record.get("upload_id")
             if upload_id is not None:
                 await doc_repo.lock_upload_submission(db, upload_id)
-                if await doc_repo.get_submission_by_upload_id(db, upload_id) is not None:
-                    raise ConflictError("이미 다른 분석으로 승인 요청한 업로드 파일입니다.")
+                if (
+                    await doc_repo.get_submission_by_upload_id(db, upload_id)
+                    is not None
+                ):
+                    raise ConflictError(
+                        "이미 다른 분석으로 승인 요청한 업로드 파일입니다."
+                    )
             document, member, approver = await _validate_submission(
                 db,
                 record["project_id"],
@@ -706,12 +774,14 @@ async def request_document_approval(
             if document is None:
                 document = await doc_repo.create_document(db, record["project_id"])
             # 스키마를 통과한 마스킹 결과만 보존한다. 영향 팀·제외 사유는 포함하지 않는다.
-            analysis = DocumentAnalysisResult.model_validate(record["result"]).model_dump(
-                mode="json", by_alias=True
-            )
+            analysis = DocumentAnalysisResult.model_validate(
+                record["result"]
+            ).model_dump(mode="json", by_alias=True)
             targets = ImpactNotificationTargets(
                 project_id=record["project_id"],
-                team_ids=[team.project_team_id for team in teams if team.name in body.teams],
+                team_ids=[
+                    team.project_team_id for team in teams if team.name in body.teams
+                ],
                 summary="\n".join(_final_summary(record, body)),
             )
             version = await doc_repo.create_document_version(
@@ -734,7 +804,16 @@ async def request_document_approval(
                     "upload_id": record.get("upload_id"),
                     "file_size": record["file_size"],
                     "original_filename": record["original_filename"],
-                    **{key: analysis[key] for key in ("parser", "overwrite", "warnings", "pii", "placeholder")},
+                    **{
+                        key: analysis[key]
+                        for key in (
+                            "parser",
+                            "overwrite",
+                            "warnings",
+                            "pii",
+                            "placeholder",
+                        )
+                    },
                     # 워커가 넣은 본문 해시 {hash, version, paragraph_count}. file_hash(파일 바이트)와 별개로 같은 내용 감지용
                     "content": record.get("content"),
                     "notification_targets": targets.model_dump(mode="json"),
@@ -742,25 +821,39 @@ async def request_document_approval(
             )
             skip = document.need_approval == YN.N
             self_approval = approver.project_member_id == member.project_member_id
-            mode = ApprovalMode.SKIP if skip else ApprovalMode.SELF if self_approval else ApprovalMode.NORMAL
+            mode = (
+                ApprovalMode.SKIP
+                if skip
+                else ApprovalMode.SELF
+                if self_approval
+                else ApprovalMode.NORMAL
+            )
             approval = await doc_repo.create_document_approval(
                 db,
                 version_id=version.version_id,
-                to_user_id=member.project_member_id if skip else approver.project_member_id,
+                to_user_id=member.project_member_id
+                if skip
+                else approver.project_member_id,
                 from_user_id=member.project_member_id,
                 approval_mode=mode,
             )
             if mode != ApprovalMode.NORMAL:
-                moved_from, moved_to = await _move_submission_to_head(document, version, current_user.company_id)
+                moved_from, moved_to = await _move_submission_to_head(
+                    document, version, current_user.company_id
+                )
                 file_moves.append((moved_from, moved_to))
                 await _complete_approval(db, document, version, approval)
-                deliveries.extend(await notification_service.create_impact_notifications(
-                    db, approval, version.name, targets
-                ))
+                deliveries.extend(
+                    await notification_service.create_impact_notifications(
+                        db, approval, version.name, targets
+                    )
+                )
             else:
-                deliveries.append(await notification_service.create_approval_notification(
-                    db, approval, version.name
-                ))
+                deliveries.append(
+                    await notification_service.create_approval_notification(
+                        db, approval, version.name
+                    )
+                )
             response = ApprovalRequestResponse(
                 analysis_version_id=version_id,
                 document_id=document.document_id,
@@ -803,12 +896,14 @@ async def _load_submitted_approval(
     document = await doc_repo.get_document_for_update(db, version.document_id)
     if document is None:
         raise NotFoundError("문서를 찾을 수 없습니다.")
-    
-    project = await project_repo.get_project(db, document.project_id)
-    if project is None or project.company_id != current_user.company_id:
+
+    project = await project_repo.get_company_project(db, document.project_id, current_user.company_id)
+    if project is None:
         raise NotFoundError("프로젝트를 찾을 수 없습니다.")
-    
-    member = await project_repo.get_member(db, document.project_id, current_user.user_id)
+
+    member = await project_repo.get_project_member(
+        db, document.project_id, current_user.user_id
+    )
     # 문서 잠금을 기다리는 동안 변경된 파일 경로·분석 메타데이터를 다시 읽는다.
     version = await doc_repo.get_version_for_update(db, version.version_id)
     if version is None:
@@ -817,34 +912,28 @@ async def _load_submitted_approval(
 
     if approval is None:
         raise NotFoundError("승인 요청을 찾을 수 없습니다.")
-    
+
     if document.is_deleted == YN.Y and not (
         approval.status == ApprovalStatus.CANCELED
         and version.base_version_id is None
         and document.head_version_id is None
     ):
         raise NotFoundError("문서를 찾을 수 없습니다.")
-    
+
     if (
         member is None
-        or member.is_deleted == YN.Y
         or version.upload_user != member.project_member_id
         or approval.from_user_id != member.project_member_id
     ):
         raise ForbiddenError("제출자만 승인 요청을 변경하거나 취소할 수 있습니다.")
-    
+
     return document, version, approval
 
 
 async def list_pending_approval_requests(
     db: AsyncSession, project_id: int, current_user: User
 ) -> list[PendingApprovalRequest]:
-    project = await project_repo.get_project(db, project_id)
-    if project is None or project.company_id != current_user.company_id:
-        raise NotFoundError("프로젝트를 찾을 수 없습니다.")
-    member = await project_repo.get_member(db, project_id, current_user.user_id)
-    if member is None or member.is_deleted == YN.Y:
-        raise NotFoundError("프로젝트를 찾을 수 없습니다.")
+    await get_my_project(db, current_user, project_id)
     return [
         PendingApprovalRequest(
             approval_id=approval.approval_id,
@@ -856,8 +945,9 @@ async def list_pending_approval_requests(
             requested_at=approval.created_at,
             is_self_approval=approval.is_self_approval,
         )
-        for approval, version, submitter_name, team_name
-        in await doc_repo.list_pending_approval_requests(db, project_id, current_user)
+        for approval, version, submitter_name, team_name in await doc_repo.list_pending_approval_requests(
+            db, project_id, current_user
+        )
     ]
 
 
@@ -870,13 +960,14 @@ async def update_approval_request_approver(
     moved_from = None
     moved_to = None
     try:
-        document, version, approval = await _load_submitted_approval(db, approval_id, current_user)
+        document, version, approval = await _load_submitted_approval(
+            db, approval_id, current_user
+        )
         if approval.status != ApprovalStatus.PENDING:
             raise ConflictError("승인 대기 중인 요청만 승인권자를 변경할 수 있습니다.")
-        project = await project_repo.get_project(db, document.project_id)
-        submitter = await project_repo.get_member(db, document.project_id, current_user.user_id)
-        approver = await project_repo.get_member(db, document.project_id, body.user_id)
-        if approver is None or approver.is_deleted == YN.Y:
+        project, submitter = await get_my_project(db, current_user, document.project_id)
+        approver = await project_repo.get_project_member(db, document.project_id, body.user_id)
+        if approver is None:
             raise NotFoundError("프로젝트 승인자를 찾을 수 없습니다.")
         if not can_approve(project, approver, submitter):
             raise ForbiddenError("선택한 멤버에게 이 제출의 승인 권한이 없습니다.")
@@ -884,19 +975,27 @@ async def update_approval_request_approver(
         self_approval = approver.project_member_id == submitter.project_member_id
         approval.to_user_id = approver.project_member_id
         approval.is_self_approval = YN.Y if self_approval else YN.N
-        approval.approval_mode = ApprovalMode.SELF if self_approval else ApprovalMode.NORMAL
+        approval.approval_mode = (
+            ApprovalMode.SELF if self_approval else ApprovalMode.NORMAL
+        )
         # 최초 요청과 동일하게 PM·PL의 자기 승인은 즉시 확정한다.
         if self_approval:
-            moved_from, moved_to = await _move_submission_to_head(document, version, current_user.company_id)
+            moved_from, moved_to = await _move_submission_to_head(
+                document, version, current_user.company_id
+            )
             await _complete_approval(db, document, version, approval)
             deliveries = await notification_service.create_impact_notifications(
-                db, approval, version.name,
+                db,
+                approval,
+                version.name,
                 notification_service.load_impact_targets(version, document.project_id),
             )
         else:
-            deliveries = [await notification_service.create_approval_notification(
-                db, approval, version.name
-            )]
+            deliveries = [
+                await notification_service.create_approval_notification(
+                    db, approval, version.name
+                )
+            ]
         await db.flush()
         response = ApprovalApproverUpdateResponse(
             approval_id=approval.approval_id,
@@ -939,19 +1038,26 @@ async def cancel_approval_request(
         metadata = version.analysis_metadata or {}
         submitted_key = version.s3_path or metadata.get("canceled_storage_key")
         if submitted_key is not None:
-            submitted_key = _document_key(submitted_key, current_user.company_id, area="temp")
+            submitted_key = _document_key(
+                submitted_key, current_user.company_id, area="temp"
+            )
 
         if approval.status == ApprovalStatus.PENDING:
             if document.head_version_id == version.version_id:
                 raise ConflictError("현재 HEAD 버전은 취소할 수 없습니다.")
-            
+
             if version.s3_path:
-                source = _document_key(version.s3_path, current_user.company_id, area="temp")
-                staged = company_key(current_user.company_id, "temp",
-                                     f".{PurePosixPath(source).name}.{version.version_id}.canceled")
+                source = _document_key(
+                    version.s3_path, current_user.company_id, area="temp"
+                )
+                staged = company_key(
+                    current_user.company_id,
+                    "temp",
+                    f".{PurePosixPath(source).name}.{version.version_id}.canceled",
+                )
                 if await _storage_call("exists", staged):
                     raise ConflictError("취소 파일 정리가 진행 중입니다.")
-                
+
                 if await _storage_call("exists", source):
                     await _storage_call("move", source, staged)
                     original_path, staged_path = source, staged
@@ -961,7 +1067,10 @@ async def cancel_approval_request(
             approval.decided_at = datetime.now(UTC)
             # Redis 없이도 파일 삭제 실패 후 같은 승인 ID로 정리를 재시도한다.
             if submitted_key is not None:
-                version.analysis_metadata = {**metadata, "canceled_storage_key": submitted_key}
+                version.analysis_metadata = {
+                    **metadata,
+                    "canceled_storage_key": submitted_key,
+                }
             version.s3_path = None
 
             if version.base_version_id is None:
@@ -969,11 +1078,14 @@ async def cancel_approval_request(
         elif approval.status == ApprovalStatus.CANCELED:
             # DB 확정 후 파일 삭제가 실패한 경우, 반복 취소로 잔여 파일을 정리한다.
             if submitted_key is not None:
-                cleanup_path = company_key(current_user.company_id, "temp",
-                                           f".{PurePosixPath(submitted_key).name}.{version.version_id}.canceled")
+                cleanup_path = company_key(
+                    current_user.company_id,
+                    "temp",
+                    f".{PurePosixPath(submitted_key).name}.{version.version_id}.canceled",
+                )
         else:
             raise ConflictError("승인 대기 중인 요청만 취소할 수 있습니다.")
-        
+
         # 승인 이력과 기존 HEAD는 유지한다. 파일은 DB commit 이후 실제 삭제한다.
         await db.flush()
         await db.commit()
@@ -1007,22 +1119,17 @@ async def update_document_approval_policy(
     document = await doc_repo.get_document_for_update(db, document_id)
     if document is None or document.is_deleted == YN.Y:
         raise NotFoundError("문서를 찾을 수 없습니다.")
-    
-    project = await project_repo.get_project(db, document.project_id)
-    if project is None or project.company_id != current_user.company_id:
-        raise NotFoundError("문서를 찾을 수 없습니다.")
-    
-    member = await project_repo.get_member(db, document.project_id, current_user.user_id)
-    if member is None:
-        raise NotFoundError("문서를 찾을 수 없습니다.")
-    
+
+    _, member = await get_my_project(db, current_user, document.project_id)
+
     if member.role != ProjectMemberRole.PM:
         if member.role != ProjectMemberRole.PL or member.project_team_id is None:
-            raise ForbiddenError("PM 또는 문서 소유 팀의 PL만 승인 정책을 변경할 수 있습니다.")
-        
+            raise ForbiddenError(
+                "PM 또는 문서 소유 팀의 PL만 승인 정책을 변경할 수 있습니다."
+            )
+
         version = (
             await doc_repo.get_version(db, document.head_version_id)
-            
             if document.head_version_id is not None
             else await doc_repo.get_latest_document_version(db, document_id)
         )
@@ -1032,18 +1139,16 @@ async def update_document_approval_policy(
             or version.document_id != document_id
             or version.project_team_id != member.project_team_id
         ):
-            raise ForbiddenError("PM 또는 문서 소유 팀의 PL만 승인 정책을 변경할 수 있습니다.")
-        
+            raise ForbiddenError(
+                "PM 또는 문서 소유 팀의 PL만 승인 정책을 변경할 수 있습니다."
+            )
+
     need_approval = YN.Y if body.policy == "REQUIRED" else YN.N
     await doc_repo.update_document_approval_policy(db, document, need_approval)
 
 
 async def list_documents(db: AsyncSession, current_user: User, project_id: int):
-    project = await project_repo.get_project(db, project_id)
-    if project is None or project.company_id != current_user.company_id:
-        raise NotFoundError("프로젝트를 찾을 수 없습니다.")
-    if await project_repo.get_member(db, project_id, current_user.user_id) is None:
-        raise NotFoundError("프로젝트를 찾을 수 없습니다.")
+    await get_my_project(db, current_user, project_id)
 
     scopes = {
         DocumentGrade.COMPANY_PUBLIC: "사내 공개",
@@ -1085,7 +1190,10 @@ async def list_documents(db: AsyncSession, current_user: User, project_id: int):
 
 
 async def download_document(
-    db: AsyncSession, current_user: User, filename: str | None = None, version_id: int | None = None
+    db: AsyncSession,
+    current_user: User,
+    filename: str | None = None,
+    version_id: int | None = None,
 ):
     if version_id is None:
         if not filename:
@@ -1100,7 +1208,9 @@ async def download_document(
                 raise AppError("올바르지 않은 파일명입니다.") from exc
             if filename in {".", ".."} or "\\" in filename or ":" in filename:
                 raise AppError("올바르지 않은 파일명입니다.")
-        version = await doc_repo.get_download_version(db, current_user.company_id, filename)
+        version = await doc_repo.get_download_version(
+            db, current_user.company_id, filename
+        )
         if version is None:
             raise NotFoundError("파일을 찾을 수 없습니다.")
         version_id = version.version_id
@@ -1111,8 +1221,12 @@ async def download_document(
     context = _open_storage(key)
     path = await context.__aenter__()
     try:
-        return FileResponse(path=path, filename=version.name, media_type="application/octet-stream",
-                            background=BackgroundTask(context.__aexit__, None, None, None))
+        return FileResponse(
+            path=path,
+            filename=version.name,
+            media_type="application/octet-stream",
+            background=BackgroundTask(context.__aexit__, None, None, None),
+        )
     except Exception:
         await context.__aexit__(None, None, None)
         raise
@@ -1132,12 +1246,16 @@ async def _get_pending_approval(db: AsyncSession, approval_id: int, current_user
     if document is None or document.is_deleted == YN.Y:
         raise NotFoundError("문서를 찾을 수 없습니다.")
 
-    project = await project_repo.get_project(db, document.project_id)
-    if project is None or project.company_id != current_user.company_id:
+    project = await project_repo.get_company_project(db, document.project_id, current_user.company_id)
+    if project is None:
         raise NotFoundError("프로젝트를 찾을 수 없습니다.")
 
-    approver = await project_repo.get_member(db, document.project_id, current_user.user_id)
-    submitter = await project_repo.get_approver(db, version.upload_user)
+    approver = await project_repo.get_project_member(
+        db, document.project_id, current_user.user_id
+    )
+    submitter = await project_repo.get_project_member_by_id(
+        db, document.project_id, version.upload_user
+    )
     approval = await doc_repo.get_approval_for_version(db, version.version_id)
     if approval is None:
         raise NotFoundError("승인 요청을 찾을 수 없습니다.")
@@ -1168,7 +1286,9 @@ async def _move_submission_to_head(document, version, company_id: int):
 
 
 async def _complete_approval(db, document, version, approval):
-    version.version_number = await doc_repo.next_version_number(db, document.document_id)
+    version.version_number = await doc_repo.next_version_number(
+        db, document.document_id
+    )
     approval.status = ApprovalStatus.APPROVED
     approval.decided_at = datetime.now(UTC)
     document.head_version_id = version.version_id
@@ -1187,16 +1307,24 @@ async def approve_document(
         document, version, approval = await _get_pending_approval(
             db, approval_id, current_user
         )
-        moved_from, moved_to = await _move_submission_to_head(document, version, current_user.company_id)
+        moved_from, moved_to = await _move_submission_to_head(
+            document, version, current_user.company_id
+        )
         await _complete_approval(db, document, version, approval)
 
-        deliveries = [await notification_service.create_decision_notification(
-            db, approval, document.project_id, version.name
-        )]
-        deliveries.extend(await notification_service.create_impact_notifications(
-            db, approval, version.name,
-            notification_service.load_impact_targets(version, document.project_id),
-        ))
+        deliveries = [
+            await notification_service.create_decision_notification(
+                db, approval, document.project_id, version.name
+            )
+        ]
+        deliveries.extend(
+            await notification_service.create_impact_notifications(
+                db,
+                approval,
+                version.name,
+                notification_service.load_impact_targets(version, document.project_id),
+            )
+        )
 
         response = DocumentApproveResponse(
             document_id=document.document_id,
@@ -1241,11 +1369,15 @@ async def reject_document(
         )
 
         if version.s3_path:
-            source = _document_key(version.s3_path, current_user.company_id, area="temp")
+            source = _document_key(
+                version.s3_path, current_user.company_id, area="temp"
+            )
 
             # commit 전에는 이름만 바꿔두고, 실패하면 복구한다.
             if await _storage_call("exists", source):
-                staged = company_key(current_user.company_id, "temp", f".{uuid4().hex}.rejected")
+                staged = company_key(
+                    current_user.company_id, "temp", f".{uuid4().hex}.rejected"
+                )
                 await _storage_call("move", source, staged)
                 original_path, staged_path = source, staged
 

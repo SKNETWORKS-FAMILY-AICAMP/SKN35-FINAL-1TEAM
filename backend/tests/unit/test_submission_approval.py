@@ -183,6 +183,69 @@ BODY = ApprovalRequest(teams=[], excludeReason="", summaryOverride="")
 
 
 @pytest.mark.asyncio
+async def test_removed_member_cannot_read_or_submit_after_analysis(env):
+    document = existing_document(env)
+    user = env.user(3)
+    started = await analyzed(env, 3, 102, 10, document)
+    env.session.get(ProjectMember, 103).is_deleted = YN.Y
+    env.session.commit()
+
+    assert not await service.doc_repo.list_head_documents(env.db, user, 1)
+    with pytest.raises(NotFoundError):
+        await service.list_documents(env.db, user, 1)
+    with pytest.raises(NotFoundError):
+        await service.download_document(env.db, user, version_id=document.head_version_id)
+    with pytest.raises(NotFoundError):
+        await service.get_document_analysis_result(env.db, started.version_id, user)
+    with pytest.raises(NotFoundError):
+        await service.get_document_impact_result(env.db, started.version_id, user)
+    with pytest.raises(ForbiddenError):
+        await service.request_document_approval(env.db, started.version_id, BODY, user)
+    with pytest.raises(ForbiddenError):
+        await analyzed(env, 3, 102, 10)
+
+
+@pytest.mark.asyncio
+async def test_removed_pm_cannot_submit_or_approve(env):
+    started = await analyzed(env, 3, 101, 10)
+    request = await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
+    pm = env.session.get(ProjectMember, 101)
+    pm.is_deleted = YN.Y
+    env.session.commit()
+
+    project = env.session.get(Project, 1)
+    assert not service.can_upload(project, pm, None)
+    assert not service.can_approve(project, pm, env.session.get(ProjectMember, 103))
+    with pytest.raises(ForbiddenError):
+        await analyzed(env, 1, 101, None)
+    with pytest.raises(NotFoundError):
+        await analyzed(env, 3, 101, 10)
+    with pytest.raises(ForbiddenError):
+        await service.approve_document(env.db, request.approval_id, env.user(1))
+    with pytest.raises(ForbiddenError):
+        await service.reject_document(env.db, request.approval_id, "수정 필요", env.user(1))
+    assert env.session.get(DocumentApproval, request.approval_id).status == ApprovalStatus.PENDING
+
+
+@pytest.mark.asyncio
+async def test_deleted_team_excluded_from_submission_and_impact_but_history_survives(env):
+    document = existing_document(env)
+    env.session.get(ProjectTeam, 10).is_deleted = YN.Y
+    for member_id in (102, 103):
+        env.session.get(ProjectMember, member_id).is_deleted = YN.Y
+    env.session.commit()
+
+    with pytest.raises(NotFoundError):
+        await analyzed(env, 1, 101, 10)
+    teams = await service.project_repo.get_project_teams(env.db, 1)
+    assert [team.project_team_id for team in teams] == [20]
+    assert not await service.doc_repo.list_team_head_versions(env.db, 1)
+    assert await service.list_documents(env.db, env.user(1), 1)
+    detail = await service.doc_repo.get_version_detail(env.db, document.head_version_id)
+    assert (detail.submitter, detail.approver, detail.team) == ("user 2", "user 1", "team 10")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("decision", ["approve", "reject"])
 async def test_notification_flow_stores_and_delivers_to_correct_users(env, monkeypatch, decision):
     delivered = []
