@@ -103,7 +103,7 @@ class TeamDocument:
     """팀이 소유한 HEAD 문서 하나."""
 
     name: str
-    outline: str                       # 문서 구조: 제목 경로 몇 개를 이은 글 (LLM 요약이 아니다)
+    outline: str                       # 문서 구조: 제목 또는 시트·열 이름을 이은 글 (judge/outline.py, LLM 요약이 아니다)
     entities: tuple[EntityRef, ...] = ()
     team_private: bool = False         # 공개 범위가 '팀 내부'인지
 
