@@ -332,11 +332,25 @@ async def test_changing_approver_delivers_request_or_immediate_impact(env, monke
         env.db, response.approval_id,
         ApprovalApproverUpdateRequest(user_id=2 if self_approval else 1), env.user(2)
     )
-    sender.assert_awaited_once()
-    recipient, event = sender.call_args.args
+    calls = [call.args for call in sender.await_args_list]
+    notifications = [(user, event) for user, event in calls if event["type"] == "notification"]
+    updates = [user for user, event in calls if event["type"] == "notification_update"]
+    assert len(notifications) == 1
+    recipient, event = notifications[0]
     assert recipient == (4 if self_approval else 1)
     assert event["data"]["type"] == ("DOCUMENT_CHANGE" if self_approval else "APPROVAL_REQUEST")
     assert result.status == (ApprovalStatus.APPROVED if self_approval else ApprovalStatus.PENDING)
+    # 이전 승인권자(PM, user 1)의 요청 알림은 닫히고 목록 갱신 신호를 받는다.
+    assert updates == [1]
+    env.session.expire_all()
+    requests = env.session.scalars(
+        select(Notification).where(
+            Notification.approval_id == response.approval_id,
+            Notification.type == NotificationType.APPROVAL_REQUEST,
+        )
+    ).all()
+    unread = [n for n in requests if n.is_read == YN.N]
+    assert len(unread) == (0 if self_approval else 1)
 
 
 def existing_document(env, *, team_id=10, skip=False):

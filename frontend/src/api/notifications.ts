@@ -64,6 +64,12 @@ export interface NotificationEvent {
   data: NotificationResponse
 }
 
+// 새 알림 없이 읽음·응답 현황만 바뀌었을 때 오는 신호 (backend NotificationUpdateEvent)
+// 승인 처리로 승인 요청 알림이 닫히거나, 영향 팀이 응답해 제출자의 보낸 변경 현황이 바뀐 경우
+export interface NotificationUpdateEvent {
+  type: 'notification_update'
+}
+
 // 화면용 알림. 백엔드 응답을 toReceived 로 바꿔 쓴다
 export interface ReceivedNotification {
   id: string
@@ -114,6 +120,57 @@ export function toReceived(n: NotificationResponse): ReceivedNotification {
   }
 }
 
+// GET /notifications/sent 한 줄 = backend SentChangeResponse
+export interface SentTeamStatusResponse {
+  team_id: number
+  team_name: string
+  recipient_count: number // 0 이면 알림 받을 팀원이 없다
+  responded_count: number
+  need_work_count: number
+  responders: string[]
+}
+
+export interface SentChangeResponse {
+  approval_id: number
+  document_id: number
+  version_id: number
+  version_number: number | null
+  document_name: string
+  decided_at: string | null
+  summary: string
+  teams: SentTeamStatusResponse[]
+}
+
+// 팀원 1명 이상이 응답하면 그 팀은 확인 완료로 본다. 인원은 note 로 같이 보여 준다
+function toTeamCheck(team: SentTeamStatusResponse): TeamCheck {
+  if (team.recipient_count === 0) {
+    return { name: team.team_name, state: 'pending', by: '', note: '수신자 없음' }
+  }
+  const needWork = team.need_work_count > 0 ? ` · 작업 필요 ${team.need_work_count}명` : ''
+  return {
+    name: team.team_name,
+    state: team.responded_count > 0 ? 'done' : 'pending',
+    by: team.responders.join(', '),
+    note: `${team.responded_count}/${team.recipient_count}명 응답${needWork}`,
+  }
+}
+
+export function toSent(change: SentChangeResponse): SentChange {
+  const targetTeams = change.teams.map(toTeamCheck)
+  // 수신자 없는 팀은 응답할 사람이 없으니 완료 판단에서 뺀다
+  const answerable = change.teams.filter((t) => t.recipient_count > 0)
+  return {
+    id: String(change.approval_id),
+    docId: String(change.document_id),
+    doc: change.document_name,
+    version: change.version_number ? `v${change.version_number}` : '-',
+    time: change.decided_at ? formatDateTime(change.decided_at) : '',
+    status: answerable.every((t) => t.responded_count > 0) ? '확인 완료' : '확인 진행',
+    summary: change.summary.split('\n').filter((line) => line.trim()),
+    targetTeams,
+  }
+}
+
 export interface SentChange {
   id: string
   docId: string
@@ -141,7 +198,8 @@ export const notificationQueries = {
   sent: () =>
     queryOptions({
       queryKey: ['notifications', 'sent'],
-      queryFn: () => request<SentChange[]>('/notifications/sent'),
+      queryFn: async () =>
+        (await request<SentChangeResponse[]>('/notifications/sent?limit=100')).map(toSent),
     }),
 }
 
@@ -151,4 +209,9 @@ export function respondToNotification(id: string, response: TeamResponse) {
     method: 'POST',
     body: JSON.stringify({ response: RESPONSE_VALUE[response] }),
   })
+}
+
+// 승인 결과 알림(APPROVAL_RESULT)만 열람으로 읽음 처리한다. 승인 요청 알림은 승인 처리 시 백엔드가 닫는다
+export function markNotificationRead(id: string) {
+  return request<NotificationResponse>(`/notifications/${id}/read`, { method: 'POST' })
 }

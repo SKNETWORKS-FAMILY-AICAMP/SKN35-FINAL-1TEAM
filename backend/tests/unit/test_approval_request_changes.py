@@ -87,6 +87,12 @@ async def submission(monkeypatch, tmp_path):
 
     monkeypatch.setattr(service.project_repo, "get_company_project", company_project)
     monkeypatch.setattr(service.project_repo, "get_project_member", member_for_user)
+    # 승인 요청 알림 닫기는 test_notifications에서 실제 SQL로 검증한다.
+    monkeypatch.setattr(
+        service.notification_service,
+        "close_approval_request",
+        AsyncMock(return_value=[]),
+    )
     db = SimpleNamespace(flush=AsyncMock(), commit=AsyncMock(), rollback=AsyncMock())
     yield SimpleNamespace(
         redis=redis,

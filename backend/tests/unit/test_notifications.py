@@ -358,7 +358,16 @@ def test_notification_api_authentication_validation_and_response_ownership(monke
         monkeypatch.setattr(
             repository, "respond_to_notification", AsyncMock(return_value=None)
         )
-        assert client.patch("/api/v1/notifications/9/read").status_code == 404
+        # 읽음 API는 승인 결과 알림 전용이다. 남의 알림·다른 종류는 repository가 None을 돌려준다.
+        read = AsyncMock(return_value=None)
+        monkeypatch.setattr(repository, "mark_notification_read", read)
+        assert client.post("/api/v1/notifications/9/read").status_code == 404
+        assert read.call_args.kwargs == {
+            "notification_id": 9,
+            "user_id": 22,
+            "company_id": 1,
+        }
+        assert client.patch("/api/v1/notifications/9/read").status_code == 405
         endpoint = "/api/v1/notifications/response/9"
         assert client.post(endpoint, json={"response": "NEED_WORK"}).status_code == 404
         for invalid in (None, "INVALID", "need_work", True):
@@ -380,7 +389,13 @@ def test_notification_api_authentication_validation_and_response_ownership(monke
             )
             update = AsyncMock(return_value=response)
             monkeypatch.setattr(repository, "respond_to_notification", update)
+            # 응답이 저장되면 제출자에게 확인 현황 갱신 신호를 보낸다.
+            submitter = AsyncMock(return_value=[11])
+            refresh = AsyncMock()
+            monkeypatch.setattr(service, "get_submitter_user_ids", submitter)
+            monkeypatch.setattr(service, "send_updates", refresh)
             result = client.post(endpoint, json={"response": value})
+            refresh.assert_awaited_once_with([11])
             assert result.status_code == 200
             assert result.json()["is_read"] == "Y"
             assert result.json()["response"] == value
@@ -423,8 +438,9 @@ async def test_bulk_impact_notifications_filter_project_team_and_deleted_users(
     deliveries = await service.create_impact_notifications(
         database, approval, "설계서", targets
     )
-    assert {user_id for user_id, _ in deliveries} == {11, 22}
-    assert {n.to_user_id for _, n in deliveries} == {10, 20}
+    # 제출자(member 10)는 영향 팀에 속해도 자기 문서의 변경 알림을 받지 않는다.
+    assert {user_id for user_id, _ in deliveries} == {22}
+    assert {n.to_user_id for _, n in deliveries} == {20}
     assert all(n.from_user_id == 20 and n.project_id == 1 for _, n in deliveries)
     assert all("요약" in n.content for _, n in deliveries)
     assert all(
@@ -523,6 +539,7 @@ async def test_decision_transaction_order_and_file_recovery(
     monkeypatch.setattr(service, "create_decision_notification", create)
     impact = AsyncMock(return_value=[])
     monkeypatch.setattr(service, "create_impact_notifications", impact)
+    monkeypatch.setattr(service, "close_approval_request", AsyncMock(return_value=[]))
     monkeypatch.setattr(service.manager, "send_to_user", AsyncMock(side_effect=send))
     db = SimpleNamespace(
         flush=AsyncMock(), commit=AsyncMock(side_effect=commit), rollback=AsyncMock()
@@ -694,3 +711,79 @@ def test_websocket_authentication_and_live_delivery(monkeypatch):
         with pytest.raises(WebSocketDisconnect) as exc:
             ws.receive_json()
         assert exc.value.code == 1008
+
+
+async def _notify(database, recipient, kind, approval_id=1):
+    return await repository.create_notification(
+        database,
+        NotificationCreate(
+            approval_id=approval_id,
+            type=kind,
+            project_id=1,
+            to_user_id=recipient,
+            from_user_id=10,
+            title="알림",
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_processed_approval_closes_only_its_request_notifications(database):
+    request = await _notify(database, 20, NotificationType.APPROVAL_REQUEST)
+    change = await _notify(database, 30, NotificationType.DOCUMENT_CHANGE)
+    assert await service.close_approval_request(database, 1) == [22]
+    database.session.expire_all()
+    assert database.session.get(type(request), request.notification_id).is_read == YN.Y
+    # 변경 알림은 응답 버튼으로만 읽음이 된다.
+    assert database.session.get(type(change), change.notification_id).is_read == YN.N
+    # 이미 닫힌 요청은 다시 갱신 대상이 아니다.
+    assert await service.close_approval_request(database, 1) == []
+
+
+@pytest.mark.asyncio
+async def test_mark_read_only_for_own_approval_result(database):
+    result = await _notify(database, 10, NotificationType.APPROVAL_RESULT)
+    change = await _notify(database, 10, NotificationType.DOCUMENT_CHANGE)
+    submitter = SimpleNamespace(user_id=11, company_id=1)
+    other = SimpleNamespace(user_id=22, company_id=1)
+    with pytest.raises(NotFoundError):
+        await service.mark_notification_read(database, result.notification_id, other)
+    with pytest.raises(NotFoundError):
+        await service.mark_notification_read(database, change.notification_id, submitter)
+    read = await service.mark_notification_read(
+        database, result.notification_id, submitter
+    )
+    assert read.is_read == YN.Y
+
+
+@pytest.mark.asyncio
+async def test_sent_changes_count_team_responses_and_empty_teams(database):
+    database.session.add(ProjectTeam(project_team_id=2, project_id=1, name="빈 팀"))
+    approval = database.session.get(DocumentApproval, 1)
+    approval.status = ApprovalStatus.APPROVED
+    approval.decided_at = datetime.now(UTC)
+    database.session.get(DocumentVersion, 1).analysis_metadata = {
+        "notification_targets": {"project_id": 1, "team_ids": [1, 2], "summary": "요약"}
+    }
+    database.session.flush()
+    first = await _notify(database, 20, NotificationType.DOCUMENT_CHANGE)
+    await _notify(database, 30, NotificationType.DOCUMENT_CHANGE)
+    await repository.respond_to_notification(
+        database,
+        notification_id=first.notification_id,
+        user_id=22,
+        company_id=1,
+        response="NEED_WORK",
+    )
+    submitter = SimpleNamespace(user_id=11, company_id=1)
+    [change] = await service.list_sent_changes(database, submitter, limit=20, offset=0)
+    assert (change.approval_id, change.document_name, change.summary) == (1, "document", "요약")
+    team, empty = change.teams
+    assert (team.team_name, team.recipient_count, team.responded_count) == ("team", 2, 1)
+    assert (team.need_work_count, team.responders) == (1, ["user 22"])
+    assert (empty.team_name, empty.recipient_count, empty.responded_count) == ("빈 팀", 0, 0)
+    # 다른 사람이 제출한 변경은 보이지 않는다.
+    assert await service.list_sent_changes(
+        database, SimpleNamespace(user_id=22, company_id=1), limit=20, offset=0
+    ) == []
+    assert await service.get_submitter_user_ids(database, 1) == [11]

@@ -54,6 +54,11 @@ export function useNotificationSocket() {
           // 끊겨 있던 동안 쌓인 알림도 다시 불러온다
           queryClient.invalidateQueries({ queryKey: ['notifications'] })
         }
+        if (event.type === 'notification_update') {
+          // 읽음·응답 현황 변경. 승인 요청이 처리됐을 수 있어 승인 대기 목록도 다시 부른다
+          queryClient.invalidateQueries({ queryKey: ['notifications'] })
+          queryClient.invalidateQueries({ predicate: (q) => q.queryKey.includes('approvals') })
+        }
         if (event.type === 'notification') {
           const { data } = event as NotificationEvent
           queryClient.invalidateQueries({ queryKey: ['notifications'] })
