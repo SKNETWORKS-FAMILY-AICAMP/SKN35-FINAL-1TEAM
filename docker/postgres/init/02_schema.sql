@@ -162,6 +162,7 @@ CREATE TABLE notification (
     response         varchar(9),
     is_read          yn NOT NULL DEFAULT 'N',
     created_at       timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    reminded_at      timestamptz,
     CONSTRAINT ck_notification_response CHECK (response IN ('NEED_WORK', 'NOT_NEED'))
 );
 
@@ -176,6 +177,9 @@ CREATE INDEX ix_approval_to_user_status   ON document_approval (to_user_id, stat
 CREATE INDEX ix_approval_from_user        ON document_approval (from_user_id);
 CREATE INDEX ix_notification_to_user_read ON notification (to_user_id, is_read);
 CREATE INDEX ix_notification_project      ON notification (project_id, created_at);
+-- 리마인드 대상(응답 없는 변경 알림) 조회용
+CREATE INDEX ix_notification_reminder_due ON notification (created_at)
+    WHERE type = 'DOCUMENT_CHANGE' AND response IS NULL AND reminded_at IS NULL;
 
 -- project.updated_at 자동 갱신
 CREATE OR REPLACE FUNCTION set_updated_at() RETURNS trigger AS $$
