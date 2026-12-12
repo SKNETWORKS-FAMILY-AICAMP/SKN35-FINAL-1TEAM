@@ -321,13 +321,20 @@ async def claim_due_reminders(
     """응답 없이 created_before 전에 만든 변경 알림을 골라 reminded_at=now로 표시하고 수신자 user_id를 돌려준다.
 
     UPDATE 조건에 reminded_at IS NULL을 다시 걸어, 작업이 겹쳐 돌아도 같은 알림을 두 번 보내지 않는다.
-    끝난 프로젝트·삭제된 멤버·비활성 사용자는 보내지 않는다.
+    끝난 프로젝트·삭제된 멤버·비활성 사용자, 그리고 같은 문서에 더 새 버전이 승인돼
+    HEAD가 아니게 된 버전의 알림은 보내지 않는다 (알림은 남아 응답은 할 수 있다).
     """
     due = (
         select(Notification.notification_id)
         .join(ProjectMember, ProjectMember.project_member_id == Notification.to_user_id)
         .join(User, User.user_id == ProjectMember.user_id)
         .join(Project, Project.project_id == Notification.project_id)
+        .join(DocumentApproval, DocumentApproval.approval_id == Notification.approval_id)
+        .join(
+            Document,
+            (Document.head_version_id == DocumentApproval.version_id)
+            & (Document.project_id == Notification.project_id),
+        )
         .where(
             Notification.type == NotificationType.DOCUMENT_CHANGE,
             Notification.response.is_(None),

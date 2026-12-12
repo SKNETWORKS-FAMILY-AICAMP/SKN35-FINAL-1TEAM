@@ -861,6 +861,7 @@ def reminder_db(database):
         database.session.flush()
 
     database.commit = commit
+    database.session.get(Document, 1).head_version_id = 1  # 알림이 걸린 버전이 현재 HEAD
     published = []
 
     async def publish(user_id, event):
@@ -933,3 +934,19 @@ async def test_relay_delivers_valid_messages_and_ignores_broken_ones(monkeypatch
     await relay.deliver("not json")
     await relay.deliver('{"event": {}}')
     sent.assert_awaited_once_with(22, {"type": "notification_reminder", "count": 1})
+
+
+@pytest.mark.asyncio
+async def test_reminders_skip_notifications_of_superseded_versions(reminder_db):
+    database, publish, published, Notification = reminder_db
+    # 같은 문서에 새 버전이 승인돼 HEAD가 바뀌면 예전 버전 알림은 리마인드하지 않는다.
+    database.session.add(
+        DocumentVersion(version_id=2, document_id=1, project_team_id=1, name="document v2", upload_user=10)
+    )
+    database.session.flush()
+    database.session.get(Document, 1).head_version_id = 2
+    database.session.flush()
+
+    assert await service.send_due_reminders(database, publish, REMINDER_NOW) == {"reminded": 0, "users": 0}
+    assert published == []
+    assert database.session.get(Notification, 101).reminded_at is None
