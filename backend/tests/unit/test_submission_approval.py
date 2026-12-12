@@ -320,23 +320,55 @@ async def test_immediate_approval_notifies_impact_team_without_request_or_result
 @pytest.mark.asyncio
 @pytest.mark.parametrize("self_approval", [True, False])
 async def test_changing_approver_delivers_request_or_immediate_impact(env, monkeypatch, self_approval):
-    # PL의 제출을 PM에게 요청한 뒤 본인 또는 원래 PM으로 승인자를 지정한다.
-    started = await analyzed(env, 2, 101, 10)
+    # 자기 승인: PL이 PM에게 요청한 뒤 본인으로 변경 → 즉시 승인·영향 팀 알림.
+    # 일반: 팀원이 PM에게 요청한 뒤 같은 팀 PL로 변경 → 새 승인권자에게 요청 알림.
+    submitter, new_approver = (2, 2) if self_approval else (3, 2)
+    started = await analyzed(env, submitter, 101, 10)
     response = await service.request_document_approval(
         env.db, started.version_id,
-        ApprovalRequest(teams=["team 20"], excludeReason="", summaryOverride="요약"), env.user(2)
+        ApprovalRequest(teams=["team 20"], excludeReason="", summaryOverride="요약"), env.user(submitter)
     )
     sender = AsyncMock(return_value=1)
     monkeypatch.setattr(notification_service.manager, "send_to_user", sender)
     result = await service.update_approval_request_approver(
         env.db, response.approval_id,
-        ApprovalApproverUpdateRequest(user_id=2 if self_approval else 1), env.user(2)
+        ApprovalApproverUpdateRequest(user_id=new_approver), env.user(submitter)
     )
-    sender.assert_awaited_once()
-    recipient, event = sender.call_args.args
-    assert recipient == (4 if self_approval else 1)
+    calls = [call.args for call in sender.await_args_list]
+    notifications = [(user, event) for user, event in calls if event["type"] == "notification"]
+    updates = [user for user, event in calls if event["type"] == "notification_update"]
+    assert len(notifications) == 1
+    recipient, event = notifications[0]
+    assert recipient == (4 if self_approval else 2)
     assert event["data"]["type"] == ("DOCUMENT_CHANGE" if self_approval else "APPROVAL_REQUEST")
     assert result.status == (ApprovalStatus.APPROVED if self_approval else ApprovalStatus.PENDING)
+    # 이전 승인권자(PM, user 1)의 요청 알림은 닫히고 목록 갱신 신호를 받는다.
+    assert updates == [1]
+    env.session.expire_all()
+    requests = env.session.scalars(
+        select(Notification).where(
+            Notification.approval_id == response.approval_id,
+            Notification.type == NotificationType.APPROVAL_REQUEST,
+        )
+    ).all()
+    unread = [n.to_user_id for n in requests if n.is_read == YN.N]
+    assert unread == ([] if self_approval else [102])
+
+
+@pytest.mark.asyncio
+async def test_changing_to_same_approver_is_rejected(env, monkeypatch):
+    started = await analyzed(env, 3, 101, 10)
+    response = await service.request_document_approval(
+        env.db, started.version_id,
+        ApprovalRequest(teams=["team 20"], excludeReason="", summaryOverride="요약"), env.user(3)
+    )
+    sender = AsyncMock(return_value=1)
+    monkeypatch.setattr(notification_service.manager, "send_to_user", sender)
+    with pytest.raises(ConflictError, match="이미 지정된 승인권자"):
+        await service.update_approval_request_approver(
+            env.db, response.approval_id, ApprovalApproverUpdateRequest(user_id=1), env.user(3)
+        )
+    sender.assert_not_awaited()
 
 
 def existing_document(env, *, team_id=10, skip=False):

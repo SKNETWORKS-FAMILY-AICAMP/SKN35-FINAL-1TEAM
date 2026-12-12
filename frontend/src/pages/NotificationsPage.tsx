@@ -10,11 +10,13 @@ import {
   type NotificationKind,
   type ReceivedNotification,
   type SentChange,
+  type TeamCheck,
 } from '../api/notifications'
 import Badge, { type BadgeTone } from '../components/Badge'
 import ChangeRequestDialog from '../components/ChangeRequestDialog'
 import Toast from '../components/Toast'
 import { useCurrentUser } from '../hooks/useAuth'
+import { useMarkNotificationRead } from '../hooks/useNotificationRead'
 import { useToast } from '../hooks/useToast'
 
 type Tab = 'received' | 'sent'
@@ -26,6 +28,7 @@ const KIND_TONE: Record<NotificationKind, BadgeTone> = {
   CHANGE: 'primary',
   NEW_DOCUMENT: 'primary',
   APPROVAL_REQUEST: 'warning',
+  APPROVAL_RESULT: 'accent',
   CHANGE_REQUEST: 'warning',
 }
 
@@ -59,8 +62,34 @@ function receivedStats(items: ReceivedNotification[]): Stat[] {
   ]
 }
 
+// 영향 팀 칩 모양. none = 알림 받을 팀원이 없어 응답할 수 없는 팀
+const TEAM_CHIP: Record<TeamCheck['state'], { className: string; icon: string; label: string }> = {
+  done: {
+    className: 'border-accent-500/30 bg-accent-500/10 text-accent-300',
+    icon: 'ri-check-line',
+    label: '확인완료',
+  },
+  pending: {
+    className: 'border-amber-400/30 bg-amber-400/10 text-amber-300',
+    icon: 'ri-time-line',
+    label: '미확인',
+  },
+  none: {
+    className: 'border-background-600/70 bg-background-800/60 text-foreground-500',
+    icon: 'ri-user-unfollow-line',
+    label: '수신자 없음',
+  },
+}
+
+const SENT_TONE: Record<SentChange['status'], BadgeTone> = {
+  '확인 완료': 'accent',
+  '확인 진행': 'warning',
+  '수신자 없음': 'warning',
+}
+
 function sentStats(items: SentChange[]): Stat[] {
-  const teams = items.flatMap((c) => c.targetTeams)
+  // 수신자 없는 팀은 응답할 수 없으니 확인/미확인 어느 쪽에도 세지 않는다
+  const teams = items.flatMap((c) => c.targetTeams).filter((t) => t.state !== 'none')
   const done = teams.filter((t) => t.state === 'done').length
   return [
     { label: '확인 완료 팀', value: done, tone: 'text-accent-400', hint: '영향 팀 응답 기준' },
@@ -72,7 +101,7 @@ function sentStats(items: SentChange[]): Stat[] {
     },
     {
       label: '확인 완료한 변경',
-      value: items.filter((c) => c.targetTeams.every((t) => t.state === 'done')).length,
+      value: items.filter((c) => c.status === '확인 완료').length,
       tone: 'text-primary-300',
       hint: '모든 팀 확인',
     },
@@ -126,10 +155,14 @@ function NotificationsPage() {
     mutationFn: ({ id, response }: { id: string; response: TeamResponse }) =>
       respondToNotification(id, response),
     onSuccess: (_, { response }) => {
-      queryClient.invalidateQueries({ queryKey: notificationQueries.received().queryKey })
+      // 종 아이콘·사이드바·대시보드가 같은 ['notifications', ...] 키를 쓴다
+      queryClient.invalidateQueries({ queryKey: ['notifications'] })
       toast.show(`'${response}'로 응답했습니다. 제출자 화면의 읽음 카운트에 반영됩니다.`)
     },
   })
+
+  // 승인 결과 알림은 확인을 누르거나 버전 화면을 열면(useReadResultsOnVisit) 읽음이 된다
+  const markRead = useMarkNotificationRead()
 
   const unreadCount = received.filter((n) => n.unread).length
   const stats = tab === 'received' ? receivedStats(received) : sentStats(sent)
@@ -192,29 +225,19 @@ function NotificationsPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge tone={KIND_TONE[n.kind]}>{NOTIFICATION_KIND_LABEL[n.kind]}</Badge>
                       <Link
-                        to={`/documents/${n.docId}`}
+                        to={n.href}
                         className="cursor-pointer text-subtitle font-medium text-foreground-50 transition hover:text-primary-300"
                       >
-                        {n.doc}
+                        {n.title}
                       </Link>
-                      <span className="rounded-sm border border-primary-500/30 bg-primary-500/10 px-1.5 py-0.5 text-caption text-primary-300">
-                        HEAD {n.version}
-                      </span>
                       {n.overdue && (
                         <Badge tone="warning" icon="ri-alarm-warning-line">
-                          리마인드 발송됨
+                          2일 경과
                         </Badge>
                       )}
                     </div>
-                    <p className="mt-1 text-caption text-foreground-500">
-                      {n.from} · {n.time}
-                    </p>
+                    <p className="mt-1 text-caption text-foreground-500">{n.time}</p>
                   </div>
-                </div>
-                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                  {n.targetTeams.map((team) => (
-                    <Badge key={team}>{team}</Badge>
-                  ))}
                 </div>
               </div>
 
@@ -222,19 +245,13 @@ function NotificationsPage() {
 
               <div className="mt-3.5 flex flex-wrap items-center gap-2 border-t border-background-700/60 pt-3">
                 <Link
-                  to={`/documents/${n.docId}`}
+                  to={n.href}
                   className="flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-background-600/80 px-2.5 py-1.5 text-small text-foreground-200 transition hover:border-primary-500/40 hover:text-primary-200"
                 >
                   <i className="ri-contrast-drop-2-line text-lead" /> 변경 보기
                 </Link>
-                {/* TODO: 원본 다운로드 API 연결 */}
-                <button
-                  type="button"
-                  className="flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-background-600/80 px-2.5 py-1.5 text-small text-foreground-300 transition hover:border-background-500 hover:text-foreground-50"
-                >
-                  <i className="ri-download-2-line text-lead" /> 원본
-                </button>
-                {NEEDS_RESPONSE.includes(n.kind) && (
+                {/* 변경 요청 대화상자는 문서 ID 가 필요하다. 백엔드 알림에 document_id 가 오면 열린다 */}
+                {NEEDS_RESPONSE.includes(n.kind) && n.docId && (
                   <button
                     type="button"
                     onClick={() => setRequestTarget(n)}
@@ -243,15 +260,31 @@ function NotificationsPage() {
                     변경 요청
                   </button>
                 )}
-                {n.kind === 'APPROVAL_REQUEST' ? (
+                {n.kind === 'APPROVAL_REQUEST' && !n.unread ? (
+                  // 승인·반려·취소·승인권자 변경으로 처리된 요청은 백엔드가 읽음으로 닫는다
+                  <p className="ml-auto flex items-center gap-1 text-caption text-foreground-500">
+                    <i className="ri-check-double-line" /> 처리된 요청
+                  </p>
+                ) : n.kind === 'APPROVAL_REQUEST' ? (
                   <Link
-                    to={`/documents/${n.docId}`}
+                    to={n.href}
                     className="ml-auto h-7 cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 px-3 py-1 text-small font-medium text-background-950 transition hover:bg-foreground-100"
                   >
                     승인하러 가기
                   </Link>
+                ) : n.kind === 'APPROVAL_RESULT' && n.unread ? (
+                  <button
+                    type="button"
+                    disabled={markRead.isPending}
+                    onClick={() => markRead.mutate(n.id)}
+                    className="ml-auto h-7 cursor-pointer whitespace-nowrap rounded-md border border-background-600/80 px-3 text-small text-foreground-200 transition hover:border-background-500 hover:text-foreground-50 disabled:cursor-wait disabled:opacity-60"
+                  >
+                    확인
+                  </button>
                 ) : !NEEDS_RESPONSE.includes(n.kind) ? (
-                  <p className="ml-auto text-caption text-foreground-500">확인 응답 필요 없음</p>
+                  <p className="ml-auto flex items-center gap-1 text-caption text-foreground-500">
+                    <i className="ri-check-double-line" /> 확인함
+                  </p>
                 ) : n.unread && can.respond ? (
                   <div className="ml-auto flex items-center gap-1.5">
                     <button
@@ -271,7 +304,7 @@ function NotificationsPage() {
                   </div>
                 ) : (
                   <p className="ml-auto flex items-center gap-1 text-caption text-accent-400">
-                    <i className="ri-check-double-line" /> 응답 완료
+                    <i className="ri-check-double-line" /> {n.response ?? '응답'} 완료
                   </p>
                 )}
               </div>
@@ -290,7 +323,8 @@ function NotificationsPage() {
       {tab === 'sent' && (
         <section className="space-y-3">
           {sent.map((change) => {
-            const doneCount = change.targetTeams.filter((t) => t.state === 'done').length
+            const answerable = change.targetTeams.filter((t) => t.state !== 'none')
+            const doneCount = answerable.filter((t) => t.state === 'done').length
             return (
               <article key={change.id} className="panel p-4 md:p-5">
                 <div className="flex flex-wrap items-start justify-between gap-2">
@@ -305,7 +339,7 @@ function NotificationsPage() {
                       <span className="rounded-sm border border-primary-500/30 bg-primary-500/10 px-1.5 py-0.5 text-caption text-primary-300">
                         검토 {change.version}
                       </span>
-                      <Badge tone={change.status === '확인 완료' ? 'accent' : 'warning'}>
+                      <Badge tone={SENT_TONE[change.status]}>
                         {change.status}
                       </Badge>
                     </div>
@@ -314,7 +348,7 @@ function NotificationsPage() {
                     </p>
                   </div>
                   <span className="shrink-0 text-small text-foreground-400">
-                    확인 {doneCount} / {change.targetTeams.length}
+                    확인 {doneCount} / {answerable.length}
                   </span>
                 </div>
 
@@ -327,15 +361,16 @@ function NotificationsPage() {
                   {change.targetTeams.map((team) => (
                     <span key={team.name} className="inline-flex flex-col gap-0.5">
                       <span
-                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-caption ${team.state === 'done' ? 'border-accent-500/30 bg-accent-500/10 text-accent-300' : 'border-amber-400/30 bg-amber-400/10 text-amber-300'}`}
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-caption ${TEAM_CHIP[team.state].className}`}
                       >
-                        <i
-                          className={`${team.state === 'done' ? 'ri-check-line' : 'ri-time-line'} text-small`}
-                        />
-                        {team.name} {team.state === 'done' ? '확인완료' : '미확인'}
+                        <i className={`${TEAM_CHIP[team.state].icon} text-small`} />
+                        {team.name} {TEAM_CHIP[team.state].label}
                       </span>
-                      {team.note && (
-                        <span className="pl-1 text-caption leading-tight text-amber-400">
+                      {team.note && team.state !== 'none' && (
+                        <span
+                          className={`pl-1 text-caption leading-tight ${team.state === 'done' ? 'text-foreground-500' : 'text-amber-400'}`}
+                          title={team.by ? `응답: ${team.by}` : undefined}
+                        >
                           {team.note}
                         </span>
                       )}
@@ -363,8 +398,8 @@ function NotificationsPage() {
 
       {requestTarget && (
         <ChangeRequestDialog
-          docId={requestTarget.docId}
-          docName={`${requestTarget.doc} ${requestTarget.version}`}
+          docId={requestTarget.docId ?? ''}
+          docName={requestTarget.title}
           paragraphs={[]}
           onClose={() => setRequestTarget(null)}
           onSent={() => {

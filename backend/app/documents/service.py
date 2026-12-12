@@ -971,8 +971,15 @@ async def update_approval_request_approver(
             raise NotFoundError("프로젝트 승인자를 찾을 수 없습니다.")
         if not can_approve(project, approver, submitter):
             raise ForbiddenError("선택한 멤버에게 이 제출의 승인 권한이 없습니다.")
+        if approver.project_member_id == approval.to_user_id:
+            # 같은 사람을 다시 지정하면 기존 요청 알림을 닫고 똑같은 알림을 또 만들게 된다.
+            raise ConflictError("이미 지정된 승인권자입니다.")
 
         self_approval = approver.project_member_id == submitter.project_member_id
+        # 이전 승인권자의 요청 알림은 더 처리할 수 없으니 새 알림을 만들기 전에 닫는다.
+        refresh_user_ids = await notification_service.close_approval_request(
+            db, approval.approval_id
+        )
         approval.to_user_id = approver.project_member_id
         approval.is_self_approval = YN.Y if self_approval else YN.N
         approval.approval_mode = (
@@ -1019,6 +1026,7 @@ async def update_approval_request_approver(
         raise
 
     await notification_service.send_notifications(deliveries)
+    await notification_service.send_updates(refresh_user_ids)
     return response
 
 
@@ -1028,6 +1036,7 @@ async def cancel_approval_request(
     original_path = None
     staged_path = None
     cleanup_path = None
+    refresh_user_ids: list[int] = []
 
     try:
         document, version, approval = await _load_submitted_approval(
@@ -1065,6 +1074,9 @@ async def cancel_approval_request(
 
             approval.status = ApprovalStatus.CANCELED
             approval.decided_at = datetime.now(UTC)
+            refresh_user_ids = await notification_service.close_approval_request(
+                db, approval.approval_id
+            )
             # Redis 없이도 파일 삭제 실패 후 같은 승인 ID로 정리를 재시도한다.
             if submitted_key is not None:
                 version.analysis_metadata = {
@@ -1096,6 +1108,8 @@ async def cancel_approval_request(
             if staged_path is not None:
                 await _storage_call("move", staged_path, original_path)
         raise
+
+    await notification_service.send_updates(refresh_user_ids)
 
     try:
         if cleanup_path is not None:
@@ -1311,6 +1325,9 @@ async def approve_document(
             document, version, current_user.company_id
         )
         await _complete_approval(db, document, version, approval)
+        refresh_user_ids = await notification_service.close_approval_request(
+            db, approval.approval_id
+        )
 
         deliveries = [
             await notification_service.create_decision_notification(
@@ -1346,6 +1363,7 @@ async def approve_document(
         raise
 
     await notification_service.send_notifications(deliveries)
+    await notification_service.send_updates(refresh_user_ids)
     return response
 
 
@@ -1389,6 +1407,9 @@ async def reject_document(
 
         # document와 기존 HEAD, 제출 버전과 승인 이력은 삭제하지 않는다.
         await db.flush()
+        refresh_user_ids = await notification_service.close_approval_request(
+            db, approval.approval_id
+        )
 
         delivery = await notification_service.create_decision_notification(
             db, approval, document.project_id, version.name
@@ -1413,6 +1434,7 @@ async def reject_document(
 
     # DB에서 반려가 확정된 뒤 실제 파일을 삭제한다.
     await notification_service.send_notifications([delivery])
+    await notification_service.send_updates(refresh_user_ids)
     # 삭제 실패를 승인 상태 rollback으로 취급하지 않고, 잔여 경로를 로그로 남긴다.
     if staged_path is not None:
         try:

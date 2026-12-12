@@ -29,11 +29,14 @@ function DashboardPage() {
   const { data: metrics = [] } = useQuery(projectQueries.metrics(project.project_id))
   const { data: approvals = [] } = useQuery(projectQueries.pendingApprovals(project.project_id))
   const { data: changes = [] } = useQuery(notificationQueries.confirmedChanges())
+  // 종 아이콘·알림 페이지와 같은 목록 (GET /notifications)
+  const { data: received = [] } = useQuery(notificationQueries.received())
 
-  // HEAD 문서 수·승인 대기 문서 수는 GET /documents 로 계산한다
+  // HEAD 문서 수는 GET /documents 로, 승인 대기 수는 아래 목록과 같은 승인 대기 API로 센다
   const [since] = useState(() => Date.now() - RECENT_DAYS * DAY_MS)
   const recentCount = documents.filter((d) => d.updatedAtTime >= since).length
-  const pendingCount = documents.filter((d) => d.pending).length
+  // GET /documents 에는 아직 승인 안 된 새 문서가 없어 pending 으로 세면 0이 된다
+  const pendingCount = approvals.length
   const computedMetrics: ProjectMetric[] = [
     {
       key: 'headDocuments',
@@ -54,7 +57,7 @@ function DashboardPage() {
     ...computedMetrics,
     ...metrics.filter((m) => m.key === 'confirmRate'),
   ]
-  const unreadCount = changes.filter((c) => c.unread).length
+  const unreadCount = received.filter((n) => n.unread).length
 
   return (
     <div className="mx-auto w-full max-w-[1120px] space-y-16 pb-16 md:space-y-20">

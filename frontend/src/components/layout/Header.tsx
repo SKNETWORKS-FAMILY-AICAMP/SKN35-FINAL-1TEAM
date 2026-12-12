@@ -127,7 +127,7 @@ function Header({ onOpenMenu }: HeaderProps) {
             <div className="absolute right-0 top-11 w-[320px] overflow-hidden rounded-md border border-background-600/70 shadow-panel backdrop-blur-xl">
               <div className="flex items-center justify-between border-b border-background-700/80 px-3.5 py-2.5">
                 <p className="text-small uppercase tracking-[0.16em] text-foreground-400">
-                  미확인 변경
+                  미확인 알림
                 </p>
                 <Link
                   to="/notifications"
@@ -141,17 +141,17 @@ function Header({ onOpenMenu }: HeaderProps) {
                 {unread.map((n) => (
                   <li key={n.id}>
                     <Link
-                      to={`/documents/${n.docId}`}
+                      to={n.href}
                       onClick={() => setAlertsOpen(false)}
                       className="flex cursor-pointer gap-2.5 border-b border-background-800/80 px-3.5 py-3 transition last:border-0 hover:bg-background-800/70"
                     >
                       <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-red-400" />
                       <span className="min-w-0">
                         <span className="block truncate text-body text-foreground-100">
-                          {n.doc} <span className="text-foreground-500">{n.version}</span>
+                          {n.title}
                         </span>
                         <span className="mt-0.5 block truncate text-small text-foreground-500">
-                          {n.from} · {n.time}
+                          {n.summary[0] ?? ''} · {n.time}
                         </span>
                       </span>
                     </Link>

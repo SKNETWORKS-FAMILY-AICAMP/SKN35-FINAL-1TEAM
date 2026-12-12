@@ -75,6 +75,14 @@ function canApproveAsMock(member: NonNullable<ReturnType<typeof getMockMember>>)
   return member.role !== 'MEMBER'
 }
 
+// 목업 전용 수신 대상 필드를 빼고 backend NotificationResponse 모양으로 돌려준다
+function withoutMockFields(n: (typeof receivedNotifications)[number]) {
+  const body = { ...n }
+  delete body.mockToUserId
+  delete body.mockTeam
+  return body
+}
+
 const nameOf = (userId: number) => accounts.find((a) => a.user_id === userId)?.name ?? ''
 
 function membersOf(projectId: number) {
@@ -952,24 +960,48 @@ export const pendingHandlers = [
     const member = getMockMember(request)
     const mine = member
       ? receivedNotifications.filter((n) =>
-          n.toUserId ? n.toUserId === member.user_id : n.targetTeams.includes(member.team),
+          n.mockToUserId ? n.mockToUserId === member.user_id : n.mockTeam === member.team,
         )
       : receivedNotifications
-    return HttpResponse.json(mine.map((n) => ({ ...n, toUserId: undefined })))
+    return HttpResponse.json(mine.map(withoutMockFields))
   }),
   http.get(`${API}/notifications/sent`, ({ request }) => {
     const member = getMockMember(request)
     // 목업의 보낸 변경은 모두 홍길동이 제출한 건
     return HttpResponse.json(!member || member.name === '홍길동' ? sentChanges : [])
   }),
-  http.post<{ id: string }>(`${API}/notifications/:id/response`, ({ params, request }) => {
+  // backend: 승인 결과 알림만 읽음 처리 가능. 남의 알림·다른 종류는 404
+  http.post<{ id: string }>(`${API}/notifications/:id/read`, ({ params, request }) => {
     const member = getMockMember(request)
-    const target = receivedNotifications.find((n) => n.id === params.id)
-    if (!target) return notFound()
-    if (member && !target.toUserId && !target.targetTeams.includes(member.team)) return forbidden()
-    target.unread = false
-    return noContent()
+    const target = receivedNotifications.find((n) => n.notification_id === Number(params.id))
+    if (
+      !target ||
+      target.type !== 'APPROVAL_RESULT' ||
+      (member && target.mockToUserId && target.mockToUserId !== member.user_id)
+    ) {
+      return notFound()
+    }
+    target.is_read = 'Y'
+    return HttpResponse.json(withoutMockFields(target))
   }),
+  // backend: 영향 팀 알림만 응답 가능, 응답하면 is_read 도 Y. 남의 알림·다른 종류는 404
+  http.post<{ id: string }, { response: 'NEED_WORK' | 'NOT_NEED' }>(
+    `${API}/notifications/response/:id`,
+    async ({ params, request }) => {
+      const member = getMockMember(request)
+      const target = receivedNotifications.find((n) => n.notification_id === Number(params.id))
+      if (
+        !target ||
+        target.type !== 'DOCUMENT_CHANGE' ||
+        (member && target.mockTeam !== member.team)
+      ) {
+        return notFound()
+      }
+      target.response = (await request.json()).response
+      target.is_read = 'Y'
+      return HttpResponse.json(withoutMockFields(target))
+    },
+  ),
 
   http.get(`${API}/projects/:projectId/overview`, () => HttpResponse.json(projectOverview)),
   http.get(`${API}/projects/:projectId/audit-logs`, () => HttpResponse.json(auditLogs)),

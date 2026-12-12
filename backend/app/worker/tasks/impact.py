@@ -51,13 +51,12 @@ from app.intelligence.judge.inputs import (
 from app.intelligence.judge.llm import judge
 from app.intelligence.judge.outline import outline
 from app.intelligence.summary.llm import build_summary_input, summarize
-from app.pipeline.diff.diff import diff_documents, to_rows
 from app.pipeline.entities.extract import extract_entities
 from app.pipeline.models import ParsedDocument
 from app.storage import get_storage
 from app.worker.celery_app import DEFAULT_QUEUE, celery_app
 from app.worker.parsed_cache import SourceFile, get_prepared
-from app.worker.tasks.documents import get_sync_redis, update_record
+from app.worker.tasks.documents import get_sync_redis, new_document_rows, update_record
 
 logger = logging.getLogger(__name__)
 
@@ -74,8 +73,6 @@ CONFIDENCE_TO_API = {"높음": "높음", "중간": "보통", "낮음": "낮음"}
 FAILED_REASON = "자동 판정을 하지 못해 놓치지 않도록 영향 있음으로 두었습니다. 직접 확인해 주세요."
 NO_KEY_REASON = "자동 판정이 설정되지 않아 놓치지 않도록 영향 있음으로 두었습니다. 직접 확인해 주세요."
 NO_CHANGE_REASON = "바뀐 내용이 없어 영향이 없습니다."
-# 새 문서는 비교할 HEAD가 없어 내용 전체가 '추가'다. 판정·요약 입력이 너무 커지지 않게 앞쪽만 쓴다
-NEW_DOCUMENT_ROWS = 80
 # APITimeoutError는 APIConnectionError의 하위라, 작업에서 먼저 잡아 다시 시도하지 않는다
 TRANSIENT_ERRORS = (openai.APIConnectionError, openai.RateLimitError, openai.InternalServerError)
 
@@ -137,13 +134,17 @@ def _team_documents(info: dict) -> dict[int, list[TeamDocument]]:
 
 
 def _rows(record: dict) -> list[dict]:
-    """판정·요약에 넣을 변경 행. 새 문서(HEAD 없음)는 빈 문서와 비교해 내용 전체를 '추가'로 만든다."""
+    """판정·요약에 넣을 변경 행. 새 문서(HEAD 없음)는 내용 전체를 '추가'로 본다.
+    새 문서 행은 분석 작업이 기록에 넣어 둔 것(new_document_rows)을 쓴다. 없으면(배포 전 기록, 미리 만들기 실패)
+    파싱 캐시를 읽어 여기서 만든다."""
     rows = list(record["result"].get("changes") or [])
     if rows or record.get("head"):
         return rows
+    stored = record.get("new_document_rows")
+    if stored is not None:
+        return list(stored)
     new = get_prepared(get_storage(), SourceFile(record["file_path"], record.get("file_hash")), submitted=True, redis=get_sync_redis())
-    empty = ParsedDocument(blocks=(), source_format=new.document.source_format)
-    return to_rows(diff_documents(empty, new.document), include_meta=False)[:NEW_DOCUMENT_ROWS]
+    return new_document_rows(new.document)
 
 
 def _candidates(info: dict) -> list[dict]:

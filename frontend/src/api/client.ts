@@ -1,4 +1,4 @@
-const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '/api/v1'
+export const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '/api/v1'
 const TOKEN_KEY = 'accessToken'
 
 // TODO: 새로고침 시 refresh 쿠키로 재발급하도록 바꾼 뒤 access 토큰은 메모리에만 보관
@@ -52,7 +52,7 @@ function send(path: string, init?: RequestInit) {
 let refreshing: Promise<boolean> | null = null
 
 // refresh 토큰은 HttpOnly 쿠키라 본문 없이 호출. 동시에 여러 요청이 401 을 받아도 한 번만 재발급한다
-function refreshAccessToken() {
+export function refreshAccessToken() {
   refreshing ??= send('/auth/refresh', { method: 'POST' })
     .then(async (res) => {
       if (!res.ok) return false

@@ -13,6 +13,7 @@ import {
 import DiffView, { type DiffMode } from '../../components/DiffView'
 import Toast from '../../components/Toast'
 import { useCurrentUser } from '../../hooks/useAuth'
+import { useReadResultsOnVisit } from '../../hooks/useNotificationRead'
 import { useToast } from '../../hooks/useToast'
 import AnalysisNotices from '../../components/AnalysisNotices'
 import ApprovalPanel, { type ApprovalStatus } from './ApprovalPanel'
@@ -28,6 +29,13 @@ const STATUS_TO_APPROVAL: Record<SubmissionStatus, ApprovalStatus> = {
   APPROVED: 'approved',
   REJECTED: 'rejected',
   CANCELED: 'pending',
+}
+
+// 제출 버전 라벨. 승인 결과 알림 링크로 처리 끝난 버전을 열어도 상태가 맞게 보이도록
+const CANDIDATE_LABEL: Record<ApprovalStatus, string> = {
+  pending: '검토 중',
+  approved: '승인됨',
+  rejected: '반려됨',
 }
 
 const DIFF_MODES: { key: DiffMode; label: string }[] = [
@@ -53,6 +61,8 @@ function DocumentReviewPage() {
   const [statusOverride, setStatusOverride] = useState<ApprovalStatus | null>(null)
 
   const { data: detail, error: detailError } = useQuery(documentQueries.version(versionId))
+  // 버전이 실제로 열렸을 때만 이 버전의 승인 결과 알림을 읽음 처리한다
+  useReadResultsOnVisit(versionId, detail !== undefined)
   const docId = versionId ? (detail ? String(detail.document_id) : '') : (params.docId ?? '')
   // 버전 API에 없는 팀별 확인·요약 검증 등은 아직 목업(/documents/{id}/review)에만 있다. 없으면 빈 값으로 둔다
   const { data: mockReview, isPending: mockPending } = useQuery({
@@ -117,7 +127,7 @@ function DocumentReviewPage() {
               </span>
               <i className="ri-arrow-right-line text-caption text-foreground-600" />
               <span className="rounded-sm border border-primary-500/30 px-1.5 py-0.5 text-primary-300">
-                {review.candidateVersion} 검토 중
+                {review.candidateVersion} {CANDIDATE_LABEL[approvalStatus]}
               </span>
             </span>
           </div>
@@ -226,7 +236,7 @@ function DocumentReviewPage() {
           <DiffView
             mode={mode}
             oldLabel={`이전 ${review.headVersion}`}
-            newLabel={`${review.candidateVersion} · 검토 중`}
+            newLabel={`${review.candidateVersion} · ${CANDIDATE_LABEL[approvalStatus]}`}
             view={review.view}
           />
           <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-background-700/60 pt-3 text-small text-foreground-500">
