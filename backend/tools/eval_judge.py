@@ -63,9 +63,9 @@ from app.pipeline.analyze import (
     prepare_stored,
 )
 from app.worker.tasks.impact import (
-    JUDGE_REASONING_EFFORT,
     entity_refs,
     model_name,
+    reasoning_effort,
     with_reasoning,
 )
 
@@ -514,8 +514,8 @@ def main() -> int:
     ap.add_argument("--only", nargs="*", help="이 시나리오 ID만 (예: TR-A-001 TR-A-071)")
     ap.add_argument("--sets", nargs="+", choices=SETS, default=list(TUNING_SETS),
                     help="판정할 변경 묶음. 기본은 조정용(기존·보강). 대조셋은 5단계 측정용이고 --gold-diff로만 돈다")
-    ap.add_argument("--model", default="", help="비우면 운영 설정(LLM_FLAGSHIP_MODEL, 없으면 gpt-5-mini)")
-    ap.add_argument("--effort", default=JUDGE_REASONING_EFFORT, help="추론 정도 (운영 기본값과 같게 시작)")
+    ap.add_argument("--model", default="", help="비우면 운영 설정(.env LLM_FLAGSHIP_MODEL, 없으면 core/config.py 기본값)")
+    ap.add_argument("--effort", default="", help="추론 정도. 비우면 운영 설정(LLM_JUDGE_REASONING_EFFORT)")
     ap.add_argument("--repeat", type=int, default=1, help="같은 입력을 N번 판정 (일치율)")
     ap.add_argument("--concurrency", type=int, default=4)
     ap.add_argument("--gold-diff", action="store_true", help="파이프라인 diff 대신 정답 diff 행으로 판정")
@@ -531,7 +531,8 @@ def main() -> int:
         if s.set in args.sets and (not args.only or s.id in args.only)
     ][: args.limit]
     parsed = Parsed()
-    model = model_name(args.model or settings.LLM_FLAGSHIP_MODEL)
+    model = model_name(args.model)
+    args.effort = args.effort or reasoning_effort("LLM_JUDGE_REASONING_EFFORT")
 
     by_set = ", ".join(f"{name} {sum(s.set == name for s in scenarios)}" for name in args.sets)
     print(f"[{args.project}] 시나리오 {len(scenarios)}건({by_set}) 입력을 만듭니다"
