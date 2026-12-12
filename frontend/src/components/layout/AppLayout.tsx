@@ -1,11 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Navigate, Outlet, useLocation } from 'react-router'
 
 import { authQueries } from '../../api/auth'
 import { useLogout, useSession } from '../../hooks/useAuth'
 import { useNotificationSocket } from '../../hooks/useNotificationSocket'
 import { useApplyTheme } from '../../hooks/useTheme'
+import { useToast } from '../../hooks/useToast'
+import Toast from '../Toast'
 import Header from './Header'
 import NoProjectScreen from './NoProjectScreen'
 import Sidebar from './Sidebar'
@@ -22,7 +24,14 @@ function AppLayout() {
   const logout = useLogout()
   const { data: me } = useQuery(authQueries.me())
   useApplyTheme()
-  useNotificationSocket()
+  const toast = useToast()
+  const showReminder = toast.show
+  useNotificationSocket(
+    useCallback(
+      (count: number) => showReminder(`응답하지 않은 변경 알림 ${count}건이 2일 지났습니다`),
+      [showReminder],
+    ),
+  )
 
   if (session.unauthenticated) {
     return <Navigate to="/login" replace state={{ from: location.pathname }} />
@@ -66,6 +75,7 @@ function AppLayout() {
           <Outlet />
         </main>
       </div>
+      <Toast message={toast.message} textSize="text-small" />
     </div>
   )
 }

@@ -521,6 +521,7 @@ const notification = (
   to_user_id: 1,
   from_user_id: 1,
   is_read: 'N',
+  reminded_at: null,
   ...n,
 })
 

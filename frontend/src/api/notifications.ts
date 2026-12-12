@@ -44,6 +44,7 @@ export interface NotificationResponse {
   content: string | null
   is_read: 'Y' | 'N'
   created_at: string
+  reminded_at: string | null // 2일 미응답으로 리마인드한 시각 (이 시각 기준으로 목록 맨 위에 온다)
 }
 
 // 웹소켓으로 오는 실시간 알림 (backend NotificationEvent)
@@ -69,6 +70,7 @@ export interface ReceivedNotification {
   time: string
   unread: boolean
   overdue: boolean
+  reminded: boolean
   summary: string[]
   response: TeamResponse | null
 }
@@ -104,6 +106,7 @@ export function toReceived(n: NotificationResponse): ReceivedNotification {
     time: formatDateTime(n.created_at),
     unread,
     overdue: unread && n.type === 'DOCUMENT_CHANGE' && Date.now() - createdAt > OVERDUE_MS,
+    reminded: unread && n.reminded_at != null,
     // 영향 팀 알림 본문은 "'문서' 문서가 승인되었습니다.\n요약 줄..." 형태다
     summary: (n.content ?? '').split('\n').filter((line) => line.trim()),
     response: n.response ? RESPONSE_LABEL[n.response] : null,

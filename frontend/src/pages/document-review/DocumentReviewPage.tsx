@@ -29,7 +29,7 @@ const STATUS_TO_APPROVAL: Record<SubmissionStatus, ApprovalStatus> = {
   PENDING: 'pending',
   APPROVED: 'approved',
   REJECTED: 'rejected',
-  CANCELED: 'pending',
+  CANCELED: 'canceled',
 }
 
 // 제출 버전 라벨. 승인 결과 알림 링크로 처리 끝난 버전을 열어도 상태가 맞게 보이도록
@@ -37,6 +37,7 @@ const CANDIDATE_LABEL: Record<ApprovalStatus, string> = {
   pending: '검토 중',
   approved: '승인됨',
   rejected: '반려됨',
+  canceled: '제출 취소됨',
 }
 
 const DIFF_MODES: { key: DiffMode; label: string }[] = [

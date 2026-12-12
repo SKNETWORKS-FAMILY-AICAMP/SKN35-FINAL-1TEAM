@@ -235,7 +235,7 @@ function NotificationsPage() {
                       </Link>
                       {n.overdue && (
                         <Badge tone="warning" icon="ri-alarm-warning-line">
-                          2일 경과
+                          {n.reminded ? '2일 경과 · 리마인드' : '2일 경과'}
                         </Badge>
                       )}
                     </div>
