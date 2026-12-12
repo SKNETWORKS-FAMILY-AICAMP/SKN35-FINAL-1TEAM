@@ -315,6 +315,9 @@ export function reviewFromVersion(detail: VersionDetail, extra?: DocumentReview)
 
 const ANALYSIS_POLL_MS = 1000
 
+// /documents/{id}/review 는 목업에만 있다. 실서버 모드에서 부르면 404 만 쌓인다
+export const REVIEW_MOCKED = import.meta.env.DEV && import.meta.env.VITE_API_MOCKING !== 'off'
+
 export const documentQueries = {
   list: (projectId: number) =>
     queryOptions({
@@ -337,6 +340,7 @@ export const documentQueries = {
         return status === 'COMPLETED' || status === 'FAILED' ? false : ANALYSIS_POLL_MS
       },
     }),
+  // 버전 API에 없는 값(팀별 확인·요약 검증 등)의 목업. 실서버(VITE_API_MOCKING=off)에는 없는 API다
   review: (docId: string) =>
     queryOptions({
       queryKey: ['documents', docId, 'review'],

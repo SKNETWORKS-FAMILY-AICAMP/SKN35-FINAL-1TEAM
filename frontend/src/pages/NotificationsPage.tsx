@@ -4,6 +4,7 @@ import { Link } from 'react-router'
 
 import type { TeamResponse } from '../api/documents'
 import {
+  formatUnreadCount,
   NOTIFICATION_KIND_LABEL,
   notificationQueries,
   respondToNotification,
@@ -39,11 +40,12 @@ interface Stat {
   hint: string
 }
 
-function receivedStats(items: ReceivedNotification[]): Stat[] {
+// 미확인 수는 목록(최근 100건)이 아니라 unread 조회로 센다
+function receivedStats(items: ReceivedNotification[], unreadCount: number): Stat[] {
   return [
     {
       label: '미확인',
-      value: items.filter((n) => n.unread).length,
+      value: unreadCount,
       tone: 'text-red-300',
       hint: '빨간 점으로 표시',
     },
@@ -149,6 +151,7 @@ function NotificationsPage() {
   const [requestTarget, setRequestTarget] = useState<ReceivedNotification | null>(null)
 
   const { data: received = [] } = useQuery(notificationQueries.received())
+  const { data: unread = [] } = useQuery(notificationQueries.unread())
   const { data: sent = [] } = useQuery(notificationQueries.sent())
 
   const respond = useMutation({
@@ -164,10 +167,10 @@ function NotificationsPage() {
   // 승인 결과 알림은 확인을 누르거나 버전 화면을 열면(useReadResultsOnVisit) 읽음이 된다
   const markRead = useMarkNotificationRead()
 
-  const unreadCount = received.filter((n) => n.unread).length
-  const stats = tab === 'received' ? receivedStats(received) : sentStats(sent)
+  const unreadCount = unread.length
+  const stats = tab === 'received' ? receivedStats(received, unreadCount) : sentStats(sent)
   const tabs: { key: Tab; label: string }[] = [
-    { key: 'received', label: `받은 알림 ${unreadCount}` },
+    { key: 'received', label: `받은 알림 ${formatUnreadCount(unreadCount)}` },
     { key: 'sent', label: `보낸 변경 ${sent.length}` },
   ]
 
@@ -331,7 +334,7 @@ function NotificationsPage() {
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <Link
-                        to={`/documents/${change.docId}`}
+                        to={`/versions/${change.versionId}`}
                         className="cursor-pointer text-subtitle font-medium text-foreground-50 transition hover:text-primary-300"
                       >
                         {change.doc}
@@ -377,7 +380,7 @@ function NotificationsPage() {
                     </span>
                   ))}
                   <Link
-                    to={`/documents/${change.docId}`}
+                    to={`/versions/${change.versionId}`}
                     className="ml-auto flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-background-600/80 px-2.5 py-1.5 text-small text-foreground-200 transition hover:border-primary-500/40 hover:text-primary-200"
                   >
                     변경 보기 <i className="ri-arrow-right-s-line text-small" />

@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react'
 import { Link, useLocation } from 'react-router'
 
 import { documentQueries } from '../../api/documents'
-import { notificationQueries } from '../../api/notifications'
+import { formatUnreadCount, notificationQueries } from '../../api/notifications'
 import { useCurrentUser } from '../../hooks/useAuth'
 
 const PAGE_TITLES: Record<string, string> = {
@@ -31,9 +31,8 @@ function Header({ onOpenMenu }: HeaderProps) {
   const [alertsOpen, setAlertsOpen] = useState(false)
 
   const { data: documents = [] } = useQuery(documentQueries.list(project.project_id))
-  const { data: notifications = [] } = useQuery(notificationQueries.received())
+  const { data: unread = [] } = useQuery(notificationQueries.unread())
 
-  const unread = notifications.filter((n) => n.unread)
   const title = pathname.startsWith('/documents/')
     ? '변경사항 비교'
     : (PAGE_TITLES[pathname] ?? '프로젝트')
@@ -118,7 +117,7 @@ function Header({ onOpenMenu }: HeaderProps) {
             <i className="ri-notification-3-line text-subtitle" />
             {unread.length > 0 && (
               <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full border border-background-950 bg-red-500 px-1 text-caption font-semibold text-white">
-                {unread.length}
+                {formatUnreadCount(unread.length)}
               </span>
             )}
           </button>
