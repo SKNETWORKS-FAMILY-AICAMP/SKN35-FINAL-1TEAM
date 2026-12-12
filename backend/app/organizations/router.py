@@ -4,6 +4,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, BackgroundTasks, Query, Response, UploadFile, status
 
 from app.auth.dependencies import CurrentUser
+from app.core.types import IdPath
 from app.db.session import SessionDep
 from app.organizations import rules, service
 from app.organizations.schemas import (
@@ -101,15 +102,15 @@ async def import_users(
 # 초대 메일 재발송: ADMIN만 가능, 비밀번호를 아직 정하지 않은 직원만
 @router.post("/users/{user_id}/invitation", status_code=status.HTTP_204_NO_CONTENT)
 async def resend_account_invitation(
-    user_id: int, db: SessionDep, current_user: CurrentUser
+    user_id: IdPath, db: SessionDep, current_user: CurrentUser
 ):
     await service.resend_account_invitation(db, current_user, user_id)
 
 
-# 직원 권한 변경: ADMIN만 가능, ADMIN으로도 지정 가능 (본인·기존 ADMIN은 변경 불가)
+# 직원 권한 변경: ADMIN만 가능, 본인·다른 ADMIN도 변경 가능 (ADMIN 최소 1명, PM은 LIMITED 불가)
 @router.patch("/users/{user_id}/user-type", response_model=CompanyUserResponse)
 async def update_user_type(
-    user_id: int,
+    user_id: IdPath,
     body: UserTypeUpdateRequest,
     db: SessionDep,
     current_user: CurrentUser,
@@ -128,7 +129,7 @@ async def update_company(
 # 직원 부서 이동: ADMIN만 가능
 @router.patch("/users/{user_id}/department", response_model=CompanyUserResponse)
 async def update_user_department(
-    user_id: int,
+    user_id: IdPath,
     body: UserDepartmentUpdateRequest,
     db: SessionDep,
     current_user: CurrentUser,
@@ -136,9 +137,9 @@ async def update_user_department(
     return await service.update_user_department(db, current_user, user_id, body.dept_id)
 
 
-# 직원 삭제(비활성화): ADMIN만 가능, 본인·ADMIN·프로젝트 PM·팀의 마지막 PL 제외
+# 직원 삭제(비활성화): ADMIN만 가능, 마지막 ADMIN·프로젝트 PM·팀의 마지막 PL 제외
 @router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_user(user_id: int, db: SessionDep, current_user: CurrentUser):
+async def delete_user(user_id: IdPath, db: SessionDep, current_user: CurrentUser):
     await service.delete_user(db, current_user, user_id)
 
 
@@ -166,7 +167,7 @@ async def get_departments(db: SessionDep, current_user: CurrentUser):
 # 부서 수정: ADMIN만 가능, 보낸 항목만 변경
 @router.patch("/departments/{dept_id}", response_model=DepartmentResponse)
 async def update_department(
-    dept_id: int,
+    dept_id: IdPath,
     body: DepartmentUpdateRequest,
     db: SessionDep,
     current_user: CurrentUser,
@@ -178,7 +179,7 @@ async def update_department(
 
 # 부서 삭제: ADMIN만 가능, 소속 직원은 부서 없음으로 변경
 @router.delete("/departments/{dept_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_department(dept_id: int, db: SessionDep, current_user: CurrentUser):
+async def delete_department(dept_id: IdPath, db: SessionDep, current_user: CurrentUser):
     await service.delete_department(db, current_user, dept_id)
 
 

@@ -220,7 +220,16 @@ async def get_project_pls_with_users(
     return [(member, user) for member, user in result.all()]
 
 
-# 팀의 PL 수 조회
+# 팀 행을 잠금 (같은 팀의 PL 수 확인→변경을 순서대로 처리해 마지막 PL이 빠지지 않게 함)
+async def lock_project_team(db: AsyncSession, project_team_id: int) -> None:
+    await db.execute(
+        select(ProjectTeam.project_team_id)
+        .where(ProjectTeam.project_team_id == project_team_id)
+        .with_for_update()
+    )
+
+
+# 팀의 PL 수 조회 (변경 전 확인용이면 lock_project_team을 먼저 호출)
 async def count_team_pls(db: AsyncSession, project_team_id: int) -> int:
     return await db.scalar(
         select(func.count(ProjectMember.project_member_id)).where(

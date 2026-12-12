@@ -104,6 +104,12 @@ async def add_project_members(
     if await project_repo.get_existing_member_user_ids(db, project_id, user_ids):
         raise ConflictError("이미 프로젝트 멤버인 사용자가 포함되어 있습니다.")
 
+    # 대기 중 초대가 남은 채로 멤버가 되면 그 초대를 수락할 수 없어 목록에 계속 남음
+    if await project_repo.get_pending_invitation_user_ids(db, project_id, user_ids):
+        raise ConflictError(
+            "대기 중인 초대가 있는 사용자가 포함되어 있습니다. 초대를 먼저 취소해주세요."
+        )
+
     members = [
         ProjectMember(
             project_id=project_id,
@@ -295,6 +301,9 @@ async def update_project_pm(
 
     member = await project_repo.get_project_member(db, project_id, target.user_id)
 
+    if member is not None and member.role == ProjectMemberRole.PL:
+        await project_repo.lock_project_team(db, member.project_team_id)
+
     if (
         member is not None
         and member.role == ProjectMemberRole.PL
@@ -369,6 +378,9 @@ async def update_project_member(
     ):
         raise ForbiddenError("자기 팀 멤버만 변경할 수 있습니다.")
 
+    # 동시에 같은 팀 PL을 내리는 요청이 모두 통과하지 않도록 팀을 잠근 뒤 PL 수 확인
+    await project_repo.lock_project_team(db, member.project_team_id)
+
     if (
         member.role == ProjectMemberRole.PL
         and body.role == ProjectMemberRole.MEMBER
@@ -411,6 +423,8 @@ async def delete_project_member(
     ):
         raise ForbiddenError("자기 팀 멤버만 삭제할 수 있습니다.")
 
+    await project_repo.lock_project_team(db, member.project_team_id)
+
     if (
         member.role == ProjectMemberRole.PL
         and await project_repo.count_team_pls(db, member.project_team_id) <= 1
@@ -418,6 +432,8 @@ async def delete_project_member(
         raise AppError("팀에는 PL이 1명 이상 있어야 합니다.")
 
     member.is_deleted = YN.Y
+    # 이 프로젝트에서 받은 대기 중 초대도 지움 (빠진 사람이 옛 초대로 다시 참여하지 않게)
+    await project_repo.delete_pending_invitations(db, project_id, member.user_id)
     await db.flush()
 
 
