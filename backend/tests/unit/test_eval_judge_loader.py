@@ -53,3 +53,31 @@ def test_check_reports_every_mismatch():
     assert any("소유 팀에 라벨" in p for p in problems)
     assert any("그룹 ID 'G-1'" in p for p in problems)
     assert not any("영향 있음 팀 수" in p for p in problems)  # 1 = 1 (기획 쪽 라벨 1개)
+
+
+def test_check_targets_stops_on_missing_extra_duplicate_team():
+    s = Scenario(
+        id="X-1", set=CONTRAST, document="d", owner_team="기획", kind="", base_version="v1", file=None, group="X-1",
+        gold_rows=(), labels={"QA": Label(False, False), "개발": Label(True, False), "PMO": Label(False, False)},
+    )
+    def problem(*names):
+        return {"teams": [{"name": n} for n in names]}
+
+    eval_judge.check_targets([(s, problem("QA", "개발"))], {"PMO"})   # 라벨의 PMO 쌍은 판정 제외 팀이라 뺀다
+    with pytest.raises(eval_judge.DataError) as err:
+        eval_judge.check_targets([(s, problem("QA", "품질관리", "품질관리", "PMO"))], {"PMO"})
+    assert "중복 팀 ['품질관리']" in str(err.value)
+    assert "문제지에 없는 팀 ['개발']" in str(err.value)
+    assert "라벨에 없는 팀 ['PMO', '품질관리']" in str(err.value)   # 문제지에 판정 제외 팀이 남아 있어도 잡는다
+
+
+def test_minor_only_when_every_row_is_expression_fix():
+    fix, real = {"type": "수정 (표현 수정)"}, {"type": "수정"}
+    assert eval_judge.is_minor([fix, fix])
+    assert not eval_judge.is_minor([fix, real])   # 하나라도 경미하지 않으면 제출 전체를 판정
+    assert not eval_judge.is_minor([])
+
+
+def test_pmo_is_marked_judge_excluded():
+    teams, _ = eval_judge.load_teams("A")
+    assert [t.name for t in teams if t.judge_excluded] == ["PMO"]

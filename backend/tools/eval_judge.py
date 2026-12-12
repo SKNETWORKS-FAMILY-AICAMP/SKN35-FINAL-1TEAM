@@ -81,6 +81,8 @@ PROJECTS = {
 }
 HEADER_ROW = 3  # 엑셀 시트마다 제목·빈 줄 뒤 3번째 줄이 열 이름
 AFFECTED, NOT_AFFECTED = "영향 있음", "영향 없음"
+# 판정 제외 팀. 운영은 DB 팀 정보의 판정 제외 표시를 쓰는데, 인원풀 엑셀에는 그 열이 없어 여기서 표시를 채운다 (테스트계획 1장)
+JUDGE_EXCLUDED_TEAMS = {"PMO"}
 
 # 변경 묶음. 기존·보강은 조정(1~4단계)에 쓰고, 대조셋은 5단계 측정에만 쓴다 (조정에 쓰면 답에 맞춰 프롬프트를 고치게 된다)
 BASE, SUPPLEMENTED, CONTRAST = "기존", "보강", "대조셋"
@@ -101,6 +103,7 @@ class TeamInfo:
     name: str
     description: str
     keywords: tuple[str, ...]
+    judge_excluded: bool = False
 
 
 @dataclass(frozen=True)
@@ -170,6 +173,7 @@ def load_teams(project: str) -> tuple[list[TeamInfo], dict[str, HeadDoc]]:
             name=_text(r["팀"]),
             description=_text(r.get("하는 일")),
             keywords=tuple(k.strip() for k in _text(r.get("키워드")).split(",") if k.strip()),
+            judge_excluded=_text(r["팀"]) in JUDGE_EXCLUDED_TEAMS,
         )
         for i, r in enumerate(roster, start=1)
     ]
@@ -401,7 +405,7 @@ def team_objects(data: Dataset, parsed: Parsed, changed_document: str) -> dict[i
             continue
         docs[head.owner].append(TeamDocument(name, outline(doc), entity_refs(doc), head.private))
     return {
-        t.team_id: Team(t.team_id, t.name, t.description, t.keywords, tuple(docs[t.name]))
+        t.team_id: Team(t.team_id, t.name, t.description, t.keywords, tuple(docs[t.name]), t.judge_excluded)
         for t in data.teams
     }
 
@@ -423,6 +427,37 @@ def build_problem(data: Dataset, parsed: Parsed, scenario: Scenario, *, gold_dif
         document_team_private=head.private,
     )
     return problem, teams
+
+
+def is_minor(changes: list[dict]) -> bool:
+    """경미한 변경: 모든 변경 행이 '표현 수정'(문장 부호·띄어쓰기만 다름, diff의 trivial)이다 → 판정 없이 반영 (기획서 4-2).
+
+    하나라도 경미하지 않은 행이 섞이면 제출 전체를 판정한다.
+    """
+    # ponytail: 지금은 diff의 trivial(문장 부호·띄어쓰기)만 본다. 기획서의 '철자 1~2자'는 아직 없다.
+    # 파이프라인에 경미 규칙이 들어오면 이 함수 안을 그 규칙으로 갈아끼운다 (테스트계획 0단계 8번).
+    # 정답 diff 시트에는 '(표현 수정)' 표시가 없어 --gold-diff에서는 걸리지 않는다
+    return bool(changes) and all(c["type"].endswith("(표현 수정)") for c in changes)
+
+
+def check_targets(problems: list[tuple[Scenario, dict]], excluded: set[str]) -> None:
+    """문제지의 판정 대상 팀 = 라벨의 팀 (소유 팀·판정 제외 팀 빼고)인지 변경마다 본다 (테스트계획 0단계 3번).
+
+    excluded: 판정 제외 팀 이름 (라벨 엑셀에는 PMO 쌍이 남아 있어 라벨 쪽에서만 뺀다. 문제지에 있으면 남는 팀으로 걸린다)
+    누락·남는 팀·중복 팀이 하나라도 있으면 모두 모아 DataError. 바뀐 문서가 '팀 내부'·경미한 변경은 호출하는 쪽이 먼저 뺀다.
+    """
+    problems_found = []
+    for s, problem in problems:
+        got = [t["name"] for t in problem["teams"]]
+        expected = set(s.labels) - {s.owner_team} - excluded
+        if dup := sorted({n for n in got if got.count(n) > 1}):
+            problems_found.append(f"{s.id}: 중복 팀 {dup}")
+        if missing := sorted(expected - set(got)):
+            problems_found.append(f"{s.id}: 라벨엔 있는데 문제지에 없는 팀 {missing}")
+        if extra := sorted(set(got) - expected):
+            problems_found.append(f"{s.id}: 문제지엔 있는데 라벨에 없는 팀 {extra}")
+    if problems_found:
+        raise DataError(f"대상 불일치 {len(problems_found)}건:\n  " + "\n  ".join(problems_found))
 
 
 def judge_once(problem: dict, teams: dict[int, Team], client, model: str, effort: str) -> dict:
@@ -503,6 +538,11 @@ def main() -> int:
           f" (diff: {'정답' if args.gold_diff else '파이프라인'})")
     problems: list[tuple[Scenario, dict, dict[int, Team]]] = []
     input_errors = []
+    # 바뀐 문서가 '팀 내부'면 판정할 팀이 없다 (IMP-06). 라벨엔 '영향 없음'이 남아 있지만 판정·채점에서 빼고 건수만 적는다
+    private = [s for s in scenarios if data.heads[s.document].private]
+    scenarios = [s for s in scenarios if not data.heads[s.document].private]
+    minor: list[Scenario] = []
+    excluded = {t.name for t in data.teams if t.judge_excluded}
     for s in scenarios:
         try:
             problem, teams = build_problem(data, parsed, s, gold_diff=args.gold_diff)
@@ -513,14 +553,22 @@ def main() -> int:
         if not problem["changes"]:
             input_errors.append({"scenario": s.id, "error": "변경 행 0건 (diff가 변경을 못 찾음)"})
             print(f"  ! {s.id} 변경 행 0건", file=sys.stderr)
+        if is_minor(problem["changes"]):   # 서비스에서 판정기에 오지 않는다 → 판정·채점에서 빼고 건수만 적는다
+            minor.append(s)
+            continue
         problems.append((s, problem, teams))
 
     sizes = [len(json.dumps(p, ensure_ascii=False)) for _, p, _ in problems]
     print(f"  입력 {len(problems)}건, 실패 {len(input_errors)}건, 입력 글자 수 평균 {statistics.mean(sizes or [0]):.0f}"
           f" / 최대 {max(sizes or [0])}, 잘린 입력 {sum(bool(p.get('truncated')) for _, p, _ in problems)}건")
-    asked = {(s.id, t["name"]) for s, p, _ in problems for t in p["teams"]}
-    wanted = {(s.id, team) for s, _, _ in problems for team in s.labels}
-    print(f"  판정 쌍 {len(asked)}개, 라벨 없는 쌍 {len(asked - wanted)}개, 규칙으로 영향 없음인 라벨 {len(wanted - asked)}개 (팀 내부 문서)")
+    check_targets([(s, p) for s, p, _ in problems], excluded)
+    # 경미로 빠졌는데 영향 있음 라벨이 있는 변경: 판정기가 아니라 경미 규칙의 실수 → 경미 규칙 담당에게 넘길 목록
+    minor_misses = [s.id for s in minor
+                    if any(label.affected for team, label in s.labels.items() if team not in excluded)]
+    print(f"  대상 일치 검증 통과: 판정 쌍 {sum(len(p['teams']) for _, p, _ in problems)}개"
+          f" (판정 제외 팀 {sorted(excluded)})\n"
+          f"  뺀 변경: 팀 내부 문서 {len(private)}건 {[s.id for s in private]},"
+          f" 경미 {len(minor)}건 {[s.id for s in minor]} (그중 영향 있음 라벨 있음 {minor_misses})")
     if args.dry_run:
         return 0 if not input_errors else 1
 
@@ -549,12 +597,11 @@ def main() -> int:
                     ("error", "latency_ms", "calls", "input_tokens", "output_tokens", "fallback")}}
             calls.append(call)
             cf.write(json.dumps(call, ensure_ascii=False) + "\n")
-            asked = {t["name"] for t in problem["teams"]}
             for team_name, label in s.labels.items():
-                if team_name in asked:
-                    affected, confidence = r["verdicts"].get(team_name, (True, "낮음"))
-                else:  # 판정 대상이 아님 ('팀 내부' 문서, IMP-06) → 알림 없음
-                    affected, confidence = False, "규칙"
+                if team_name in excluded:   # 라벨 엑셀에 남은 PMO 쌍은 채점에서 뺀다 (테스트계획 1장)
+                    continue
+                # check_targets를 통과했으니 나머지 라벨 팀은 모두 판정 대상이다
+                affected, confidence = r["verdicts"].get(team_name, (True, "낮음"))
                 pair = {"scenario": s.id, "set": s.set, "group": s.group, "kind": s.kind, "repeat": k,
                         "team": team_name, "label": label.affected, "boundary": label.boundary,
                         "pred": affected, "confidence": confidence,
@@ -573,7 +620,9 @@ def main() -> int:
         "gold_diff": args.gold_diff, "repeat": args.repeat, "sets": args.sets, "scenarios": len(problems),
         "input_errors": input_errors,
         "unlabeled_pairs": len(judged_pairs - labeled_pairs),
-        "rule_pairs": sum(p["confidence"] == "규칙" for p in pairs),  # 판정 대상 아님 (팀 내부 문서)
+        "private_skipped": [s.id for s in private],  # 팀 내부 문서라 판정·채점에서 뺀 변경
+        "minor_skipped": [s.id for s in minor],      # 경미한 변경이라 판정·채점에서 뺀 변경
+        "minor_misses": minor_misses,                # 그중 영향 있음 라벨이 있는 변경 → 경미 규칙 담당에게
         "call_errors": sum(bool(c["error"]) for c in calls),
         "fallback_teams": sum(len(c["fallback"] or []) for c in calls),
         "latency_ms": {"mean": round(statistics.mean(latencies)) if latencies else None,
@@ -587,7 +636,8 @@ def main() -> int:
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps({k: summary[k] for k in ("metrics", "metrics_by_set", "consistency", "latency_ms", "call_errors",
-                                               "fallback_teams", "unlabeled_pairs", "rule_pairs")},
+                                               "fallback_teams", "unlabeled_pairs", "private_skipped",
+                                               "minor_skipped", "minor_misses")},
                      ensure_ascii=False, indent=2))
     return 0
 

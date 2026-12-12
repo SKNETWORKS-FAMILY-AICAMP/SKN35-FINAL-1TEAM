@@ -151,7 +151,7 @@ def _candidates(info: dict) -> list[dict]:
     if info.get("document_team_private"):
         return []
     owner = info.get("owner_team_id")
-    return [team for team in info.get("teams", []) if team["team_id"] != owner]
+    return [team for team in info.get("teams", []) if team["team_id"] != owner and not team.get("judge_excluded")]
 
 
 def fallback_teams(info: dict, reason: str) -> list[dict]:
@@ -170,6 +170,8 @@ def _judge(info: dict, rows: list[dict], client: openai.OpenAI) -> tuple[list[di
             description=team.get("description") or "",
             keywords=tuple(team.get("keywords") or ()),
             documents=tuple(documents.get(team["team_id"], ())),
+            # ponytail: DB(project_team)에 판정 제외 칸이 아직 없어 늘 False. DB 담당이 칸을 추가하면 그 값이 들어온다
+            judge_excluded=bool(team.get("judge_excluded")),
         )
         for team in info.get("teams", [])
     }
