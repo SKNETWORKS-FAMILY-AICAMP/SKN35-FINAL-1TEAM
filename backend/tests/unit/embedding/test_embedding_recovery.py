@@ -27,3 +27,61 @@ def test_recovery_advances_past_cooldowns_and_releases_failed_publication(monkey
     assert not redis.exists("documents:embed_requested:2")
     assert embedding.embed_missing() == 1
     assert calls == [2, 3, 4]
+
+
+def _setup_scan(monkeypatch, redis, versions):
+    calls = []
+
+    async def missing(after, revision):
+        return versions
+
+    monkeypatch.setattr(embedding, "get_sync_redis", lambda: redis)
+    monkeypatch.setattr(embedding, "model_revision", lambda: "r")
+    monkeypatch.setattr(embedding, "_missing_versions", missing)
+    monkeypatch.setattr(embedding.embed_version, "delay", calls.append)
+    return calls
+
+
+def test_recovery_skips_empty_and_repeatedly_failing_versions_until_signature_changes(monkeypatch):
+    redis = FakeRedis()
+    calls = _setup_scan(monkeypatch, redis, [1, 2, 3, 4])
+    now = embedding._signature("r")
+    embedding._record_result(redis, 1, now, empty=True)  # 본문 없는 문서
+    for _ in range(embedding.MAX_FAILURES):
+        embedding._record_failure(redis, 2, now, ValueError("파싱 실패"))
+    embedding._record_failure(redis, 3, now, ValueError("한 번 실패"))  # 아직 재시도 대상
+    embedding._record_result(redis, 4, "old-signature", empty=True)  # 코드가 바뀌기 전 결과
+
+    assert embedding.embed_missing() == 2
+    assert calls == [3, 4]
+
+
+def test_failure_count_resets_when_signature_changes_and_success_clears_state():
+    redis = FakeRedis()
+    assert embedding._record_failure(redis, 7, "a", RuntimeError("x")) == 1
+    assert embedding._record_failure(redis, 7, "a", RuntimeError("x")) == 2
+    assert embedding._record_failure(redis, 7, "b", RuntimeError("x")) == 1
+    assert embedding._state(redis, 7)["error"] == "RuntimeError: x"
+
+    embedding._record_result(redis, 7, "b", empty=False)
+    assert not redis.exists(embedding.EMBED_STATE.format(7))
+
+
+def test_embed_version_records_failure_and_reraises(monkeypatch):
+    redis = FakeRedis()
+
+    async def broken(version_id):
+        raise ValueError("청킹 상한에 분할할 수 없는 문자")
+
+    monkeypatch.setattr(embedding, "get_sync_redis", lambda: redis)
+    monkeypatch.setattr(embedding, "model_revision", lambda: "r")
+    monkeypatch.setattr(embedding, "_embed_version", broken)
+
+    for _ in range(embedding.MAX_FAILURES):
+        try:
+            embedding.embed_version(5)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("실패는 그대로 올려야 한다")
+    assert embedding._settled(redis, 5, embedding._signature("r"))
