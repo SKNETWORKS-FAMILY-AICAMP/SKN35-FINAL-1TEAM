@@ -15,8 +15,9 @@ judge_impact(analysis_id)      "impact.judge"       ~40초 (팀 문서 읽기 + 
         teams: [{"team_id", "name", "description", "keywords"}]                      프로젝트의 모든 팀
         team_documents: [{"team_id", "name", "storage_key", "file_hash", "team_private"}]  팀 소유 HEAD 문서 (바뀐 문서 제외)
 
-임베딩·참조 관계(판정 재료 5~7)는 아직 없어서 넘기지 않는다. 생기면 build_judge_input(signals=...)에 넣으면 된다.
-그때 쓰는 것은 다른 팀 HEAD 문서(승인 때 저장)의 임베딩이라, 이번 제출의 임베딩을 기다릴 필요는 없다.
+판정 재료 6(관련 문단)은 worker/related_paragraphs.py가 다른 팀 HEAD 문서의 청크(승인 때 저장)를 검색해 채운다.
+이번 제출의 임베딩을 기다릴 필요는 없다. 검색이 실패하면 관련 문단 없이 판정한다 (log["related"]에 이유).
+재료 5(참조 관계)·7(과거 기록)은 아직 없다.
 
 실패 처리 (놓치는 것보다 괜한 알림이 낫다, 기획서 6-5):
     판정 실패·키 없음·변경 행을 못 만듦 → 판정할 팀 모두 '영향 있음·확신도 낮음' + 직접 확인 문구
@@ -46,6 +47,7 @@ from app.intelligence.judge.inputs import (
     EntityRef,
     Team,
     TeamDocument,
+    TeamSignals,
     build_judge_input,
 )
 from app.intelligence.judge.llm import judge
@@ -56,6 +58,7 @@ from app.pipeline.models import ParsedDocument
 from app.storage import get_storage
 from app.worker.celery_app import DEFAULT_QUEUE, celery_app
 from app.worker.parsed_cache import SourceFile, get_prepared
+from app.worker.related_paragraphs import related_signals
 from app.worker.tasks.documents import get_sync_redis, new_document_rows, update_record
 
 logger = logging.getLogger(__name__)
@@ -162,7 +165,10 @@ def fallback_teams(info: dict, reason: str) -> list[dict]:
     ]
 
 
-def _judge(info: dict, rows: list[dict], client: openai.OpenAI) -> tuple[list[dict], dict]:
+def _judge(
+    info: dict, rows: list[dict], client: openai.OpenAI, signals: dict[int, TeamSignals] | None = None,
+) -> tuple[list[dict], dict]:
+    """signals: 팀 ID → 재료 5~7 (지금은 관련 문단만, worker/related_paragraphs.py). 없으면 목차·공유 ID로만 판정한다."""
     documents = _team_documents(info)
     teams = {
         team["team_id"]: Team(
@@ -183,6 +189,7 @@ def _judge(info: dict, rows: list[dict], client: openai.OpenAI) -> tuple[list[di
         rows=rows,
         teams=teams.values(),
         document_team_private=bool(info.get("document_team_private")),
+        signals=signals,
     )
     model = model_name(settings.LLM_FLAGSHIP_MODEL)
     result = judge(problem, client=with_reasoning(client, model, JUDGE_REASONING_EFFORT), model=model)
@@ -344,8 +351,12 @@ def judge_impact(self, analysis_id: int) -> str:
         logger.warning("OPENAI_API_KEY가 없어 판정을 건너뜁니다: analysis_id=%s", analysis_id)
         impact_teams, log["judge_error"] = fallback_teams(info, NO_KEY_REASON), "no_api_key"
     else:
+        # 재료 6: 바뀐 행과 비슷한 팀 문서 문단. 실패해도 빈 값으로 판정은 계속한다
+        signals, log["related"] = (
+            ({}, {"skipped": "team_private"}) if info.get("document_team_private") else related_signals(record, rows)
+        )
         try:
-            impact_teams, log["judge"] = _judge(info, rows, client)
+            impact_teams, log["judge"] = _judge(info, rows, client, signals)
         except openai.APITimeoutError as exc:
             logger.warning("영향 팀 판정 응답 시간 초과: analysis_id=%s", analysis_id)
             impact_teams, log["judge_error"] = fallback_teams(info, FAILED_REASON), type(exc).__name__
