@@ -30,6 +30,9 @@ judge_impact(analysis_id)      "impact.judge"       ~40초 (팀 문서 읽기 + 
     12/9 같은 문서(새 문서 80행)로 잰 값 — 판정: medium 86초 / low 38초(판정 같음) / minimal 24초(팀 판정이 뒤집힘)
                                          요약: medium 26초 / minimal 7초(내용 같음)
     그래서 판정은 low, 요약은 minimal. 판정 모듈(judge/llm.py)은 그대로 두고 여기서 클라이언트에 끼워 넣는다.
+    12/13 gpt-5-mini 폐기(404) → 판정 gpt-6.1-terra·요약 gpt-6-luna (A 평가셋 6개 모델 비교, 재현율 우선).
+    gpt-5.1 이후·gpt-6 계열은 minimal을 받지 않아(400) 요약은 none(추론 없음)으로 바꿨다.
+    모델·추론 정도는 .env(LLM_FLAGSHIP_MODEL·LLM_SUMMARY_MODEL·LLM_*_REASONING_EFFORT), 기본값은 core/config.py.
 """
 
 import json
@@ -40,7 +43,7 @@ from types import SimpleNamespace
 
 import openai
 
-from app.core.config import settings
+from app.core.config import Settings, settings
 from app.core.enums import AnalysisStatus
 from app.core.redis_keys import analysis_key
 from app.intelligence.judge.inputs import (
@@ -63,14 +66,13 @@ from app.worker.tasks.documents import get_sync_redis, new_document_rows, update
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "gpt-5-mini"
 # 판정 한 번(추론 low)이 ~40초라 여유를 둔다. 판정은 빠진 팀 재요청까지 최대 2번 → 작업 시간 제한(9분) 안
 DEFAULT_TIMEOUT_SECONDS = 120.0
 LLM_RETRIES = 2
-JUDGE_REASONING_EFFORT = "low"
-SUMMARY_REASONING_EFFORT = "minimal"
-# reasoning 인자를 받는 모델 (그 밖의 모델에 보내면 400). gpt-5.1 이후는 minimal 대신 none을 쓰니 모델을 바꾸면 다시 잰다
-REASONING_MODEL = re.compile(r"^(gpt-5|o\d)")
+REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
+# reasoning 인자를 받는 모델 (그 밖의 모델에 보내면 400). 여기 없으면 추론 정도가 빠지고 모델 기본값으로 돈다.
+# 받는 값은 모델마다 다르다: gpt-5.1 이후·gpt-6은 none|low|medium|high (minimal 없음). 모델을 바꾸면 다시 잰다
+REASONING_MODEL = re.compile(r"^(gpt-5|gpt-6|o\d)")
 # 판정 모듈은 '중간', API·화면은 '보통'
 CONFIDENCE_TO_API = {"높음": "높음", "중간": "보통", "낮음": "낮음"}
 FAILED_REASON = "자동 판정을 하지 못해 놓치지 않도록 영향 있음으로 두었습니다. 직접 확인해 주세요."
@@ -89,14 +91,32 @@ def get_llm_client() -> openai.OpenAI | None:
     return openai.OpenAI(api_key=settings.OPENAI_API_KEY, timeout=timeout, max_retries=0)
 
 
-def model_name(configured: str) -> str:
-    """설정한 모델 이름. 비었거나 API 키처럼 보이면(sk-로 시작) 기본 모델을 쓴다.
-    키를 모델 자리에 잘못 넣으면 그 값이 요청·오류 문구·로그에 그대로 찍히므로 여기서 막는다 (값은 로그에 남기지 않는다)."""
-    value = (configured or "").strip()
+def llm_setting(name: str) -> str:
+    """.env의 LLM 설정값. 비어 있으면(.env.example처럼 'LLM_FLAGSHIP_MODEL='만 있어도) core/config.py의 기본값."""
+    value = (getattr(settings, name) or "").strip()
+    return value or Settings.model_fields[name].default
+
+
+def model_name(configured: str = "", setting: str = "LLM_FLAGSHIP_MODEL") -> str:
+    """쓸 모델 이름: configured(평가 스크립트의 --model 등) → .env → config.py 기본값 순서.
+    API 키처럼 보이면(sk-로 시작) 기본 모델을 쓴다. 키를 모델 자리에 잘못 넣으면 그 값이 요청·오류 문구·로그에
+    그대로 찍히므로 여기서 막는다 (값은 로그에 남기지 않는다)."""
+    value = (configured or "").strip() or llm_setting(setting)
     if value.startswith("sk-"):
-        logger.error("LLM 모델 설정에 API 키로 보이는 값이 있어 기본 모델(%s)을 씁니다. .env를 확인하세요.", DEFAULT_MODEL)
-        return DEFAULT_MODEL
-    return value or DEFAULT_MODEL
+        default = Settings.model_fields[setting].default
+        logger.error("%s에 API 키로 보이는 값이 있어 기본 모델(%s)을 씁니다. .env를 확인하세요.", setting, default)
+        return default
+    return value
+
+
+def reasoning_effort(setting: str) -> str:
+    """추론 정도 설정. 모르는 값(오타)이면 OpenAI가 400을 내 판정이 대체 결과가 되므로 기본값으로 바꾸고 로그를 남긴다."""
+    value = llm_setting(setting).lower()
+    if value not in REASONING_EFFORTS:
+        default = Settings.model_fields[setting].default
+        logger.error("%s 값(%s)을 알 수 없어 %s를 씁니다.", setting, value, default)
+        return default
+    return value
 
 
 def with_reasoning(client: openai.OpenAI, model: str, effort: str):
@@ -191,8 +211,9 @@ def _judge(
         document_team_private=bool(info.get("document_team_private")),
         signals=signals,
     )
-    model = model_name(settings.LLM_FLAGSHIP_MODEL)
-    result = judge(problem, client=with_reasoning(client, model, JUDGE_REASONING_EFFORT), model=model)
+    model = model_name()
+    effort = reasoning_effort("LLM_JUDGE_REASONING_EFFORT")
+    result = judge(problem, client=with_reasoning(client, model, effort), model=model)
     impact_teams = [
         {
             "name": teams[item.team_id].name,
@@ -217,8 +238,9 @@ def _judge(
 
 def _summarize(info: dict, rows: list[dict], is_new: bool, client: openai.OpenAI) -> tuple[list[str], dict]:
     problem = build_summary_input(document_name=info.get("document_name", ""), is_new=is_new, rows=rows)
-    model = model_name(settings.LLM_SUMMARY_MODEL)
-    result = summarize(problem, client=with_reasoning(client, model, SUMMARY_REASONING_EFFORT), model=model)
+    model = model_name(setting="LLM_SUMMARY_MODEL")
+    effort = reasoning_effort("LLM_SUMMARY_REASONING_EFFORT")
+    result = summarize(problem, client=with_reasoning(client, model, effort), model=model)
     log = {
         "model": result.model,
         "prompt_version": result.prompt_version,
