@@ -10,6 +10,7 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict, dataclass, replace
 from difflib import SequenceMatcher
+from itertools import pairwise
 
 # 유니코드 문자 묶음을 찾고 모델별 토크나이저를 불러온다.
 import regex
@@ -43,6 +44,10 @@ _REFERENCE_COLUMN = re.compile(r"관련|참조|연관|대응|추적|출처|refer
 
 # 취소선은 내용까지 제거하고 red 태그는 태그만 제거한다.
 _CHANGE_MARKUP = re.compile(r"~~.*?~~|</?red>", re.DOTALL)
+
+# 표 앞 라벨 문단의 최대 길이와, 라벨이 아니라 문장으로 보는 끝맺음 ("…한다.", "…입니다", "…함.").
+_LABEL_MAX_CHARS = 30
+_LABEL_SENTENCE_END = re.compile(r"다\.?$|[.!?。]$")
 
 # 이름 필드의 라벨을 정의한다.
 _NAME_LABEL = r"(?:이름|성명|(?:고객|담당자|계약자)\s*(?:명|이름|성명))"
@@ -89,6 +94,11 @@ class Chunk:
     sources: tuple[ChunkSource, ...]
     token_count: int  # 문서 접두어를 포함한 모델 입력의 토큰 수
     heading: str | None = None  # 상위 제목 경로 (text 맨 앞에도 붙어 있다)
+
+
+def _is_label(text: str) -> bool:
+    """표 앞 라벨로 볼 짧은 한 줄 ("요청 항목", "오류·예외 처리:"). 문장으로 끝나면 본문이다."""
+    return 0 < len(text) <= _LABEL_MAX_CHARS and "\n" not in text and not _LABEL_SENTENCE_END.search(text)
 
 
 def _clean(text: str) -> str:
@@ -274,6 +284,19 @@ def build_chunks(
         block = document.blocks[ref.order]
         if block.kind is BlockKind.TABLE_TITLE and block.table_number is not None and (title := mask_text(ref.text)):
             titles.setdefault(block.table_number, title)
+    # 표 바로 앞의 짧은 라벨 문단("요청 항목", "오류·예외 처리")은 그 표의 제목으로 쓴다.
+    # 따로 두면 본문 없는 청크가 되고, 표 청크는 무엇에 대한 표인지 잃는다.
+    # 같은 절(시트·슬라이드·제목 경로)의 바로 다음 블록이 제목 없는 표일 때만. 항목 정의(ID로 시작하는 문단)는 그대로 둔다.
+    labels: set[int] = set()
+    for ref, following in pairwise(refs):
+        block, table = document.blocks[ref.order], document.blocks[following.order]
+        if (block.kind is BlockKind.PARAGRAPH and table.kind.is_table and table.table_number is not None
+                and table.table_number not in titles and ref.order not in item_starts
+                and (ref.location.sheet, ref.location.slide, ref.heading_path)
+                == (following.location.sheet, following.location.slide, following.heading_path)
+                and _is_label(text := mask_text(ref.text))):
+            titles[table.table_number] = text.rstrip(":：").strip()
+            labels.add(ref.order)
     # 본문이나 하위 제목이 있는 제목 경로를 시트와 슬라이드별로 찾는다.
     # 제목 블록의 경로는 자기 자신으로 끝나므로 상위까지만 센다.
     # 표지·개정 이력만 있는 제목도 빼야 해서 meta 문단까지 본다.
@@ -319,8 +342,8 @@ def build_chunks(
     # 파일명은 청크에 넣지 않는다. 파일명(예: _v2)이 바뀌어도 같은 내용의 청크가 같은 해시를 갖게 하려는 것이다.
     for ref in refs:
         block = document.blocks[ref.order]
-        # 표 제목과 헤더는 단독 청크 본문에서 제외한다.
-        if block.kind in (BlockKind.TABLE_HEADER, BlockKind.TABLE_TITLE):
+        # 표 제목과 헤더, 표 제목으로 옮긴 라벨 문단은 단독 청크 본문에서 제외한다.
+        if block.kind in (BlockKind.TABLE_HEADER, BlockKind.TABLE_TITLE) or ref.order in labels:
             continue
         path = ref.heading_path
         # 제목에 도달하면 청크를 확정하고 하위 본문에 포함될 상위 제목은 건너뛴다.

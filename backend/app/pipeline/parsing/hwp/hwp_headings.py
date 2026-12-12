@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Any
 
 Block = dict[str, Any]
@@ -45,6 +46,21 @@ def heading_kind(text: str) -> str | None:
                 return None
             return name
     return None
+
+
+def keep_prominent(blocks: list[Block]) -> None:
+    """굵고 본문보다 작지 않은 문단에 emphasis(글자 크기)를 붙인다 → apply_headings가 제목 후보로 본다.
+
+    파서가 문단에 _size(글자 크기, 문서 안에서 비교만 하므로 단위는 파서마다 같기만 하면 된다)와
+    _bold(문단 글자가 모두 굵은가)를 넣어 두면 여기서 떼어 낸다.
+    본문 크기 = 굵지 않은 문단에서 가장 많이 쓴 크기. 굵지 않은 문단이 없으면 단서가 없어 붙이지 않는다.
+    """
+    plain = Counter(b["_size"] for b in blocks if "_size" in b and not b["_bold"])
+    body = plain.most_common(1)[0][0] if plain else None
+    for b in blocks:
+        size, bold = b.pop("_size", None), b.pop("_bold", False)
+        if body is not None and bold and size is not None and size >= body:
+            b["emphasis"] = size
 
 
 def _emphasis_kind(block: Block) -> str | None:
