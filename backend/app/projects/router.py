@@ -1,4 +1,5 @@
 from app.auth.dependencies import CurrentUser
+from app.core.types import IdPath
 from app.db.session import SessionDep
 from app.projects import service
 from app.projects.schemas import (
@@ -46,7 +47,7 @@ async def create_project(
     status_code=status.HTTP_201_CREATED,
 )
 async def add_project_members(
-    project_id: int,
+    project_id: IdPath,
     body: ProjectMembersCreateRequest,
     db: SessionDep,
     current_user: CurrentUser,
@@ -65,7 +66,7 @@ async def get_my_projects(db: SessionDep, current_user: CurrentUser):
 # 프로젝트 상세 조회: 프로젝트 멤버만 가능
 @router.get("/{project_id}", response_model=ProjectDetailResponse)
 async def get_project_detail(
-    project_id: int, db: SessionDep, current_user: CurrentUser
+    project_id: IdPath, db: SessionDep, current_user: CurrentUser
 ):
     return await service.get_project_detail(db, current_user, project_id)
 
@@ -73,7 +74,7 @@ async def get_project_detail(
 # 프로젝트 수정: PM만 가능, 이름·진행 상태(START·END) 중 보낸 항목만 변경
 @router.patch("/{project_id}", response_model=ProjectDetailResponse)
 async def update_project(
-    project_id: int,
+    project_id: IdPath,
     body: ProjectUpdateRequest,
     db: SessionDep,
     current_user: CurrentUser,
@@ -84,7 +85,7 @@ async def update_project(
 # PM 재지정: 현재 PM 또는 회사 ADMIN만 가능, 기존 PM은 프로젝트에서 제외
 @router.put("/{project_id}/pm", response_model=ProjectMemberDetail)
 async def update_project_pm(
-    project_id: int,
+    project_id: IdPath,
     body: ProjectPMUpdateRequest,
     db: SessionDep,
     current_user: CurrentUser,
@@ -95,7 +96,7 @@ async def update_project_pm(
 # 프로젝트 멤버 목록 조회: 프로젝트 멤버만 가능
 @router.get("/{project_id}/members", response_model=ProjectMemberListResponse)
 async def get_project_members(
-    project_id: int, db: SessionDep, current_user: CurrentUser
+    project_id: IdPath, db: SessionDep, current_user: CurrentUser
 ):
     members = await service.get_project_members(db, current_user, project_id)
     return {"members": members}
@@ -104,7 +105,7 @@ async def get_project_members(
 # 승인권자 후보 조회: 내 팀 PL + PM, PM·PL 본인은 자기 승인
 @router.get("/{project_id}/approvers", response_model=ApproverListResponse)
 async def get_approver_candidates(
-    project_id: int, db: SessionDep, current_user: CurrentUser
+    project_id: IdPath, db: SessionDep, current_user: CurrentUser
 ):
     return await service.get_approver_candidates(db, current_user, project_id)
 
@@ -115,8 +116,8 @@ async def get_approver_candidates(
     response_model=ProjectMemberDetail,
 )
 async def update_project_member(
-    project_id: int,
-    project_member_id: int,
+    project_id: IdPath,
+    project_member_id: IdPath,
     body: ProjectMemberUpdateRequest,
     db: SessionDep,
     current_user: CurrentUser,
@@ -132,8 +133,8 @@ async def update_project_member(
     status_code=status.HTTP_204_NO_CONTENT,
 )
 async def delete_project_member(
-    project_id: int,
-    project_member_id: int,
+    project_id: IdPath,
+    project_member_id: IdPath,
     db: SessionDep,
     current_user: CurrentUser,
 ):
@@ -147,8 +148,8 @@ async def delete_project_member(
     "/{project_id}/teams/{project_team_id}", response_model=ProjectTeamResponse
 )
 async def update_project_team(
-    project_id: int,
-    project_team_id: int,
+    project_id: IdPath,
+    project_team_id: IdPath,
     body: ProjectTeamUpdateRequest,
     db: SessionDep,
     current_user: CurrentUser,
@@ -164,8 +165,8 @@ async def update_project_team(
     status_code=status.HTTP_204_NO_CONTENT,
 )
 async def delete_project_team(
-    project_id: int,
-    project_team_id: int,
+    project_id: IdPath,
+    project_team_id: IdPath,
     db: SessionDep,
     current_user: CurrentUser,
 ):
@@ -174,7 +175,7 @@ async def delete_project_team(
 
 # 프로젝트 팀 목록 조회: 프로젝트 멤버만 가능 (팀별 PL 목록 포함)
 @router.get("/{project_id}/teams", response_model=ProjectTeamListResponse)
-async def get_project_teams(project_id: int, db: SessionDep, current_user: CurrentUser):
+async def get_project_teams(project_id: IdPath, db: SessionDep, current_user: CurrentUser):
     teams = await service.get_project_teams(db, current_user, project_id)
     return {"teams": teams}
 
@@ -186,7 +187,7 @@ async def get_project_teams(project_id: int, db: SessionDep, current_user: Curre
     status_code=status.HTTP_201_CREATED,
 )
 async def invite_pls(
-    project_id: int,
+    project_id: IdPath,
     body: ProjectInvitationCreateRequest,
     db: SessionDep,
     current_user: CurrentUser,
@@ -197,7 +198,7 @@ async def invite_pls(
 # 프로젝트 초대 목록 조회: PM은 모든 초대, PL은 자기 팀 멤버 초대만
 @router.get("/{project_id}/invitations", response_model=list[InvitationResponse])
 async def get_project_invitations(
-    project_id: int, db: SessionDep, current_user: CurrentUser
+    project_id: IdPath, db: SessionDep, current_user: CurrentUser
 ):
     return await service.get_project_invitations(db, current_user, project_id)
 
@@ -208,8 +209,8 @@ async def get_project_invitations(
     status_code=status.HTTP_204_NO_CONTENT,
 )
 async def cancel_project_invitation(
-    project_id: int,
-    invitation_id: int,
+    project_id: IdPath,
+    invitation_id: IdPath,
     db: SessionDep,
     current_user: CurrentUser,
 ):
@@ -232,7 +233,7 @@ async def get_my_invitations(db: SessionDep, current_user: CurrentUser):
     status_code=status.HTTP_201_CREATED,
 )
 async def accept_invitation(
-    invitation_id: int,
+    invitation_id: IdPath,
     db: SessionDep,
     current_user: CurrentUser,
     body: ProjectTeamCreateRequest | None = None,
@@ -245,6 +246,6 @@ async def accept_invitation(
     "/{invitation_id}", status_code=status.HTTP_204_NO_CONTENT
 )
 async def decline_invitation(
-    invitation_id: int, db: SessionDep, current_user: CurrentUser
+    invitation_id: IdPath, db: SessionDep, current_user: CurrentUser
 ):
     await service.decline_invitation(db, current_user, invitation_id)

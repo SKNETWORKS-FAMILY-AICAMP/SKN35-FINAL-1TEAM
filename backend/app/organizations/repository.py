@@ -22,6 +22,24 @@ async def update_refresh_token(
     await db.flush()
 
 
+# refresh 토큰 교체: DB 해시가 아직 기존 토큰일 때만 새 해시로 바꿈
+# 같은 토큰으로 동시에 재발급하면 먼저 바꾼 1건만 True (나머지는 행 잠금이 풀린 뒤 조건이 안 맞아 False)
+async def rotate_refresh_token(
+    db: AsyncSession, user_id: int, old_hash: str, new_hash: str
+) -> bool:
+    result = await db.execute(
+        update(User)
+        .where(
+            User.user_id == user_id,
+            User.refresh_token == old_hash,
+            User.is_deleted == YN.N,
+        )
+        .values(refresh_token=new_hash)
+        .execution_options(synchronize_session=False)
+    )
+    return result.rowcount == 1
+
+
 # 해당 이메일의 사용자가 있는지 확인 (삭제된 사용자 포함)
 async def email_exists(db: AsyncSession, email: str) -> bool:
     """삭제된 사용자도 포함. email 컬럼이 UNIQUE라서."""
@@ -105,6 +123,21 @@ async def get_active_users_by_ids(db: AsyncSession, user_ids: list[int]) -> list
         select(User).where(User.user_id.in_(user_ids), User.is_deleted == YN.N)
     )
     return list(result)
+
+
+# 회사의 로그인 가능한 ADMIN 수 조회 (exclude_user_id: 권한 변경·삭제 대상 제외)
+async def count_active_admins(
+    db: AsyncSession, company_id: int, exclude_user_id: int
+) -> int:
+    return await db.scalar(
+        select(func.count(User.user_id)).where(
+            User.company_id == company_id,
+            User.user_type == UserLevel.ADMIN,
+            User.status == UserStatus.ACTIVE,
+            User.is_deleted == YN.N,
+            User.user_id != exclude_user_id,
+        )
+    )
 
 
 # 회사 id로 회사 조회
