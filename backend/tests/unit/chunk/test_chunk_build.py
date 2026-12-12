@@ -137,3 +137,28 @@ def test_original_source_maps_back_to_approved_file_without_exposing_sheet_name(
     assert source.location.sheet_number == 2
     assert source.original_span == (0, len(sheet["A1"].value))
     assert source.masked_span[1] > source.original_span[1]
+
+
+def test_short_label_before_table_becomes_table_title():
+    """표 앞 '요청 항목' 같은 라벨은 따로 청크가 되지 않고 그 표 청크의 제목 접두어가 된다."""
+    path = ("3. 인터페이스 상세", "IF-001 회원가입")
+
+    def row(number, *values):  # 표 번호는 위치(table_key)로 매겨진다 → 표마다 위치를 달리한다
+        return Block(BlockKind.TABLE_ROW, Location(index=number * 10), " | ".join(values), heading_path=path,
+                     table_columns=("항목명", "타입"), table_rows=(values,))
+
+    blocks = (
+        Block(BlockKind.PARAGRAPH, Location(index=0), "요청 항목", heading_path=path),
+        row(1, "email", "String"),
+        Block(BlockKind.PARAGRAPH, Location(index=1), "응답 항목:", heading_path=path),
+        row(2, "memberId", "Long"),
+        # 문장으로 끝나는 문단은 라벨이 아니라 본문이다
+        Block(BlockKind.PARAGRAPH, Location(index=2), "오류는 아래 표를 따른다.", heading_path=path),
+        row(3, "E101", "필수 누락"),
+    )
+    chunks = build_chunks(ParsedDocument(blocks, "docx"), len, mask_key=KEY)
+    texts = [c.text for c in chunks]
+    assert not any(t.endswith(("\n요청 항목", "\n응답 항목:")) for t in texts)
+    assert chunks[0].heading == "3. 인터페이스 상세 > IF-001 회원가입 > 요청 항목"
+    assert chunks[1].heading == "3. 인터페이스 상세 > IF-001 회원가입 > 응답 항목"
+    assert any("오류는 아래 표를 따른다." in t for t in texts)

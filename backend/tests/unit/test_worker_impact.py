@@ -65,6 +65,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(doc_tasks.settings, "PII_MASK_KEY", "test-only-fixed-key")
     sent = []
     monkeypatch.setattr(doc_tasks.celery_app, "send_task", lambda name, args: sent.append((name, args)))
+    # 관련 문단 검색(DB·임베딩 모델)은 tests/unit/test_related_paragraphs.py에서 따로 본다
+    monkeypatch.setattr(tasks, "related_signals", lambda record, rows: ({}, {"skipped": "test"}))
     return SimpleNamespace(storage=storage, redis=redis, sent=sent, monkeypatch=monkeypatch)
 
 
@@ -143,7 +145,7 @@ def test_summary_shows_before_judgment_finishes(env):
     impact, record = impact_of(env, 11)
     assert impact.summaryReady and impact.teamsReady and not impact.placeholder
     assert impact.summary == ["무료배송 기준 50,000원 → 70,000원"]  # 판정이 요약을 덮어쓰지 않는다
-    assert set(record["impact_log"]) == {"summary", "judge"}
+    assert set(record["impact_log"]) == {"summary", "related", "judge"}  # related: 관련 문단 검색 기록
     assert tasks.summarize_impact.apply(args=[11]).get() == "SKIPPED"  # 다시 돌려도 그대로
 
 
@@ -411,3 +413,24 @@ def test_record_without_stored_rows_still_builds_new_document_rows(env):
     assert run(26) == "COMPLETED"
     assert record["file_path"] in keys
     assert len(client.inputs["JudgeOutput"]["changes"]) == len(expected)
+
+
+def test_related_paragraphs_reach_the_judge_problem(env):
+    from app.intelligence.judge.inputs import RelatedParagraph, TeamSignals
+
+    paragraph = RelatedParagraph("인터페이스정의서_주문결제", "IF-008 주문 생성", "배송비 계산 규칙", 0.61)
+    env.monkeypatch.setattr(
+        tasks, "related_signals",
+        lambda record, rows: ({4: TeamSignals(related_paragraphs=(paragraph,))}, {"paragraphs": 1}),
+    )
+    client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, True, "높음"), judgment(6, False)]))
+    use_llm(env, client)
+    analyzed(env, 21)
+
+    assert run(21) == "COMPLETED"
+    teams = {t["team_id"]: t for t in client.inputs["JudgeOutput"]["teams"]}
+    assert teams[4]["related_paragraphs"] == [{
+        "document": "인터페이스정의서_주문결제", "location": "IF-008 주문 생성", "text": "배송비 계산 규칙", "score": 0.61,
+    }]
+    assert teams[6]["related_paragraphs"] == []
+    assert impact_of(env, 21)[1]["impact_log"]["related"] == {"paragraphs": 1}
