@@ -1,6 +1,8 @@
 import asyncio
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +16,7 @@ from app.notifications.schemas import (
     ImpactNotificationTargets,
     NotificationCreate,
     NotificationEvent,
+    NotificationReminderEvent,
     NotificationResponse,
     NotificationResponseRequest,
     NotificationUpdateEvent,
@@ -309,3 +312,32 @@ async def list_sent_changes(
         )
     return result
 
+
+
+# 변경 알림을 받고 이 시간이 지나도 응답이 없으면 한 번 리마인드한다 (기획: 2일 리마인드)
+REMINDER_AFTER = timedelta(hours=48)
+REMINDER_BATCH = 200
+
+Publish = Callable[[int, dict], Awaitable[None]]
+
+
+async def send_due_reminders(
+    db: AsyncSession, publish: Publish, now: datetime | None = None
+) -> dict[str, int]:
+    """Celery Beat(매시 정각)가 부른다. reminded_at 표시를 커밋한 뒤 사용자별 건수를 publish로 보낸다.
+
+    워커에는 웹소켓 연결이 없어 publish는 Redis 채널로 보내고, API 프로세스가 받아 웹소켓으로 전달한다
+    (notifications/relay.py). 실시간 전송을 놓쳐도 목록에서 리마인드 시각 순으로 맨 위에 보이므로 되돌리지 않는다.
+    """
+    now = now or datetime.now(UTC)
+    user_ids = await repository.claim_due_reminders(db, now - REMINDER_AFTER, now, REMINDER_BATCH)
+    await db.commit()
+
+    counts = Counter(user_ids)
+    for user_id, count in counts.items():
+        event = NotificationReminderEvent(count=count).model_dump(mode="json")
+        try:
+            await publish(user_id, event)
+        except Exception:
+            logger.exception("리마인드 실시간 전송 실패: user_id=%s", user_id)
+    return {"reminded": len(user_ids), "users": len(counts)}

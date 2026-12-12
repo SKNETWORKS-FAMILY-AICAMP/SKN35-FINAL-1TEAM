@@ -38,7 +38,7 @@ celery_app = Celery(
     broker=settings.CELERY_BROKER_URL or settings.REDIS_URL,
     include=[
         "app.worker.tasks.documents", "app.worker.tasks.impact", "app.worker.tasks.maintenance",
-        "app.worker.tasks.embedding",
+        "app.worker.tasks.embedding", "app.worker.tasks.notifications",
     ],
 )
 
@@ -79,7 +79,6 @@ celery_app.conf.update(
 )
 
 # Celery Beat 예약 작업 (app/worker/tasks/maintenance.py). Beat 프로세스는 하나만 띄운다 (docker-compose.prod.yml의 beat).
-# 리마인드(1시간마다, 48시간 지난 미응답 알림)는 알림 쪽 send_due_reminders가 준비되면 여기에 더한다.
 celery_app.conf.beat_schedule = {
     "expire-stuck-analyses": {
         "task": "maintenance.expire_stuck_analyses",
@@ -94,6 +93,11 @@ celery_app.conf.beat_schedule = {
         "schedule": crontab(hour=4, minute=30),
     },
     # 청크가 없는 HEAD 버전(큐 등록 실패, 도입 전 승인분)의 임베딩을 다시 요청한다 (worker/tasks/embedding.py)
+    # 받은 지 48시간 지나도 응답 없는 변경 알림을 한 번 리마인드 (목록 상단 + 웹소켓) (worker/tasks/notifications.py)
+    "send-due-reminders": {
+        "task": "notifications.send_due_reminders",
+        "schedule": crontab(minute=0),
+    },
     "embed-missing-versions": {
         "task": "documents.embed_missing",
         "schedule": 30 * 60,

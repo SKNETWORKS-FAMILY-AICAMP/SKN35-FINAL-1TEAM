@@ -39,11 +39,19 @@ class NotificationResponse(BaseModel):
     content: str | None
     is_read: YN
     created_at: datetime
+    reminded_at: datetime | None = None
 
 
 class NotificationEvent(BaseModel):
     type: Literal["notification"] = "notification"
     data: NotificationResponse
+
+
+class NotificationReminderEvent(BaseModel):
+    """응답하지 않은 변경 알림이 2일 지나 리마인드됐다는 신호. 워커가 Redis로 보내고 API가 웹소켓으로 전달한다."""
+
+    type: Literal["notification_reminder"] = "notification_reminder"
+    count: int = Field(gt=0)
 
 
 class NotificationUpdateEvent(BaseModel):

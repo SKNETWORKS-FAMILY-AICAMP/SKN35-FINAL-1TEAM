@@ -58,3 +58,5 @@ class Notification(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    # 변경 알림에 응답이 없을 때 리마인드를 보낸 시각. 한 알림에 리마인드는 한 번만 보낸다.
+    reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
