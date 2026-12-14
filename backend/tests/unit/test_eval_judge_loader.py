@@ -78,6 +78,33 @@ def test_minor_only_when_every_row_is_expression_fix():
     assert not eval_judge.is_minor([])
 
 
+def test_parse_cache_reuses_file_and_reparses_on_new_content(tmp_path, monkeypatch):
+    calls, real = [], eval_judge.prepare_stored
+    monkeypatch.setattr(eval_judge, "prepare_stored", lambda path, **kw: calls.append(path) or real(path, **kw))
+    doc = tmp_path / "head.md"
+    doc.write_text("# v3", encoding="utf-8")
+
+    eval_judge.Parsed(cache_dir=tmp_path / "cache").stored(doc)
+    eval_judge.Parsed(cache_dir=tmp_path / "cache").stored(doc)   # 새 실행: 파일 캐시에서 읽는다
+    assert len(calls) == 1
+
+    doc.write_text("# v4", encoding="utf-8")                       # 내용이 바뀌면 키가 달라져 다시 파싱
+    eval_judge.Parsed(cache_dir=tmp_path / "cache").stored(doc)
+    assert len(calls) == 2
+
+
 def test_pmo_is_marked_judge_excluded():
     teams, _ = eval_judge.load_teams("A")
     assert [t.name for t in teams if t.judge_excluded] == ["PMO"]
+
+
+def test_docs_at_sees_only_versions_before_request_date():
+    def doc(version):
+        return eval_judge.HeadDoc("요구사항정의서", Path(f"{version}.xlsx"), "기획", False, version)
+
+    history = {"요구사항정의서": [("2026-10-06", doc("v1")), ("2026-10-27", doc("v2"))],
+               "테스트케이스_결과서": [("2026-10-27", doc("v1"))]}
+    assert eval_judge._docs_at(history, "2026-10-28")["요구사항정의서"].version == "v2"
+    same_day = eval_judge._docs_at(history, "2026-10-27")     # 같은 날 반영된 버전은 못 본다
+    assert same_day["요구사항정의서"].version == "v1"
+    assert "테스트케이스_결과서" not in same_day                 # 그때 아직 없던 문서는 뺀다

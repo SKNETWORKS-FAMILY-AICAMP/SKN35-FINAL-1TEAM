@@ -57,3 +57,4 @@ claude.md
 
 # 판정 평가 결과 (backend/tools/eval_judge.py)
 /backend/tools/eval_runs/
+/backend/tools/.parse_cache/
