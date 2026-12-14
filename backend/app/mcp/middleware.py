@@ -85,6 +85,7 @@ class MCPAuthMiddleware:
 
         scope["state"]["mcp_user"] = identity.user
         scope["state"]["mcp_identity"] = identity
+        scope["state"]["mcp_session_factory"] = self.session_factory
         await self.app(scope, receive, send)
 
 

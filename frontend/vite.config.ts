@@ -18,6 +18,8 @@ export default defineConfig(({ mode }) => {
       proxy: {
         // ws: 알림 웹소켓(/api/v1/notifications/ws)도 같은 백엔드로 넘긴다
         '/api': { target: env.VITE_API_PROXY_TARGET || 'http://localhost:8000', ws: true },
+        // MCP 프로토콜(/mcp/protocol/)과 HTTP API(/mcp/files/ 등)를 함께 전달한다.
+        '/mcp': { target: env.VITE_API_PROXY_TARGET || 'http://localhost:8000' },
       },
     },
   }

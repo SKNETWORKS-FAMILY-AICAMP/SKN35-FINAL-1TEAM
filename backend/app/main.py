@@ -8,6 +8,7 @@ from app.api import api_router
 from app.core.config import settings
 from app.core.exceptions import AppError, app_error_handler
 from app.db.redis import redis_client
+from app.mcp.router import router as mcp_http_router
 from app.mcp.server import mcp_app, mcp_server
 from app.notifications.relay import run_relay
 
@@ -39,4 +40,6 @@ app.add_middleware(
 app.add_exception_handler(AppError, app_error_handler)
 
 app.include_router(api_router)
-app.mount("/mcp", mcp_app)
+app.include_router(mcp_http_router) # MCP용 HTTP API와 AI 클라이언트의 프로토콜 통신을 서로 다른 경로로 등록
+
+app.mount("/mcp/protocol", mcp_app)
