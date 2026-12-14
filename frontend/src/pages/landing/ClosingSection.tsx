@@ -23,9 +23,9 @@ function ClosingSection() {
             <span className="text-foreground-400">여기서 시작합니다.</span>
           </h2>
           <p className="mx-auto mt-7 max-w-md text-[15px] leading-[1.85] text-foreground-300">
-            데모 프로젝트를 열어 기준 문서와 변경 비교 화면을 바로 확인해 보세요.
+            로그인 화면의 데모 계정으로 기준 문서와 변경 비교 화면을 바로 확인해 보세요.
           </p>
-          <CtaButtons className="mt-10" />
+          <CtaButtons className="mt-10" showTour={false} />
         </Reveal>
       </div>
     </section>

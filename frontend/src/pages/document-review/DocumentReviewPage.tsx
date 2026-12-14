@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Link, useParams } from 'react-router'
+import { Link, Navigate, useParams } from 'react-router'
 
 import {
   APPROVAL_POLICY_LABEL,
@@ -54,7 +54,7 @@ function DocumentReviewPage() {
   const params = useParams()
   const versionId = Number(params.versionId ?? 0)
   const queryClient = useQueryClient()
-  const { user, teamName, isPM, isPL, can } = useCurrentUser()
+  const { user, teamName, isPM, isPL, can, project } = useCurrentUser()
   const toast = useToast()
 
   const [mode, setMode] = useState<DiffMode>('split')
@@ -70,7 +70,7 @@ function DocumentReviewPage() {
   // 버전 화면은 실서버 모드에서 부르지 않고 빈 값으로 둔다 (/documents/:docId 는 목업 전용 화면이라 그대로 부른다)
   const { data: mockReview, isLoading: mockLoading } = useQuery({
     ...documentQueries.review(docId),
-    enabled: docId !== '' && (!versionId || REVIEW_MOCKED),
+    enabled: docId !== '' && REVIEW_MOCKED,
     retry: versionId ? false : 3,
   })
   // isPending 은 꺼진 조회에서도 true 라 isLoading(실제로 불러오는 중)으로 기다린다
@@ -90,6 +90,32 @@ function DocumentReviewPage() {
     },
   })
 
+  // 실서버에서 /documents/:docId (옛 링크·즐겨찾기) 로 들어오면 그 문서의 HEAD 버전 화면으로 보낸다
+  const legacyDocPath = !versionId && !REVIEW_MOCKED
+  const { data: projectDocs, isSuccess: docsLoaded } = useQuery({
+    ...documentQueries.list(project.project_id),
+    enabled: legacyDocPath,
+  })
+
+  if (legacyDocPath) {
+    const target = projectDocs?.find((d) => d.id === docId)
+    if (target) return <Navigate to={`/versions/${target.headVersionId}`} replace />
+    if (docsLoaded) {
+      return (
+        <div className="py-16 text-center">
+          <p className="text-body text-foreground-400">
+            문서를 찾을 수 없습니다. 삭제됐거나 열람 권한이 없는 문서입니다.
+          </p>
+          <Link
+            to="/documents"
+            className="mt-4 inline-flex text-body text-primary-300 transition hover:text-primary-200"
+          >
+            기준 문서 목록으로
+          </Link>
+        </div>
+      )
+    }
+  }
   if (versionId && detailError) {
     return (
       <p className="py-16 text-center text-body text-foreground-500">
@@ -97,7 +123,13 @@ function DocumentReviewPage() {
       </p>
     )
   }
-  if (!review) return null
+  if (!review) {
+    return (
+      <p role="status" className="py-16 text-center text-body text-foreground-500">
+        문서를 불러오는 중입니다…
+      </p>
+    )
+  }
 
   const approvalStatus = statusOverride ?? STATUS_TO_APPROVAL[review.status]
   const isSubmitter = review.submitter === user.name

@@ -95,7 +95,9 @@ function DashboardPage() {
         </div>
       </section>
 
-      <section className="grid grid-cols-1 gap-px overflow-hidden rounded-[3px] border border-background-700/70 bg-background-700/70 sm:grid-cols-3">
+      <section
+        className={`grid grid-cols-1 gap-px overflow-hidden rounded-[3px] border border-background-700/70 bg-background-700/70 ${visibleMetrics.length >= 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}
+      >
         {visibleMetrics.map((metric, i) => (
           <Link
             key={metric.key}

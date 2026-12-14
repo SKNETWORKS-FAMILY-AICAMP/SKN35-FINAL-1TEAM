@@ -209,7 +209,10 @@ function Sidebar({ onNavigate }: SidebarProps) {
             <li key={item.label}>
               <button
                 type="button"
-                className="flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2.5 text-lead text-foreground-500 transition hover:bg-background-800/60 hover:text-foreground-200"
+                disabled
+                aria-disabled="true"
+                title="준비 중인 기능입니다"
+                className="flex w-full cursor-not-allowed items-center gap-2.5 rounded-md px-2.5 py-2.5 text-lead text-foreground-600"
               >
                 <span className="flex h-5 w-5 items-center justify-center">
                   <i className={`${item.icon} text-subtitle`} />

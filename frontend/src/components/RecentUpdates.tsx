@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router'
 
-import { documentQueries } from '../api/documents'
+import { documentPath, documentQueries } from '../api/documents'
 
 interface RecentUpdatesProps {
   projectId: number
@@ -32,7 +32,7 @@ function RecentUpdates({ projectId, limit = 5, className = '' }: RecentUpdatesPr
           {recent.map((doc) => (
             <li key={doc.id} className="border-b border-background-800/70 last:border-0">
               <Link
-                to={`/documents/${doc.id}`}
+                to={documentPath(doc)}
                 className="flex cursor-pointer items-center justify-between gap-4 py-4 transition hover:text-primary-200"
               >
                 <span className="min-w-0">

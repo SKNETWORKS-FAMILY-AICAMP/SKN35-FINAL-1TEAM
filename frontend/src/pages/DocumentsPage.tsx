@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
 
-import { documentQueries, type FileExt, type Scope } from '../api/documents'
+import { documentPath, documentQueries, type FileExt, type Scope } from '../api/documents'
 import Badge, { type BadgeTone } from '../components/Badge'
 import { useCurrentUser } from '../hooks/useAuth'
 
@@ -118,7 +118,7 @@ function DocumentsPage() {
         {filtered.map((doc) => (
           <Link
             key={doc.id}
-            to={`/documents/${doc.id}`}
+            to={documentPath(doc)}
             className="panel group flex cursor-pointer flex-col p-4 transition hover:border-primary-500/35 hover:bg-background-800/50"
           >
             <div className="flex items-start justify-between gap-2">

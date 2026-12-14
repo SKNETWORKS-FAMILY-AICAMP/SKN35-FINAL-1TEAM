@@ -50,15 +50,9 @@ function LandingHeader() {
         <div className="flex items-center gap-2">
           <Link
             to="/login"
-            className="hidden cursor-pointer whitespace-nowrap px-3 text-[13.5px] text-foreground-400 transition-colors hover:text-foreground-50 sm:block"
-          >
-            로그인
-          </Link>
-          <Link
-            to="/dashboard"
             className="hidden h-9 cursor-pointer items-center whitespace-nowrap rounded-[3px] bg-foreground-50 px-4 text-[13px] font-medium text-background-950 transition hover:bg-foreground-100 sm:inline-flex"
           >
-            데모 열람
+            로그인
           </Link>
           <button
             type="button"
@@ -87,10 +81,10 @@ function LandingHeader() {
             ))}
           </nav>
           <Link
-            to="/dashboard"
+            to="/login"
             className="mt-5 flex h-11 w-full cursor-pointer items-center justify-center rounded-[3px] bg-foreground-50 text-[14px] font-medium text-background-950"
           >
-            데모 열람
+            로그인
           </Link>
         </div>
       )}
