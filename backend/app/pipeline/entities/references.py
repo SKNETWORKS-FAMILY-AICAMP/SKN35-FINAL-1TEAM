@@ -16,12 +16,12 @@
         HEAD에만 있는 ID:  이번 변경으로 끊기는 연결 (지운 항목을 참조하던 팀이 꼭 알아야 한다)
     다른 문서는 HEAD만 쓴다. 승인 전인 남의 수정본을 근거로 알림을 보내지 않는다.
 
-순수 함수다. DB를 모르므로 실험(파일에서 파싱한 엔티티)과 운영(DB에 저장한 엔티티)이 같은 함수를 쓴다.
+순수 함수다. DB를 모르므로 실험(파일에서 파싱한 엔티티)과 운영(판정 워커가 파싱 캐시에서 뽑은 엔티티)이 같은 함수를 쓴다.
 """
 
 from __future__ import annotations
 
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from collections.abc import Collection, Iterable, Mapping
 
 from app.pipeline.models import Entity
@@ -55,6 +55,7 @@ def reference_paths(
     changed_document: str,
     *,
     skip: Collection[str] = (),
+    no_transit: Collection[str] = (),
     max_distance: int | None = None,
 ) -> dict[str, tuple[str, ...]]:
     """바뀐 문서에서 거슬러 닿는 문서마다 가장 짧은 참조 경로 (바뀐 문서, …, 그 문서).
@@ -63,6 +64,8 @@ def reference_paths(
                   경로에 이름이 보이면 그 문서의 존재가 새기 때문이다 (judge/inputs 규칙 3).
                   build_judge_input도 팀 내부 문서를 지나는 경로를 지우지만, 여기서 미리 피해야
                   공개 문서만으로 돌아가는 다른 경로가 있을 때 그 경로를 찾는다.
+    no_transit:   도착은 하지만 중간 경유지로는 쓰지 않을 문서 (허브 문서, hub_documents).
+                  ID를 두루 언급하는 문서를 거치면 거의 모든 문서가 거리 2가 된다.
     max_distance: 이보다 먼 문서는 찾지 않는다. None이면 끝까지 (문서 수십 개라 비용 걱정 없음).
     """
     # 너비 우선 탐색(BFS): 가까운 문서부터 차례로 넓혀 가므로, 처음 닿은 경로가 곧 가장 짧은 경로다.
@@ -77,9 +80,16 @@ def reference_paths(
             if referrer in paths or referrer in skip:
                 continue
             paths[referrer] = (*paths[current], referrer)
-            queue.append(referrer)
+            if referrer not in no_transit:
+                queue.append(referrer)
     del paths[changed_document]   # 자기 자신까지의 경로(거리 0)는 판정 재료가 아니다
     return paths
+
+
+def hub_documents(graph: ReferenceGraph, min_references: int) -> set[str]:
+    """다른 문서를 min_references개 이상 참조하는 문서 (요구사항정의서·테스트케이스처럼 ID를 두루 언급하는 문서)."""
+    counts = Counter(referrer for referrers in graph.values() for referrer in referrers)
+    return {document for document, count in counts.items() if count >= min_references}
 
 
 def team_reference_paths(
