@@ -6,6 +6,8 @@
     PYTHONPATH=. uv run python tools/eval_judge.py --project A --effort minimal --label minimal
     PYTHONPATH=. uv run python tools/eval_judge.py --project B --repeat 3         # 같은 입력 3번 → 일치율
     PYTHONPATH=. uv run python tools/eval_judge.py --project A --sets 대조셋 --gold-diff   # 5단계: 대조셋만
+    PYTHONPATH=. uv run python tools/eval_judge.py --project A --method rule      # 규칙 기준선 (LLM 없음, 0단계 10번)
+    PYTHONPATH=. uv run python tools/eval_judge.py --project A --method all       # 전체 발송 기준선
     PYTHONPATH=. uv run python tools/eval_judge.py --project A --signals ref --dry-run   # 6단계 1번: 참조 거리 신호 확인
     PYTHONPATH=. uv run python tools/eval_judge.py --project A --signals related --label G2   # 6단계 3번: ablation G2
     PYTHONPATH=. uv run python tools/eval_judge.py --project A --signals related --min-similarity 0.45 --label G2_045
@@ -126,6 +128,10 @@ DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 OK, API_ERROR, INJECTION, PARSE_FAIL, INPUT_FAIL = "성공", "API 오류", "인젝션 차단", "파싱 실패", "입력 실패"
 NO_ROWS = "변경 행 0건"   # 실패는 아니고 경고: 판정은 그대로 한다
 REFERENCE, RELATED = "ref", "related"   # --signals: 재료 5 참조 경로, 재료 6 유사 문단
+# --method: 판정 방식. 모두 '문제지 → 팀별 예측' 같은 모양이라 같은 실행 틀로 잰다 (테스트계획 8장)
+LLM, RULE, ALL = "llm", "rule", "all"   # LLM / 규칙 기준선(공유 엔티티·참조 거리) / 전체 발송 기준선
+QA_TEAM = "QA"   # QA 문서(TC)는 요구사항 ID를 거의 다 담아 규칙이 쉽게 맞힌다 → QA를 뺀 점수도 따로 본다 (0단계 10번)
+RULE_DISTANCES = {"엔티티만": 0, "거리 1": 1, "거리 2": 2, "거리 3": 3, "연결만 있으면": None}   # 참조 거리 기준 후보
 
 
 class DataError(ValueError):
@@ -765,6 +771,25 @@ def judge_once(problem: dict, teams: dict[int, Team], client, model: str, effort
     }
 
 
+def rule_verdict(shared: bool, distance: int | None, max_distance: int | None) -> bool:
+    """규칙 기준선 (기획서 7-2 ①): 공유 엔티티가 있거나, 참조 거리가 max_distance 이내면 영향 있음.
+
+    max_distance 0 = 공유 엔티티만, None = 거리와 상관없이 참조 경로만 있으면.
+    """
+    return shared or (distance is not None and (max_distance is None or distance <= max_distance))
+
+
+def baseline_once(problem: dict, method: str, max_distance: int | None) -> dict:
+    """LLM 없는 방식(규칙·전체 발송). judge_once와 같은 모양으로 돌려준다."""
+    started = time.perf_counter()
+    verdicts = {
+        t["name"]: (method == ALL or rule_verdict(bool(t["shared_entities"]), t["reference_distance"], max_distance), None)
+        for t in problem["teams"]
+    }
+    return {"status": OK, "error": None, "prompt_hash": None, "calls": 0, "input_tokens": 0, "output_tokens": 0,
+            "fallback": [], "verdicts": verdicts, "latency_ms": round((time.perf_counter() - started) * 1000)}
+
+
 # ───────────── 지표 ─────────────
 
 def metrics(pairs: list[dict]) -> dict:
@@ -782,6 +807,23 @@ def metrics(pairs: list[dict]) -> dict:
                 "accuracy": r((tp + tn) / len(items)) if items else None}
 
     return {"all": score(pairs), "boundary": score([p for p in pairs if p["boundary"]])}
+
+
+def breakdown(pairs: list[dict]) -> dict:
+    """어디서 맞히고 어디서 놓치나: 변경 유형별·팀별·QA 제외 (0단계 10번 "LLM이 어디서 값을 더해야 하는지")."""
+    def by(key: str) -> dict:
+        return {value: metrics([p for p in pairs if p[key] == value])["all"] for value in sorted({p[key] for p in pairs})}
+
+    return {"by_kind": by("kind"), "by_team": by("team"),
+            "no_qa": metrics([p for p in pairs if p["team"] != QA_TEAM])["all"]}
+
+
+def rule_by_distance(pairs: list[dict]) -> dict:
+    """참조 거리 기준 후보마다 규칙 점수 (기준은 A·B로 정한다, 테스트계획 6단계 2번). 쌍의 shared·distance로 다시 계산한다."""
+    return {
+        name: metrics([{**p, "pred": rule_verdict(p["shared"], p["distance"], cut)} for p in pairs])["all"]
+        for name, cut in RULE_DISTANCES.items()
+    }
 
 
 def consistency(pairs: list[dict]) -> float | None:
@@ -812,10 +854,16 @@ def main() -> int:
     # 최종값은 신호 확인이 아니라 LLM 판정 결과(G2 재현율·정밀도·입력 길이)로 A·B에서 정하고, C 전에 운영 파일에 확정한다
     ap.add_argument("--min-similarity", type=float, default=MIN_SIMILARITY,
                     help=f"유사 문단 문턱 (기본 {MIN_SIMILARITY}, 운영값). 이보다 낮은 문단은 문제지에 넣지 않는다")
+    ap.add_argument("--method", choices=(LLM, RULE, ALL), default=LLM,
+                    help="판정 방식: llm / rule 규칙 기준선(공유 엔티티·참조 거리, LLM 없음) / all 전체 발송 기준선")
+    ap.add_argument("--rule-distance", type=int, default=2,
+                    help="rule: 참조 거리가 이 값 이내면 영향 있음 (0 = 공유 엔티티만). summary의 rule_by_distance에 다른 기준도 나온다")
     ap.add_argument("--label", default="", help="결과 폴더 이름에 붙일 말")
     args = ap.parse_args()
     if CONTRAST in args.sets and not args.gold_diff:
         ap.error("대조셋은 제출본 파일이 없어 --gold-diff로만 판정할 수 있습니다")
+    if args.method == RULE and REFERENCE not in args.signals:
+        args.signals.append(REFERENCE)   # 규칙은 참조 거리가 있어야 계산된다
 
     parsed = Parsed()
     data = load_dataset(args.project, parsed if REAL in args.sets else None)
@@ -823,7 +871,6 @@ def main() -> int:
         s for s in data.scenarios
         if s.set in args.sets and (not args.only or s.id in args.only)
     ][: args.limit]
-    parsed = Parsed()
     signals = tuple(args.signals)
     embeddings = EmbeddingCache(parsed.mask_key) if RELATED in signals else None
     model = model_name(args.model)
@@ -875,17 +922,28 @@ def main() -> int:
     if args.dry_run:
         return 0 if not input_errors else 1
 
-    from app.worker.tasks.impact import get_llm_client
+    if args.method == LLM:
+        from app.worker.tasks.impact import get_llm_client
 
-    client = get_llm_client()
-    if client is None:
-        print("OPENAI_API_KEY가 없습니다. --dry-run만 할 수 있습니다.", file=sys.stderr)
-        return 2
+        client = get_llm_client()
+        if client is None:
+            print("OPENAI_API_KEY가 없습니다. --dry-run만 할 수 있습니다.", file=sys.stderr)
+            return 2
 
-    out_dir = RUNS / f"{datetime.now():%Y%m%d_%H%M%S}_{args.project}_{args.effort}{'_' + args.label if args.label else ''}"
+        def predict(p: dict, t: dict[int, Team]) -> dict:
+            return judge_once(p, t, client, model, args.effort)
+        run_name, how = args.effort, f"모델 {model}, 추론 {args.effort}"
+    else:
+        def predict(p: dict, t: dict[int, Team]) -> dict:
+            return baseline_once(p, args.method, args.rule_distance)
+        model = args.effort = None   # LLM을 쓰지 않는다
+        run_name = f"rule_d{args.rule_distance}" if args.method == RULE else ALL
+        how = f"규칙: 공유 엔티티 또는 참조 거리 {args.rule_distance} 이내" if args.method == RULE else "전체 발송"
+
+    out_dir = RUNS / f"{datetime.now():%Y%m%d_%H%M%S}_{args.project}_{run_name}{'_' + args.label if args.label else ''}"
     out_dir.mkdir(parents=True)
     jobs = [(s, p, t, k) for s, p, t in problems for k in range(args.repeat)]
-    print(f"  판정 {len(jobs)}번 (모델 {model}, 추론 {args.effort}, 동시 {args.concurrency}) → {out_dir}")
+    print(f"  판정 {len(jobs)}번 ({how}, 동시 {args.concurrency}) → {out_dir}")
 
     pairs, calls = [], []
     with ThreadPoolExecutor(args.concurrency) as pool, \
@@ -897,7 +955,7 @@ def main() -> int:
                 call = {"scenario": e["scenario"], "repeat": None, "status": e["status"], "error": e["error"]}
                 calls.append(call)
                 cf.write(json.dumps(call, ensure_ascii=False) + "\n")
-        futures = {pool.submit(judge_once, p, t, client, model, args.effort): (s, p, k) for s, p, t, k in jobs}
+        futures = {pool.submit(predict, p, t): (s, p, k) for s, p, t, k in jobs}
         for done, fut in enumerate(as_completed(futures), start=1):
             s, problem, k = futures[fut]
             r = fut.result()
@@ -910,6 +968,7 @@ def main() -> int:
             if r["error"]:
                 print(f"  ! {s.id}#{k} {r['error']}", file=sys.stderr)
                 continue   # API 오류: 쌍을 만들지 않아 채점에서 빠진다. 건수·ID는 summary의 failed에 남는다
+            asked = {t["name"]: t for t in problem["teams"]}
             for team_name, label in s.labels.items():
                 if team_name in excluded:   # 라벨 엑셀에 남은 PMO 쌍은 채점에서 뺀다 (테스트계획 1장)
                     continue
@@ -918,7 +977,10 @@ def main() -> int:
                 pair = {"scenario": s.id, "set": s.set, "group": s.group, "kind": s.kind, "repeat": k,
                         "team": team_name, "label": label.affected, "boundary": label.boundary,
                         "pred": affected, "confidence": confidence,
-                        "reason": (r.get("reasons") or {}).get(team_name, r.get("error"))}
+                        "reason": (r.get("reasons") or {}).get(team_name, r.get("error")),
+                        # 규칙 재료: 방식과 상관없이 남긴다 (rule_by_distance, 나중에 규칙·LLM 겹쳐 읽기)
+                        "shared": bool(asked[team_name]["shared_entities"]),
+                        "distance": asked[team_name]["reference_distance"]}
                 pairs.append(pair)
                 pf.write(json.dumps(pair, ensure_ascii=False) + "\n")
             print(f"  {done}/{len(jobs)} {s.id} {r['latency_ms'] / 1000:.1f}s", flush=True)
@@ -928,8 +990,10 @@ def main() -> int:
     judged_pairs = {(s.id, t["name"]) for s, p, _ in problems for t in p["teams"]}
     labeled_pairs = {(s.id, team) for s, _, _ in problems for team in s.labels}
     summary = {
-        "project": args.project, "model": model, "effort": args.effort, "prompt_version": PROMPT_VERSION,
-        "prompt_hash": sorted({c["prompt_hash"] for c in judged}),   # 한 실행 안에서는 1개여야 정상
+        "project": args.project, "method": args.method,
+        "rule_distance": args.rule_distance if args.method == RULE else None,
+        "model": model, "effort": args.effort, "prompt_version": PROMPT_VERSION if args.method == LLM else None,
+        "prompt_hash": sorted({c["prompt_hash"] for c in judged if c["prompt_hash"]}),   # 한 실행 안에서는 1개여야 정상
         "status_counts": dict(Counter(c["status"] for c in calls)),
         "gold_diff": args.gold_diff, "signals": list(signals), "min_similarity": args.min_similarity, "signal_report": report, "repeat": args.repeat, "sets": args.sets, "scenarios": len(problems),
         "input_errors": input_errors,
@@ -951,9 +1015,12 @@ def main() -> int:
         # 묶음별로도 본다: 대조셋만의 점수는 전체 점수에 묻히지 않게 따로 낸다 (테스트계획 2장 ②)
         "metrics_by_set": {name: metrics([p for p in pairs if p["set"] == name]) for name in args.sets},
         "consistency": consistency(pairs) if args.repeat > 1 else None,
+        **breakdown(pairs),
+        # 참조 거리가 문제지에 있을 때만 (--signals ref). 방식과 상관없이 쌍의 재료로 다시 계산한다
+        "rule_by_distance": rule_by_distance(pairs) if REFERENCE in signals else None,
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps({k: summary[k] for k in ("metrics", "metrics_by_set", "consistency", "latency_ms", "status_counts", "prompt_hash", "call_errors", "failed",
+    print(json.dumps({k: summary[k] for k in ("metrics", "no_qa", "by_kind", "rule_by_distance", "consistency", "latency_ms", "status_counts", "prompt_hash", "call_errors", "failed",
                                                "fallback_teams", "unlabeled_pairs", "private_skipped",
                                                "minor_skipped", "minor_misses")},
                      ensure_ascii=False, indent=2))
