@@ -6,6 +6,9 @@
     PYTHONPATH=. uv run python tools/eval_judge.py --project A --effort minimal --label minimal
     PYTHONPATH=. uv run python tools/eval_judge.py --project B --repeat 3         # 같은 입력 3번 → 일치율
     PYTHONPATH=. uv run python tools/eval_judge.py --project A --sets 대조셋 --gold-diff   # 5단계: 대조셋만
+    PYTHONPATH=. uv run python tools/eval_judge.py --project A --signals ref --dry-run   # 6단계 1번: 참조 거리 신호 확인
+    PYTHONPATH=. uv run python tools/eval_judge.py --project A --signals related --label G2   # 6단계 3번: ablation G2
+    PYTHONPATH=. uv run python tools/eval_judge.py --project A --signals related --min-similarity 0.45 --label G2_045
 
 무엇을 판정하나 (로더: load_teams·load_scenarios, 테스트계획 0단계 2번)
     기존   라벨 엑셀(3_변경시나리오/…_라벨.xlsx)의 시나리오 TR-                  ┐ 조정용 (기본값)
@@ -33,6 +36,13 @@
     → build_judge_input → judge(추론 정도 --effort)
     --gold-diff: 파이프라인 diff 대신 라벨 파일의 '변경 상세(diff)' 행을 쓴다 (diff 오류와 판정 오류를 나눠 볼 때)
 
+재료 5·6 (--signals, 테스트계획 6단계·ablation G1 ref / G2 related / G3 ref related, 만드는 법은 judge_signals.py)
+    ref      참조 경로: 보이는 문서들의 엔티티(정의·참조)로 참조 관계를 만들고 바뀐 문서에서 팀 문서까지 가장 짧은 경로.
+             바뀐 문서는 기준 버전 + 제출본의 엔티티를 합쳐 쓴다 (새로 생기는 연결과 끊기는 연결 모두. 대조셋은 기준 버전만)
+    related  유사 문단: 팀 HEAD를 운영과 같은 청크·임베딩으로 캐시(tools/.embed_cache)하고 바뀐 행으로 검색.
+             처음 한 번은 임베딩 모델을 올리고 문서마다 임베딩해서 느리다
+    --signals를 주면 LLM 없이 구간별 '영향 있음' 비율(신호 확인, 6단계 1번)을 먼저 출력하고 summary.json에도 남긴다
+
 주의
     A·B는 조정용이다. 여기서 나온 점수는 발표·보고 수치로 쓰지 않는다 (data/docset/README.md, 최종 점수는 C 테스트셋).
     실제 판정은 OpenAI API를 부른다 (A 75건 ≈ 판정 75번). 먼저 --dry-run·--limit으로 확인한다.
@@ -56,6 +66,13 @@ from datetime import datetime
 from pathlib import Path
 
 import openpyxl
+from judge_signals import (
+    EmbeddingCache,
+    merge_signals,
+    reference_signals,
+    related_signals,
+    signal_report,
+)
 
 from app.core.config import settings
 from app.intelligence.judge.inputs import Team, TeamDocument, build_judge_input
@@ -72,7 +89,9 @@ from app.pipeline.analyze import (
     prepare_stored,
 )
 from app.pipeline.diff.diff import paragraph_refs
+from app.pipeline.entities.extract import extract_entities
 from app.worker.parsed_cache import file_sha256, signature_id
+from app.worker.related_paragraphs import MIN_SIMILARITY
 from app.worker.tasks.impact import (
     entity_refs,
     model_name,
@@ -106,6 +125,7 @@ DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 # calls.jsonl의 상태 (테스트계획 12장). 대상 불일치는 로더 오류라 한 건이라도 있으면 실행 전체를 멈춘다 (check_targets)
 OK, API_ERROR, INJECTION, PARSE_FAIL, INPUT_FAIL = "성공", "API 오류", "인젝션 차단", "파싱 실패", "입력 실패"
 NO_ROWS = "변경 행 0건"   # 실패는 아니고 경고: 판정은 그대로 한다
+REFERENCE, RELATED = "ref", "related"   # --signals: 재료 5 참조 경로, 재료 6 유사 문단
 
 
 class DataError(ValueError):
@@ -531,6 +551,8 @@ class Parsed:
         self.cache_dir = cache_dir   # None이면 파일 캐시를 쓰지 않는다
         self._stored: dict[Path, PreparedDocument] = {}
         self._material: dict[Path, tuple[str, tuple]] = {}
+        self._entities: dict[Path, tuple] = {}
+        self._submitted: dict[Path, PreparedDocument] = {}
 
     def team_material(self, path: Path) -> tuple[str, tuple]:
         """팀 문서의 (outline, 엔티티). 변경마다 같은 파일을 다시 뽑지 않게 파일당 한 번만 만든다."""
@@ -538,6 +560,12 @@ class Parsed:
             doc = self.stored(path).document
             self._material[path] = (outline(doc), tuple(entity_refs(doc)))
         return self._material[path]
+
+    def entities(self, path: Path) -> tuple:
+        """문서의 엔티티(정의·참조 구분 포함). 참조 관계(재료 5)를 만들 때 쓴다. 파일당 한 번만 뽑는다."""
+        if path not in self._entities:
+            self._entities[path] = tuple(extract_entities(self.stored(path).document))
+        return self._entities[path]
 
     def stored(self, path: Path) -> PreparedDocument:
         """승인 원본(HEAD·이전 버전) 파싱 → 마스킹. 파일이 같고 코드·마스킹 키가 같으면 캐시를 쓴다 (테스트계획 0단계 6번)."""
@@ -566,8 +594,14 @@ class Parsed:
         tmp.replace(key)   # 쓰다 멈춰도 깨진 캐시가 남지 않게
         return prepared
 
+    def submitted(self, path: Path) -> PreparedDocument:
+        """제출본(승인 전) 파싱 → 마스킹 → 인젝션 검사. 실행 안에서만 기억한다 (diff와 참조 경로가 같이 쓴다)."""
+        if path not in self._submitted:
+            self._submitted[path] = prepare(path, kordoc_cli=settings.KORDOC_CLI, mask_key=self.mask_key)
+        return self._submitted[path]
+
     def rows(self, scenario: Scenario, head_path: Path) -> list[dict]:
-        new = prepare(scenario.file, kordoc_cli=settings.KORDOC_CLI, mask_key=self.mask_key)
+        new = self.submitted(scenario.file)
         result = analyze(prepared=new, head_document=self.stored(head_path).document, mask_key=self.mask_key)
         return result.rows
 
@@ -597,8 +631,13 @@ def team_objects(
 
 # ───────────── 판정 1건 ─────────────
 
-def build_problem(data: Dataset, parsed: Parsed, scenario: Scenario, *, gold_diff: bool) -> tuple[dict, dict[int, Team]]:
-    head = (scenario.docs or data.heads)[scenario.document]   # 실제 변경은 기준 버전 파일과 비교한다
+def build_problem(
+    data: Dataset, parsed: Parsed, scenario: Scenario, *, gold_diff: bool,
+    signals: tuple[str, ...] = (), embeddings: EmbeddingCache | None = None,
+    min_similarity: float = MIN_SIMILARITY,
+) -> tuple[dict, dict[int, Team]]:
+    shown = scenario.docs or data.heads
+    head = shown[scenario.document]   # 실제 변경은 기준 버전 파일과 비교한다
     if gold_diff:
         rows = list(scenario.gold_rows)
     elif scenario.file is None:
@@ -609,9 +648,67 @@ def build_problem(data: Dataset, parsed: Parsed, scenario: Scenario, *, gold_dif
     owner = next((t for t in teams.values() if t.name == scenario.owner_team), None)
     problem = build_judge_input(
         document_name=scenario.document, owner_team=owner, rows=rows, teams=teams.values(),
+        signals=team_signals(parsed, scenario, shown, teams, rows, signals, embeddings, min_similarity),
         document_team_private=head.private,
     )
     return problem, teams
+
+
+def team_signals(
+    parsed: Parsed, scenario: Scenario, shown: dict[str, HeadDoc], teams: dict[int, Team],
+    rows: list[dict], signals: tuple[str, ...], embeddings: EmbeddingCache | None,
+    min_similarity: float = MIN_SIMILARITY,
+) -> dict:
+    """--signals로 고른 재료 5·6을 팀별로 만든다. 고르지 않은 재료는 빈 값 (ablation: 칸을 비워 재료를 뺀다)."""
+    paths, paragraphs = {}, {}
+    if REFERENCE in signals:
+        entities = {}
+        for name, doc in shown.items():   # 바뀐 문서도 넣는다: 경로의 출발점이다
+            try:
+                entities[name] = parsed.entities(doc.path)
+            except ParseError:
+                continue   # team_objects가 이미 경고를 출력했다
+        # 바뀐 문서는 기준 버전 + 제출본의 엔티티를 합친다 (판정은 승인 전에 '이번 변경으로' 영향받는 팀을 찾는 일)
+        #   제출본에서 새로 생긴 ID → 이번 변경으로 새로 생기는 연결
+        #   제출본에서 지운 ID    → 기준 버전 쪽에 남아 있어 '끊기는 연결'의 팀도 잡힌다 (제출본만 쓰면 놓친다)
+        entities[scenario.document] = (*entities.get(scenario.document, ()), *submitted_entities(parsed, scenario))
+        team_docs = {tid: [doc.name for doc in team.documents] for tid, team in teams.items()}
+        private = [name for name, doc in shown.items() if doc.private]
+        paths = reference_signals(entities, scenario.document, team_docs, private)
+    if RELATED in signals:
+        # team_objects가 바뀐 문서와 읽지 못한 문서를 이미 뺐다 → 팀 문서 목록을 그대로 쓴다
+        team_docs = {
+            tid: [embeddings.document(doc.name, shown[doc.name].path) for doc in team.documents]
+            for tid, team in teams.items()
+        }
+        paragraphs = related_signals(rows, team_docs, embeddings, min_similarity)
+    return merge_signals(paths, paragraphs)
+
+
+def submitted_entities(parsed: Parsed, scenario: Scenario) -> tuple:
+    """제출본의 엔티티. 제출본 파일이 없거나(대조셋) 읽지 못하면 빈 값 → 기준 버전만으로 경로를 그린다."""
+    if scenario.file is None:
+        return ()
+    try:
+        return tuple(extract_entities(parsed.submitted(scenario.file).document))
+    except (ParseError, InjectionBlocked) as exc:
+        # --gold-diff는 제출본을 읽지 않아도 판정할 수 있으니 멈추지 않는다
+        print(f"  ! {scenario.id} 제출본을 읽지 못해 참조 경로는 기준 버전만 봅니다: {exc}", file=sys.stderr)
+        return ()
+
+
+def signal_pairs(problems: list[tuple[Scenario, dict, dict[int, Team]]], excluded: set[str]) -> list[dict]:
+    """신호 확인용 판정 쌍: 정답 + 문제지에 실제로 들어간 참조 거리·최고 유사도 ('팀 내부' 거름을 거친 뒤 값)."""
+    pairs = []
+    for scenario, problem, _ in problems:
+        for team in problem["teams"]:
+            label = scenario.labels.get(team["name"])
+            if label is None or team["name"] in excluded:
+                continue
+            scores = [paragraph["score"] for paragraph in team["related_paragraphs"]]
+            pairs.append({"label": label.affected, "distance": team["reference_distance"],
+                          "score": max(scores) if scores else None})
+    return pairs
 
 
 def is_minor(changes: list[dict]) -> bool:
@@ -707,6 +804,12 @@ def main() -> int:
     ap.add_argument("--concurrency", type=int, default=4)
     ap.add_argument("--gold-diff", action="store_true", help="파이프라인 diff 대신 정답 diff 행으로 판정")
     ap.add_argument("--dry-run", action="store_true", help="LLM을 부르지 않고 입력 크기만 본다")
+    ap.add_argument("--signals", nargs="*", choices=(REFERENCE, RELATED), default=[],
+                    help="문제지에 넣을 재료 5·6 (ref 참조 경로, related 유사 문단). 6단계 ablation G1·G2·G3")
+    # 유사 문단 문턱: 운영 파일(related_paragraphs.MIN_SIMILARITY)을 고치지 않고 후보값을 바꿔 보려고 옵션으로 뺐다.
+    # 최종값은 신호 확인이 아니라 LLM 판정 결과(G2 재현율·정밀도·입력 길이)로 A·B에서 정하고, C 전에 운영 파일에 확정한다
+    ap.add_argument("--min-similarity", type=float, default=MIN_SIMILARITY,
+                    help=f"유사 문단 문턱 (기본 {MIN_SIMILARITY}, 운영값). 이보다 낮은 문단은 문제지에 넣지 않는다")
     ap.add_argument("--label", default="", help="결과 폴더 이름에 붙일 말")
     args = ap.parse_args()
     if CONTRAST in args.sets and not args.gold_diff:
@@ -719,12 +822,14 @@ def main() -> int:
         if s.set in args.sets and (not args.only or s.id in args.only)
     ][: args.limit]
     parsed = Parsed()
+    signals = tuple(args.signals)
+    embeddings = EmbeddingCache(parsed.mask_key) if RELATED in signals else None
     model = model_name(args.model)
     args.effort = args.effort or reasoning_effort("LLM_JUDGE_REASONING_EFFORT")
 
     by_set = ", ".join(f"{name} {sum(s.set == name for s in scenarios)}" for name in args.sets)
     print(f"[{args.project}] 시나리오 {len(scenarios)}건({by_set}) 입력을 만듭니다"
-          f" (diff: {'정답' if args.gold_diff else '파이프라인'})")
+          f" (diff: {'정답' if args.gold_diff else '파이프라인'}, 재료 5·6: {list(signals) or '없음'}{f', 유사 문단 문턱 {args.min_similarity}' if RELATED in signals else ''})")
     problems: list[tuple[Scenario, dict, dict[int, Team]]] = []
     input_errors = []
     # 바뀐 문서가 '팀 내부'면 판정할 팀이 없다 (IMP-06). 라벨엔 '영향 없음'이 남아 있지만 판정·채점에서 빼고 건수만 적는다
@@ -734,7 +839,9 @@ def main() -> int:
     excluded = {t.name for t in data.teams if t.judge_excluded}
     for s in scenarios:
         try:
-            problem, teams = build_problem(data, parsed, s, gold_diff=args.gold_diff)
+            problem, teams = build_problem(data, parsed, s, gold_diff=args.gold_diff,
+                                           signals=signals, embeddings=embeddings,
+                                           min_similarity=args.min_similarity)
         except Exception as exc:  # noqa: BLE001 — 한 건이 실패해도 나머지는 평가한다
             status = INJECTION if isinstance(exc, InjectionBlocked) else PARSE_FAIL if isinstance(exc, ParseError) else INPUT_FAIL
             input_errors.append({"scenario": s.id, "status": status, "error": f"{type(exc).__name__}: {exc}"[:300]})
@@ -759,6 +866,10 @@ def main() -> int:
           f" (판정 제외 팀 {sorted(excluded)})\n"
           f"  뺀 변경: 팀 내부 문서 {len(private)}건 {[s.id for s in private]},"
           f" 경미 {len(minor)}건 {[s.id for s in minor]} (그중 영향 있음 라벨 있음 {minor_misses})")
+    report = signal_report(signal_pairs(problems, excluded)) if signals else None
+    if report:
+        print("  신호 확인 (구간별 '영향 있음' 비율, 구간끼리 비슷하면 판정에 도움이 안 되는 재료):\n"
+              + json.dumps(report, ensure_ascii=False, indent=2))
     if args.dry_run:
         return 0 if not input_errors else 1
 
@@ -818,7 +929,7 @@ def main() -> int:
         "project": args.project, "model": model, "effort": args.effort, "prompt_version": PROMPT_VERSION,
         "prompt_hash": sorted({c["prompt_hash"] for c in judged}),   # 한 실행 안에서는 1개여야 정상
         "status_counts": dict(Counter(c["status"] for c in calls)),
-        "gold_diff": args.gold_diff, "repeat": args.repeat, "sets": args.sets, "scenarios": len(problems),
+        "gold_diff": args.gold_diff, "signals": list(signals), "min_similarity": args.min_similarity, "signal_report": report, "repeat": args.repeat, "sets": args.sets, "scenarios": len(problems),
         "input_errors": input_errors,
         "unlabeled_pairs": len(judged_pairs - labeled_pairs),
         "private_skipped": [s.id for s in private],  # 팀 내부 문서라 판정·채점에서 뺀 변경
