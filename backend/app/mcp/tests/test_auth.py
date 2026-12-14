@@ -8,13 +8,13 @@ from app.core.enums import YN
 from app.core.exceptions import ForbiddenError, UnauthorizedError
 from app.mcp.auth import MCPAccessPolicy, authenticate_mcp_user
 from app.mcp.middleware import get_mcp_user, require_mcp_scopes
-from app.mcp_tokens.models import MCPPersonalToken
-from app.mcp_tokens.schemas import MCPScope
+from app.mcp_auth.models import MCPAuth
+from app.mcp_auth.schemas import MCPScope
 from app.organizations.models import UserStatus
 
 
 @pytest.mark.asyncio
-async def test_pat_identifies_current_user_and_records_usage(database):
+async def test_oauth_token_identifies_current_user_and_records_usage(database):
     raw, token_id = database.issue_token()
     identity = await authenticate_mcp_user(database.db, f"bEaReR {raw}")
     await database.db.commit()
@@ -22,7 +22,7 @@ async def test_pat_identifies_current_user_and_records_usage(database):
     assert identity.user.company_id == 3
     assert identity.token_id == token_id
     assert identity.scopes == frozenset({MCPScope.CONNECT})
-    record = database.session.get(MCPPersonalToken, token_id)
+    record = database.session.get(MCPAuth, token_id)
     database.session.refresh(record)
     assert record.last_used_at is not None
     assert raw not in repr(identity)
@@ -53,7 +53,7 @@ async def test_malformed_credentials_never_query_database(header):
 @pytest.mark.asyncio
 async def test_unknown_well_formed_token_is_rejected(database):
     with pytest.raises(UnauthorizedError):
-        await authenticate_mcp_user(database.db, "Bearer heady_mcp_" + "a" * 43)
+        await authenticate_mcp_user(database.db, "Bearer heady_mcp_at_" + "a" * 43)
 
 
 @pytest.mark.asyncio
@@ -118,7 +118,7 @@ async def test_required_operation_scope_cannot_be_escalated(database):
         (None, set(), False),
     ],
 )
-async def test_access_policy_restricts_pat_owner(database, users, companies, allowed):
+async def test_access_policy_restricts_oauth_owner(database, users, companies, allowed):
     raw, _ = database.issue_token()
     policy = MCPAccessPolicy(allowed_user_ids=users, allowed_company_ids=companies)
     if allowed:

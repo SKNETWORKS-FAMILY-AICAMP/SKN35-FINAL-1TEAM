@@ -23,12 +23,14 @@ mcp_server = MCPServer(
     version="0.1.0",
     instructions=(
         "헤디의 인증된 사용자만 사용하는 서버입니다. whoami로 현재 사용자를 확인합니다. "
-        "문서 업로드는 prepare_document_upload로 링크를 발급하고 사용자에게 "
-        "upload_page_url을 제공합니다. 사용자가 파일을 보낸 뒤 get_document_upload_status로 "
-        "status=uploaded를 확인해야 완료입니다. 업로드는 임시 저장이며 분석·제출은 별도입니다. "
+        "문서 업로드는 upload_document에 사용자가 첨부한 file 참조와 project_id를 전달합니다. "
+        "첨부파일 원본을 직접 저장하고 status=uploaded와 upload_id가 반환될 때 완료입니다. "
+        "업로드 페이지를 안내하거나 임의 URL·로컬 경로·추출 텍스트로 대체하지 않습니다. "
+        "클라이언트가 첨부파일 참조를 전달하지 못하면 해당 제한을 안내합니다. "
+        "업로드는 임시 저장이며 분석·제출은 별도입니다. "
         "다운로드는 list_documents의 headVersionId로 download_document를 호출하고 "
         "반환된 링크를 제공합니다. 파일 전송 링크는 5분간 유효합니다. "
-        "사용자의 로컬 파일 경로나 채팅 첨부파일이 서버에 자동 전달된다고 가정하지 않습니다."
+        "파일 입력을 지원하는 클라이언트가 제공한 첨부파일만 사용합니다."
     ),
 )
 

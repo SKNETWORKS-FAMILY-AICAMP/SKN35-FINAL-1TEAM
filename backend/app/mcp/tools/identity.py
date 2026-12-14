@@ -5,7 +5,7 @@ from pydantic import BaseModel
 
 from app.core.exceptions import UnauthorizedError
 from app.mcp.middleware import get_mcp_user, require_mcp_scopes
-from app.mcp_tokens.schemas import MCPScope
+from app.mcp_auth.schemas import MCPScope
 from app.organizations.models import UserLevel
 
 
