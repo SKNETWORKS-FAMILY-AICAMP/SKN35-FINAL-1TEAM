@@ -2,6 +2,7 @@
 
 from app.pipeline.entities.references import (
     build_reference_graph,
+    hub_documents,
     reference_paths,
     team_reference_paths,
 )
@@ -50,3 +51,20 @@ def test_team_gets_its_closest_document():
     paths = reference_paths(build_reference_graph(DOCS), "요구사항")
     by_team = team_reference_paths(paths, {1: ["테스트", "인터페이스"], 2: ["화면"], 3: []})
     assert by_team == {1: ("요구사항", "인터페이스")}
+
+
+def test_hub_is_reached_but_not_used_as_transit():
+    # 허브(SFR·IF 둘 다 참조) ← 바뀐 문서 SFR을 거쳐 '설계'(HUB-001 참조)가 거리 2로 닿던 길을 끊는다
+    docs = {
+        "요구": [_entity("SFR-001", "define")],
+        "인터페이스": [_entity("IF-001", "define")],
+        "허브": [_entity("SFR-001", "mention"), _entity("IF-001", "mention"), _entity("HUB-001", "define")],
+        "설계": [_entity("HUB-001", "mention")],
+    }
+    graph = build_reference_graph(docs)
+    hubs = hub_documents(graph, 2)
+    assert hubs == {"허브"}
+    assert reference_paths(graph, "요구")["설계"] == ("요구", "허브", "설계")
+    paths = reference_paths(graph, "요구", no_transit=hubs)
+    assert paths["허브"] == ("요구", "허브")   # 허브 자신은 그대로 닿는다 (허브를 가진 팀은 거리 1)
+    assert "설계" not in paths

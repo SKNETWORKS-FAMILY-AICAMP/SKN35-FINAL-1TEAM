@@ -56,6 +56,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import random
 import re
 import statistics
 import sys
@@ -640,7 +641,7 @@ def team_objects(
 def build_problem(
     data: Dataset, parsed: Parsed, scenario: Scenario, *, gold_diff: bool,
     signals: tuple[str, ...] = (), embeddings: EmbeddingCache | None = None,
-    min_similarity: float = MIN_SIMILARITY,
+    min_similarity: float = MIN_SIMILARITY, hub_min_references: int | None = None,
 ) -> tuple[dict, dict[int, Team]]:
     shown = scenario.docs or data.heads
     head = shown[scenario.document]   # 실제 변경은 기준 버전 파일과 비교한다
@@ -654,7 +655,8 @@ def build_problem(
     owner = next((t for t in teams.values() if t.name == scenario.owner_team), None)
     problem = build_judge_input(
         document_name=scenario.document, owner_team=owner, rows=rows, teams=teams.values(),
-        signals=team_signals(parsed, scenario, shown, teams, rows, signals, embeddings, min_similarity),
+        signals=team_signals(parsed, scenario, shown, teams, rows, signals, embeddings, min_similarity,
+                             hub_min_references),
         document_team_private=head.private,
     )
     return problem, teams
@@ -663,7 +665,7 @@ def build_problem(
 def team_signals(
     parsed: Parsed, scenario: Scenario, shown: dict[str, HeadDoc], teams: dict[int, Team],
     rows: list[dict], signals: tuple[str, ...], embeddings: EmbeddingCache | None,
-    min_similarity: float = MIN_SIMILARITY,
+    min_similarity: float = MIN_SIMILARITY, hub_min_references: int | None = None,
 ) -> dict:
     """--signals로 고른 재료 5·6을 팀별로 만든다. 고르지 않은 재료는 빈 값 (ablation: 칸을 비워 재료를 뺀다)."""
     paths, paragraphs = {}, {}
@@ -680,7 +682,7 @@ def team_signals(
         entities[scenario.document] = (*entities.get(scenario.document, ()), *submitted_entities(parsed, scenario))
         team_docs = {tid: [doc.name for doc in team.documents] for tid, team in teams.items()}
         private = [name for name, doc in shown.items() if doc.private]
-        paths = reference_signals(entities, scenario.document, team_docs, private)
+        paths = reference_signals(entities, scenario.document, team_docs, private, hub_min_references)
     if RELATED in signals:
         # team_objects가 바뀐 문서와 읽지 못한 문서를 이미 뺐다. '팀 내부' 문서는 운영처럼 검색에서부터 뺀다
         team_docs = {
@@ -826,6 +828,41 @@ def rule_by_distance(pairs: list[dict]) -> dict:
     }
 
 
+def majority_cv(pairs: list[dict], folds: int = 5) -> dict:
+    """메타데이터 지름길 (0단계 11번): 변경 내용을 안 읽고 (팀, 바뀐 문서, 변경 유형) 다수결로 찍으면 얼마나 맞나.
+
+    프로젝트 안 그룹 단위 교차검증: 같은 그룹은 한 겹에만 둔다. 나머지 겹의 라벨로 표를 만들어 떼어 둔 겹을 찍는다.
+    표에 없는 조합은 그 팀의 다수결, 그것도 없으면 '영향 있음' (대체 답). 동률도 '영향 있음'.
+    라벨만 쓰므로 판정 방식과 상관없이 같은 값이 나온다.
+    """
+    pairs = [p for p in pairs if p["repeat"] == 0]
+    groups = sorted({p["group"] for p in pairs})
+    random.Random(0).shuffle(groups)
+    fold_of = {g: i % folds for i, g in enumerate(groups)}
+
+    def vote(items: list[dict]) -> dict:
+        votes: dict = defaultdict(lambda: [0, 0])
+        for p in items:
+            votes[p["key"]][p["label"]] += 1
+        return {key: yes >= no for key, (no, yes) in votes.items()}
+
+    predicted, fallback = [], 0
+    for f in range(folds):
+        train = [p for p in pairs if fold_of[p["group"]] != f]
+        full = vote([{**p, "key": (p["team"], p["document"], p["kind"])} for p in train])
+        by_team = vote([{**p, "key": p["team"]} for p in train])
+        for p in pairs:
+            if fold_of[p["group"]] != f:
+                continue
+            key = (p["team"], p["document"], p["kind"])
+            if key not in full:
+                fallback += 1
+            predicted.append({**p, "pred": full[key] if key in full else by_team.get(p["team"], True)})
+    return {"folds": folds, "groups": len(groups), "metrics": metrics(predicted),
+            "fallback_rate": round(fallback / len(predicted), 4) if predicted else None,   # 대체 답으로 채운 쌍 비율
+            **breakdown(predicted)}
+
+
 def consistency(pairs: list[dict]) -> float | None:
     by_pair: dict[tuple[str, str], set[bool]] = defaultdict(set)
     for p in pairs:
@@ -858,6 +895,8 @@ def main() -> int:
                     help="판정 방식: llm / rule 규칙 기준선(공유 엔티티·참조 거리, LLM 없음) / all 전체 발송 기준선")
     ap.add_argument("--rule-distance", type=int, default=2,
                     help="rule: 참조 거리가 이 값 이내면 영향 있음 (0 = 공유 엔티티만). summary의 rule_by_distance에 다른 기준도 나온다")
+    ap.add_argument("--hub-min-refs", type=int, default=None,
+                    help="ref: 다른 문서를 N개 이상 참조하는 문서(허브)는 참조 경로의 중간 경유지로 쓰지 않는다")
     ap.add_argument("--label", default="", help="결과 폴더 이름에 붙일 말")
     args = ap.parse_args()
     if CONTRAST in args.sets and not args.gold_diff:
@@ -890,7 +929,8 @@ def main() -> int:
         try:
             problem, teams = build_problem(data, parsed, s, gold_diff=args.gold_diff,
                                            signals=signals, embeddings=embeddings,
-                                           min_similarity=args.min_similarity)
+                                           min_similarity=args.min_similarity,
+                                           hub_min_references=args.hub_min_refs)
         except Exception as exc:  # noqa: BLE001 — 한 건이 실패해도 나머지는 평가한다
             status = INJECTION if isinstance(exc, InjectionBlocked) else PARSE_FAIL if isinstance(exc, ParseError) else INPUT_FAIL
             input_errors.append({"scenario": s.id, "status": status, "error": f"{type(exc).__name__}: {exc}"[:300]})
@@ -938,6 +978,8 @@ def main() -> int:
             return baseline_once(p, args.method, args.rule_distance)
         model = args.effort = None   # LLM을 쓰지 않는다
         run_name = f"rule_d{args.rule_distance}" if args.method == RULE else ALL
+        if args.hub_min_refs:
+            run_name += f"_hub{args.hub_min_refs}"
         how = f"규칙: 공유 엔티티 또는 참조 거리 {args.rule_distance} 이내" if args.method == RULE else "전체 발송"
 
     out_dir = RUNS / f"{datetime.now():%Y%m%d_%H%M%S}_{args.project}_{run_name}{'_' + args.label if args.label else ''}"
@@ -974,13 +1016,14 @@ def main() -> int:
                     continue
                 # check_targets를 통과했으니 나머지 라벨 팀은 모두 판정 대상이다
                 affected, confidence = r["verdicts"].get(team_name, (True, "낮음"))
-                pair = {"scenario": s.id, "set": s.set, "group": s.group, "kind": s.kind, "repeat": k,
+                pair = {"scenario": s.id, "set": s.set, "group": s.group, "kind": s.kind, "document": s.document, "repeat": k,
                         "team": team_name, "label": label.affected, "boundary": label.boundary,
                         "pred": affected, "confidence": confidence,
                         "reason": (r.get("reasons") or {}).get(team_name, r.get("error")),
                         # 규칙 재료: 방식과 상관없이 남긴다 (rule_by_distance, 나중에 규칙·LLM 겹쳐 읽기)
                         "shared": bool(asked[team_name]["shared_entities"]),
-                        "distance": asked[team_name]["reference_distance"]}
+                        "distance": asked[team_name]["reference_distance"],
+                        "path": asked[team_name]["reference_path"]}
                 pairs.append(pair)
                 pf.write(json.dumps(pair, ensure_ascii=False) + "\n")
             print(f"  {done}/{len(jobs)} {s.id} {r['latency_ms'] / 1000:.1f}s", flush=True)
@@ -992,6 +1035,7 @@ def main() -> int:
     summary = {
         "project": args.project, "method": args.method,
         "rule_distance": args.rule_distance if args.method == RULE else None,
+        "hub_min_refs": args.hub_min_refs,
         "model": model, "effort": args.effort, "prompt_version": PROMPT_VERSION if args.method == LLM else None,
         "prompt_hash": sorted({c["prompt_hash"] for c in judged if c["prompt_hash"]}),   # 한 실행 안에서는 1개여야 정상
         "status_counts": dict(Counter(c["status"] for c in calls)),
@@ -1018,9 +1062,12 @@ def main() -> int:
         **breakdown(pairs),
         # 참조 거리가 문제지에 있을 때만 (--signals ref). 방식과 상관없이 쌍의 재료로 다시 계산한다
         "rule_by_distance": rule_by_distance(pairs) if REFERENCE in signals else None,
+        # 참고 기준선: 메타데이터 다수결 (프로젝트 안 그룹 단위 교차검증, 0단계 11번). 라벨만 써서 방식과 상관없다
+        "meta_majority": majority_cv(pairs),
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps({k: summary[k] for k in ("metrics", "no_qa", "by_kind", "rule_by_distance", "consistency", "latency_ms", "status_counts", "prompt_hash", "call_errors", "failed",
+    print(json.dumps({k: summary[k] for k in ("metrics", "no_qa", "by_kind", "rule_by_distance", "consistency",
+                                               "meta_majority", "latency_ms", "status_counts", "prompt_hash", "call_errors", "failed",
                                                "fallback_teams", "unlabeled_pairs", "private_skipped",
                                                "minor_skipped", "minor_misses")},
                      ensure_ascii=False, indent=2))
