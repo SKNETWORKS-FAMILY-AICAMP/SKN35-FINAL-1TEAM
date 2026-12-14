@@ -48,7 +48,7 @@ import re
 import statistics
 import sys
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
@@ -63,6 +63,7 @@ from app.intelligence.judge.llm import judge
 from app.intelligence.judge.outline import outline
 from app.intelligence.prompts.judge import PROMPT_VERSION
 from app.pipeline.analyze import (
+    InjectionBlocked,
     ParseError,
     PreparedDocument,
     analyze,
@@ -102,6 +103,9 @@ SETS = (BASE, SUPPLEMENTED, CONTRAST, REAL)
 TUNING_SETS = (BASE, SUPPLEMENTED, REAL)
 OWNER_VERDICTS = {"소유 팀", "소유 팀(영향 있음)"}  # 실제 변경 라벨의 소유 팀 행 (판정 대상 아님)
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# calls.jsonl의 상태 (테스트계획 12장). 대상 불일치는 로더 오류라 한 건이라도 있으면 실행 전체를 멈춘다 (check_targets)
+OK, API_ERROR, INJECTION, PARSE_FAIL, INPUT_FAIL = "성공", "API 오류", "인젝션 차단", "파싱 실패", "입력 실패"
+NO_ROWS = "변경 행 0건"   # 실패는 아니고 경고: 판정은 그대로 한다
 
 
 class DataError(ValueError):
@@ -645,11 +649,13 @@ def judge_once(problem: dict, teams: dict[int, Team], client, model: str, effort
     started = time.perf_counter()
     try:
         result = judge(problem, client=with_reasoning(client, model, effort), model=model)
-    except Exception as exc:  # noqa: BLE001 — 운영은 이때 모든 후보 팀을 영향 있음으로 둔다 (impact.fallback_teams)
-        return {"error": f"{type(exc).__name__}: {exc}"[:300], "latency_ms": round((time.perf_counter() - started) * 1000),
-                "verdicts": {t["name"]: (True, "낮음") for t in problem["teams"]}}
+    except Exception as exc:  # noqa: BLE001 — LLM이 답을 못 했으니 채점하지 않고 실패로만 남긴다 (summary의 failed)
+        return {"status": API_ERROR, "error": f"{type(exc).__name__}: {exc}"[:300],
+                "latency_ms": round((time.perf_counter() - started) * 1000)}
     return {
+        "status": OK,
         "error": None,
+        "prompt_hash": result.prompt_hash,
         "latency_ms": result.latency_ms,
         "calls": result.calls,
         "input_tokens": result.input_tokens,
@@ -730,11 +736,12 @@ def main() -> int:
         try:
             problem, teams = build_problem(data, parsed, s, gold_diff=args.gold_diff)
         except Exception as exc:  # noqa: BLE001 — 한 건이 실패해도 나머지는 평가한다
-            input_errors.append({"scenario": s.id, "error": f"{type(exc).__name__}: {exc}"[:300]})
-            print(f"  ! {s.id} 입력 실패: {exc}", file=sys.stderr)
+            status = INJECTION if isinstance(exc, InjectionBlocked) else PARSE_FAIL if isinstance(exc, ParseError) else INPUT_FAIL
+            input_errors.append({"scenario": s.id, "status": status, "error": f"{type(exc).__name__}: {exc}"[:300]})
+            print(f"  ! {s.id} {status}: {exc}", file=sys.stderr)
             continue
         if not problem["changes"]:
-            input_errors.append({"scenario": s.id, "error": "변경 행 0건 (diff가 변경을 못 찾음)"})
+            input_errors.append({"scenario": s.id, "status": NO_ROWS, "error": "diff가 변경을 못 찾음"})
             print(f"  ! {s.id} 변경 행 0건", file=sys.stderr)
         if is_minor(problem["changes"]):   # 서비스에서 판정기에 오지 않는다 → 판정·채점에서 빼고 건수만 적는다
             minor.append(s)
@@ -771,15 +778,25 @@ def main() -> int:
     with ThreadPoolExecutor(args.concurrency) as pool, \
             (out_dir / "pairs.jsonl").open("w", encoding="utf-8") as pf, \
             (out_dir / "calls.jsonl").open("w", encoding="utf-8") as cf:
+        # 판정 전에 빠진 변경(인젝션 차단·파싱 실패·입력 실패)도 호출 기록에 한 줄씩 남긴다
+        for e in input_errors:
+            if e["status"] != NO_ROWS:
+                call = {"scenario": e["scenario"], "repeat": None, "status": e["status"], "error": e["error"]}
+                calls.append(call)
+                cf.write(json.dumps(call, ensure_ascii=False) + "\n")
         futures = {pool.submit(judge_once, p, t, client, model, args.effort): (s, p, k) for s, p, t, k in jobs}
         for done, fut in enumerate(as_completed(futures), start=1):
             s, problem, k = futures[fut]
             r = fut.result()
             call = {"scenario": s.id, "repeat": k, "kind": s.kind, "changes": len(problem["changes"]),
                     "truncated": bool(problem.get("truncated")), **{x: r.get(x) for x in
-                    ("error", "latency_ms", "calls", "input_tokens", "output_tokens", "fallback")}}
+                    ("status", "error", "latency_ms", "calls", "input_tokens", "output_tokens", "fallback",
+                     "prompt_hash")}}
             calls.append(call)
             cf.write(json.dumps(call, ensure_ascii=False) + "\n")
+            if r["error"]:
+                print(f"  ! {s.id}#{k} {r['error']}", file=sys.stderr)
+                continue   # API 오류: 쌍을 만들지 않아 채점에서 빠진다. 건수·ID는 summary의 failed에 남는다
             for team_name, label in s.labels.items():
                 if team_name in excluded:   # 라벨 엑셀에 남은 PMO 쌍은 채점에서 뺀다 (테스트계획 1장)
                     continue
@@ -791,34 +808,39 @@ def main() -> int:
                         "reason": (r.get("reasons") or {}).get(team_name, r.get("error"))}
                 pairs.append(pair)
                 pf.write(json.dumps(pair, ensure_ascii=False) + "\n")
-            if r["error"]:
-                print(f"  ! {s.id}#{k} {r['error']}", file=sys.stderr)
             print(f"  {done}/{len(jobs)} {s.id} {r['latency_ms'] / 1000:.1f}s", flush=True)
 
-    latencies = sorted(c["latency_ms"] for c in calls if c["latency_ms"] is not None)
+    judged = [c for c in calls if c["status"] == OK]
+    latencies = sorted(c["latency_ms"] for c in judged)
     judged_pairs = {(s.id, t["name"]) for s, p, _ in problems for t in p["teams"]}
     labeled_pairs = {(s.id, team) for s, _, _ in problems for team in s.labels}
     summary = {
         "project": args.project, "model": model, "effort": args.effort, "prompt_version": PROMPT_VERSION,
+        "prompt_hash": sorted({c["prompt_hash"] for c in judged}),   # 한 실행 안에서는 1개여야 정상
+        "status_counts": dict(Counter(c["status"] for c in calls)),
         "gold_diff": args.gold_diff, "repeat": args.repeat, "sets": args.sets, "scenarios": len(problems),
         "input_errors": input_errors,
         "unlabeled_pairs": len(judged_pairs - labeled_pairs),
         "private_skipped": [s.id for s in private],  # 팀 내부 문서라 판정·채점에서 뺀 변경
         "minor_skipped": [s.id for s in minor],      # 경미한 변경이라 판정·채점에서 뺀 변경
         "minor_misses": minor_misses,                # 그중 영향 있음 라벨이 있는 변경 → 경미 규칙 담당에게
-        "call_errors": sum(bool(c["error"]) for c in calls),
-        "fallback_teams": sum(len(c["fallback"] or []) for c in calls),
+        "call_errors": sum(c["status"] == API_ERROR for c in calls),
+        # API 오류로 채점에서 뺀 변경 (--only로 다시 돌린다)
+        "failed": sorted({c["scenario"] for c in calls if c["status"] == API_ERROR}),
+        "fallback_teams": sum(len(c["fallback"] or []) for c in judged),
+        # 성공한 호출만 (오류는 바로 끝나 시간이 짧게 잡힌다)
         "latency_ms": {"mean": round(statistics.mean(latencies)) if latencies else None,
+                       "p50": round(statistics.median(latencies)) if latencies else None,
                        "p95": latencies[max(0, math.ceil(len(latencies) * 0.95) - 1)] if latencies else None},
-        "tokens": {"input": sum(c["input_tokens"] or 0 for c in calls),
-                   "output": sum(c["output_tokens"] or 0 for c in calls)},
+        "tokens": {"input": sum(c["input_tokens"] for c in judged),
+                   "output": sum(c["output_tokens"] for c in judged)},
         "metrics": metrics(pairs),
         # 묶음별로도 본다: 대조셋만의 점수는 전체 점수에 묻히지 않게 따로 낸다 (테스트계획 2장 ②)
         "metrics_by_set": {name: metrics([p for p in pairs if p["set"] == name]) for name in args.sets},
         "consistency": consistency(pairs) if args.repeat > 1 else None,
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps({k: summary[k] for k in ("metrics", "metrics_by_set", "consistency", "latency_ms", "call_errors",
+    print(json.dumps({k: summary[k] for k in ("metrics", "metrics_by_set", "consistency", "latency_ms", "status_counts", "prompt_hash", "call_errors", "failed",
                                                "fallback_teams", "unlabeled_pairs", "private_skipped",
                                                "minor_skipped", "minor_misses")},
                      ensure_ascii=False, indent=2))
