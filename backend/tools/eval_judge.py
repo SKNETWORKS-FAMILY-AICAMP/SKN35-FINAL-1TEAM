@@ -676,9 +676,11 @@ def team_signals(
         private = [name for name, doc in shown.items() if doc.private]
         paths = reference_signals(entities, scenario.document, team_docs, private)
     if RELATED in signals:
-        # team_objects가 바뀐 문서와 읽지 못한 문서를 이미 뺐다 → 팀 문서 목록을 그대로 쓴다
+        # team_objects가 바뀐 문서와 읽지 못한 문서를 이미 뺐다. '팀 내부' 문서는 운영처럼 검색에서부터 뺀다
         team_docs = {
-            tid: [embeddings.document(doc.name, shown[doc.name].path) for doc in team.documents]
+            tid: [
+                embeddings.document(doc.name, shown[doc.name].path) for doc in team.documents if not doc.team_private
+            ]
             for tid, team in teams.items()
         }
         paragraphs = related_signals(rows, team_docs, embeddings, min_similarity)

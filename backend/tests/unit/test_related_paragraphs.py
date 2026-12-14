@@ -46,3 +46,59 @@ def test_signals_are_grouped_by_team_and_failures_do_not_raise(monkeypatch):
     monkeypatch.setattr(related, "_search", broken)
     assert related.related_signals({"project_id": 1}, [_row("SFR-012", "a", "b")]) == ({}, {"error": "ConnectionError"})
     assert related.related_signals({}, [_row("SFR-012", "a", "b")]) == ({}, {"skipped": "no_project"})
+
+
+def test_location_follows_change_row_shape_from_chunk_sources():
+    def src(**location):
+        return [{"order": 1, "location": location}]
+
+    assert related.chunk_location("2. 기능 요구사항", src(row=5, sheet_number=3)) == "2. 기능 요구사항"
+    assert related.chunk_location("3. 보안 > 접근 통제", src(page=4, index=12)) == "4쪽 > 3. 보안 > 접근 통제"
+    assert related.chunk_location("화면 목록", src(slide=2)) == "슬라이드 2 > 화면 목록"
+    # 제목이 없을 때만 번호 (스캔·평문 PDF, 제목 없는 시트)
+    assert related.chunk_location(None, src(page=7, index=0)) == "7쪽 > 문단 1"
+    assert related.chunk_location("", src(row=12)) == "12행"
+    assert related.chunk_location(None, []) == ""
+
+
+def test_team_private_versions_are_not_searched(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.core.enums import DocumentGrade
+
+    versions = [
+        SimpleNamespace(document_id=1, version_id=10, project_team_id=7, document_grade=DocumentGrade.PROJECT_PRIVATE),
+        SimpleNamespace(document_id=2, version_id=20, project_team_id=7, document_grade=DocumentGrade.TEAM_PRIVATE),
+        SimpleNamespace(document_id=3, version_id=30, project_team_id=8, document_grade=DocumentGrade.TEAM_PRIVATE),
+        SimpleNamespace(document_id=9, version_id=90, project_team_id=8, document_grade=DocumentGrade.PROJECT_PRIVATE),
+    ]
+    searched = []
+
+    async def list_versions(db, project_id):
+        return versions
+
+    async def search(db, vector, *, project_id, revision, version_ids, limit):
+        searched.append(tuple(version_ids))
+        return []
+
+    class FakeEngine:
+        async def dispose(self):
+            pass
+
+    monkeypatch.setattr(related.doc_repo, "list_team_head_versions", list_versions)
+    monkeypatch.setattr(related, "search_chunks", search)
+    monkeypatch.setattr(related, "create_async_engine", lambda *a, **k: FakeEngine())
+    monkeypatch.setattr(related, "AsyncSession", lambda engine: _NullSession())
+    import asyncio
+
+    # 문서 9가 바뀐 문서 → 팀 8은 팀 내부 문서뿐이라 검색하지 않는다
+    assert asyncio.run(related._search({"project_id": 1, "document_id": 9}, [[1.0]], "r")) == {}
+    assert searched == [(10,)]
+
+
+class _NullSession:
+    async def __aenter__(self):
+        return None
+
+    async def __aexit__(self, *exc):
+        return False

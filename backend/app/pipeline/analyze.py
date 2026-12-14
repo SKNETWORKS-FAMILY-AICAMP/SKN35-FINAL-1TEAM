@@ -93,8 +93,12 @@ _FINGERPRINT_FILES = (
     _PIPELINE_DIR / "models.py",      # Block·ParsedDocument 형식
     _PIPELINE_DIR / "diff" / "diff.py",  # mask.find_injections가 쓰는 paragraph_refs·location_label
 )
-# 청크만 바꾸는 코드 (파싱 지문에 더해 임베딩 서명에 넣는다)
-_CHUNKING_DIRS = (_PIPELINE_DIR / "chunking", _PIPELINE_DIR / "entities")
+# 청크만 바꾸는 코드 (파싱 지문에 더해 임베딩 서명에 넣는다). 바뀌면 모든 HEAD 문서를 다시 임베딩하므로
+# build_chunks가 실제로 쓰는 것만 넣는다. entities/ 폴더 전체를 넣으면 청크와 상관없는 references.py(판정 참조 경로)를
+# 고쳐도 전부 다시 임베딩된다. build_chunks가 새 모듈을 import하면 여기에 더한다
+# (test_chunking_fingerprint_covers_build_chunks_imports가 잡는다).
+_CHUNKING_DIRS = (_PIPELINE_DIR / "chunking",)
+_CHUNKING_FILES = (_PIPELINE_DIR / "entities" / "extract.py",)   # chunk.py가 ID를 찾을 때 쓴다
 _NO_KEY_MESSAGE = "개인정보 마스킹 키가 설정되지 않아 분석할 수 없습니다. 관리자에게 알려 주세요."
 
 _HWP_EXTENSIONS = {"hwp", "hwpx"}
@@ -350,7 +354,7 @@ def pipeline_fingerprint() -> str:
 @lru_cache(maxsize=1)
 def chunking_fingerprint() -> str:
     """청크를 바꾸는 코드의 해시. 파싱 캐시는 그대로 두고 임베딩만 다시 만들 때 쓴다."""
-    return _code_hash({p for d in _CHUNKING_DIRS for p in d.rglob("*.py")})
+    return _code_hash({p for d in _CHUNKING_DIRS for p in d.rglob("*.py")} | set(_CHUNKING_FILES))
 
 
 def _code_hash(files: set[Path]) -> str:
