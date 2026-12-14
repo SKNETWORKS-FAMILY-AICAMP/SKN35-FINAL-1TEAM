@@ -65,7 +65,7 @@ function SubmitPage() {
   const [documentId, setDocumentId] = useState<string | null>(null)
   // 분석 시작 응답의 version_id (Redis 임시 ID). 분석 결과·영향 팀·승인 요청을 이 값으로 부른다
   const [versionId, setVersionId] = useState<number | null>(null)
-  const [approvalSent, setApprovalSent] = useState<{ teamCount: number } | null>(null)
+  const [approvalSent, setApprovalSent] = useState<{ teamCount: number; minor: boolean } | null>(null)
   const [approverId, setApproverId] = useState<number | null>(null)
 
   const { data: documents = [] } = useQuery(documentQueries.list(project.project_id))
@@ -139,6 +139,8 @@ function SubmitPage() {
     enabled: versionId != null,
   })
   const analysisDone = analysis?.status === 'COMPLETED'
+  // 분석이 경미한 변경으로 판단하면 승인권자·문서 설정과 관계없이 바로 반영된다 (새 문서는 경미가 아니다)
+  const reviewMode: ApprovalMode = selectedDoc && analysis?.minor?.is_minor ? 'minor' : approvalMode
   const analysisFailed = analysis?.status === 'FAILED' || analysisError != null
   const failureMessage = analysisError
     ? errorMessage(analysisError, '분석 상태를 불러오지 못했습니다.')
@@ -152,7 +154,11 @@ function SubmitPage() {
 
   const approval = useMutation({
     mutationFn: (body: ApprovalRequestBody) => requestApproval(versionId!, body),
-    onSuccess: (_, body) => setApprovalSent({ teamCount: body.teams.length }),
+    onSuccess: (res, body) =>
+      setApprovalSent({
+        teamCount: res.approval_mode === 'MINOR' ? 0 : body.teams.length,
+        minor: res.approval_mode === 'MINOR',
+      }),
   })
 
   const restart = () => {
@@ -245,7 +251,7 @@ function SubmitPage() {
           isNewDocument={!selectedDoc}
           impact={impact.data}
           impactError={impact.isError}
-          approvalMode={approvalMode}
+          approvalMode={reviewMode}
           approverName={selectedApprover?.name ?? ''}
           submitting={approval.isPending}
           submitError={approval.error ? errorMessage(approval.error, '승인 요청을 보내지 못했습니다.') : ''}
@@ -260,14 +266,20 @@ function SubmitPage() {
             <i className="ri-checkbox-circle-line text-xl" />
           </span>
           <h2 className="mt-4 text-heading text-foreground-50">
-            {approvalMode === 'approver' ? '승인 요청을 보냈습니다' : 'HEAD에 반영했습니다'}
+            {approvalSent?.minor
+              ? '경미한 변경으로 HEAD에 반영했습니다'
+              : approvalMode === 'approver'
+                ? '승인 요청을 보냈습니다'
+                : 'HEAD에 반영했습니다'}
           </h2>
           <p className="mt-1.5 text-body leading-relaxed text-foreground-400">
             {selectedDoc ? `${selectedDoc.name} v${selectedDoc.version + 1}` : file?.name} · 알림
             대상 {approvalSent?.teamCount}팀 ·{' '}
-            {approvalMode === 'approver'
-              ? '승인자에게 알림이 갔습니다. 승인되면 검증된 3줄 요약이 팀에 발송됩니다.'
-              : 'HEAD에 반영되어 영향 팀에 알림이 발송됩니다.'}
+            {approvalSent?.minor
+              ? '승인과 영향 팀 알림 없이 반영했고, 변경 기록에 "자동 반영(경미)"로 남습니다.'
+              : approvalMode === 'approver'
+                ? '승인자에게 알림이 갔습니다. 승인되면 검증된 3줄 요약이 팀에 발송됩니다.'
+                : 'HEAD에 반영되어 영향 팀에 알림이 발송됩니다.'}
           </p>
           <div className="mt-5 flex flex-wrap justify-center gap-2">
             <Link

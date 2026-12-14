@@ -149,6 +149,14 @@ class PiiSummary(BaseModel):
     by_type: dict[str, int] = Field(default_factory=dict)
 
 
+class MinorInfo(BaseModel):
+    """경미한 변경 판단 (규칙, AI 아님). is_minor면 승인·영향 팀 알림 없이 바로 HEAD에 반영된다."""
+
+    is_minor: bool = False
+    reason: str = ""
+    typos: int = Field(default=0, ge=0)
+
+
 class DocumentAnalysisResult(BaseModel):
     version_id: int
     status: AnalysisStatus
@@ -159,6 +167,7 @@ class DocumentAnalysisResult(BaseModel):
     view: ChangeView | None = None
     warnings: list[str] = Field(default_factory=list)
     pii: PiiSummary | None = None
+    minor: MinorInfo | None = Field(default=None, description="경미한 변경 판단. 분석 전·예전 기록은 null")
     placeholder: bool = True
 
 

@@ -82,6 +82,7 @@ CONFIDENCE_TO_API = {"높음": "높음", "중간": "보통", "낮음": "낮음"}
 FAILED_REASON = "자동 판정을 하지 못해 놓치지 않도록 영향 있음으로 두었습니다. 직접 확인해 주세요."
 NO_KEY_REASON = "자동 판정이 설정되지 않아 놓치지 않도록 영향 있음으로 두었습니다. 직접 확인해 주세요."
 NO_CHANGE_REASON = "바뀐 내용이 없어 영향이 없습니다."
+MINOR_REASON = "경미한 변경(공백·문장 부호·받침 오타)이라 판정하지 않았습니다."
 # APITimeoutError는 APIConnectionError의 하위라, 작업에서 먼저 잡아 다시 시도하지 않는다
 TRANSIENT_ERRORS = (openai.APIConnectionError, openai.RateLimitError, openai.InternalServerError)
 
@@ -339,6 +340,19 @@ def _changed_rows(record: dict, analysis_id: int) -> list[dict] | None:
         return None
 
 
+def is_minor(record: dict) -> bool:
+    """분석이 경미한 변경으로 판단했는지. 경미하면 승인·알림 없이 반영되므로 요약·판정(LLM)을 부르지 않는다."""
+    return (record.get("result", {}).get("minor") or {}).get("is_minor") is True
+
+
+def minor_teams(info: dict) -> list[dict]:
+    """경미한 변경: LLM 없이 모든 후보 팀을 영향 없음으로 둔다 (알림은 승인 요청 단계에서 보내지 않는다)."""
+    return [
+        {"name": team["name"], "checked": False, "confidence": "높음", "reason": MINOR_REASON}
+        for team in _candidates(info)
+    ]
+
+
 def unchanged_teams(info: dict) -> list[dict]:
     """바뀐 내용이 없을 때: LLM을 부르지 않고 모든 후보 팀을 영향 없음으로 둔다 (제출자가 직접 추가할 수 있게 목록은 남긴다)."""
     return [
@@ -353,6 +367,8 @@ def summarize_impact(self, analysis_id: int) -> str:
     record = _load(analysis_id, SUMMARY_PART)
     if isinstance(record, str):
         return record
+    if is_minor(record):
+        return "COMPLETED" if _store(analysis_id, SUMMARY_PART, [], {"summary": {"calls": 0, "skipped": "minor"}}) else "SKIPPED"
     client = get_llm_client()
     log: dict = {}
     if client is None:
@@ -387,6 +403,9 @@ def judge_impact(self, analysis_id: int) -> str:
     if isinstance(record, str):
         return record
     info = record.get("impact_input") or {}
+    if is_minor(record):
+        teams = minor_teams(info)
+        return "COMPLETED" if _store(analysis_id, TEAMS_PART, teams, {"judge": {"calls": 0, "skipped": "minor"}}) else "SKIPPED"
     rows = _changed_rows(record, analysis_id)
     client = get_llm_client()
     log: dict = {}

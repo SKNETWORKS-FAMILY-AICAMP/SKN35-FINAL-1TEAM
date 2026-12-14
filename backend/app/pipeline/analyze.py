@@ -43,6 +43,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from app.pipeline.diff.diff import DocumentDiff, diff_documents, to_rows
+from app.pipeline.diff.minor import NEW_DOCUMENT, MinorCheck, classify_minor
 from app.pipeline.diff.three_way import OverwriteCheck, check_overwrite
 from app.pipeline.diff.view import ChangeView, change_view
 from app.pipeline.models import (
@@ -184,6 +185,7 @@ class AnalysisResult:
     # 산출물 ID(엔티티)는 여기서 뽑지 않는다. 판정(worker/tasks/impact.py)·청킹이 필요할 때 extract_entities를 부른다
     pii: MaskReport = field(default_factory=lambda: MaskReport({}))          # 새 파일에서 가린 개인정보 건수 (승인 화면 APV-07)
     view: ChangeView | None = None              # 변경 보기 묶음 (CHG-06): 바뀐 문단 + 앞뒤 1문단. 새 문서면 None
+    minor: MinorCheck = NEW_DOCUMENT            # 경미한 변경 판단 (승인·알림 없이 바로 반영할지)
 
     @property
     def rows(self) -> list[dict[str, str]]:
@@ -205,6 +207,7 @@ class AnalysisResult:
             "warnings": list(self.warnings),
             "pii": {"total": self.pii.total, "by_type": dict(self.pii.by_type)},
             "view": self.view.as_dict() if self.view else None,
+            "minor": self.minor.as_dict(),
         }
 
 
@@ -315,6 +318,7 @@ def analyze(
         diff=diff,
         view=change_view(head, mine, diff) if diff else None,
         overwrite=overwrite,
+        minor=classify_minor(head, mine, diff, overwrite),
         head_label=head_label,
         warnings=tuple(warnings),
         pii=prepared.pii,

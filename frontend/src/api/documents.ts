@@ -184,8 +184,19 @@ export interface VersionAnalysis {
   warnings?: string[] // 파싱 경고 (스캔본 의심 쪽, 병합 셀 등)
   pii?: PiiSummary // 가린 개인정보 (SEC-01·03, APV-07)
   view?: ChangeView | null // 변경 보기 묶음 (새 문서면 null). 승인 때 버전과 함께 저장돼 변경 보기 화면에 쓰인다
+  minor?: MinorInfo | null // 경미한 변경 판단 (규칙). is_minor 면 승인·영향 팀 알림 없이 바로 HEAD 에 반영된다
   // AI 지시로 보이는 문장(SUB-03)은 표시하지 않고 분석 실패(FAILED + error)로 온다
 }
+
+// backend MinorInfo: 공백·줄바꿈·문장부호·받침 오타만 바뀐 제출 (숫자·ID·기호·모음 변경은 경미 아님)
+export interface MinorInfo {
+  is_minor: boolean
+  reason: string // 화면에 그대로 보여 줄 한 줄
+  typos: number // 오타로 본 글자 수
+}
+
+// 승인 방식. MINOR = 경미한 변경 자동 반영 (기록에 "자동 반영(경미)")
+export type ApprovalModeValue = 'SKIP' | 'SELF' | 'NORMAL' | 'MINOR'
 
 // 개인정보 종류. 화면에는 [PHONE_1a2b3c4d] 같은 토큰으로 나온다 (같은 값은 같은 토큰)
 export type PiiType = 'RRN' | 'PHONE' | 'ACCOUNT' | 'ADDRESS'
@@ -209,6 +220,7 @@ export interface DocumentReview {
   approvalId: number // document_approval.approval_id. 승인·반려 요청에 쓴다
   analysisId: number // 제출 때 쓴 분석 임시 ID (analysis_version_id). 제출 취소·승인권자 변경은 approvalId를 쓴다
   approvalPolicy: ApprovalPolicy
+  autoMinor?: boolean // 경미한 변경으로 승인 없이 자동 반영된 버전 ("자동 반영(경미)")
   fileName: string
   headVersion: string
   candidateVersion: string
@@ -255,7 +267,7 @@ export interface VersionDetail {
   requested_at: string | null
   need_approval: 'Y' | 'N'
   is_self_approval: 'Y' | 'N' | null
-  approval_mode: 'SKIP' | 'SELF' | 'NORMAL' | null
+  approval_mode: ApprovalModeValue | null
   reject_reason: string | null
   original_filename: string | null
   file_ext: string | null // 점 없는 대문자. 예: "PDF"
@@ -269,6 +281,7 @@ export interface VersionDetail {
   overwrite: { count: number; message: string } | null
   warnings: string[]
   pii: PiiSummary | null
+  minor?: MinorInfo | null
   placeholder: boolean
 }
 
@@ -294,6 +307,7 @@ export function reviewFromVersion(detail: VersionDetail, extra?: DocumentReview)
     approver: detail.approver ?? '',
     approvalId: detail.approval_id ?? 0,
     approvalPolicy: detail.need_approval === 'N' ? 'SKIP' : 'REQUIRED',
+    autoMinor: detail.approval_mode === 'MINOR',
     fileName: detail.original_filename ?? '',
     headVersion: versionLabel(detail.head_version_number) || '없음',
     candidateVersion: versionLabel(detail.version_number) || '새 버전',
@@ -455,7 +469,7 @@ export interface ApproverChangeResponse {
   to_user_id: number // 새 승인권자의 project_member_id
   status: SubmissionStatus
   is_self_approval: 'Y' | 'N'
-  approval_mode: 'SKIP' | 'SELF' | 'NORMAL'
+  approval_mode: ApprovalModeValue
   version_number: number | null
 }
 

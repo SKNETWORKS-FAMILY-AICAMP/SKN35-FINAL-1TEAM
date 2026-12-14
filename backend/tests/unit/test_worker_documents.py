@@ -299,7 +299,7 @@ def test_cache_fingerprint_covers_prepare_imports():
         " | {p.resolve() for p in analyze._FINGERPRINT_FILES}\n"
         "skip = ('__init__.py',)\n"
         # analyze.py가 import하지만 analyze() 단계(캐시 밖)에서만 쓰는 모듈
-        "after_cache = {'three_way.py', 'view.py', 'extract.py'}\n"
+        "after_cache = {'three_way.py', 'view.py', 'extract.py', 'minor.py'}\n"
         "missing = sorted(str(f) for f in files - covered if f.name not in skip"
         " and f.name not in after_cache and '/app/core/' not in str(f) and '/app/storage/' not in str(f))\n"
         "print('\\n'.join(missing))\n"
@@ -329,7 +329,7 @@ def test_chunking_fingerprint_covers_build_chunks_imports():
         " | {p.resolve() for d in analyze._FINGERPRINT_DIRS for p in d.rglob('*.py')}"
         " | {p.resolve() for p in analyze._FINGERPRINT_FILES}\n"
         # analyze.py 자신이 import하는 것 중 청크에 들어가지 않는 모듈 (diff 보기·3자 비교)
-        "after_cache = {'three_way.py', 'view.py'}\n"
+        "after_cache = {'three_way.py', 'view.py', 'minor.py'}\n"
         "missing = sorted(str(f) for f in files - covered if f.name != '__init__.py'"
         " and f.name not in after_cache and '/app/core/' not in str(f) and '/app/storage/' not in str(f))\n"
         "print('\\n'.join(missing))\n"

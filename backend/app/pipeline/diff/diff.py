@@ -30,6 +30,7 @@ from app.pipeline.models import (
 )
 from app.pipeline.normalizing.normalize import (
     content_key,
+    expression_key,
     finalize_blocks,
     normalize_text,
 )
@@ -188,7 +189,7 @@ def segments(old: str, new: str) -> tuple[Segment, ...]:
 
 def _modified(o: ParagraphRef, n: ParagraphRef, ratio: float) -> Change:
     return Change(ChangeType.MODIFIED, o, n, similarity=round(ratio, 3),
-                  trivial=content_key(o.norm) == content_key(n.norm), segments=segments(o.text, n.text))
+                  trivial=expression_key(o.norm) == expression_key(n.norm), segments=segments(o.text, n.text))
 
 
 def _same_page(o: ParagraphRef, n: ParagraphRef) -> bool:

@@ -434,7 +434,9 @@ function ReviewStep({
               }
               className="h-9 w-full cursor-pointer whitespace-nowrap rounded-md bg-primary-500 text-body font-semibold text-background-950 shadow-glow transition hover:bg-primary-400 disabled:cursor-default disabled:opacity-60"
             >
-              {approvalMode === 'self'
+              {approvalMode === 'minor'
+                ? '경미한 변경으로 바로 반영'
+                : approvalMode === 'self'
                 ? '본인 승인으로 반영'
                 : approvalMode === 'skip'
                   ? 'HEAD에 바로 반영'
@@ -446,7 +448,9 @@ function ReviewStep({
               </p>
             )}
             <p className="mt-2 text-caption leading-relaxed text-foreground-600">
-              {approvalMode === 'self'
+              {approvalMode === 'minor'
+                ? `${analysis.minor?.reason ?? ''} 승인과 영향 팀 알림 없이 반영되고 "자동 반영(경미)"로 기록됩니다.`
+                : approvalMode === 'self'
                 ? '본인 승인: PM·PL은 자기 문서를 바로 승인합니다. 감사 로그에 "자기 승인"으로 남습니다.'
                 : approvalMode === 'skip'
                   ? '승인 생략 문서라 승인 없이 반영됩니다. 영향 팀 알림은 똑같이 갑니다.'

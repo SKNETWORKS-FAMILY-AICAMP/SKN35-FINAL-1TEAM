@@ -317,6 +317,44 @@ async def test_immediate_approval_notifies_impact_team_without_request_or_result
     assert event["data"]["type"] == NotificationType.DOCUMENT_CHANGE.value
 
 
+async def mark_minor(env, analysis_id, is_minor=True):
+    """워커가 저장한 경미 판단을 흉내 낸다 (판단 규칙 자체는 test_minor_change.py)."""
+    record = json.loads(await env.redis.get(service._analysis_key(analysis_id)))
+    record["result"]["minor"] = {"is_minor": is_minor, "reason": "테스트", "typos": 0}
+    await service._save_analysis(analysis_id, record)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("skip", [False, True])
+async def test_minor_change_goes_to_head_without_approval_or_notification(env, monkeypatch, skip):
+    """경미한 변경: 문서 설정·승인권자와 관계없이 바로 HEAD, 승인 요청·영향 팀 알림 없음."""
+    document = existing_document(env, skip=skip)
+    started = await analyzed(env, 3, 103 if skip else 101, 10, document)
+    await mark_minor(env, started.version_id)
+    sender = AsyncMock(return_value=1)
+    monkeypatch.setattr(notification_service.manager, "send_to_user", sender)
+    response = await service.request_document_approval(
+        env.db, started.version_id,
+        ApprovalRequest(teams=["team 20"], excludeReason="", summaryOverride=""), env.user(3)
+    )
+    assert (response.status, response.version_number, response.approval_mode) == (
+        ApprovalStatus.APPROVED, 2, ApprovalMode.MINOR,
+    )
+    sender.assert_not_awaited()
+    assert env.session.scalar(select(func.count()).select_from(Notification)) == 0
+    assert env.session.get(Document, response.document_id).head_version_id == response.version_id
+    detail = await service.get_version_analysis(env.db, response.version_id, env.user(3))
+    assert detail.approval_mode == ApprovalMode.MINOR and detail.minor.is_minor
+
+
+@pytest.mark.asyncio
+async def test_new_document_is_never_minor_even_if_record_says_so(env):
+    started = await analyzed(env, 3, 101, 10)
+    await mark_minor(env, started.version_id)
+    response = await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
+    assert response.status == ApprovalStatus.PENDING and response.approval_mode == ApprovalMode.NORMAL
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("self_approval", [True, False])
 async def test_changing_approver_delivers_request_or_immediate_impact(env, monkeypatch, self_approval):
@@ -611,7 +649,7 @@ async def test_analysis_snapshot_is_saved_with_submission(env, mode, override):
         "upload_id": record["upload_id"],
         "file_size": record["file_size"],
         "original_filename": record["original_filename"],
-        **{key: record["result"][key] for key in ("parser", "overwrite", "warnings", "pii", "placeholder")},
+        **{key: record["result"][key] for key in ("parser", "overwrite", "warnings", "pii", "minor", "placeholder")},
         "content": None,
         "notification_targets": {
             "project_id": 1, "team_ids": [20], "summary": "\n".join(expected_summary)

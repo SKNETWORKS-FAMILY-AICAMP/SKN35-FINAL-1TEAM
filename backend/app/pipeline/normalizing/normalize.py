@@ -65,6 +65,29 @@ def content_key(norm: str) -> str:
     return "".join(parts)
 
 
+# 경미한 변경(표현 수정) 판단에서 지워도 되는 글자: 공백과 '뜻이 없는' 문장 부호만.
+# 허용 목록이다. ○×△☑☐≤≥<>=+%*/|&@#₩$_ 처럼 값·조건·체크 표시가 되는 기호는 지우지 않는다
+_EXPRESSION_IGNORABLE = re.compile(r"[\s.,;:!?·'\"`()\[\]{}〈〉《》「」『』【】…、。\-~]+")
+
+
+def expression_key(norm: str) -> str:
+    """'표현 수정'(경미한 변경) 비교 키: 공백·문장 부호만 뺀 글자. 둘이 같으면 표현만 바뀐 것이다.
+
+    content_key와 다른 점 (경미 = 승인·알림 없이 바로 반영이라 더 보수적이다):
+    - 기호는 허용 목록(_EXPRESSION_IGNORABLE)만 지운다. '지원 ○'→'지원 ×', '≤ 10'→'≥ 10', '5%'→'5'는 값이 바뀐 것이다
+    - 대소문자를 구분한다. API 명세의 필드명('userId'→'userID')은 다른 값이다
+    - 숫자 덩어리는 content_key와 같이 그대로 둔다 (천 단위 쉼표만 표현 차이)
+    """
+    parts = []
+    pos = 0
+    for m in _NUMBER.finditer(norm):
+        parts.append(_EXPRESSION_IGNORABLE.sub("", norm[pos:m.start()]))
+        parts.append("\x00" + _THOUSANDS.sub("", m[0]) + "\x00")   # 숫자 경계 표시: '1 2' ≠ '12'
+        pos = m.end()
+    parts.append(_EXPRESSION_IGNORABLE.sub("", norm[pos:]))
+    return "".join(parts)
+
+
 def text_hash(norm: str) -> str:
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
 

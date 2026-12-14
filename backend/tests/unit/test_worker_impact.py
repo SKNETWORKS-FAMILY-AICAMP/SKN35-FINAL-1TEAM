@@ -353,6 +353,36 @@ def test_unchanged_document_skips_llm_and_marks_teams_unaffected(env):
     assert record["impact_log"]["judge"]["skipped"] == "no_changes"
 
 
+def test_minor_change_skips_llm_and_marks_teams_unaffected(env):
+    """경미한 변경(받침 오타·문장 부호)은 승인·알림 없이 반영되므로 요약·판정 LLM을 부르지 않는다."""
+    client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, True), judgment(6, True)]),
+                     summary=SummaryOutput(lines=["요약"]))
+    use_llm(env, client)
+    analyzed(env, 22, new=HEAD.replace("기준은", "기준은,"))
+
+    assert run(22) == "COMPLETED"
+    impact, record = impact_of(env, 22)
+    assert record["result"]["minor"]["is_minor"] is True
+    assert client.calls == {}
+    assert impact.summary == [] and impact.summaryReady and impact.teamsReady and not impact.placeholder
+    assert [(t.name, t.checked) for t in impact.impactTeams] == [("주문·결제", False), ("QA", False)]
+    assert impact.impactTeams[0].reason == tasks.MINOR_REASON
+    assert record["impact_log"]["judge"]["skipped"] == "minor"
+    assert record["impact_log"]["summary"]["skipped"] == "minor"
+
+
+def test_value_change_is_not_minor_and_calls_llm(env):
+    client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, True), judgment(6, False)]),
+                     summary=SummaryOutput(lines=["요약"]))
+    use_llm(env, client)
+    analyzed(env, 23)  # 50,000원 → 70,000원
+
+    run(23)
+    _, record = impact_of(env, 23)
+    assert record["result"]["minor"]["is_minor"] is False
+    assert client.calls == {"SummaryOutput": 1, "JudgeOutput": 1}
+
+
 def test_rows_failure_falls_back_to_all_teams_affected_not_unaffected(env):
     client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, False), judgment(6, False)]),
                      summary=SummaryOutput(lines=["요약"]))

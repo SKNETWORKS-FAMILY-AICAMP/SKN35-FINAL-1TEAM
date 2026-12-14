@@ -823,6 +823,7 @@ export const implementedHandlers = [
         approval_id: versionId,
         version_number: direct ? (doc?.version ?? 0) + 1 : null,
         status: direct ? 'APPROVED' : 'PENDING',
+        approval_mode: started?.mode === 'self' ? 'SELF' : started?.mode === 'skip' ? 'SKIP' : 'NORMAL',
       })
     },
   ),

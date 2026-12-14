@@ -680,9 +680,17 @@ async def get_version_analysis(
             "overwrite": metadata.get("overwrite"),
             "warnings": metadata.get("warnings", []),
             "pii": metadata.get("pii"),
+            "minor": metadata.get("minor"),
             "placeholder": metadata.get("placeholder", False),
         }
     )
+
+
+def _is_minor(record: dict) -> bool:
+    """워커가 저장한 경미 판단. 예전 기록(판단 없음)·새 문서는 경미가 아니다.
+    기준 버전 = 현재 HEAD는 _validate_submission이 승인 요청 시점에 다시 확인한다 (분석 뒤 HEAD가 바뀌면 거절)."""
+    minor = record["result"].get("minor") or {}
+    return minor.get("is_minor") is True and record.get("base_version_id") is not None
 
 
 def _final_summary(record: dict, body: ApprovalRequest) -> list[str]:
@@ -822,6 +830,7 @@ async def request_document_approval(
                             "overwrite",
                             "warnings",
                             "pii",
+                            "minor",
                             "placeholder",
                         )
                     },
@@ -832,8 +841,12 @@ async def request_document_approval(
             )
             skip = document.need_approval == YN.N
             self_approval = approver.project_member_id == member.project_member_id
+            # 경미한 변경은 문서 설정·승인권자와 관계없이 바로 반영한다. 클라이언트 값이 아니라 워커가 저장한 분석 결과로 판단한다
+            minor = _is_minor(record)
             mode = (
-                ApprovalMode.SKIP
+                ApprovalMode.MINOR
+                if minor
+                else ApprovalMode.SKIP
                 if skip
                 else ApprovalMode.SELF
                 if self_approval
@@ -843,7 +856,7 @@ async def request_document_approval(
                 db,
                 version_id=version.version_id,
                 to_user_id=member.project_member_id
-                if skip
+                if skip or minor
                 else approver.project_member_id,
                 from_user_id=member.project_member_id,
                 approval_mode=mode,
@@ -854,11 +867,13 @@ async def request_document_approval(
                 )
                 file_moves.append((moved_from, moved_to))
                 await _complete_approval(db, document, version, approval)
-                deliveries.extend(
-                    await notification_service.create_impact_notifications(
-                        db, approval, version.name, targets
+                # 경미한 변경은 영향 팀 알림을 보내지 않는다 (오타마다 알림이 가면 알림 피로). 기록에는 '자동 반영(경미)'로 남는다
+                if mode != ApprovalMode.MINOR:
+                    deliveries.extend(
+                        await notification_service.create_impact_notifications(
+                            db, approval, version.name, targets
+                        )
                     )
-                )
             else:
                 deliveries.append(
                     await notification_service.create_approval_notification(

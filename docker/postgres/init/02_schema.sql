@@ -2,7 +2,7 @@ BEGIN;
 
 -- ENUM 타입
 CREATE TYPE approval_status     AS ENUM ('APPROVED', 'PENDING', 'REJECTED', 'CANCELED');
-CREATE TYPE approval_mode       AS ENUM ('SKIP', 'SELF', 'NORMAL');
+CREATE TYPE approval_mode       AS ENUM ('SKIP', 'SELF', 'NORMAL', 'MINOR');
 CREATE TYPE yn                  AS ENUM ('Y', 'N');
 CREATE TYPE user_level          AS ENUM ('LIMITED', 'MANAGER', 'ADMIN');
 CREATE TYPE user_status         AS ENUM ('INVITED', 'ACTIVE');
@@ -163,7 +163,7 @@ CREATE TABLE document_approval (
     created_at     timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     decided_at     timestamptz,
     CONSTRAINT ck_approval_self_flag CHECK ((is_self_approval = 'Y') = (to_user_id = from_user_id)),
-    CONSTRAINT ck_approval_mode CHECK (approval_mode IN ('NORMAL', 'SELF', 'SKIP')),
+    CONSTRAINT ck_approval_mode CHECK (approval_mode IN ('NORMAL', 'SELF', 'SKIP', 'MINOR')),
     CONSTRAINT ck_approval_reject_reason CHECK (status <> 'REJECTED' OR reject_reason IS NOT NULL),
     CONSTRAINT ck_approval_decided_at CHECK (status = 'PENDING' OR decided_at IS NOT NULL)
 );

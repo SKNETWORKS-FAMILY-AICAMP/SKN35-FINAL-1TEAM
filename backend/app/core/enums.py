@@ -35,6 +35,7 @@ class ApprovalMode(str, enum.Enum):
     SKIP = "SKIP"
     SELF = "SELF"
     NORMAL = "NORMAL"
+    MINOR = "MINOR"     # 경미한 변경 자동 반영 (승인·영향 팀 알림 없음, 기록에 '자동 반영(경미)')
 
 
 class ProjectMemberRole(str, enum.Enum):

@@ -175,7 +175,9 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
             <dt className="text-foreground-500">승인권자</dt>
             <dd className="text-foreground-200">
               {review.approver}
-              {review.approver === review.submitter && ' (자기 승인)'}
+              {review.autoMinor
+                ? ' (자동 반영(경미))'
+                : review.approver === review.submitter && ' (자기 승인)'}
             </dd>
           </div>
           <div className="flex justify-between gap-2">
