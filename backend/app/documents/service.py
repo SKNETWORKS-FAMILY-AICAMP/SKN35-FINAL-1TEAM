@@ -373,20 +373,31 @@ async def _judge_document_impact(record: dict) -> DocumentImpactResult:
     return DocumentImpactResult(placeholder=True)
 
 
+async def validate_document_upload(
+    db: AsyncSession, project_id: int, current_user: User
+) -> None:
+    """파일 수신 전 준비 단계와 실제 저장 단계에서 같은 업로드 권한을 검사한다."""
+    project = await project_repo.get_company_project(
+        db, project_id, current_user.company_id
+    )
+    if project is None:
+        raise NotFoundError("프로젝트를 찾을 수 없습니다.")
+    if await project_repo.get_project_member(db, project_id, current_user.user_id) is None:
+        raise ForbiddenError("프로젝트 멤버만 문서를 업로드할 수 있습니다.")
+
+
 async def upload_document_file(
     db: AsyncSession,
     file: UploadFile,
     project_id: int,
     current_user: User,
+    *,
+    upload_id: str | None = None,
 ) -> DocumentUploadResponse:
     """파일 검증 후 회사별 temp에 최초 저장하고 upload_id를 발급한다."""
     saved_key = None
     try:
-        project = await project_repo.get_company_project(db, project_id, current_user.company_id)
-        if project is None:
-            raise NotFoundError("프로젝트를 찾을 수 없습니다.")
-        if await project_repo.get_project_member(db, project_id, current_user.user_id) is None:
-            raise ForbiddenError("프로젝트 멤버만 문서를 업로드할 수 있습니다.")
+        await validate_document_upload(db, project_id, current_user)
         filename = file.filename
         if (
             not filename
@@ -395,7 +406,7 @@ async def upload_document_file(
             or any(char in filename for char in ("\\", "/", ":", "\x00"))
         ):
             raise AppError("올바르지 않은 파일명입니다.")
-        upload_id = uuid4().hex
+        upload_id = upload_id or uuid4().hex
         stored_filename = f"{upload_id}{Path(filename).suffix.lower()}"
         key = company_key(current_user.company_id, "temp", stored_filename)
         size, file_hash = await _save_uploaded_file(file, key, filename)
@@ -1203,7 +1214,7 @@ async def list_documents(db: AsyncSession, current_user: User, project_id: int):
     return documents
 
 
-async def download_document(
+async def resolve_document_download(
     db: AsyncSession,
     current_user: User,
     filename: str | None = None,
@@ -1232,6 +1243,18 @@ async def download_document(
     if not version.s3_path:
         raise NotFoundError("제출 파일을 찾을 수 없습니다.")
     key = _document_key(version.s3_path, current_user.company_id)
+    return version, key
+
+
+async def download_document(
+    db: AsyncSession,
+    current_user: User,
+    filename: str | None = None,
+    version_id: int | None = None,
+):
+    version, key = await resolve_document_download(
+        db, current_user, filename=filename, version_id=version_id
+    )
     context = _open_storage(key)
     path = await context.__aenter__()
     try:

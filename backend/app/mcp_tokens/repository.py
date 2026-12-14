@@ -41,6 +41,14 @@ async def get_token_by_hash(
     )
 
 
+async def get_token_by_id(db: AsyncSession, token_id: int) -> MCPPersonalToken | None:
+    return await db.scalar(
+        select(MCPPersonalToken)
+        .where(MCPPersonalToken.token_id == token_id)
+        .execution_options(populate_existing=True)
+    )
+
+
 async def revoke_owned_token(
     db: AsyncSession, token_id: int, user_id: int, company_id: int, now: datetime
 ) -> bool:

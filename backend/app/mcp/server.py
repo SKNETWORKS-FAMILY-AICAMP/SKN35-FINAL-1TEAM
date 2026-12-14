@@ -21,7 +21,15 @@ def _allowed_values(name: str, defaults: list[str]) -> list[str]:
 mcp_server = MCPServer(
     name="Heady",
     version="0.1.0",
-    instructions="헤디의 인증된 사용자만 사용하는 서버입니다. whoami로 현재 사용자를 확인할 수 있습니다.",
+    instructions=(
+        "헤디의 인증된 사용자만 사용하는 서버입니다. whoami로 현재 사용자를 확인합니다. "
+        "문서 업로드는 prepare_document_upload로 링크를 발급하고 사용자에게 "
+        "upload_page_url을 제공합니다. 사용자가 파일을 보낸 뒤 get_document_upload_status로 "
+        "status=uploaded를 확인해야 완료입니다. 업로드는 임시 저장이며 분석·제출은 별도입니다. "
+        "다운로드는 list_documents의 headVersionId로 download_document를 호출하고 "
+        "반환된 링크를 제공합니다. 파일 전송 링크는 5분간 유효합니다. "
+        "사용자의 로컬 파일 경로나 채팅 첨부파일이 서버에 자동 전달된다고 가정하지 않습니다."
+    ),
 )
 
 
@@ -29,7 +37,7 @@ register_tools(mcp_server)
 
 
 # 여러 사용자가 같은 MCP 세션을 공유하지 않도록 요청마다 독립적으로 처리한다.
-# SDK 기본 /mcp 경로를 /로 바꿔 부모 앱의 /mcp 마운트와 중복되지 않게 한다.
+# SDK 내부 경로를 /로 지정해 최종 주소를 /mcp/protocol/로 만든다.
 mcp_http_app = mcp_server.streamable_http_app(
     streamable_http_path="/",
     stateless_http=True,

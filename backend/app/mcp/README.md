@@ -14,15 +14,17 @@ backend 디렉터리에서 기존 API 서버를 실행하면 MCP도 함께 시�
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-- MCP 주소: `http://127.0.0.1:8000/mcp/` (끝의 `/` 포함)
+- MCP 주소: `http://127.0.0.1:8000/mcp/protocol/` (끝의 `/` 포함)
 - 전송 방식: Streamable HTTP, stateless, JSON 응답
 - 클라이언트 요청 헤더: `Authorization: Bearer <MCP 개인 토큰>`
-- 제공 도구: `whoami` (입력 없음, 읽기 전용)
-- 결과: `user_id`, `company_id`, `user_type`
+- 제공 도구: `whoami`, `list_documents`, `prepare_document_upload`,
+  `get_document_upload_status`, `download_document`
+- `whoami` 결과: `user_id`, `company_id`, `user_type`
 
 토큰은 헤더 설정이 가능한 MCP 클라이언트에 등록한다. `whoami`는 요청의 인증
-사용자만 반환하며 토큰·비밀번호·이메일을 응답하지 않는다. 현재 문서 업로드·다운로드와
-검색 도구는 아직 등록하지 않았다. MCP 엔드포인트는 Swagger의 REST API 목록과 별개다.
+사용자만 반환하며 토큰·비밀번호·이메일을 응답하지 않는다. 문서 도구는 기존 문서 서비스를
+재사용한다. 검색 도구는 아직 등록하지 않았다. MCP 엔드포인트는 Swagger의 REST API
+목록과 별개다. 파일 전송과 Claude/ChatGPT 연결 조건은 [파일 전송 가이드](FILE_TRANSFERS.md)를 참고한다.
 
 ## 개인 토큰 관리 API
 
@@ -34,18 +36,27 @@ router → service → repository → model 구조를 사용한다.
 app/api.py                    /api/v1
 └─ mcp_tokens/router.py       /mcp-tokens
 
-app/main.py                   /mcp/ (AI 도구용 MCP 프로토콜)
+app/main.py                   /mcp/protocol/ (AI 도구용 MCP 프로토콜)
 └─ mcp/server.py
    └─ mcp/tools/__init__.py   도구 등록부
-      └─ identity.py         whoami
+      ├─ identity.py         whoami
+      └─ documents.py        문서 목록·업로드 준비/상태·다운로드
+
+app/main.py
+└─ mcp/router.py              /mcp (MCP용 HTTP API 등록부)
+   └─ routers/
+      └─ files.py            /files (5분 전송권 검증 → 기존 문서 서비스)
 ```
 
 웹 화면용 API는 `app/api.py`에 직접 등록하고, AI 도구용 기능은 `mcp/tools/`에서
 그룹별로 구현해 `mcp/tools/__init__.py`의 `register_tools()`에서 등록한다.
-`server.py`는 등록부를 한 번 호출하고 모든 도구를 같은 `/mcp/`로 제공한다.
+`server.py`는 등록부를 한 번 호출하고 모든 도구를 같은 `/mcp/protocol/`로 제공한다.
 예를 들어 검색·업로드 도구가 추가되어도 `app/api.py`에는 등록하지 않는다.
+MCP용 HTTP 라우터는 `mcp/router.py`에서 `/mcp` 아래로 모으고 `main.py`에 연결한다.
+파일 라우터의 접두어는 `/files`이며, 최종 경로는 `/mcp/files/`다.
+새 MCP용 HTTP API는 `mcp/routers/`에 작성하고 `mcp/router.py`에 등록하면 된다.
 각 기능은 `/mcp/whoami` 같은 REST 하위 경로 대신 `tools/call`의 도구 이름으로 호출한다.
-토큰 관리 REST 주소 `/api/v1/mcp-tokens`와 MCP 프로토콜 주소 `/mcp/`는 별개다.
+토큰 관리 REST 주소 `/api/v1/mcp-tokens`와 MCP 프로토콜 주소 `/mcp/protocol/`는 별개다.
 세 API 모두 **기존 웹 로그인
 access JWT**가 필요하며, MCP 개인 토큰으로 관리 API를 호출할 수 없다.
 
@@ -72,8 +83,8 @@ Swagger의 기존 로그인 API에서 access JWT를 받은 뒤 Authorize에 등�
 - 만료: 기본 30일, 1~365일. 무기한 토큰은 발급하지 않는다.
 - 권한: `mcp:connect` 필수. `documents:read`, `documents:upload`,
   `documents:submit`, `search:read`를 추가 지정할 수 있다. 중복은 제거한다.
-- 현재 도구는 `whoami`뿐이다. 문서·검색 scope는 향후 도구용으로 준비한 값이며
-  scope를 선택해도 아직 구현하지 않은 도구가 생성되지는 않는다.
+- 문서 목록·다운로드는 `documents:read`, 업로드 준비·상태 조회는
+  `documents:upload`가 필요하다. `documents:submit`, `search:read` 도구는 아직 없다.
 - 목록은 폐기·만료된 항목도 포함하고 생성일·ID 내림차순으로 정렬한다.
 - `last_used_at`은 마지막 MCP 인증 성공 시각이다. 인증 트랜잭션을 확정한 뒤
   하위 MCP 앱을 실행한다. DB 조회·갱신·commit 실패는 503으로 차단한다.
@@ -82,7 +93,7 @@ Swagger의 기존 로그인 API에서 access JWT를 받은 뒤 Authorize에 등�
 
 ## 인증 흐름
 
-1. 모든 HTTP 요청에서 `Authorization: Bearer <mcp_token>`을 받는다.
+1. MCP SDK로 전달되는 프로토콜 요청(`/mcp/protocol/`)에서 `Authorization: Bearer <mcp_token>`을 받는다.
 2. `heady_mcp_`로 시작하는 형식과 토큰 해시를 검사한다. 웹 JWT는 거절한다.
 3. `mcp_personal_token`에서 SHA-256 해시로 찾아 만료·폐기 상태를 확인한다.
 4. 토큰 소유자를 현재 DB에서 조회한다. 삭제된 계정과 회사가 바뀐 토큰은 401,
@@ -115,7 +126,7 @@ policy = MCPAccessPolicy(
 ## 현재 서버 연결 구조
 
 `server.py`에서 `tools/`의 도구들을 등록한 SDK HTTP 앱을 만들고 `MCPAuthMiddleware`로 감싼다.
-`main.py`는 인증된 앱만 `/mcp`에 마운트하고 부모 lifespan에서 SDK session manager를
+`main.py`는 인증된 앱만 `/mcp/protocol`에 마운트하고 부모 lifespan에서 SDK session manager를
 실행한다. 종료 시 MCP 작업을 정리한 뒤 기존 Redis 클라이언트를 닫는다.
 
 ```python
@@ -126,11 +137,18 @@ async with mcp_server.session_manager.run():
     yield
 
 # FastAPI 경로 연결
-app.mount("/mcp", mcp_app)
+from app.mcp.router import router as mcp_http_router
+
+app.include_router(mcp_http_router)
+app.mount("/mcp/protocol", mcp_app)
 ```
 
-SDK 내부 경로는 `/`이므로 최종 경로는 `/mcp/`이며 `/mcp/mcp`가 아니다.
-`/mcp`는 FastAPI가 `/mcp/`로 리다이렉트하므로 클라이언트에는 최종 주소를 등록한다.
+MCP용 HTTP API는 `/mcp/files/` 등의 개별 경로로 FastAPI 라우터가 처리한다.
+`/mcp/protocol/` 요청은 인증된 MCP SDK 앱으로 전달하므로 두 경로가 겹치지 않는다.
+
+SDK 내부 경로는 `/`이므로 최종 경로는 `/mcp/protocol/`이다.
+`/mcp/protocol`은 FastAPI가 `/mcp/protocol/`로 리다이렉트하므로 클라이언트에는 최종 주소를 등록한다.
+기존 MCP 접속 주소 `/mcp/`는 더 이상 프로토콜 엔드포인트가 아니다. 클라이언트 설정을 변경해야 한다.
 `initialize`, `tools/list`, `tools/call` 모두 HTTP 인증을 먼저 거친다.
 Stateless 모드이므로 요청마다 토큰과 현재 DB 사용자를 확인하며 MCP 세션 ID에 사용자를
 의존하지 않는다. `whoami`는 SDK의 현재 HTTP 요청에서 인증된 사용자를 가져온다.
@@ -151,6 +169,11 @@ current_user = get_mcp_user(request)
 인증 세션은 하위 MCP 앱 호출 전에 닫는다. 원본 토큰은 state에 저장하거나 로그에
 남기지 않는다. 오류는 401/403/503과 일반화된 안내만 반환한다. 토큰을 쿼리 문자열,
 쿠키 또는 도구 인자로 전달하는 방식은 지원하지 않는다.
+
+`/mcp/files/`는 PAT가 아닌 서버 발급 전송권만 받는다. 전송권에 저장한 원래 PAT ID로
+현재 토큰·사용자·scope·접근 정책을 재검증하고, 실제 전송 시 문서 서비스의 권한 검사도
+다시 실행한다. PAT 원문과 저장소 키는 URL에 넣지 않는다. 전송권 URL을 가진 사람은
+유효기간 동안 지정된 파일 작업을 수행할 수 있으므로 공유하지 않는다.
 
 ## 테이블과 DB 적용
 
@@ -218,6 +241,8 @@ $env:MCP_ALLOWED_ORIGINS = 'https://app.example.com'
 발급·목록·폐기 API와 발급→MCP 호출→폐기→차단 흐름을 검증한다.
 PostgreSQL DDL 컴파일도 검사하지만 운영 PostgreSQL 마이그레이션 실행을 대신하지는 않는다.
 Redis 종료 호출만 대체하며 실제 Redis 서버도 필요하지 않다.
+`test_documents.py`는 가짜 Redis와 임시 로컬/S3 모의 저장소를 사용해 MCP 호출부터
+브라우저 업로드, 완료 상태 조회, 원본 다운로드, 링크·토큰·권한 변경까지 검증한다.
 PowerShell에서 backend를 작업 디렉터리로 실행한다.
 
 ```powershell
