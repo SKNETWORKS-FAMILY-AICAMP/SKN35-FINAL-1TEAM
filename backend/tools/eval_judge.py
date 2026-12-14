@@ -12,9 +12,15 @@
     보강   영향판정_보완.xlsx '보강' 시트의 드문 유형 SA-·SB- (제출본 파일 있음)  ┘
     대조셋 영향판정_보완.xlsx '대조셋' 시트의 CA-·CB- (제출본 없음 → --gold-diff만, 5단계 측정용)
     변경마다 그룹 ID(같은 사건으로 묶인 변경, 보완 엑셀 '그룹 ID')가 붙는다. 대응표에 없으면 혼자서 한 그룹.
+    실제   1_문서세트/<프로젝트>/변경이력_정답.xlsx의 실제 변경 CHG- (승인·반려·승인 대기)        ← 조정용 (기본값)
     읽을 때 시트끼리 맞는지 확인하고, 틀리면 조용히 빼지 않고 DataError로 멈춘다
     (팀 이름·판정 값·중복 라벨·소유 팀·기준 버전=HEAD 버전·제출본 파일·'영향 있음 팀 수'·그룹 ID).
-    실제 변경(CHG-)과 새 문서(v1)는 아직 읽지 않는다 (0단계 5번 시점 맞추기, 13번 분할 판정 뒤).
+    새 문서(v1)는 아직 읽지 않는다 (13번 분할 판정 뒤).
+
+시점 맞추기 (테스트계획 0단계 5번)
+    시나리오는 지금 HEAD 위의 가상 제출이라 팀 문서도 지금 HEAD를 쓴다.
+    실제 변경은 요청일 시점의 팀 문서를 쓴다: 요청일 '전에' 반영된 버전 중 마지막 것 (v1 날짜 = v1 파일의 개정 이력,
+    v2 이후 = 문서이력 '변경 요청'의 처리일). 같은 날 반영된 버전은 못 본 것으로 본다. 그때 v1도 없던 문서는 뺀다.
 
 무엇을 재나 (판정 쌍 = 시나리오 × 소유 팀이 아닌 팀, 라벨 '영향 팀 라벨' 시트)
     재현율(1순위 지표, 놓친 팀이 가장 위험) · 정밀도 · F1 · 정확도
@@ -38,13 +44,14 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import statistics
 import sys
 import time
 from collections import defaultdict
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -59,9 +66,12 @@ from app.pipeline.analyze import (
     ParseError,
     PreparedDocument,
     analyze,
+    cache_signature,
     prepare,
     prepare_stored,
 )
+from app.pipeline.diff.diff import paragraph_refs
+from app.worker.parsed_cache import file_sha256, signature_id
 from app.worker.tasks.impact import (
     entity_refs,
     model_name,
@@ -75,6 +85,8 @@ DOC_DIR = DOCSET / "1_문서세트"
 SCENARIO_DIR = DOCSET / "3_변경시나리오"
 SUPPLEMENT = SCENARIO_DIR / "영향판정_보완.xlsx"   # 보강·대조셋·그룹 ID (테스트계획 2장 '데이터 보완')
 RUNS = Path(__file__).resolve().parent / "eval_runs"
+# 승인 원본(HEAD·이전 버전) 파싱 캐시. 키는 운영 parsed_cache와 같다: {파일 sha256}/{서명 ID}.json (마스킹본만, 원문 없음)
+PARSE_CACHE = Path(__file__).resolve().parent / ".parse_cache"
 PROJECTS = {
     "A": ("26.11.19쇼핑몰A", "26.11.19쇼핑몰A_변경시나리오_라벨.xlsx"),
     "B": ("26.11.20구매B", "26.11.20구매B_변경시나리오_라벨.xlsx"),
@@ -85,9 +97,11 @@ AFFECTED, NOT_AFFECTED = "영향 있음", "영향 없음"
 JUDGE_EXCLUDED_TEAMS = {"PMO"}
 
 # 변경 묶음. 기존·보강은 조정(1~4단계)에 쓰고, 대조셋은 5단계 측정에만 쓴다 (조정에 쓰면 답에 맞춰 프롬프트를 고치게 된다)
-BASE, SUPPLEMENTED, CONTRAST = "기존", "보강", "대조셋"
-SETS = (BASE, SUPPLEMENTED, CONTRAST)
-TUNING_SETS = (BASE, SUPPLEMENTED)
+BASE, SUPPLEMENTED, CONTRAST, REAL = "기존", "보강", "대조셋", "실제"
+SETS = (BASE, SUPPLEMENTED, CONTRAST, REAL)
+TUNING_SETS = (BASE, SUPPLEMENTED, REAL)
+OWNER_VERDICTS = {"소유 팀", "소유 팀(영향 있음)"}  # 실제 변경 라벨의 소유 팀 행 (판정 대상 아님)
+DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 class DataError(ValueError):
@@ -124,17 +138,20 @@ class Label:
 
 @dataclass(frozen=True)
 class Scenario:
-    """변경 1건과 그 정답. 시나리오는 모두 '지금 HEAD에 이 변경을 올렸다면'이라는 가상 제출이다."""
+    """변경 1건과 그 정답. 시나리오는 '지금 HEAD에 이 변경을 올렸다면'이라는 가상 제출, 실제 변경은 그 요청일의 제출이다."""
     id: str
-    set: str               # 기존 | 보강 | 대조셋
+    set: str               # 기존 | 보강 | 대조셋 | 실제
     document: str
     owner_team: str
-    kind: str              # 변경 유형 (값 변경·항목 삭제 …). 대조셋 시트에는 유형 열이 없어 ""
-    base_version: str      # 기준 버전 = 지금 HEAD 버전이어야 한다
+    kind: str              # 변경 유형 (값 변경·항목 삭제 …). 대조셋 시트에는 유형 열이 없어 "", 실제 변경은 '실제 변경(상태)'
+    base_version: str      # 기준 버전. 시나리오는 지금 HEAD 버전, 실제 변경은 요청일 시점의 버전이어야 한다
     file: Path | None      # 제출본 파일. 대조셋은 없다 → 정답 diff(--gold-diff)로만 판정한다
     group: str             # 그룹 ID. 대응표에 없으면 자기 ID (혼자서 한 그룹)
     gold_rows: tuple[dict, ...]       # 정답 diff 행 (build_judge_input이 읽는 열 이름 그대로)
     labels: dict[str, Label]          # 팀 이름 → 정답 (소유 팀은 없다)
+    # 판정기에 보여 줄 문서 (문서 이름 → 그때의 버전). None이면 지금 HEAD (시나리오). 실제 변경은 요청일 시점 (0단계 5번)
+    docs: dict[str, HeadDoc] | None = None
+    as_of: str = ""                   # 실제 변경의 요청일
 
 
 @dataclass
@@ -159,9 +176,13 @@ def _text(value: object) -> str:
     return "" if value is None else str(value).strip()
 
 
-def load_dataset(project: str) -> Dataset:
+def load_dataset(project: str, parsed: Parsed | None = None) -> Dataset:
+    """parsed를 주면 실제 변경도 읽는다 (v1 날짜를 v1 파일의 개정 이력에서 읽어야 해서 파싱이 필요하다)."""
     teams, heads = load_teams(project)
-    return Dataset(project, teams, heads, load_scenarios(project, teams, heads))
+    scenarios = load_scenarios(project, teams, heads)
+    if parsed is not None:
+        scenarios += load_real_changes(project, teams, heads, parsed)
+    return Dataset(project, teams, heads, scenarios)
 
 
 def load_teams(project: str) -> tuple[list[TeamInfo], dict[str, HeadDoc]]:
@@ -194,8 +215,7 @@ def load_teams(project: str) -> tuple[list[TeamInfo], dict[str, HeadDoc]]:
 def load_scenarios(project: str, teams: list[TeamInfo], heads: dict[str, HeadDoc]) -> list[Scenario]:
     """기존(라벨 엑셀) + 보강·대조셋(보완 엑셀) 변경과 정답. 데이터가 서로 맞지 않으면 DataError.
 
-    실제 변경(CHG-)과 새 문서(v1)는 아직 읽지 않는다. 실제 변경은 변경마다 그 직전 버전의 팀 문서를 맞춰야 하고
-    (0단계 5번), 새 문서는 분할 판정이 먼저 있어야 한다 (0단계 13번).
+    실제 변경(CHG-)은 load_real_changes가 읽는다. 새 문서(v1)는 분할 판정이 먼저 있어야 해서 아직 읽지 않는다 (0단계 13번).
     """
     label_book = SCENARIO_DIR / PROJECTS[project][1]
     headers = _base_headers(label_book) + _supplement_headers(project) + _contrast_headers(project)
@@ -372,19 +392,175 @@ def _scenario_issues(
     return issues
 
 
-# ───────────── 파싱 (실행 안에서 한 번만) ─────────────
+# ───────────── 실제 변경 (시점 맞추기, 0단계 5번) ─────────────
+
+def load_real_changes(
+    project: str, teams: list[TeamInfo], heads: dict[str, HeadDoc], parsed: Parsed,
+) -> list[Scenario]:
+    """문서이력 '변경 요청'(요청일·버전·파일) + 변경이력_정답(정답 diff·영향 팀 라벨). 맞지 않으면 DataError.
+
+    변경마다 요청일 시점의 문서(docs)를 붙인다. 현재 HEAD를 쓰면 그 변경 뒤에 다른 팀이 고친 내용이 보여 답이 샌다.
+    """
+    doc_dir = DOC_DIR / PROJECTS[project][0]
+    requests = [r for r in _sheet(doc_dir / "문서이력.xlsx", "변경 요청") if r.get("변경 ID")]
+    answer = doc_dir / "변경이력_정답.xlsx"
+    ids = {_text(r["변경 ID"]) for r in requests}
+    gold_rows = _gold_rows(answer, "변경 상세(diff)", "변경 ID", ids, known=ids)
+    history = _version_history(doc_dir, requests, heads, parsed)
+    groups = _group_map()
+    team_names = {t.name for t in teams}
+
+    changes, problems = [], []
+    label_rows: dict[str, list[dict]] = defaultdict(list)
+    for cid, r in _rows_of(answer, "영향 팀 라벨", "변경 ID", ids, ids):
+        label_rows[cid].append(r)
+    for r in requests:
+        cid, name, status = _text(r["변경 ID"]), _text(r["문서"]), _text(r["상태"])
+        as_of, head = _text(r["요청일"]), heads.get(name)
+        if head is None:
+            problems.append(f"{cid}: 문서 '{name}'가 HEAD 현황에 없습니다")
+            continue
+        docs = _docs_at(history, as_of)
+        labels, issues = _real_labels(label_rows[cid], head.owner, status, team_names)
+        base = docs.get(name)
+        if base is None or base.version != _text(r["기준 버전"]):
+            issues.append(f"기준 버전 {_text(r['기준 버전'])}이 요청일({as_of}) 시점 버전"
+                          f" {base.version if base else '(문서 없음)'}과 다릅니다")
+        file = doc_dir / _text(r["파일"])
+        if not file.is_file():
+            issues.append(f"제출본 파일이 없습니다: {file}")
+        if not gold_rows.get(cid):
+            issues.append("정답 diff 행이 없습니다")
+        problems += [f"{cid}: {i}" for i in issues]
+        changes.append(Scenario(
+            id=cid, set=REAL, document=name, owner_team=head.owner, kind=f"실제 변경({status})",
+            base_version=_text(r["기준 버전"]), file=file, group=groups.get(cid, cid),
+            gold_rows=tuple(gold_rows.get(cid, ())), labels=labels, docs=docs, as_of=as_of,
+        ))
+    if problems:
+        raise DataError(f"[{project}] 실제 변경 데이터 {len(problems)}건이 맞지 않습니다:\n  " + "\n  ".join(problems))
+    return changes
+
+
+def _version_history(
+    doc_dir: Path, requests: list[dict], heads: dict[str, HeadDoc], parsed: Parsed,
+) -> dict[str, list[tuple[str, HeadDoc]]]:
+    """문서 이름 → [(반영일, 그 버전)] 날짜 순. v1은 v1 파일의 개정 이력, v2 이후는 승인된 변경의 처리일.
+
+    마지막 버전이 HEAD 현황과 다르면 DataError (변경 요청 시트와 HEAD 현황이 서로 맞는지 확인).
+    """
+    history: dict[str, list[tuple[str, HeadDoc]]] = {}
+    for name, head in heads.items():
+        v1 = doc_dir / "v1" / head.path.name
+        history[name] = [(_v1_date(v1, parsed), replace(head, path=v1, version="v1"))]
+    for r in requests:
+        if _text(r["상태"]) == "승인":
+            name = _text(r["문서"])
+            version = replace(heads[name], path=doc_dir / _text(r["파일"]), version=_text(r["요청 버전"]))
+            history[name].append((_text(r["처리일"]), version))
+    problems = []
+    for name, versions in history.items():
+        versions.sort(key=lambda v: v[0])
+        last = versions[-1][1]
+        if (last.version, last.path.resolve()) != (heads[name].version, heads[name].path.resolve()):
+            problems.append(f"{name}: 승인된 마지막 버전 {last.version}이 HEAD 현황({heads[name].version})과 다릅니다")
+    if problems:
+        raise DataError("버전 이력이 HEAD 현황과 맞지 않습니다:\n  " + "\n  ".join(problems))
+    return history
+
+
+def _v1_date(path: Path, parsed: Parsed) -> str:
+    """v1 파일 개정 이력 표의 'v1' 행 날짜. 하나로 정해지지 않으면 DataError."""
+    try:
+        refs = paragraph_refs(parsed.stored(path).document)
+    except ParseError as exc:
+        raise DataError(f"v1 파일을 읽지 못했습니다: {path} ({exc})") from exc
+    dates = {c.strip() for r in refs if r.meta for row in (r.table_rows or ())
+             if row and row[0].strip() == "v1" for c in row if DATE.fullmatch(c.strip())}
+    if len(dates) != 1:
+        raise DataError(f"{path.name}: 개정 이력의 v1 날짜가 하나가 아닙니다 {sorted(dates)}")
+    return dates.pop()
+
+
+def _docs_at(history: dict[str, list[tuple[str, HeadDoc]]], as_of: str) -> dict[str, HeadDoc]:
+    """as_of(요청일) 시점의 문서: as_of '전에' 반영된 마지막 버전. 같은 날은 순서를 몰라 못 본 것으로 본다. 아직 없던 문서는 뺀다."""
+    out = {}
+    for name, versions in history.items():
+        seen = [v for date, v in versions if date < as_of]
+        if seen:
+            out[name] = seen[-1]
+    return out
+
+
+def _real_labels(
+    rows: list[dict], owner: str, status: str, team_names: set[str],
+) -> tuple[dict[str, Label], list[str]]:
+    """실제 변경 라벨 행 → {팀 → 정답}. 소유 팀 행은 뺀다. 경계 열이 없어 근거가 '경계'로 시작하면 경계 사례로 본다."""
+    labels: dict[str, Label] = {}
+    issues: list[str] = []
+    for r in rows:
+        team, verdict = _text(r.get("팀")), _text(r.get("판정"))
+        if _text(r.get("상태")) != status:
+            issues.append(f"{team}: 라벨 상태 '{_text(r.get('상태'))}'가 변경 요청 상태 '{status}'와 다릅니다")
+        if team not in team_names:
+            issues.append(f"인원풀에 없는 팀 이름: {team}")
+        if verdict in OWNER_VERDICTS:
+            if team != owner:
+                issues.append(f"'{team}'이 소유 팀 행인데 HEAD 현황 소유 팀은 '{owner}'입니다")
+            continue
+        if verdict not in (AFFECTED, NOT_AFFECTED):
+            issues.append(f"{team}: 판정 칸 값 '{verdict}'을(를) 알 수 없습니다")
+        elif team in labels:
+            issues.append(f"{team}: 같은 쌍의 라벨이 두 번 있습니다")
+        else:
+            labels[team] = Label(affected=verdict == AFFECTED, boundary=_text(r.get("근거")).startswith("경계"))
+    if not labels:
+        issues.append("영향 라벨이 없습니다")
+    return labels, issues
+
+
+# ───────────── 파싱 (승인 원본은 파일 캐시, 실행 안에서는 메모리) ─────────────
 
 class Parsed:
-    def __init__(self) -> None:
+    def __init__(self, cache_dir: Path | None = PARSE_CACHE) -> None:
         self.mask_key = settings.PII_MASK_KEY or "eval-only-mask-key"
+        self.cache_dir = cache_dir   # None이면 파일 캐시를 쓰지 않는다
         self._stored: dict[Path, PreparedDocument] = {}
+        self._material: dict[Path, tuple[str, tuple]] = {}
+
+    def team_material(self, path: Path) -> tuple[str, tuple]:
+        """팀 문서의 (outline, 엔티티). 변경마다 같은 파일을 다시 뽑지 않게 파일당 한 번만 만든다."""
+        if path not in self._material:
+            doc = self.stored(path).document
+            self._material[path] = (outline(doc), tuple(entity_refs(doc)))
+        return self._material[path]
 
     def stored(self, path: Path) -> PreparedDocument:
+        """승인 원본(HEAD·이전 버전) 파싱 → 마스킹. 파일이 같고 코드·마스킹 키가 같으면 캐시를 쓴다 (테스트계획 0단계 6번)."""
         if path not in self._stored:
-            self._stored[path] = prepare_stored(
-                path, label=path.name, kordoc_cli=settings.KORDOC_CLI, mask_key=self.mask_key,
-            )
+            self._stored[path] = self._cached(path)
         return self._stored[path]
+
+    def _cached(self, path: Path) -> PreparedDocument:
+        def parse() -> PreparedDocument:
+            return prepare_stored(path, label=path.name, kordoc_cli=settings.KORDOC_CLI, mask_key=self.mask_key)
+
+        if self.cache_dir is None:
+            return parse()
+        # 운영(app/worker/parsed_cache.py)과 같은 키: 파일 내용 해시 + 서명(파서 버전·pipeline 코드 해시·마스킹 키 식별자)
+        signature = cache_signature(path, kordoc_cli=settings.KORDOC_CLI, mask_key=self.mask_key)
+        key = self.cache_dir / file_sha256(path) / f"{signature_id(signature)}.json"
+        if key.is_file():
+            try:
+                return PreparedDocument.loads(key.read_text(encoding="utf-8"))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                print(f"  ! 파싱 캐시 형식이 맞지 않아 다시 만듭니다: {key}", file=sys.stderr)
+        prepared = parse()
+        key.parent.mkdir(parents=True, exist_ok=True)
+        tmp = key.with_suffix(".tmp")
+        tmp.write_text(prepared.dumps(), encoding="utf-8")
+        tmp.replace(key)   # 쓰다 멈춰도 깨진 캐시가 남지 않게
+        return prepared
 
     def rows(self, scenario: Scenario, head_path: Path) -> list[dict]:
         new = prepare(scenario.file, kordoc_cli=settings.KORDOC_CLI, mask_key=self.mask_key)
@@ -392,18 +568,23 @@ class Parsed:
         return result.rows
 
 
-def team_objects(data: Dataset, parsed: Parsed, changed_document: str) -> dict[int, Team]:
-    """팀 양식(Team·TeamDocument)을 채운다. 팀 문서는 마스킹을 거친 HEAD에서 outline·엔티티를 뽑는다."""
+def team_objects(
+    data: Dataset, parsed: Parsed, changed_document: str, shown: dict[str, HeadDoc] | None = None,
+) -> dict[int, Team]:
+    """팀 양식(Team·TeamDocument)을 채운다. 팀 문서는 마스킹을 거친 파일에서 outline·엔티티를 뽑는다.
+
+    shown: 보여 줄 문서 (문서 이름 → 그때의 버전). None이면 지금 HEAD (시나리오). 실제 변경은 요청일 시점 (0단계 5번)
+    """
     docs: dict[str, list[TeamDocument]] = defaultdict(list)
-    for name, head in data.heads.items():
+    for name, head in (data.heads if shown is None else shown).items():
         if name == changed_document:
             continue  # 운영도 바뀌는 문서 자신은 뺀다 (documents/service._impact_input)
         try:
-            doc = parsed.stored(head.path).document
+            doc_outline, entities = parsed.team_material(head.path)
         except ParseError as exc:
             print(f"  ! 팀 문서를 읽지 못해 뺍니다: {name} ({exc})", file=sys.stderr)
             continue
-        docs[head.owner].append(TeamDocument(name, outline(doc), entity_refs(doc), head.private))
+        docs[head.owner].append(TeamDocument(name, doc_outline, entities, head.private))
     return {
         t.team_id: Team(t.team_id, t.name, t.description, t.keywords, tuple(docs[t.name]), t.judge_excluded)
         for t in data.teams
@@ -413,14 +594,14 @@ def team_objects(data: Dataset, parsed: Parsed, changed_document: str) -> dict[i
 # ───────────── 판정 1건 ─────────────
 
 def build_problem(data: Dataset, parsed: Parsed, scenario: Scenario, *, gold_diff: bool) -> tuple[dict, dict[int, Team]]:
-    head = data.heads[scenario.document]
+    head = (scenario.docs or data.heads)[scenario.document]   # 실제 변경은 기준 버전 파일과 비교한다
     if gold_diff:
         rows = list(scenario.gold_rows)
     elif scenario.file is None:
         raise ValueError(f"{scenario.id}: 제출본 파일이 없어 파이프라인 diff를 만들 수 없습니다 (--gold-diff로 돌린다)")
     else:
         rows = parsed.rows(scenario, head.path)
-    teams = team_objects(data, parsed, scenario.document)
+    teams = team_objects(data, parsed, scenario.document, scenario.docs)
     owner = next((t for t in teams.values() if t.name == scenario.owner_team), None)
     problem = build_judge_input(
         document_name=scenario.document, owner_team=owner, rows=rows, teams=teams.values(),
@@ -511,7 +692,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--project", choices=sorted(PROJECTS), default="A")
     ap.add_argument("--limit", type=int, help="앞에서부터 N건만")
-    ap.add_argument("--only", nargs="*", help="이 시나리오 ID만 (예: TR-A-001 TR-A-071)")
+    ap.add_argument("--only", nargs="*", help="이 변경 ID만 (예: TR-A-001 CHG-001)")
     ap.add_argument("--sets", nargs="+", choices=SETS, default=list(TUNING_SETS),
                     help="판정할 변경 묶음. 기본은 조정용(기존·보강). 대조셋은 5단계 측정용이고 --gold-diff로만 돈다")
     ap.add_argument("--model", default="", help="비우면 운영 설정(.env LLM_FLAGSHIP_MODEL, 없으면 core/config.py 기본값)")
@@ -525,7 +706,8 @@ def main() -> int:
     if CONTRAST in args.sets and not args.gold_diff:
         ap.error("대조셋은 제출본 파일이 없어 --gold-diff로만 판정할 수 있습니다")
 
-    data = load_dataset(args.project)
+    parsed = Parsed()
+    data = load_dataset(args.project, parsed if REAL in args.sets else None)
     scenarios = [
         s for s in data.scenarios
         if s.set in args.sets and (not args.only or s.id in args.only)
