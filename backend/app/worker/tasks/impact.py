@@ -15,9 +15,11 @@ judge_impact(analysis_id)      "impact.judge"       ~40초 (팀 문서 읽기 + 
         teams: [{"team_id", "name", "description", "keywords"}]                      프로젝트의 모든 팀
         team_documents: [{"team_id", "name", "storage_key", "file_hash", "team_private"}]  팀 소유 HEAD 문서 (바뀐 문서 제외)
 
+판정 재료 5(참조 경로)는 worker/reference_signals.py가 팀 HEAD 문서와 바뀐 문서(제출본 + HEAD)의 엔티티로 그 자리에서 계산한다.
 판정 재료 6(관련 문단)은 worker/related_paragraphs.py가 다른 팀 HEAD 문서의 청크(승인 때 저장)를 검색해 채운다.
-이번 제출의 임베딩을 기다릴 필요는 없다. 검색이 실패하면 관련 문단 없이 판정한다 (log["related"]에 이유).
-재료 5(참조 관계)·7(과거 기록)은 아직 없다.
+이번 제출의 임베딩을 기다릴 필요는 없다. 둘 다 실패하면 그 재료 없이 판정한다 (log["references"]·log["related"]에 이유).
+팀 문서는 한 번만 읽어(_load_team_documents) 목차·공유 ID·참조 경로에 같이 쓴다.
+재료 7(과거 기록)은 아직 없다.
 
 실패 처리 (놓치는 것보다 괜한 알림이 낫다, 기획서 6-5):
     판정 실패·키 없음·변경 행을 못 만듦 → 판정할 팀 모두 '영향 있음·확신도 낮음' + 직접 확인 문구
@@ -38,6 +40,7 @@ judge_impact(analysis_id)      "impact.judge"       ~40초 (팀 문서 읽기 + 
 import json
 import logging
 import re
+from dataclasses import replace
 from functools import lru_cache, partial
 from types import SimpleNamespace
 
@@ -61,6 +64,7 @@ from app.pipeline.models import ParsedDocument
 from app.storage import get_storage
 from app.worker.celery_app import DEFAULT_QUEUE, celery_app
 from app.worker.parsed_cache import SourceFile, get_prepared
+from app.worker.reference_signals import reference_signals
 from app.worker.related_paragraphs import related_signals
 from app.worker.tasks.documents import get_sync_redis, new_document_rows, update_record
 
@@ -133,10 +137,11 @@ def entity_refs(doc: ParsedDocument) -> tuple[EntityRef, ...]:
     return tuple(refs.values())
 
 
-def _team_documents(info: dict) -> dict[int, list[TeamDocument]]:
-    """팀별 HEAD 문서. 파싱 캐시를 쓰고, 없으면 파싱해서 캐시에 남긴다. 읽지 못한 문서는 빼고 계속한다."""
+def _load_team_documents(info: dict) -> list[tuple[dict, ParsedDocument]]:
+    """팀 소유 HEAD 문서 (impact_input.team_documents 항목, 파싱 결과). 파싱 캐시를 쓰고, 없으면 파싱해서 캐시에 남긴다.
+    읽지 못한 문서는 빼고 계속한다."""
     storage = get_storage()
-    by_team: dict[int, list[TeamDocument]] = {}
+    loaded = []
     for item in info.get("team_documents", []):
         try:
             prepared = get_prepared(
@@ -146,7 +151,16 @@ def _team_documents(info: dict) -> dict[int, list[TeamDocument]]:
         except Exception:
             logger.warning("판정용 팀 문서를 읽지 못해 뺍니다: %s", item.get("storage_key"), exc_info=True)
             continue
-        doc = prepared.document
+        loaded.append((item, prepared.document))
+    return loaded
+
+
+def _team_documents(
+    info: dict, loaded: list[tuple[dict, ParsedDocument]] | None = None,
+) -> dict[int, list[TeamDocument]]:
+    """팀별 HEAD 문서 (목차·공유 ID). loaded가 없으면 직접 읽는다."""
+    by_team: dict[int, list[TeamDocument]] = {}
+    for item, doc in _load_team_documents(info) if loaded is None else loaded:
         by_team.setdefault(item["team_id"], []).append(TeamDocument(
             name=item["name"],
             outline=outline(doc),
@@ -154,6 +168,16 @@ def _team_documents(info: dict) -> dict[int, list[TeamDocument]]:
             team_private=bool(item.get("team_private")),
         ))
     return by_team
+
+
+def merge_signals(
+    signals: dict[int, TeamSignals], paths: dict[int, tuple[str, ...]],
+) -> dict[int, TeamSignals]:
+    """관련 문단(재료 6)에 참조 경로(재료 5)를 더한다. 한쪽만 있는 팀도 넣는다."""
+    merged = dict(signals)
+    for team_id, path in paths.items():
+        merged[team_id] = replace(merged.get(team_id, TeamSignals()), reference_path=path)
+    return merged
 
 
 def _rows(record: dict) -> list[dict]:
@@ -187,9 +211,11 @@ def fallback_teams(info: dict, reason: str) -> list[dict]:
 
 def _judge(
     info: dict, rows: list[dict], client: openai.OpenAI, signals: dict[int, TeamSignals] | None = None,
+    loaded: list[tuple[dict, ParsedDocument]] | None = None,
 ) -> tuple[list[dict], dict]:
-    """signals: 팀 ID → 재료 5~7 (지금은 관련 문단만, worker/related_paragraphs.py). 없으면 목차·공유 ID로만 판정한다."""
-    documents = _team_documents(info)
+    """signals: 팀 ID → 재료 5~7 (참조 경로·관련 문단). 없으면 목차·공유 ID로만 판정한다.
+    loaded: 이미 읽은 팀 문서 (_load_team_documents). 없으면 여기서 읽는다."""
+    documents = _team_documents(info, loaded)
     teams = {
         team["team_id"]: Team(
             team_id=team["team_id"],
@@ -378,7 +404,14 @@ def judge_impact(self, analysis_id: int) -> str:
             ({}, {"skipped": "team_private"}) if info.get("document_team_private") else related_signals(record, rows)
         )
         try:
-            impact_teams, log["judge"] = _judge(info, rows, client, signals)
+            loaded = _load_team_documents(info)
+            # 재료 5: 참조 경로. 팀 내부 문서가 바뀌면 다른 팀 판정에 그 문서 이야기를 넣지 않는다 (재료 6과 같은 규칙)
+            paths, log["references"] = (
+                ({}, {"skipped": "team_private"}) if info.get("document_team_private")
+                else reference_signals(record, info, loaded)
+            )
+            signals = merge_signals(signals, paths)
+            impact_teams, log["judge"] = _judge(info, rows, client, signals, loaded)
         except openai.APITimeoutError as exc:
             logger.warning("영향 팀 판정 응답 시간 초과: analysis_id=%s", analysis_id)
             impact_teams, log["judge_error"] = fallback_teams(info, FAILED_REASON), type(exc).__name__
