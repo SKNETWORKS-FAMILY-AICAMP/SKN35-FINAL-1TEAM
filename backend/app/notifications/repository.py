@@ -1,12 +1,14 @@
-from sqlalchemy import select, update
+from datetime import datetime
+
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.enums import YN, ApprovalStatus, NotificationType
 from app.documents.models import Document, DocumentApproval, DocumentVersion
 from app.notifications.models import Notification
 from app.notifications.schemas import NotificationCreate, NotificationResponseValue
-from app.organizations.models import User
-from app.projects.models import Project, ProjectMember, ProjectTeam
+from app.organizations.models import User, UserStatus
+from app.projects.models import Project, ProjectMember, ProjectStatus, ProjectTeam
 
 
 async def create_notification(
@@ -151,8 +153,10 @@ async def list_notifications(
     if unread_only:
         statement = statement.where(Notification.is_read == YN.N)
     result = await db.scalars(
+        # 리마인드된 알림은 리마인드 시각 기준으로 다시 맨 위에 올라온다.
         statement.order_by(
-            Notification.created_at.desc(), Notification.notification_id.desc()
+            func.coalesce(Notification.reminded_at, Notification.created_at).desc(),
+            Notification.notification_id.desc(),
         )
         .limit(limit)
         .offset(offset)
@@ -309,3 +313,59 @@ async def get_team_names(db: AsyncSession, team_ids: set[int]) -> dict[int, str]
         )
     )
     return {team_id: name for team_id, name in rows.all()}
+
+
+async def claim_due_reminders(
+    db: AsyncSession, created_before: datetime, now: datetime, limit: int
+):
+    """응답 없이 created_before 전에 만든 변경 알림을 골라 reminded_at=now로 표시하고 수신자 user_id를 돌려준다.
+
+    UPDATE 조건에 reminded_at IS NULL을 다시 걸어, 작업이 겹쳐 돌아도 같은 알림을 두 번 보내지 않는다.
+    끝난 프로젝트·삭제된 멤버·비활성 사용자, 그리고 같은 문서에 더 새 버전이 승인돼
+    HEAD가 아니게 된 버전의 알림은 보내지 않는다 (알림은 남아 응답은 할 수 있다).
+    """
+    due = (
+        select(Notification.notification_id)
+        .join(ProjectMember, ProjectMember.project_member_id == Notification.to_user_id)
+        .join(User, User.user_id == ProjectMember.user_id)
+        .join(Project, Project.project_id == Notification.project_id)
+        .join(DocumentApproval, DocumentApproval.approval_id == Notification.approval_id)
+        .join(
+            Document,
+            (Document.head_version_id == DocumentApproval.version_id)
+            & (Document.project_id == Notification.project_id),
+        )
+        .where(
+            Notification.type == NotificationType.DOCUMENT_CHANGE,
+            Notification.response.is_(None),
+            Notification.reminded_at.is_(None),
+            Notification.created_at <= created_before,
+            ProjectMember.is_deleted == YN.N,
+            User.is_deleted == YN.N,
+            User.status == UserStatus.ACTIVE,
+            Project.status == ProjectStatus.START,
+        )
+        .order_by(Notification.notification_id)
+        .limit(limit)
+    )
+    ids = list(await db.scalars(due))
+    if not ids:
+        return []
+    claimed = list(
+        await db.scalars(
+            update(Notification)
+            .where(Notification.notification_id.in_(ids), Notification.reminded_at.is_(None))
+            .values(reminded_at=now)
+            .returning(Notification.notification_id)
+        )
+    )
+    if not claimed:
+        return []
+    # 리마인드는 사용자별 건수로 한 번만 알린다: user_id 목록(알림 수만큼 중복)을 돌려준다.
+    return list(
+        await db.scalars(
+            select(ProjectMember.user_id)
+            .join(Notification, Notification.to_user_id == ProjectMember.project_member_id)
+            .where(Notification.notification_id.in_(claimed))
+        )
+    )

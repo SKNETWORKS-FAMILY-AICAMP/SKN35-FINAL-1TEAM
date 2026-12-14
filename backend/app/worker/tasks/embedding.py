@@ -28,6 +28,13 @@ MISSING_BATCH = 20
 REQUEUE_TTL = 60 * 60
 SCAN_CURSOR = "documents:embedding_scan_cursor"
 LOCK_NAMESPACE = 47021
+# 버전별 적재 결과 (Redis 해시). 청크 행이 없으면 "끝남"을 알 수 없어서, 빈 문서·계속 실패하는 문서가
+# embed_missing에 매번 다시 잡혀 한 시간마다 파싱되던 것을 막는다.
+# signature가 지금과 같을 때만 유효하다 → 코드·모델·마스킹 키가 바뀌면 자동으로 다시 시도한다.
+# 테이블이 아니라 Redis에 두는 이유: 완료 테이블(document_embedding)을 합쳐 없앤 구조를 유지하고, 지워져도 한 번 더 시도할 뿐이다.
+EMBED_STATE = "documents:embed_state:{}"
+STATE_TTL = 30 * 24 * 60 * 60
+MAX_FAILURES = 3
 
 
 def _source_hashes() -> dict[str, str]:
@@ -38,6 +45,49 @@ def _source_hashes() -> dict[str, str]:
         # 키 원문은 저장하지 않는다
         "mask_key_hash": hmac.new(settings.PII_MASK_KEY.encode(), b"mask-key", hashlib.sha256).hexdigest(),
     }
+
+
+def _signature(revision: str) -> str:
+    """청크를 다시 만들어야 하는 조건 전부 (모델 리비전 + 파서·청킹·마스킹 키 해시)."""
+    return ":".join((revision, *_source_hashes().values()))
+
+
+def _state(redis, version_id: int) -> dict[str, str]:
+    raw = redis.hgetall(EMBED_STATE.format(version_id))
+    return {
+        (k.decode() if isinstance(k, bytes) else k): (v.decode() if isinstance(v, bytes) else v)
+        for k, v in raw.items()
+    }
+
+
+def _settled(redis, version_id: int, signature: str) -> bool:
+    """지금 서명으로 이미 결론 난 버전: 청크가 0개였거나, MAX_FAILURES번 실패했다. embed_missing이 다시 넣지 않는다."""
+    state = _state(redis, version_id)
+    if state.get("signature") != signature:
+        return False
+    return state.get("empty") == "1" or int(state.get("failures") or 0) >= MAX_FAILURES
+
+
+def _record_result(redis, version_id: int, signature: str, *, empty: bool) -> None:
+    key = EMBED_STATE.format(version_id)
+    if not empty:
+        redis.delete(key)  # 청크 행이 완료 기록이다
+        return
+    redis.hset(key, mapping={"signature": signature, "empty": 1, "failures": 0, "error": ""})
+    redis.expire(key, STATE_TTL)
+
+
+def _record_failure(redis, version_id: int, signature: str, exc: BaseException) -> int:
+    key = EMBED_STATE.format(version_id)
+    state = _state(redis, version_id)
+    same = state.get("signature") == signature
+    failures = (int(state.get("failures") or 0) if same else 0) + 1
+    redis.hset(key, mapping={
+        "signature": signature, "empty": 0, "failures": failures,
+        "error": f"{type(exc).__name__}: {exc}"[:300],
+    })
+    redis.expire(key, STATE_TTL)
+    return failures
 
 
 def _eligible_version():
@@ -89,7 +139,10 @@ async def _embed_locked(engine, version_id: int) -> int:
         original, embedder.count_tokens, source_is_original=True,
         mask_key=settings.PII_MASK_KEY, target=min(TARGET_TOKENS, limit), max_tokens=limit,
     )
-    return await _store(engine, version_id, company_id, chunks, embedder)
+    embedded = await _store(engine, version_id, company_id, chunks, embedder)
+    # 빈 문서(스캔 PDF·빈 파일)도 "끝남"으로 남겨 embed_missing이 다시 파싱하지 않게 한다
+    _record_result(get_sync_redis(), version_id, _signature(revision), empty=not chunks)
+    return embedded
 
 
 def _indexed(version_id, revision: str):
@@ -176,16 +229,33 @@ async def _missing_versions(after: int, revision: str) -> list[int]:
     time_limit=EMBEDDING_TIME_LIMIT, soft_time_limit=EMBEDDING_TIME_LIMIT - 60,
 )
 def embed_version(version_id: int) -> int:
-    return asyncio.run(_embed_version(version_id))
+    try:
+        return asyncio.run(_embed_version(version_id))
+    except Exception as exc:  # 파싱 실패, 원본 없음, 청킹 상한 오류, 시간 초과(SoftTimeLimitExceeded)
+        try:
+            failures = _record_failure(get_sync_redis(), version_id, _signature(model_revision()), exc)
+        except Exception:
+            logger.exception("임베딩 실패 기록을 남기지 못했습니다: version=%s", version_id)
+        else:
+            if failures >= MAX_FAILURES:
+                logger.error(
+                    "임베딩이 %s번 실패해 자동 재요청을 멈춥니다 (코드·모델이 바뀌면 다시 시도): version=%s",
+                    failures, version_id,
+                )
+        raise
 
 
 @celery_app.task(name="documents.embed_missing")
 def embed_missing() -> int:
     redis = get_sync_redis()
     after = int(redis.get(SCAN_CURSOR) or 0)
-    versions = asyncio.run(_missing_versions(after, model_revision()))
+    revision = model_revision()
+    signature = _signature(revision)
+    versions = asyncio.run(_missing_versions(after, revision))
     requested = 0
     for version_id in versions:
+        if _settled(redis, version_id, signature):
+            continue
         lease = redis.lock(f"documents:embed_requested:{version_id}", timeout=REQUEUE_TTL)
         if not lease.acquire(blocking=False):
             continue

@@ -34,6 +34,12 @@ const APPROVAL_STATUS = {
     label: '반려됨',
     desc: '반려 사유는 작성자와 같은 팀에만 공개됩니다.',
   },
+  canceled: {
+    icon: 'ri-arrow-go-back-line',
+    color: 'text-foreground-400',
+    label: '제출 취소됨',
+    desc: '제출자가 승인 요청을 취소해 HEAD에 반영되지 않습니다.',
+  },
 } satisfies Record<ApprovalStatus, { icon: string; color: string; label: string; desc: string }>
 
 function scrollToParagraph(paragraphId: string) {

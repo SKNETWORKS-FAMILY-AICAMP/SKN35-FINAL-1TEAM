@@ -16,6 +16,7 @@ import {
 import Modal from '../../components/Modal'
 import Pagination from '../../components/Pagination'
 import SelectBox from '../../components/SelectBox'
+import { useLogout } from '../../hooks/useAuth'
 import { useDebouncedValue } from '../../hooks/useDebouncedValue'
 
 const PAGE_SIZE = 20
@@ -59,8 +60,9 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
   const [saveError, setSaveError] = useState('')
   const [deleting, setDeleting] = useState<CompanyUser | null>(null)
   const [deleteError, setDeleteError] = useState('')
-  // ADMIN 지정은 되돌릴 수 없어서 저장 전에 한 번 더 확인한다
-  const [confirmingAdmin, setConfirmingAdmin] = useState(false)
+  // 관리자 지정·본인 권한 변경은 저장 전에 한 번 더 확인한다
+  const [confirming, setConfirming] = useState(false)
+  const logoutNow = useLogout()
 
   const deptName = (deptId: number | null) =>
     departments.find((d) => d.dept_id === deptId)?.name ?? '부서 없음'
@@ -83,13 +85,19 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
     queryClient.invalidateQueries({ queryKey: COMPANY_USERS_KEY })
     queryClient.invalidateQueries({ queryKey: organizationQueries.departments().queryKey })
   }
+  // 본인 권한이 바뀌면 내 정보도 새로 받는다 (ADMIN이 아니게 되면 AdminPage가 대시보드로 보냄)
+  const refreshMe = () => queryClient.invalidateQueries({ queryKey: ['me'] })
 
   const saveMutation = useMutation({
     // 직원별 API 를 차례로 부르고, 실패한 직원은 변경 목록에 남긴다
+    // 본인은 마지막에 저장한다 (먼저 강등되면 나머지 직원 저장이 권한 없음으로 실패함)
     mutationFn: async () => {
       const failed: Record<number, PendingChange> = {}
       const messages: string[] = []
-      for (const [id, change] of Object.entries(changes)) {
+      const entries = Object.entries(changes).sort(
+        ([a], [b]) => Number(Number(a) === myUserId) - Number(Number(b) === myUserId),
+      )
+      for (const [id, change] of entries) {
         const userId = Number(id)
         try {
           if (change.dept_id !== undefined) await updateUserDepartment(userId, change.dept_id)
@@ -103,6 +111,7 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
     },
     onSuccess: ({ total, failed, messages }) => {
       refresh()
+      if (changes[myUserId]?.user_type !== undefined && !failed[myUserId]) refreshMe()
       setChanges(failed)
       setSaveError(messages.join('\n'))
       const saved = total - messages.length
@@ -120,6 +129,11 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
   const deleteMutation = useMutation({
     mutationFn: (user: CompanyUser) => deleteUser(user.user_id),
     onSuccess: (_, user) => {
+      // 본인을 삭제하면 바로 로그인할 수 없으므로 로그인 화면으로 보낸다
+      if (user.user_id === myUserId) {
+        logoutNow()
+        return
+      }
       refresh()
       setChanges((prev) => {
         const rest = { ...prev }
@@ -135,9 +149,13 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
 
   const changedCount = Object.keys(changes).length
   const adminPromotions = Object.values(changes).filter((c) => c.user_type === 'ADMIN')
+  const myTypeChange = changes[myUserId]?.user_type
+  // 본인을 ADMIN 아닌 권한으로 바꾸면 저장 후 회사 관리 화면을 쓸 수 없다
+  const demotingMe = myTypeChange !== undefined && myTypeChange !== 'ADMIN'
+  const needsConfirm = adminPromotions.length > 0 || demotingMe
   const save = () => {
     setSaveError('')
-    setConfirmingAdmin(false)
+    setConfirming(false)
     saveMutation.mutate()
   }
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
@@ -196,7 +214,7 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
           <button
             type="button"
             disabled={changedCount === 0 || saveMutation.isPending}
-            onClick={() => (adminPromotions.length > 0 ? setConfirmingAdmin(true) : save())}
+            onClick={() => (needsConfirm ? setConfirming(true) : save())}
             className="h-8 cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 px-4 text-small font-medium text-background-950 transition hover:bg-foreground-100 disabled:cursor-default disabled:opacity-40"
           >
             {saveMutation.isPending ? '저장 중…' : '수정'}
@@ -226,7 +244,6 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
               const change = changes[user.user_id]
               const deptId = change?.dept_id ?? user.dept_id
               const userType = change?.user_type ?? user.user_type
-              const isAdmin = user.user_type === 'ADMIN'
               const isMe = user.user_id === myUserId
               return (
                 <tr key={user.user_id} className={change ? 'bg-amber-400/5' : undefined}>
@@ -266,24 +283,17 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
                     </SelectBox>
                   </td>
                   <td className="px-4 py-2">
-                    {isAdmin ? (
-                      <span className="px-2.5 text-small text-foreground-400">
-                        {USER_LEVEL_LABEL.ADMIN}
-                      </span>
-                    ) : (
-                      <SelectBox
-                        compact
-                        value={userType}
-                        onChange={(e) =>
-                          setChange(user, { user_type: e.target.value as UserLevel })
-                        }
-                        aria-label={`${user.name} 권한`}
-                      >
-                        <option value="LIMITED">{USER_LEVEL_LABEL.LIMITED}</option>
-                        <option value="MANAGER">{USER_LEVEL_LABEL.MANAGER}</option>
-                        <option value="ADMIN">{USER_LEVEL_LABEL.ADMIN}</option>
-                      </SelectBox>
-                    )}
+                    {/* 관리자·본인도 바꿀 수 있다. 회사에 관리자가 1명만 남으면 서버가 거절한다 */}
+                    <SelectBox
+                      compact
+                      value={userType}
+                      onChange={(e) => setChange(user, { user_type: e.target.value as UserLevel })}
+                      aria-label={`${user.name} 권한`}
+                    >
+                      <option value="LIMITED">{USER_LEVEL_LABEL.LIMITED}</option>
+                      <option value="MANAGER">{USER_LEVEL_LABEL.MANAGER}</option>
+                      <option value="ADMIN">{USER_LEVEL_LABEL.ADMIN}</option>
+                    </SelectBox>
                   </td>
                   <td className="space-x-1.5 whitespace-nowrap px-4 py-2 text-right">
                     {user.status === 'INVITED' && (
@@ -296,18 +306,16 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
                         재발송
                       </button>
                     )}
-                    {!isAdmin && !isMe && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDeleteError('')
-                          setDeleting(user)
-                        }}
-                        className="h-8 cursor-pointer whitespace-nowrap rounded-md border border-background-600/80 px-3 text-small text-foreground-300 transition hover:border-red-400/50 hover:text-red-200"
-                      >
-                        삭제
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDeleteError('')
+                        setDeleting(user)
+                      }}
+                      className="h-8 cursor-pointer whitespace-nowrap rounded-md border border-background-600/80 px-3 text-small text-foreground-300 transition hover:border-red-400/50 hover:text-red-200"
+                    >
+                      삭제
+                    </button>
                   </td>
                 </tr>
               )
@@ -332,12 +340,20 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
         </div>
       )}
 
-      {confirmingAdmin && (
-        <Modal title="관리자로 지정할까요?" onClose={() => setConfirmingAdmin(false)}>
-          <p className="text-body leading-relaxed text-foreground-300">
-            {adminPromotions.map((c) => c.name).join(', ')} 님을 관리자로 지정합니다. 관리자는 직원·부서를
-            관리할 수 있고, 관리자 권한은 다시 바꾸거나 삭제할 수 없습니다.
-          </p>
+      {confirming && (
+        <Modal title="권한을 변경할까요?" onClose={() => setConfirming(false)}>
+          {adminPromotions.length > 0 && (
+            <p className="text-body leading-relaxed text-foreground-300">
+              {adminPromotions.map((c) => c.name).join(', ')} 님을 관리자로 지정합니다. 관리자는
+              직원·부서와 다른 관리자의 권한까지 관리할 수 있습니다.
+            </p>
+          )}
+          {demotingMe && myTypeChange && (
+            <p className="mt-2 text-body leading-relaxed text-amber-200">
+              본인 권한을 {USER_LEVEL_LABEL[myTypeChange]}(으)로 바꿉니다. 저장하면 회사 관리 화면을 더
+              이상 쓸 수 없습니다. 회사에 다른 관리자가 없으면 바뀌지 않습니다.
+            </p>
+          )}
           <div className="mt-4 flex gap-2">
             <button
               type="button"
@@ -345,11 +361,11 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
               onClick={save}
               className="h-9 flex-1 cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 text-body font-semibold text-background-950 transition hover:bg-foreground-100 disabled:cursor-default disabled:opacity-60"
             >
-              지정하고 저장
+              저장
             </button>
             <button
               type="button"
-              onClick={() => setConfirmingAdmin(false)}
+              onClick={() => setConfirming(false)}
               className="h-9 flex-1 cursor-pointer whitespace-nowrap rounded-md border border-background-600/80 text-body text-foreground-300 transition hover:bg-background-800/60"
             >
               취소
@@ -359,12 +375,17 @@ function EmployeeTable({ myUserId, onNotify }: EmployeeTableProps) {
       )}
 
       {deleting && (
-        <Modal title="직원을 삭제할까요?" onClose={() => setDeleting(null)}>
+        <Modal
+          title={deleting.user_id === myUserId ? '내 계정을 삭제할까요?' : '직원을 삭제할까요?'}
+          onClose={() => setDeleting(null)}
+        >
           <p className="text-body leading-relaxed text-foreground-300">
-            {deleting.name}({deleting.email}) 님을 회사에서 삭제합니다. 삭제하면 바로 로그인할 수
-            없고 되돌릴 수 없으며, 참여 중인 모든 프로젝트에서 빠집니다. 어떤 프로젝트의 PM이거나
-            팀의 마지막 PL이면 삭제되지 않습니다. 한 프로젝트에서만 빼려면 그 프로젝트의 조직
-            관리에서 삭제하세요.
+            {deleting.user_id === myUserId
+              ? '내 계정을 회사에서 삭제합니다. 삭제하면 바로 로그아웃되고 다시 로그인할 수 없습니다.'
+              : `${deleting.name}(${deleting.email}) 님을 회사에서 삭제합니다. 삭제하면 바로 로그인할 수 없습니다.`}{' '}
+            되돌릴 수 없으며, 참여 중인 모든 프로젝트에서 빠집니다. 어떤 프로젝트의 PM이거나 팀의
+            마지막 PL이면 삭제되지 않습니다. 회사의 마지막 관리자도 삭제할 수 없습니다. 한
+            프로젝트에서만 빼려면 그 프로젝트의 조직 관리에서 삭제하세요.
           </p>
           {deleteError && <p className="mt-2 text-small text-red-300">{deleteError}</p>}
           <div className="mt-4 flex gap-2">

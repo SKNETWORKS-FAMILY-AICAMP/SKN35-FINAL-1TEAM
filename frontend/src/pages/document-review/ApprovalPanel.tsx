@@ -5,7 +5,7 @@ import { approveDocument, rejectDocument, type DocumentReview } from '../../api/
 import Badge from '../../components/Badge'
 import ImpactTeamEditor from './ImpactTeamEditor'
 
-export type ApprovalStatus = 'pending' | 'approved' | 'rejected'
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'canceled'
 
 const REJECT_REASON_MAX = 500
 

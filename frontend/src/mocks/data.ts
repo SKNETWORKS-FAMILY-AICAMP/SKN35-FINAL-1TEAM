@@ -11,7 +11,6 @@ import type {
 } from '../api/documents'
 import type { AuditLog, ProjectOverview } from '../api/governance'
 import type {
-  ConfirmedChange,
   NotificationResponse,
   SentChangeResponse,
   SentTeamStatusResponse,
@@ -304,79 +303,6 @@ const reqDefSummary = [
   '12월 1일 주문부터 적용됩니다.',
 ]
 
-export const confirmedChanges: ConfirmedChange[] = [
-  {
-    id: 'chg-1',
-    docId: '1',
-    doc: '요구사항정의서',
-    from: 'v1',
-    to: 'v2',
-    time: '오늘 09:10',
-    unread: true,
-    summary: reqDefSummary,
-    teams: [
-      { name: 'QA', state: 'done', by: '홍길동' },
-      { name: '디자인&퍼블리싱', state: 'pending', by: '' },
-      { name: '주문·결제 개발', state: 'pending', by: '' },
-      { name: '공통기술·데이터', state: 'pending', by: '' },
-    ],
-  },
-  {
-    id: 'chg-2',
-    docId: '2',
-    doc: 'UI 가이드',
-    from: 'v3',
-    to: 'v4',
-    time: '어제 16:40',
-    unread: false,
-    summary: [
-      '장바구니 무료배송 배지 위치가 결제 버튼 위로 이동했습니다.',
-      "배지 문구가 '7만 원 이상 무료배송'으로 갱신되었습니다.",
-      '모바일 장바구니에서도 같은 위치를 사용합니다.',
-    ],
-    teams: [
-      { name: '디자인&퍼블리싱', state: 'done', by: '홍길동' },
-      { name: '주문·결제 개발', state: 'done', by: '홍길동' },
-    ],
-  },
-  {
-    id: 'chg-3',
-    docId: '3',
-    doc: '배송비 계산 API 명세서',
-    from: 'v1',
-    to: 'v2',
-    time: '11.22 14:05',
-    unread: false,
-    summary: [
-      '도서산간 추가 배송비가 3,000원에서 5,000원으로 바뀌었습니다.',
-      '무료배송 기준 금액이 70,000원으로 조정되었습니다.',
-      '제주·도서산간 판정 기준이 우편번호 단위로 명시되었습니다.',
-    ],
-    teams: [
-      { name: '주문·결제 개발', state: 'done', by: '홍길동' },
-      { name: '공통기술·데이터', state: 'done', by: '홍길동' },
-    ],
-  },
-  {
-    id: 'chg-4',
-    docId: '5',
-    doc: 'QA 테스트 케이스',
-    from: 'v4',
-    to: 'v5',
-    time: '11.24 08:55',
-    unread: true,
-    summary: [
-      '무료배송 경계값 케이스 4건이 추가되었습니다.',
-      '69,999원과 70,000원 주문의 배송비 계산을 검증합니다.',
-      '12월 1일 이전 주문의 기존 기준 회귀 케이스도 포함했습니다.',
-    ],
-    teams: [
-      { name: 'QA', state: 'done', by: '홍길동' },
-      { name: '주문·결제 개발', state: 'pending', by: '' },
-    ],
-  },
-]
-
 // GET /documents/approval-request/{project_id} 응답 모양 (backend PendingApprovalRequest)
 export const pendingApprovals: PendingApprovalResponse[] = [
   {
@@ -595,6 +521,7 @@ const notification = (
   to_user_id: 1,
   from_user_id: 1,
   is_read: 'N',
+  reminded_at: null,
   ...n,
 })
 

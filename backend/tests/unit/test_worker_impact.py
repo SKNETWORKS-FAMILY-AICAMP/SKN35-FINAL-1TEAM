@@ -65,6 +65,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(doc_tasks.settings, "PII_MASK_KEY", "test-only-fixed-key")
     sent = []
     monkeypatch.setattr(doc_tasks.celery_app, "send_task", lambda name, args: sent.append((name, args)))
+    # 관련 문단 검색(DB·임베딩 모델)은 tests/unit/test_related_paragraphs.py에서 따로 본다
+    monkeypatch.setattr(tasks, "related_signals", lambda record, rows: ({}, {"skipped": "test"}))
     return SimpleNamespace(storage=storage, redis=redis, sent=sent, monkeypatch=monkeypatch)
 
 
@@ -143,7 +145,7 @@ def test_summary_shows_before_judgment_finishes(env):
     impact, record = impact_of(env, 11)
     assert impact.summaryReady and impact.teamsReady and not impact.placeholder
     assert impact.summary == ["무료배송 기준 50,000원 → 70,000원"]  # 판정이 요약을 덮어쓰지 않는다
-    assert set(record["impact_log"]) == {"summary", "judge"}
+    assert set(record["impact_log"]) == {"summary", "related", "judge"}  # related: 관련 문단 검색 기록
     assert tasks.summarize_impact.apply(args=[11]).get() == "SKIPPED"  # 다시 돌려도 그대로
 
 
@@ -230,15 +232,18 @@ def test_llm_timeout_is_not_retried(env):
     assert record["impact_log"]["judge_error"] == "APITimeoutError"
 
 
-def test_reasoning_effort_is_low_for_judge_and_minimal_for_summary(env):
+def test_reasoning_effort_is_low_for_judge_and_none_for_summary(env):
     client = FakeLLM(judge=JudgeOutput(teams=[]), summary=SummaryOutput(lines=["요약"]))
     use_llm(env, client)
-    env.monkeypatch.setattr(tasks.settings, "LLM_FLAGSHIP_MODEL", "gpt-5-mini")
-    env.monkeypatch.setattr(tasks.settings, "LLM_SUMMARY_MODEL", "gpt-5-mini")
+    env.monkeypatch.setattr(tasks.settings, "LLM_FLAGSHIP_MODEL", "gpt-6.1-terra")
+    env.monkeypatch.setattr(tasks.settings, "LLM_SUMMARY_MODEL", "gpt-6-luna")
+    env.monkeypatch.setattr(tasks.settings, "LLM_JUDGE_REASONING_EFFORT", "")
+    env.monkeypatch.setattr(tasks.settings, "LLM_SUMMARY_REASONING_EFFORT", "")
     analyzed(env, 16)
 
     assert run(16) == "COMPLETED"
-    assert client.reasoning == {"JudgeOutput": {"effort": "low"}, "SummaryOutput": {"effort": "minimal"}}
+    # gpt-6도 추론 모델이다 (빠지면 모델 기본값으로 돈다). 새 모델은 minimal을 받지 않는다
+    assert client.reasoning == {"JudgeOutput": {"effort": "low"}, "SummaryOutput": {"effort": "none"}}
 
 
 def test_non_reasoning_model_gets_no_reasoning_option():
@@ -306,10 +311,27 @@ def test_impact_task_goes_to_default_queue():
     assert parsed_cache  # 같은 캐시를 쓴다 (import 확인)
 
 
-def test_api_key_in_model_setting_is_not_used_as_model_name():
-    assert tasks.model_name("sk-proj-abc") == tasks.DEFAULT_MODEL
-    assert tasks.model_name("") == tasks.DEFAULT_MODEL
-    assert tasks.model_name(" gpt-5-mini ") == "gpt-5-mini"
+def test_model_comes_from_env_and_falls_back_to_config_default(monkeypatch):
+    monkeypatch.setattr(tasks.settings, "LLM_FLAGSHIP_MODEL", "")
+    monkeypatch.setattr(tasks.settings, "LLM_SUMMARY_MODEL", " gpt-6-luna ")
+    assert tasks.model_name() == "gpt-6.1-terra"  # .env가 비면 config.py 기본값
+    assert tasks.model_name(setting="LLM_SUMMARY_MODEL") == "gpt-6-luna"
+    assert tasks.model_name(" gpt-5.4-nano ") == "gpt-5.4-nano"  # 평가 스크립트 --model이 우선
+
+
+def test_api_key_in_model_setting_is_not_used_as_model_name(monkeypatch):
+    monkeypatch.setattr(tasks.settings, "LLM_FLAGSHIP_MODEL", "sk-proj-abc")
+    assert tasks.model_name() == "gpt-6.1-terra"
+    assert tasks.model_name("sk-proj-abc") == "gpt-6.1-terra"
+
+
+def test_reasoning_effort_comes_from_env_and_rejects_typos(monkeypatch):
+    monkeypatch.setattr(tasks.settings, "LLM_JUDGE_REASONING_EFFORT", "Medium")
+    monkeypatch.setattr(tasks.settings, "LLM_SUMMARY_REASONING_EFFORT", "")
+    assert tasks.reasoning_effort("LLM_JUDGE_REASONING_EFFORT") == "medium"
+    assert tasks.reasoning_effort("LLM_SUMMARY_REASONING_EFFORT") == "none"  # 비면 기본값
+    monkeypatch.setattr(tasks.settings, "LLM_JUDGE_REASONING_EFFORT", "lwo")
+    assert tasks.reasoning_effort("LLM_JUDGE_REASONING_EFFORT") == "low"  # 오타면 기본값 (400으로 판정이 무너지지 않게)
 
 
 def test_unchanged_document_skips_llm_and_marks_teams_unaffected(env):
@@ -411,3 +433,24 @@ def test_record_without_stored_rows_still_builds_new_document_rows(env):
     assert run(26) == "COMPLETED"
     assert record["file_path"] in keys
     assert len(client.inputs["JudgeOutput"]["changes"]) == len(expected)
+
+
+def test_related_paragraphs_reach_the_judge_problem(env):
+    from app.intelligence.judge.inputs import RelatedParagraph, TeamSignals
+
+    paragraph = RelatedParagraph("인터페이스정의서_주문결제", "IF-008 주문 생성", "배송비 계산 규칙", 0.61)
+    env.monkeypatch.setattr(
+        tasks, "related_signals",
+        lambda record, rows: ({4: TeamSignals(related_paragraphs=(paragraph,))}, {"paragraphs": 1}),
+    )
+    client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, True, "높음"), judgment(6, False)]))
+    use_llm(env, client)
+    analyzed(env, 21)
+
+    assert run(21) == "COMPLETED"
+    teams = {t["team_id"]: t for t in client.inputs["JudgeOutput"]["teams"]}
+    assert teams[4]["related_paragraphs"] == [{
+        "document": "인터페이스정의서_주문결제", "location": "IF-008 주문 생성", "text": "배송비 계산 규칙", "score": 0.61,
+    }]
+    assert teams[6]["related_paragraphs"] == []
+    assert impact_of(env, 21)[1]["impact_log"]["related"] == {"paragraphs": 1}

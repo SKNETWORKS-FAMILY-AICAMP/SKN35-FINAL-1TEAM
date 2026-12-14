@@ -5,6 +5,7 @@ import { Link, useParams } from 'react-router'
 import {
   APPROVAL_POLICY_LABEL,
   documentQueries,
+  REVIEW_MOCKED,
   reviewFromVersion,
   setApprovalPolicy,
   type ApprovalPolicy,
@@ -28,7 +29,7 @@ const STATUS_TO_APPROVAL: Record<SubmissionStatus, ApprovalStatus> = {
   PENDING: 'pending',
   APPROVED: 'approved',
   REJECTED: 'rejected',
-  CANCELED: 'pending',
+  CANCELED: 'canceled',
 }
 
 // 제출 버전 라벨. 승인 결과 알림 링크로 처리 끝난 버전을 열어도 상태가 맞게 보이도록
@@ -36,6 +37,7 @@ const CANDIDATE_LABEL: Record<ApprovalStatus, string> = {
   pending: '검토 중',
   approved: '승인됨',
   rejected: '반려됨',
+  canceled: '제출 취소됨',
 }
 
 const DIFF_MODES: { key: DiffMode; label: string }[] = [
@@ -64,14 +66,16 @@ function DocumentReviewPage() {
   // 버전이 실제로 열렸을 때만 이 버전의 승인 결과 알림을 읽음 처리한다
   useReadResultsOnVisit(versionId, detail !== undefined)
   const docId = versionId ? (detail ? String(detail.document_id) : '') : (params.docId ?? '')
-  // 버전 API에 없는 팀별 확인·요약 검증 등은 아직 목업(/documents/{id}/review)에만 있다. 없으면 빈 값으로 둔다
-  const { data: mockReview, isPending: mockPending } = useQuery({
+  // 버전 API에 없는 팀별 확인·요약 검증 등은 아직 목업(/documents/{id}/review)에만 있다.
+  // 버전 화면은 실서버 모드에서 부르지 않고 빈 값으로 둔다 (/documents/:docId 는 목업 전용 화면이라 그대로 부른다)
+  const { data: mockReview, isLoading: mockLoading } = useQuery({
     ...documentQueries.review(docId),
-    enabled: docId !== '',
+    enabled: docId !== '' && (!versionId || REVIEW_MOCKED),
     retry: versionId ? false : 3,
   })
+  // isPending 은 꺼진 조회에서도 true 라 isLoading(실제로 불러오는 중)으로 기다린다
   const review = versionId
-    ? detail && !(mockPending && docId) ? reviewFromVersion(detail, mockReview) : undefined
+    ? detail && !mockLoading ? reviewFromVersion(detail, mockReview) : undefined
     : mockReview
 
   const policyMutation = useMutation({

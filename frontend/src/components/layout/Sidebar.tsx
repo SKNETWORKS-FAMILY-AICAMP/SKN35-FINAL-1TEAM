@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router'
 
-import { notificationQueries } from '../../api/notifications'
+import { formatUnreadCount, notificationQueries } from '../../api/notifications'
 import { PROJECT_CREATOR_LEVELS } from '../../api/organizations'
 import { formatDate, PROJECT_STATUS_LABEL } from '../../api/project'
 import { useCurrentUser, useLogout, useSelectProject } from '../../hooks/useAuth'
@@ -37,9 +37,9 @@ function Sidebar({ onNavigate }: SidebarProps) {
   const { theme, toggle: toggleTheme } = useTheme()
   const isLight = theme === 'light'
 
-  const { data: notifications = [] } = useQuery(notificationQueries.received())
+  const { data: unread = [] } = useQuery(notificationQueries.unread())
 
-  const unreadCount = notifications.filter((n) => n.unread).length
+  const unreadCount = unread.length
 
 
   return (
@@ -145,7 +145,7 @@ function Sidebar({ onNavigate }: SidebarProps) {
                     <span className="flex-1 whitespace-nowrap">{item.label}</span>
                     {item.to === '/notifications' && unreadCount > 0 && (
                       <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-primary-500 px-1 text-caption font-semibold text-background-950">
-                        {unreadCount}
+                        {formatUnreadCount(unreadCount)}
                       </span>
                     )}
                   </>

@@ -10,18 +10,6 @@ export interface TeamCheck {
   note?: string
 }
 
-export interface ConfirmedChange {
-  id: string
-  docId: string
-  doc: string
-  from: string
-  to: string
-  time: string
-  unread: boolean
-  summary: string[]
-  teams: TeamCheck[]
-}
-
 // 기획서 5-2 알림 종류. PM·PMO 는 승인권자일 때만 알림을 받는다 (업데이트는 대시보드 최근 업데이트)
 export type NotificationKind =
   | 'CHANGE'
@@ -56,6 +44,7 @@ export interface NotificationResponse {
   content: string | null
   is_read: 'Y' | 'N'
   created_at: string
+  reminded_at: string | null // 2일 미응답으로 리마인드한 시각 (이 시각 기준으로 목록 맨 위에 온다)
 }
 
 // 웹소켓으로 오는 실시간 알림 (backend NotificationEvent)
@@ -81,6 +70,7 @@ export interface ReceivedNotification {
   time: string
   unread: boolean
   overdue: boolean
+  reminded: boolean
   summary: string[]
   response: TeamResponse | null
 }
@@ -116,6 +106,7 @@ export function toReceived(n: NotificationResponse): ReceivedNotification {
     time: formatDateTime(n.created_at),
     unread,
     overdue: unread && n.type === 'DOCUMENT_CHANGE' && Date.now() - createdAt > OVERDUE_MS,
+    reminded: unread && n.reminded_at != null,
     // 영향 팀 알림 본문은 "'문서' 문서가 승인되었습니다.\n요약 줄..." 형태다
     summary: (n.content ?? '').split('\n').filter((line) => line.trim()),
     response: n.response ? RESPONSE_LABEL[n.response] : null,
@@ -171,6 +162,7 @@ export function toSent(change: SentChangeResponse): SentChange {
   return {
     id: String(change.approval_id),
     docId: String(change.document_id),
+    versionId: change.version_id,
     doc: change.document_name,
     version: change.version_number ? `v${change.version_number}` : '-',
     time: change.decided_at ? formatDateTime(change.decided_at) : '',
@@ -183,6 +175,7 @@ export function toSent(change: SentChangeResponse): SentChange {
 export interface SentChange {
   id: string
   docId: string
+  versionId: number // 링크는 실서버에서 열리는 /versions/:versionId 로 간다
   doc: string
   version: string
   time: string
@@ -191,11 +184,24 @@ export interface SentChange {
   targetTeams: TeamCheck[]
 }
 
+// 안 읽은 알림은 최대 이만큼 불러온다. 이 수에 닿으면 배지를 '99+' 로 보인다
+const UNREAD_LIMIT = 100
+
+export function formatUnreadCount(count: number) {
+  return count >= UNREAD_LIMIT ? '99+' : String(count)
+}
+
 export const notificationQueries = {
-  confirmedChanges: () =>
+  // 배지·미확인 수 전용. 전체 목록(received)은 최근 100건이라 오래된 미확인이 빠질 수 있다
+  unread: () =>
     queryOptions({
-      queryKey: ['changes', 'confirmed'],
-      queryFn: () => request<ConfirmedChange[]>('/changes?status=confirmed'),
+      queryKey: ['notifications', 'unread'],
+      queryFn: async () =>
+        (
+          await request<NotificationResponse[]>(
+            `/notifications?unread_only=true&limit=${UNREAD_LIMIT}`,
+          )
+        ).map(toReceived),
     }),
   received: () =>
     queryOptions({

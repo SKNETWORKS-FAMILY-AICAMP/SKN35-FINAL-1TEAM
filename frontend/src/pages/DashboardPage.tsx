@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 
 import { documentQueries } from '../api/documents'
-import { notificationQueries } from '../api/notifications'
+import { formatUnreadCount, notificationQueries } from '../api/notifications'
 import {
   formatDate,
   PROJECT_STATUS_LABEL,
@@ -20,6 +20,7 @@ const METRIC_LINKS: Partial<Record<ProjectMetric['key'], string>> = {
 }
 
 const RECENT_DAYS = 7
+const SENT_PREVIEW = 5
 const DAY_MS = 24 * 60 * 60 * 1000
 
 function DashboardPage() {
@@ -28,9 +29,11 @@ function DashboardPage() {
   // 팀 확인률은 백엔드 API가 없어 아직 목업 지표(/projects/{id}/metrics)에서 받는다
   const { data: metrics = [] } = useQuery(projectQueries.metrics(project.project_id))
   const { data: approvals = [] } = useQuery(projectQueries.pendingApprovals(project.project_id))
-  const { data: changes = [] } = useQuery(notificationQueries.confirmedChanges())
-  // 종 아이콘·알림 페이지와 같은 목록 (GET /notifications)
-  const { data: received = [] } = useQuery(notificationQueries.received())
+  // 내가 제출해 승인된 변경과 영향 팀 확인 현황 (GET /notifications/sent, 알림 페이지 보낸 변경 탭과 같은 목록)
+  const { data: sent = [] } = useQuery(notificationQueries.sent())
+  const changes = sent.slice(0, SENT_PREVIEW)
+  // 종 아이콘과 같은 미확인 조회 (GET /notifications?unread_only=true)
+  const { data: unread = [] } = useQuery(notificationQueries.unread())
 
   // HEAD 문서 수는 GET /documents 로, 승인 대기 수는 아래 목록과 같은 승인 대기 API로 센다
   const [since] = useState(() => Date.now() - RECENT_DAYS * DAY_MS)
@@ -57,7 +60,7 @@ function DashboardPage() {
     ...computedMetrics,
     ...metrics.filter((m) => m.key === 'confirmRate'),
   ]
-  const unreadCount = received.filter((n) => n.unread).length
+  const unreadCount = formatUnreadCount(unread.length)
 
   return (
     <div className="mx-auto w-full max-w-[1120px] space-y-16 pb-16 md:space-y-20">
@@ -118,10 +121,10 @@ function DashboardPage() {
         <div className="flex flex-wrap items-end justify-between gap-3 border-b border-background-700/60 pb-5">
           <div>
             <h2 className="text-heading font-normal tracking-[-0.02em] text-foreground-50">
-              확정된 변경
+              내가 보낸 변경
             </h2>
             <p className="mt-2 text-body text-foreground-500">
-              승인 후 영향 팀에 발송된 알림과 확인 현황입니다.
+              내가 제출해 승인된 변경이 영향 팀에 발송된 뒤의 확인 현황입니다.
             </p>
           </div>
           <Link
@@ -133,9 +136,16 @@ function DashboardPage() {
         </div>
 
         <div>
+          {changes.length === 0 && (
+            <p className="py-7 text-body text-foreground-500">
+              아직 보낸 변경이 없습니다. 다른 팀 변경은 아래 최근 업데이트에서 봅니다.
+            </p>
+          )}
           {changes.map((change) => {
-            const doneCount = change.teams.filter((t) => t.state === 'done').length
-            const allDone = doneCount === change.teams.length
+            // 수신자 없는 팀은 응답할 사람이 없어 분모에서 뺀다 (알림 페이지와 같은 기준)
+            const answerable = change.targetTeams.filter((t) => t.state !== 'none')
+            const doneCount = answerable.filter((t) => t.state === 'done').length
+            const allDone = change.status === '확인 완료'
 
             return (
               <article
@@ -144,18 +154,13 @@ function DashboardPage() {
               >
                 <div className="min-w-0 md:flex-1">
                   <div className="flex flex-wrap items-center gap-2.5">
-                    {change.unread && (
-                      <span className="h-1.5 w-1.5 shrink-0 animate-pulse-dot rounded-full bg-red-400" />
-                    )}
                     <Link
-                      to={`/documents/${change.docId}`}
+                      to={`/versions/${change.versionId}`}
                       className="cursor-pointer truncate text-subtitle text-foreground-100 transition hover:text-primary-300"
                     >
                       {change.doc}
                     </Link>
-                    <span className="text-small text-foreground-500">
-                      {change.from} → <span className="text-primary-300">{change.to}</span>
-                    </span>
+                    <span className="text-small text-primary-300">{change.version}</span>
                     <span className="text-small text-foreground-600">{change.time}</span>
                   </div>
                   <p className="mt-2.5 line-clamp-1 text-lead leading-relaxed text-foreground-400">
@@ -167,14 +172,16 @@ function DashboardPage() {
                     <span
                       className={`text-body ${allDone ? 'text-accent-400' : 'text-foreground-400'}`}
                     >
-                      확인 {doneCount} / {change.teams.length}
+                      {change.status === '수신자 없음'
+                        ? '수신자 없음'
+                        : `확인 ${doneCount} / ${answerable.length}`}
                     </span>
                     <span className="text-small text-foreground-600">
-                      영향 팀 {change.teams.length}
+                      영향 팀 {change.targetTeams.length}
                     </span>
                   </div>
                   <Link
-                    to={`/documents/${change.docId}`}
+                    to={`/versions/${change.versionId}`}
                     className="flex h-8 cursor-pointer items-center gap-1 whitespace-nowrap rounded-[3px] border border-background-700/80 px-3 text-small text-foreground-300 transition group-hover:border-background-500 hover:text-foreground-50"
                   >
                     변경 보기 <i className="ri-arrow-right-s-line text-lead" />

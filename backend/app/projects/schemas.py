@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
+from app.core.types import Id
 from app.projects.models import InvitationKind, ProjectMemberRole, ProjectStatus
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -51,7 +52,7 @@ class ProjectUpdateRequest(BaseModel):
 
 # PM 재지정 api request: 새 PM이 될 같은 회사 직원
 class ProjectPMUpdateRequest(BaseModel):
-    user_id: int = Field(gt=0)
+    user_id: Id
 
 
 # 프로젝트 생성 api response
@@ -97,7 +98,7 @@ class ProjectTeamCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=50)
     description: str | None = Field(default=None, max_length=300)
     keywords: list[str] = Field(min_length=1, max_length=MAX_TEAM_KEYWORDS)
-    member_user_ids: list[int] = Field(
+    member_user_ids: list[Id] = Field(
         default_factory=list, max_length=MAX_MEMBERS_PER_REQUEST
     )
 
@@ -119,8 +120,6 @@ class ProjectTeamCreateRequest(BaseModel):
     @field_validator("member_user_ids")
     @classmethod
     def unique_members(cls, v: list[int]) -> list[int]:
-        if any(user_id <= 0 for user_id in v):
-            raise ValueError("올바르지 않은 사용자입니다.")
         if len(v) != len(set(v)):
             raise ValueError("같은 사용자를 중복으로 초대할 수 없습니다.")
         return v
@@ -185,8 +184,8 @@ class ProjectTeamListResponse(BaseModel):
 
 # 프로젝트 멤버 추가 대상 1명
 class ProjectMemberCreateItem(BaseModel):
-    user_id: int = Field(gt=0)
-    project_team_id: int = Field(gt=0)
+    user_id: Id
+    project_team_id: Id
     role: ProjectMemberRole = ProjectMemberRole.MEMBER
 
     @field_validator("role")
@@ -300,13 +299,11 @@ class ApproverListResponse(BaseModel):
 
 # PL 초대 api request: 같은 회사 직원 여러 명을 PL로 초대
 class ProjectInvitationCreateRequest(BaseModel):
-    user_ids: list[int] = Field(min_length=1, max_length=MAX_INVITATIONS_PER_REQUEST)
+    user_ids: list[Id] = Field(min_length=1, max_length=MAX_INVITATIONS_PER_REQUEST)
 
     @field_validator("user_ids")
     @classmethod
     def unique_users(cls, v: list[int]) -> list[int]:
-        if any(user_id <= 0 for user_id in v):
-            raise ValueError("올바르지 않은 사용자입니다.")
         if len(v) != len(set(v)):
             raise ValueError("같은 사용자를 중복으로 초대할 수 없습니다.")
         return v

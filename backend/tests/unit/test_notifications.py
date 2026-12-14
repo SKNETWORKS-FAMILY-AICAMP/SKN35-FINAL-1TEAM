@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -10,7 +10,11 @@ from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user
 from app.core.enums import YN, ApprovalMode, ApprovalStatus, NotificationType
-from app.core.exceptions import AppError, NotFoundError, app_error_handler
+from app.core.exceptions import (
+    AppError,
+    NotFoundError,
+    app_error_handler,
+)
 from app.db import models  # noqa: F401
 from app.db.base import Base
 from app.db.session import get_db
@@ -825,3 +829,124 @@ async def test_sent_changes_page_skips_approvals_without_impact_teams(database):
     submitter = SimpleNamespace(user_id=11, company_id=1)
     page = await service.list_sent_changes(database, submitter, limit=1, offset=0)
     assert [change.approval_id for change in page] == [1]
+
+
+def _change_notification(database, notification_id, to_member, *, hours_ago, **extra):
+    from app.notifications.models import Notification
+
+    database.session.add(
+        Notification(
+            notification_id=notification_id,
+            approval_id=1,
+            project_id=1,
+            to_user_id=to_member,
+            from_user_id=10,
+            title=f"변경 {notification_id}",
+            type=extra.pop("type", NotificationType.DOCUMENT_CHANGE),
+            created_at=REMINDER_NOW - timedelta(hours=hours_ago),
+            **extra,
+        )
+    )
+    database.session.flush()
+
+
+REMINDER_NOW = datetime(2026, 12, 12, 12, 0)
+
+
+@pytest.fixture
+def reminder_db(database):
+    from app.notifications.models import Notification
+
+    async def commit():
+        database.session.flush()
+
+    database.commit = commit
+    database.session.get(Document, 1).head_version_id = 1  # 알림이 걸린 버전이 현재 HEAD
+    published = []
+
+    async def publish(user_id, event):
+        published.append((user_id, event))
+
+    _change_notification(database, 101, 20, hours_ago=49)  # 대상
+    _change_notification(database, 102, 20, hours_ago=50)  # 대상 (같은 사람 → 이벤트 1건, count 2)
+    _change_notification(database, 103, 30, hours_ago=47)  # 아직 48시간 전
+    _change_notification(database, 104, 30, hours_ago=72, response="NOT_NEED")  # 이미 응답
+    _change_notification(database, 105, 30, hours_ago=72, type=NotificationType.APPROVAL_RESULT)
+    _change_notification(database, 106, 30, hours_ago=72, reminded_at=REMINDER_NOW - timedelta(hours=1))
+    return database, publish, published, Notification
+
+
+@pytest.mark.asyncio
+async def test_due_change_notifications_are_reminded_once_per_user(reminder_db):
+    database, publish, published, Notification = reminder_db
+    result = await service.send_due_reminders(database, publish, REMINDER_NOW)
+
+    assert result == {"reminded": 2, "users": 1}
+    assert published == [(22, {"type": "notification_reminder", "count": 2})]
+    reminded = {
+        n.notification_id
+        for n in database.session.query(Notification).filter(Notification.reminded_at == REMINDER_NOW)
+    }
+    assert reminded == {101, 102}
+
+    # 다음 실행에서는 다시 보내지 않는다.
+    later = REMINDER_NOW + timedelta(minutes=30)
+    assert await service.send_due_reminders(database, publish, later) == {"reminded": 0, "users": 0}
+    assert len(published) == 1
+
+
+@pytest.mark.asyncio
+async def test_reminders_skip_inactive_recipients_and_keep_mark_when_publish_fails(reminder_db):
+    database, _, _, Notification = reminder_db
+    database.session.get(User, 33).is_deleted = YN.Y
+    _change_notification(database, 107, 30, hours_ago=60)  # 삭제된 사용자
+
+    async def failing_publish(user_id, event):
+        raise ConnectionError("redis down")
+
+    assert await service.send_due_reminders(database, failing_publish, REMINDER_NOW) == {
+        "reminded": 2,
+        "users": 1,
+    }
+    # 실시간 전송을 놓쳐도 표시는 남아 목록 맨 위에 보인다. 삭제된 사용자 알림은 건드리지 않는다.
+    assert database.session.get(Notification, 101).reminded_at == REMINDER_NOW
+    assert database.session.get(Notification, 107).reminded_at is None
+
+
+@pytest.mark.asyncio
+async def test_reminded_notification_is_listed_first(reminder_db):
+    database, publish, _, _ = reminder_db
+    await service.send_due_reminders(database, publish, REMINDER_NOW)
+    _change_notification(database, 108, 20, hours_ago=1)  # 리마인드 시각보다 먼저 만든 새 알림
+    items = await repository.list_notifications(
+        database, user_id=22, company_id=1, unread_only=False, limit=10, offset=0
+    )
+    assert {n.notification_id for n in items[:2]} == {101, 102}
+
+
+@pytest.mark.asyncio
+async def test_relay_delivers_valid_messages_and_ignores_broken_ones(monkeypatch):
+    from app.notifications import relay
+
+    sent = AsyncMock(return_value=1)
+    monkeypatch.setattr(relay.manager, "send_to_user", sent)
+    await relay.deliver('{"user_id": 22, "event": {"type": "notification_reminder", "count": 1}}')
+    await relay.deliver("not json")
+    await relay.deliver('{"event": {}}')
+    sent.assert_awaited_once_with(22, {"type": "notification_reminder", "count": 1})
+
+
+@pytest.mark.asyncio
+async def test_reminders_skip_notifications_of_superseded_versions(reminder_db):
+    database, publish, published, Notification = reminder_db
+    # 같은 문서에 새 버전이 승인돼 HEAD가 바뀌면 예전 버전 알림은 리마인드하지 않는다.
+    database.session.add(
+        DocumentVersion(version_id=2, document_id=1, project_team_id=1, name="document v2", upload_user=10)
+    )
+    database.session.flush()
+    database.session.get(Document, 1).head_version_id = 2
+    database.session.flush()
+
+    assert await service.send_due_reminders(database, publish, REMINDER_NOW) == {"reminded": 0, "users": 0}
+    assert published == []
+    assert database.session.get(Notification, 101).reminded_at is None

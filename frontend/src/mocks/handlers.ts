@@ -19,7 +19,6 @@ import {
   analysisPiiChange,
   assistantFallback,
   assistantKnowledge,
-  confirmedChanges,
   documentReview,
   documents,
   impactCandidates,
@@ -926,36 +925,8 @@ export const implementedHandlers = [
       })
     },
   ),
-]
 
-// 백엔드에 아직 없는 API 의 목업
-export const pendingHandlers = [
-  http.get(`${API}/projects/:projectId/metrics`, () => HttpResponse.json(metrics)),
-
-  // 상세 목업은 요구사항정의서 한 건만 있어 모든 문서에 같은 검토 데이터를 돌려준다
-  http.get(`${API}/documents/:docId/review`, () => HttpResponse.json(documentReview)),
-  http.post<never, { team: string; response: TeamResponse }>(
-    `${API}/documents/:docId/responses`,
-    async ({ request }) => {
-      const member = getMockMember(request)
-      const { team, response } = await request.json()
-      if (member && member.team !== team) return forbidden()
-      documentReview.teams = documentReview.teams.map((t) =>
-        t.name === team
-          ? {
-              ...t,
-              state: 'done',
-              by: member?.name ?? '',
-              response,
-              read: Math.min(t.total, t.read + 1),
-            }
-          : t,
-      )
-      return noContent()
-    },
-  ),
-
-  http.get(`${API}/changes`, () => HttpResponse.json(confirmedChanges)),
+  // 알림 API 는 백엔드에 있다. partial 모드에서 목업이 실제 응답을 가리지 않도록 여기에 둔다
   http.get(`${API}/notifications`, ({ request }) => {
     const member = getMockMember(request)
     const mine = member
@@ -963,7 +934,11 @@ export const pendingHandlers = [
           n.mockToUserId ? n.mockToUserId === member.user_id : n.mockTeam === member.team,
         )
       : receivedNotifications
-    return HttpResponse.json(mine.map(withoutMockFields))
+    // backend 와 같이 unread_only 면 안 읽은 알림만 (배지 수)
+    const unreadOnly = new URL(request.url).searchParams.get('unread_only') === 'true'
+    return HttpResponse.json(
+      mine.filter((n) => !unreadOnly || n.is_read === 'N').map(withoutMockFields),
+    )
   }),
   http.get(`${API}/notifications/sent`, ({ request }) => {
     const member = getMockMember(request)
@@ -1002,6 +977,35 @@ export const pendingHandlers = [
       return HttpResponse.json(withoutMockFields(target))
     },
   ),
+]
+
+// 백엔드에 아직 없는 API 의 목업
+export const pendingHandlers = [
+  http.get(`${API}/projects/:projectId/metrics`, () => HttpResponse.json(metrics)),
+
+  // 상세 목업은 요구사항정의서 한 건만 있어 모든 문서에 같은 검토 데이터를 돌려준다
+  http.get(`${API}/documents/:docId/review`, () => HttpResponse.json(documentReview)),
+  http.post<never, { team: string; response: TeamResponse }>(
+    `${API}/documents/:docId/responses`,
+    async ({ request }) => {
+      const member = getMockMember(request)
+      const { team, response } = await request.json()
+      if (member && member.team !== team) return forbidden()
+      documentReview.teams = documentReview.teams.map((t) =>
+        t.name === team
+          ? {
+              ...t,
+              state: 'done',
+              by: member?.name ?? '',
+              response,
+              read: Math.min(t.total, t.read + 1),
+            }
+          : t,
+      )
+      return noContent()
+    },
+  ),
+
 
   http.get(`${API}/projects/:projectId/overview`, () => HttpResponse.json(projectOverview)),
   http.get(`${API}/projects/:projectId/audit-logs`, () => HttpResponse.json(auditLogs)),
