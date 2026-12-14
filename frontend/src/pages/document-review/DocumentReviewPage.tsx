@@ -12,6 +12,7 @@ import {
   type SubmissionStatus,
 } from '../../api/documents'
 import DiffView, { type DiffMode } from '../../components/DiffView'
+import { QueryError, Skeleton } from '../../components/QueryState'
 import Toast from '../../components/Toast'
 import { useCurrentUser } from '../../hooks/useAuth'
 import { useReadResultsOnVisit } from '../../hooks/useNotificationRead'
@@ -62,7 +63,11 @@ function DocumentReviewPage() {
   // 승인·반려 직후 화면에 바로 보이도록 서버 상태 위에 덮어쓴다 ("되돌리기"는 데모용)
   const [statusOverride, setStatusOverride] = useState<ApprovalStatus | null>(null)
 
-  const { data: detail, error: detailError } = useQuery(documentQueries.version(versionId))
+  const {
+    data: detail,
+    error: detailError,
+    refetch: refetchDetail,
+  } = useQuery(documentQueries.version(versionId))
   // 버전이 실제로 열렸을 때만 이 버전의 승인 결과 알림을 읽음 처리한다
   useReadResultsOnVisit(versionId, detail !== undefined)
   const docId = versionId ? (detail ? String(detail.document_id) : '') : (params.docId ?? '')
@@ -118,16 +123,24 @@ function DocumentReviewPage() {
   }
   if (versionId && detailError) {
     return (
-      <p className="py-16 text-center text-body text-foreground-500">
-        이 버전을 열 수 없습니다. 권한이 없거나 저장된 분석 결과가 없는 버전입니다.
-      </p>
+      <QueryError
+        message="이 버전을 열 수 없습니다."
+        hint="권한이 없거나 저장된 분석 결과가 없는 버전입니다. 일시적인 오류라면 다시 시도해 주세요."
+        onRetry={() => refetchDetail()}
+      />
     )
   }
   if (!review) {
     return (
-      <p role="status" className="py-16 text-center text-body text-foreground-500">
-        문서를 불러오는 중입니다…
-      </p>
+      <div role="status" aria-label="문서를 불러오는 중" className="space-y-5 pb-16">
+        <Skeleton className="h-4 w-60" />
+        <Skeleton className="h-9 w-96 max-w-full" />
+        <Skeleton className="h-4 w-72 max-w-full" />
+        <div className="grid gap-5 lg:grid-cols-[1fr_320px]">
+          <Skeleton className="h-[420px]" />
+          <Skeleton className="h-[420px]" />
+        </div>
+      </div>
     )
   }
 

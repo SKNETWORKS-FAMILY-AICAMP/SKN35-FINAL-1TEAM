@@ -25,9 +25,25 @@ const GOVERN_MENU = [
 
 interface SidebarProps {
   onNavigate: () => void
+  // 데스크톱에서만 넘긴다. 접힌 사이드바는 아이콘만 보이고 메뉴 이름은 툴팁으로 보인다
+  collapsed?: boolean
+  onToggleCollapse?: () => void
 }
 
-function Sidebar({ onNavigate }: SidebarProps) {
+function navItemClass(isActive: boolean, collapsed: boolean) {
+  return `group relative flex cursor-pointer items-center gap-2.5 rounded-md py-2.5 text-lead transition ${collapsed ? 'justify-center px-0' : 'px-2.5'} ${isActive ? 'bg-primary-500/10 text-primary-200' : 'text-foreground-300 hover:bg-background-800/70 hover:text-foreground-100'}`
+}
+
+function SectionLabel({ children, collapsed }: { children: string; collapsed: boolean }) {
+  if (collapsed) return <div className="mx-3 mb-2 mt-4 border-t border-background-700/70" />
+  return (
+    <p className="px-2 pb-2 pt-6 text-caption uppercase tracking-[0.2em] text-foreground-600 first:pt-0">
+      {children}
+    </p>
+  )
+}
+
+function Sidebar({ onNavigate, collapsed = false, onToggleCollapse }: SidebarProps) {
   const navigate = useNavigate()
   const { user, project, projects, teamName, roleLabel, can } = useCurrentUser()
   const logout = useLogout()
@@ -41,44 +57,71 @@ function Sidebar({ onNavigate }: SidebarProps) {
 
   const unreadCount = unread.length
 
+  const govLinks = [
+    { to: '/settings', label: '조직 관리', icon: 'ri-team-line', show: true },
+    { to: '/admin', label: '회사 관리', icon: 'ri-building-line', show: user.user_type === 'ADMIN' },
+    { to: '/audit', label: '감사 · 추론 로그', icon: 'ri-file-search-line', show: can.viewAudit },
+  ].filter((item) => item.show)
+
+  // 접힌 상태에서 프로젝트를 고르려면 먼저 펼친다 (목록에 이름이 필요하다)
+  const onProjectButton = () => {
+    if (collapsed) {
+      onToggleCollapse?.()
+      setProjectMenuOpen(true)
+      return
+    }
+    setProjectMenuOpen((open) => !open)
+  }
 
   return (
     <div className="flex h-full flex-col">
-      <Link to="/" className="flex cursor-pointer items-center gap-2.5 px-5 pb-5 pt-6">
-        <span className="flex h-9 w-9 items-center justify-center rounded-md border border-primary-500/30 bg-primary-500/10 text-subtitle font-semibold text-primary-300 shadow-glow">
+      <Link
+        to="/"
+        aria-label="헤디 홈"
+        className={`flex cursor-pointer items-center gap-2.5 pb-5 pt-6 ${collapsed ? 'justify-center px-0' : 'px-5'}`}
+      >
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-primary-500/30 bg-primary-500/10 text-subtitle font-semibold text-primary-300 shadow-glow">
           헤
         </span>
-        <div className="min-w-0">
-          <p className="truncate text-subtitle font-semibold text-foreground-50">헤디</p>
-          <p className="text-caption uppercase tracking-[0.18em] text-foreground-500">
-            hedy workspace
-          </p>
-        </div>
+        {!collapsed && (
+          <div className="min-w-0">
+            <p className="truncate text-subtitle font-semibold text-foreground-50">헤디</p>
+            <p className="text-caption uppercase tracking-[0.18em] text-foreground-500">
+              hedy workspace
+            </p>
+          </div>
+        )}
       </Link>
 
       <div className="px-3">
         <button
           type="button"
-          onClick={() => setProjectMenuOpen((open) => !open)}
-          className="flex w-full cursor-pointer items-center gap-2.5 rounded-md border border-background-600/70 bg-background-800/50 px-3 py-2.5 text-left transition hover:border-background-500 hover:bg-background-700/60"
+          onClick={onProjectButton}
+          title={collapsed ? `${project.name} (프로젝트 바꾸기)` : undefined}
+          aria-label={collapsed ? `${project.name} 프로젝트 바꾸기` : undefined}
+          className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md border border-background-600/70 bg-background-800/50 text-left transition hover:border-background-500 hover:bg-background-700/60 ${collapsed ? 'justify-center px-0 py-2' : 'px-3 py-2.5'}`}
         >
-          <span className="flex h-7 w-7 items-center justify-center rounded-sm bg-secondary-700/70 text-caption font-semibold text-secondary-100">
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-sm bg-secondary-700/70 text-caption font-semibold text-secondary-100">
             {project.name.slice(0, 2)}
           </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-lead font-medium text-foreground-100">
-              {project.name}
-            </span>
-            <span className="block truncate text-small text-foreground-500">
-              {PROJECT_STATUS_LABEL[project.status]} · {formatDate(project.created_at)} 시작
-            </span>
-          </span>
-          <i
-            className={`ri-arrow-down-s-line text-sm text-foreground-500 transition ${projectMenuOpen ? 'rotate-180' : ''}`}
-          />
+          {!collapsed && (
+            <>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-lead font-medium text-foreground-100">
+                  {project.name}
+                </span>
+                <span className="block truncate text-small text-foreground-500">
+                  {PROJECT_STATUS_LABEL[project.status]} · {formatDate(project.created_at)} 시작
+                </span>
+              </span>
+              <i
+                className={`ri-arrow-down-s-line text-sm text-foreground-500 transition ${projectMenuOpen ? 'rotate-180' : ''}`}
+              />
+            </>
+          )}
         </button>
 
-        {projectMenuOpen && (
+        {projectMenuOpen && !collapsed && (
           <div className="mt-1.5 overflow-hidden rounded-md border border-background-600/70 bg-background-900/95 p-1 shadow-panel">
             {projects.map((item) => (
               <button
@@ -116,159 +159,168 @@ function Sidebar({ onNavigate }: SidebarProps) {
         )}
       </div>
 
-      <div className="mt-2 px-3">
-        <InvitationList onNavigate={onNavigate} />
-      </div>
+      {!collapsed && (
+        <div className="mt-2 px-3">
+          <InvitationList onNavigate={onNavigate} />
+        </div>
+      )}
 
-      <nav className="mt-6 flex-1 overflow-y-auto px-3">
-        <p className="px-2 pb-2 text-caption uppercase tracking-[0.2em] text-foreground-600">
-          Workspace
-        </p>
+      <nav className="mt-6 flex-1 overflow-y-auto px-3" aria-label="주 메뉴">
+        <SectionLabel collapsed={collapsed}>Workspace</SectionLabel>
         <ul className="space-y-0.5">
-          {WORKSPACE_MENU.filter((item) => !item.pmOnly || can.viewOverview).map((item) => (
+          {WORKSPACE_MENU.filter((item) => !item.pmOnly || can.viewOverview).map((item) => {
+            const badge = item.to === '/notifications' && unreadCount > 0
+            return (
+              <li key={item.to}>
+                <NavLink
+                  to={item.to}
+                  end={item.end}
+                  onClick={onNavigate}
+                  title={collapsed ? item.label : undefined}
+                  aria-label={collapsed ? item.label : undefined}
+                  className={({ isActive }) => navItemClass(isActive, collapsed)}
+                >
+                  {({ isActive }) => (
+                    <>
+                      <span
+                        className={`flex h-5 w-5 items-center justify-center rounded-sm ${isActive ? 'text-primary-400' : 'text-foreground-500 group-hover:text-foreground-200'}`}
+                      >
+                        <i className={`${item.icon} text-subtitle`} />
+                      </span>
+                      {!collapsed && <span className="flex-1 whitespace-nowrap">{item.label}</span>}
+                      {badge && !collapsed && (
+                        <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-primary-500 px-1 text-caption font-semibold text-background-950">
+                          {formatUnreadCount(unreadCount)}
+                        </span>
+                      )}
+                      {badge && collapsed && (
+                        <span
+                          aria-hidden
+                          className="absolute right-3 top-2 h-2 w-2 rounded-full bg-primary-500"
+                        />
+                      )}
+                    </>
+                  )}
+                </NavLink>
+              </li>
+            )
+          })}
+        </ul>
+
+        <SectionLabel collapsed={collapsed}>Govern</SectionLabel>
+        <ul className="space-y-0.5">
+          {govLinks.map((item) => (
             <li key={item.to}>
               <NavLink
                 to={item.to}
-                end={item.end}
                 onClick={onNavigate}
-                className={({ isActive }) =>
-                  `group flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2.5 text-lead transition ${isActive ? 'bg-primary-500/10 text-primary-200' : 'text-foreground-300 hover:bg-background-800/70 hover:text-foreground-100'}`
-                }
-              >
-                {({ isActive }) => (
-                  <>
-                    <span
-                      className={`flex h-5 w-5 items-center justify-center rounded-sm ${isActive ? 'text-primary-400' : 'text-foreground-500 group-hover:text-foreground-200'}`}
-                    >
-                      <i className={`${item.icon} text-subtitle`} />
-                    </span>
-                    <span className="flex-1 whitespace-nowrap">{item.label}</span>
-                    {item.to === '/notifications' && unreadCount > 0 && (
-                      <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-primary-500 px-1 text-caption font-semibold text-background-950">
-                        {formatUnreadCount(unreadCount)}
-                      </span>
-                    )}
-                  </>
-                )}
-              </NavLink>
-            </li>
-          ))}
-        </ul>
-
-        <p className="px-2 pb-2 pt-6 text-caption uppercase tracking-[0.2em] text-foreground-600">
-          Govern
-        </p>
-        <ul className="space-y-0.5">
-          <li>
-            <NavLink
-              to="/settings"
-              onClick={onNavigate}
-              className={({ isActive }) =>
-                `flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2.5 text-lead transition ${isActive ? 'bg-primary-500/10 text-primary-200' : 'text-foreground-300 hover:bg-background-800/70 hover:text-foreground-100'}`
-              }
-            >
-              <span className="flex h-5 w-5 items-center justify-center">
-                <i className="ri-team-line text-subtitle" />
-              </span>
-              <span className="flex-1 whitespace-nowrap">조직 관리</span>
-            </NavLink>
-          </li>
-          {user.user_type === 'ADMIN' && (
-            <li>
-              <NavLink
-                to="/admin"
-                onClick={onNavigate}
-                className={({ isActive }) =>
-                  `flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2.5 text-lead transition ${isActive ? 'bg-primary-500/10 text-primary-200' : 'text-foreground-300 hover:bg-background-800/70 hover:text-foreground-100'}`
-                }
-              >
-                <span className="flex h-5 w-5 items-center justify-center">
-                  <i className="ri-building-line text-subtitle" />
-                </span>
-                <span className="flex-1 whitespace-nowrap">회사 관리</span>
-              </NavLink>
-            </li>
-          )}
-          {can.viewAudit && (
-            <li>
-              <NavLink
-                to="/audit"
-                onClick={onNavigate}
-                className={({ isActive }) =>
-                  `flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2.5 text-lead transition ${isActive ? 'bg-primary-500/10 text-primary-200' : 'text-foreground-300 hover:bg-background-800/70 hover:text-foreground-100'}`
-                }
-              >
-                <span className="flex h-5 w-5 items-center justify-center">
-                  <i className="ri-file-search-line text-subtitle" />
-                </span>
-                <span className="flex-1 whitespace-nowrap">감사 · 추론 로그</span>
-              </NavLink>
-            </li>
-          )}
-          {GOVERN_MENU.map((item) => (
-            <li key={item.label}>
-              <button
-                type="button"
-                disabled
-                aria-disabled="true"
-                title="준비 중인 기능입니다"
-                className="flex w-full cursor-not-allowed items-center gap-2.5 rounded-md px-2.5 py-2.5 text-lead text-foreground-600"
+                title={collapsed ? item.label : undefined}
+                aria-label={collapsed ? item.label : undefined}
+                className={({ isActive }) => navItemClass(isActive, collapsed)}
               >
                 <span className="flex h-5 w-5 items-center justify-center">
                   <i className={`${item.icon} text-subtitle`} />
                 </span>
-                <span className="flex-1 whitespace-nowrap text-left">{item.label}</span>
-                <span className="text-caption uppercase tracking-wider text-foreground-600">
-                  soon
-                </span>
-              </button>
+                {!collapsed && <span className="flex-1 whitespace-nowrap">{item.label}</span>}
+              </NavLink>
             </li>
           ))}
+          {!collapsed &&
+            GOVERN_MENU.map((item) => (
+              <li key={item.label}>
+                <button
+                  type="button"
+                  disabled
+                  aria-disabled="true"
+                  title="준비 중인 기능입니다"
+                  className="flex w-full cursor-not-allowed items-center gap-2.5 rounded-md px-2.5 py-2.5 text-lead text-foreground-600"
+                >
+                  <span className="flex h-5 w-5 items-center justify-center">
+                    <i className={`${item.icon} text-subtitle`} />
+                  </span>
+                  <span className="flex-1 whitespace-nowrap text-left">{item.label}</span>
+                  <span className="text-caption uppercase tracking-wider text-foreground-600">
+                    soon
+                  </span>
+                </button>
+              </li>
+            ))}
         </ul>
       </nav>
 
       <div className="border-t border-background-700/70 px-3 py-3">
+        {onToggleCollapse && (
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            aria-label={collapsed ? '사이드바 펼치기' : '사이드바 접기'}
+            aria-expanded={!collapsed}
+            title={collapsed ? '사이드바 펼치기' : undefined}
+            className={`mb-1 flex w-full cursor-pointer items-center gap-2.5 rounded-md py-2 text-lead text-foreground-400 transition hover:bg-background-800/70 hover:text-foreground-100 ${collapsed ? 'justify-center px-0' : 'px-2.5'}`}
+          >
+            <span className="flex h-5 w-5 items-center justify-center">
+              <i
+                className={`${collapsed ? 'ri-sidebar-unfold-line' : 'ri-sidebar-fold-line'} text-subtitle`}
+                aria-hidden
+              />
+            </span>
+            {!collapsed && <span className="flex-1 text-left">사이드바 접기</span>}
+          </button>
+        )}
         <button
           type="button"
           role="switch"
           aria-checked={isLight}
+          aria-label={collapsed ? (isLight ? '라이트 모드' : '다크 모드') : undefined}
+          title={collapsed ? (isLight ? '라이트 모드' : '다크 모드') : undefined}
           onClick={toggleTheme}
-          className="mb-2 flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-lead text-foreground-300 transition hover:bg-background-800/70 hover:text-foreground-100"
+          className={`mb-2 flex w-full cursor-pointer items-center gap-2.5 rounded-md py-2 text-lead text-foreground-300 transition hover:bg-background-800/70 hover:text-foreground-100 ${collapsed ? 'justify-center px-0' : 'px-2.5'}`}
         >
           <span className="flex h-5 w-5 items-center justify-center">
             <i className={`${isLight ? 'ri-sun-line' : 'ri-moon-line'} text-subtitle`} aria-hidden />
           </span>
-          <span className="flex-1 text-left">{isLight ? '라이트 모드' : '다크 모드'}</span>
-          <span
-            className={`relative h-5 w-9 shrink-0 rounded-full border transition ${isLight ? 'border-primary-500 bg-primary-500' : 'border-background-500 bg-background-700'}`}
-            aria-hidden
-          >
-            <span
-              className={`absolute top-0.5 h-3.5 w-3.5 rounded-full transition-all ${isLight ? 'left-[18px] bg-background-950' : 'left-0.5 bg-foreground-50'}`}
-            />
-          </span>
+          {!collapsed && (
+            <>
+              <span className="flex-1 text-left">{isLight ? '라이트 모드' : '다크 모드'}</span>
+              <span
+                className={`relative h-5 w-9 shrink-0 rounded-full border transition ${isLight ? 'border-primary-500 bg-primary-500' : 'border-background-500 bg-background-700'}`}
+                aria-hidden
+              >
+                <span
+                  className={`absolute top-0.5 h-3.5 w-3.5 rounded-full transition-all ${isLight ? 'left-[18px] bg-background-950' : 'left-0.5 bg-foreground-50'}`}
+                />
+              </span>
+            </>
+          )}
         </button>
-        <div className="flex items-center gap-2.5 rounded-md px-2 py-1.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-full border border-primary-500/25 bg-primary-500/10 text-body font-medium text-primary-200">
+        <div
+          className={`flex items-center gap-2.5 rounded-md py-1.5 ${collapsed ? 'flex-col px-0' : 'px-2'}`}
+        >
+          <span
+            title={collapsed ? `${user.name} · ${teamName} · ${roleLabel}` : undefined}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-primary-500/25 bg-primary-500/10 text-body font-medium text-primary-200"
+          >
             {user.name.slice(0, 1)}
           </span>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-body text-foreground-100">{user.name}</p>
-            <p className="truncate text-caption text-foreground-500">
-              {teamName} · {roleLabel}
-            </p>
-          </div>
+          {!collapsed && (
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-body text-foreground-100">{user.name}</p>
+              <p className="truncate text-caption text-foreground-500">
+                {teamName} · {roleLabel}
+              </p>
+            </div>
+          )}
           <button
             type="button"
             onClick={logout}
             aria-label="로그아웃"
+            title={collapsed ? '로그아웃' : undefined}
             className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm text-foreground-500 transition hover:bg-background-700/70 hover:text-foreground-100"
           >
             <i className="ri-logout-box-r-line text-subtitle" />
           </button>
         </div>
       </div>
-
     </div>
   )
 }

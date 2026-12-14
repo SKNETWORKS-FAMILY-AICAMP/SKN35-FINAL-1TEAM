@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Navigate, Outlet, useLocation } from 'react-router'
 
 import { authQueries } from '../../api/auth'
@@ -16,9 +16,31 @@ import StandaloneShell from './StandaloneShell'
 // 참여 중인 프로젝트가 없어도 열려야 하는 화면 (사이드바는 프로젝트가 있어야 그린다)
 const NO_PROJECT_PATHS = ['/admin']
 
+// 데스크톱 사이드바 접힘 상태는 브라우저에 남겨 다음 방문에도 유지한다
+const SIDEBAR_KEY = 'hedy.sidebarCollapsed'
+
+function useSidebarCollapsed() {
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_KEY, collapsed ? '1' : '0')
+    } catch {
+      // 저장소를 못 쓰는 환경(사생활 보호 모드 등)에서는 이번 방문에만 유지한다
+    }
+  }, [collapsed])
+  return [collapsed, () => setCollapsed((c) => !c)] as const
+}
+
 function AppLayout() {
   const location = useLocation()
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [sidebarCollapsed, toggleSidebar] = useSidebarCollapsed()
 
   const session = useSession()
   const logout = useLogout()
@@ -53,8 +75,14 @@ function AppLayout() {
 
   return (
     <div className="min-h-screen text-foreground-100">
-      <aside className="fixed left-0 top-0 z-30 hidden h-screen w-[252px] border-r border-background-700/70 bg-background-950/80 backdrop-blur-xl lg:block">
-        <Sidebar onNavigate={closeMenu} />
+      <aside
+        className={`fixed left-0 top-0 z-30 hidden h-screen border-r border-background-700/70 bg-background-950/80 backdrop-blur-xl transition-[width] duration-200 motion-reduce:transition-none lg:block ${sidebarCollapsed ? 'w-[72px]' : 'w-[252px]'}`}
+      >
+        <Sidebar
+          onNavigate={closeMenu}
+          collapsed={sidebarCollapsed}
+          onToggleCollapse={toggleSidebar}
+        />
       </aside>
 
       {mobileMenuOpen && (
@@ -69,7 +97,9 @@ function AppLayout() {
         </div>
       )}
 
-      <div className="lg:pl-[252px]">
+      <div
+        className={`transition-[padding] duration-200 motion-reduce:transition-none ${sidebarCollapsed ? 'lg:pl-[72px]' : 'lg:pl-[252px]'}`}
+      >
         <Header onOpenMenu={() => setMobileMenuOpen(true)} />
         <main className="mx-auto w-full max-w-[1440px] px-4 py-6 md:px-8 md:py-8">
           <Outlet />
