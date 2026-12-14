@@ -22,7 +22,7 @@ def rpc(connection, method="tools/list", params=None, *, token=True, headers=Non
         request_headers["Authorization"] = f"Bearer {connection.token}"
     request_headers.update(headers or {})
     return connection.client.post(
-        "/mcp/",
+        "/mcp/protocol/",
         headers=request_headers,
         json={
             "jsonrpc": "2.0",
@@ -48,13 +48,20 @@ def test_initialize_reaches_actual_sdk_with_pat(connection):
     assert "Mcp-Session-Id" not in response.headers
 
 
-def test_tools_list_exposes_only_read_only_whoami(connection):
+def test_tools_list_exposes_identity_and_document_tools(connection):
     response = rpc(connection)
     assert response.status_code == 200
     tools = response.json()["result"]["tools"]
-    assert [tool["name"] for tool in tools] == ["whoami"]
+    assert [tool["name"] for tool in tools] == [
+        "whoami",
+        "list_documents",
+        "prepare_document_upload",
+        "get_document_upload_status",
+        "download_document",
+    ]
     assert tools[0]["inputSchema"].get("properties", {}) == {}
     assert tools[0]["annotations"]["readOnlyHint"] is True
+    assert tools[2]["annotations"]["readOnlyHint"] is False
 
 
 def test_whoami_returns_only_authenticated_identity(connection):
@@ -81,12 +88,12 @@ def test_all_rpc_methods_require_pat(connection, method):
 
 @pytest.mark.parametrize("method", ["get", "delete", "options"])
 def test_other_http_methods_require_pat(connection, method):
-    assert getattr(connection.client, method)("/mcp/").status_code == 401
+    assert getattr(connection.client, method)("/mcp/protocol/").status_code == 401
 
 
 def test_tokens_in_query_cookie_and_rpc_arguments_are_not_accepted(connection):
     response = connection.client.post(
-        f"/mcp/?access_token={connection.token}",
+        f"/mcp/protocol/?access_token={connection.token}",
         headers={"Cookie": f"access_token={connection.token}"},
         json={"token": connection.token, "user_id": 7},
     )
@@ -178,7 +185,7 @@ def test_existing_swagger_and_cors_still_work(connection):
     assert connection.client.get("/docs").status_code == 200
     if security.settings.CORS_ORIGINS:
         response = connection.client.options(
-            "/mcp/",
+            "/mcp/protocol/",
             headers={
                 "Origin": security.settings.CORS_ORIGINS[0],
                 "Access-Control-Request-Method": "POST",

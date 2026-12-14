@@ -85,3 +85,12 @@ def test_embed_version_records_failure_and_reraises(monkeypatch):
         else:
             raise AssertionError("실패는 그대로 올려야 한다")
     assert embedding._settled(redis, 5, embedding._signature("r"))
+
+
+def test_missing_original_is_settled_after_first_failure():
+    """원본이 저장소에 없으면 다시 해도 같다 → 첫 실패에 바로 자동 재요청을 멈춘다 (코드·모델이 바뀌면 다시 시도)."""
+    redis = FakeRedis()
+    error = FileNotFoundError("company_1/head/a.xlsx")
+    assert embedding._record_failure(redis, 8, "a", error) == embedding.MAX_FAILURES
+    assert embedding._settled(redis, 8, "a")
+    assert not embedding._settled(redis, 8, "b")

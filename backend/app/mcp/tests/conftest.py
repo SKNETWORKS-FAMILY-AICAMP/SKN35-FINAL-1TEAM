@@ -33,6 +33,9 @@ class AsyncSessionAdapter:
     def add(self, value):
         self.session.add(value)
 
+    async def get(self, model, identity):
+        return self.session.get(model, identity)
+
     async def flush(self):
         self.session.flush()
 
@@ -44,6 +47,9 @@ class AsyncSessionAdapter:
 
     async def scalars(self, statement):
         return self.session.scalars(statement)
+
+    async def execute(self, statement):
+        return self.session.execute(statement)
 
     async def commit(self):
         self.session.commit()

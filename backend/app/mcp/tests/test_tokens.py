@@ -242,7 +242,7 @@ def test_issue_mcp_call_list_and_revoke_end_to_end(connection):
         "method": "tools/call",
         "params": {"name": "whoami"},
     }
-    response = connection.client.post("/mcp/", headers=headers, json=request)
+    response = connection.client.post("/mcp/protocol/", headers=headers, json=request)
     assert response.status_code == 200
     assert response.json()["result"]["structuredContent"]["user_id"] == 7
     metadata = connection.client.get(URL, headers=web_headers(connection)).json()
@@ -255,7 +255,7 @@ def test_issue_mcp_call_list_and_revoke_end_to_end(connection):
         == 204
     )
     assert (
-        connection.client.post("/mcp/", headers=headers, json=request).status_code
+        connection.client.post("/mcp/protocol/", headers=headers, json=request).status_code
         == 401
     )
 

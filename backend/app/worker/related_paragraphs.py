@@ -4,7 +4,9 @@
 바뀐 행마다 팀 HEAD 문서의 청크를 검색해 가까운 문단을 팀별로 몇 개씩 붙인다.
 
 - 검색 대상: 프로젝트에서 팀이 소유한 HEAD 버전 (list_team_head_versions, 바뀌는 문서 자신은 뺀다).
-  '팀 내부' 문서도 여기서는 찾지만, build_judge_input이 다른 팀 판정에서 문서 이름으로 걸러낸다 (규칙 3).
+  '팀 내부' 문서는 검색에서부터 뺀다. build_judge_input도 거르지만(규칙 3), 검색 뒤에 거르면
+  팀당 PER_TEAM개 자리를 팀 내부 문서가 차지했다가 빠져 그 팀의 문단이 줄거나 0개가 된다.
+- 위치(location)는 바뀐 행의 위치(diff.location_label)와 같은 모양: 쪽·슬라이드 > 제목 경로. 제목이 없으면 행·문단 번호.
 - 실패해도 판정은 그대로 한다 (재료가 하나 없을 뿐이다). 이유는 판정 기록(log)에 남긴다.
 - 청크가 아직 없는 문서(임베딩 대기)는 검색되지 않는다. 그 팀은 지금처럼 목차·ID로만 판정된다.
 """
@@ -21,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
+from app.core.enums import DocumentGrade
 from app.documents import repository as doc_repo
 from app.intelligence.embedding.factory import get_embedder, model_revision
 from app.intelligence.embedding.search import ChunkHit, search_chunks
@@ -94,7 +97,7 @@ async def _search(record: Mapping, vectors: list[list[float]], revision: str) ->
             versions = await doc_repo.list_team_head_versions(db, project_id)
             team_versions: dict[int, list[int]] = {}
             for version in versions:
-                if version.document_id != changed_document:
+                if version.document_id != changed_document and version.document_grade != DocumentGrade.TEAM_PRIVATE:
                     team_versions.setdefault(version.project_team_id, []).append(version.version_id)
             by_team = {}
             for team_id, version_ids in team_versions.items():
@@ -141,5 +144,27 @@ def _paragraph(hit: ChunkHit) -> RelatedParagraph:
     if len(text) > TEXT_CHARS:
         text = text[:TEXT_CHARS] + "…"
     return RelatedParagraph(
-        document=hit.document_name, location=hit.heading or "", text=text, score=round(hit.similarity, 3),
+        document=hit.document_name, location=chunk_location(hit.heading, hit.metadata), text=text,
+        score=round(hit.similarity, 3),
     )
+
+
+def chunk_location(heading: str | None, sources: Iterable[Mapping]) -> str:
+    """청크 위치 → 바뀐 행의 위치(diff.location_label)와 같은 모양 "3쪽 > 2. 기능 요구사항".
+
+    출처(document_chunk.metadata)의 첫 조각을 쓴다. 출처에는 시트 이름이 없고(번호만) 행·문단 번호는
+    바뀐 행 위치와 맞지 않으므로, 제목 경로가 있으면 쪽·슬라이드만 앞에 붙이고 번호는 제목이 없을 때만 쓴다.
+    """
+    location = next((source.get("location") or {} for source in sources), {})
+    parts = []
+    if location.get("page") is not None:
+        parts.append(f"{location['page']}쪽")
+    if location.get("slide") is not None:
+        parts.append(f"슬라이드 {location['slide']}")
+    if heading:
+        parts.append(heading)
+    elif location.get("row") is not None:
+        parts.append(f"{location['row']}행")
+    elif location.get("index") is not None:
+        parts.append(f"문단 {location['index'] + 1}")
+    return " > ".join(parts)

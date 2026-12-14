@@ -84,6 +84,7 @@ class IndexedDocument:
     headings: tuple[str, ...]
     texts: tuple[str, ...]
     vectors: np.ndarray   # (청크 수, 차원)
+    locations: tuple[dict, ...] = ()   # 청크마다 첫 출처의 위치 (운영 document_chunk.metadata[0].location)
 
 
 class EmbeddingCache:
@@ -116,12 +117,19 @@ class EmbeddingCache:
         if key.is_file():
             with np.load(key, allow_pickle=False) as saved:
                 meta = json.loads(str(saved["meta"]))
-                return IndexedDocument(name, tuple(meta["headings"]), tuple(meta["texts"]), saved["vectors"])
+                if "locations" in meta:   # 위치가 없는 예전 캐시는 다시 만든다
+                    return IndexedDocument(
+                        name, tuple(meta["headings"]), tuple(meta["texts"]), saved["vectors"],
+                        tuple(meta["locations"]),
+                    )
 
         document = self._build(name, path)
         key.parent.mkdir(parents=True, exist_ok=True)
         tmp = key.with_name(key.stem + ".tmp.npz")   # np.savez는 확장자가 .npz가 아니면 붙여 버린다
-        meta = json.dumps({"headings": document.headings, "texts": document.texts}, ensure_ascii=False)
+        meta = json.dumps(
+            {"headings": document.headings, "texts": document.texts, "locations": document.locations},
+            ensure_ascii=False,
+        )
         np.savez(tmp, vectors=document.vectors, meta=np.array(meta))
         tmp.replace(key)   # 쓰다 멈춰도 깨진 캐시가 남지 않게
         return document
@@ -141,6 +149,7 @@ class EmbeddingCache:
             tuple(chunk.heading or "" for chunk in chunks),
             tuple(chunk.text for chunk in chunks),
             np.asarray(vectors, dtype=np.float32).reshape(len(chunks), -1),
+            tuple((chunk.sources[0].to_dict()["location"] if chunk.sources else {}) for chunk in chunks),
         )
 
 
@@ -152,7 +161,8 @@ def related_signals(
 ) -> dict[int, tuple]:
     """팀 ID → 관련 문단 (RelatedParagraph 튜플). 운영 worker/related_paragraphs.related_signals의 DB 없는 판.
 
-    team_documents: 팀마다 그 팀 HEAD 문서들 (바뀐 문서는 빼고 넘긴다. '팀 내부' 문서는 넣어도 build_judge_input이 거른다)
+    team_documents: 팀마다 그 팀 HEAD 문서들 (바뀐 문서와 '팀 내부' 문서는 빼고 넘긴다. 운영도 검색에서부터 뺀다:
+                    검색 뒤에 거르면 팀당 문단 자리를 팀 내부 문서가 차지했다가 빠진다)
     """
     queries = change_queries(rows)
     if not queries:
@@ -179,7 +189,8 @@ def related_signals(
                 hits.append(ChunkHit(
                     chunk_id=int(row),   # 팀 안에서만 겹치지 않으면 된다 (같은 청크를 한 번만 남기는 데 쓴다)
                     document_id=0, version_id=0, document_name=doc.name, chunk_idx=index,
-                    heading=doc.headings[index] or None, text=doc.texts[index], metadata=[],
+                    heading=doc.headings[index] or None, text=doc.texts[index],
+                    metadata=[{"location": doc.locations[index]}] if doc.locations else [],
                     similarity=float(column[row]),
                 ))
         if paragraphs := top_paragraphs(hits, min_similarity):

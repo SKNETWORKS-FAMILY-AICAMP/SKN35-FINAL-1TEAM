@@ -19,6 +19,7 @@ from app.intelligence.summary.llm import (
 )
 from app.storage.local import LocalStorage
 from app.worker import parsed_cache
+from app.worker import reference_signals as reference_module
 from app.worker.tasks import documents as doc_tasks
 from app.worker.tasks import impact as tasks
 
@@ -59,7 +60,7 @@ def judgment(team_id, affected, confidence="중간"):
 def env(tmp_path, monkeypatch):
     storage = LocalStorage(tmp_path)
     redis = fakeredis.FakeRedis(decode_responses=True)
-    for module in (doc_tasks, tasks):
+    for module in (doc_tasks, tasks, reference_module):
         monkeypatch.setattr(module, "get_storage", lambda: storage)
         monkeypatch.setattr(module, "get_sync_redis", lambda: redis)
     monkeypatch.setattr(doc_tasks.settings, "PII_MASK_KEY", "test-only-fixed-key")
@@ -145,7 +146,9 @@ def test_summary_shows_before_judgment_finishes(env):
     impact, record = impact_of(env, 11)
     assert impact.summaryReady and impact.teamsReady and not impact.placeholder
     assert impact.summary == ["무료배송 기준 50,000원 → 70,000원"]  # 판정이 요약을 덮어쓰지 않는다
-    assert set(record["impact_log"]) == {"summary", "related", "judge"}  # related: 관련 문단 검색 기록
+    # related: 관련 문단 검색 기록, references: 참조 경로 계산 기록
+    assert set(record["impact_log"]) == {"summary", "related", "references", "judge"}
+    assert "error" not in record["impact_log"]["references"]
     assert tasks.summarize_impact.apply(args=[11]).get() == "SKIPPED"  # 다시 돌려도 그대로
 
 

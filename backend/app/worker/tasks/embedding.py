@@ -78,10 +78,13 @@ def _record_result(redis, version_id: int, signature: str, *, empty: bool) -> No
 
 
 def _record_failure(redis, version_id: int, signature: str, exc: BaseException) -> int:
+    """실패 횟수를 올린다. 원본이 없으면(FileNotFoundError) 다시 해도 같으므로 바로 MAX_FAILURES로 둔다."""
     key = EMBED_STATE.format(version_id)
     state = _state(redis, version_id)
     same = state.get("signature") == signature
     failures = (int(state.get("failures") or 0) if same else 0) + 1
+    if isinstance(exc, FileNotFoundError):
+        failures = max(failures, MAX_FAILURES)
     redis.hset(key, mapping={
         "signature": signature, "empty": 0, "failures": failures,
         "error": f"{type(exc).__name__}: {exc}"[:300],
@@ -237,7 +240,12 @@ def embed_version(version_id: int) -> int:
         except Exception:
             logger.exception("임베딩 실패 기록을 남기지 못했습니다: version=%s", version_id)
         else:
-            if failures >= MAX_FAILURES:
+            if isinstance(exc, FileNotFoundError):
+                logger.error(
+                    "임베딩할 원본이 저장소에 없어 자동 재요청을 멈춥니다. 원본을 복구한 뒤 다시 요청하세요: version=%s",
+                    version_id,
+                )
+            elif failures >= MAX_FAILURES:
                 logger.error(
                     "임베딩이 %s번 실패해 자동 재요청을 멈춥니다 (코드·모델이 바뀌면 다시 시도): version=%s",
                     failures, version_id,

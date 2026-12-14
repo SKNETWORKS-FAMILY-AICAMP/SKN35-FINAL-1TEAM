@@ -35,6 +35,9 @@ def test_related_signals_pick_similar_chunks_per_team_above_threshold():
         ("인터페이스", "인터페이스 > 1", 1.0), ("인터페이스", "인터페이스 > 0", 0.6),
     ]
     assert related_signals([], teams, FakeEmbeddings()) == {}
+    # 출처 위치가 있으면 운영과 같은 모양으로 위치를 만든다
+    located = IndexedDocument("보안", ("",), ("보안 문단",), np.array([[1.0, 0.0]], dtype=np.float32), ({"page": 3, "index": 0},))
+    assert related_signals(rows, {1: [located]}, FakeEmbeddings())[1][0].location == "3쪽 > 문단 1"
     # 문턱을 올리면 0.6 문단이 빠지고, 내리면(0.0) 다른 팀의 유사도 0 문단도 들어온다
     assert [p.score for p in related_signals(rows, teams, FakeEmbeddings(), min_similarity=0.7)[1]] == [1.0]
     assert set(related_signals(rows, teams, FakeEmbeddings(), min_similarity=0.0)) == {1, 2}

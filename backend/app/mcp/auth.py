@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.enums import YN
 from app.core.exceptions import ForbiddenError, UnauthorizedError
 from app.mcp_tokens import repository as token_repo
+from app.mcp_tokens.models import MCPPersonalToken
 from app.mcp_tokens.schemas import MCPScope
 from app.mcp_tokens.service import TOKEN_PATTERN, hash_personal_token
 from app.organizations import repository as user_repo
@@ -80,6 +81,29 @@ async def authenticate_mcp_user(
     """
     token = _access_token(authorization)
     record = await token_repo.get_token_by_hash(db, hash_personal_token(token))
+    return await _authenticate_record(db, record, policy, required_scopes)
+
+
+async def authenticate_mcp_transfer(
+    db: AsyncSession,
+    token_id: int,
+    *,
+    required_scope: MCPScope,
+    policy: MCPAccessPolicy | None = None,
+) -> MCPIdentity:
+    """서버가 발급한 전송권의 원래 PAT를 재검증한다. 외부 입력 ID 인증용이 아니다."""
+    record = await token_repo.get_token_by_id(db, token_id)
+    return await _authenticate_record(
+        db, record, policy, (MCPScope.CONNECT, required_scope)
+    )
+
+
+async def _authenticate_record(
+    db: AsyncSession,
+    record: MCPPersonalToken | None,
+    policy: MCPAccessPolicy | None,
+    required_scopes: Collection[MCPScope],
+) -> MCPIdentity:
     if record is None or record.revoked_at is not None:
         raise UnauthorizedError("유효한 MCP 개인 토큰이 필요합니다.")
     expires_at = record.expires_at
