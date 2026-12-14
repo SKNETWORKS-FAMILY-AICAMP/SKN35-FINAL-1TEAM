@@ -108,3 +108,20 @@ def test_docs_at_sees_only_versions_before_request_date():
     same_day = eval_judge._docs_at(history, "2026-10-27")     # 같은 날 반영된 버전은 못 본다
     assert same_day["요구사항정의서"].version == "v1"
     assert "테스트케이스_결과서" not in same_day                 # 그때 아직 없던 문서는 뺀다
+
+
+def test_rule_baseline_uses_shared_entity_or_reference_distance():
+    team = lambda shared, distance: {"name": "QA", "shared_entities": [{"id": "SFR-1"}] if shared else [],
+                                     "reference_distance": distance}
+    problem = {"teams": [team(True, None) | {"name": "a"}, team(False, 2) | {"name": "b"},
+                         team(False, 3) | {"name": "c"}, team(False, None) | {"name": "d"}]}
+    verdicts = lambda method, cut: {n: v for n, (v, _) in eval_judge.baseline_once(problem, method, cut)["verdicts"].items()}
+    assert verdicts("rule", 2) == {"a": True, "b": True, "c": False, "d": False}
+    assert verdicts("rule", 0) == {"a": True, "b": False, "c": False, "d": False}   # 공유 엔티티만
+    assert verdicts("all", 0) == dict.fromkeys("abcd", True)                         # 전체 발송
+
+    pairs = [{"label": True, "shared": False, "distance": 3, "boundary": False},
+             {"label": False, "shared": False, "distance": 1, "boundary": False}]
+    by = eval_judge.rule_by_distance(pairs)
+    assert (by["거리 1"]["tp"], by["거리 1"]["fp"]) == (0, 1)
+    assert (by["연결만 있으면"]["tp"], by["연결만 있으면"]["fp"]) == (1, 1)

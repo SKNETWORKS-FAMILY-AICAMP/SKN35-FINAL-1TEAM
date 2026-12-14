@@ -40,6 +40,7 @@ from app.pipeline.chunking.chunk import (
 )
 from app.pipeline.entities.references import (
     build_reference_graph,
+    hub_documents,
     reference_paths,
     team_reference_paths,
 )
@@ -62,15 +63,18 @@ def reference_signals(
     changed_document: str,
     team_documents: Mapping[int, Iterable[str]],
     private_documents: Iterable[str] = (),
+    hub_min_references: int | None = None,
 ) -> dict[int, tuple[str, ...]]:
     """팀 ID → 바뀐 문서에서 그 팀 문서까지 가장 짧은 참조 경로. 연결 없는 팀은 빠진다.
 
     entities_by_document: 그 시점에 보이는 모든 문서(바뀐 문서 포함)의 엔티티.
                           바뀐 문서는 기준(HEAD) 버전과 제출본의 엔티티를 합쳐 넘긴다 (새로 생기는 연결 + 끊기는 연결)
     private_documents:    '팀 내부' 문서. 경로가 지나가지 않게 한다
+    hub_min_references:   다른 문서를 이만큼 이상 참조하는 문서는 중간 경유지로 쓰지 않는다 (None = 제한 없음)
     """
     graph = build_reference_graph(entities_by_document)
-    paths = reference_paths(graph, changed_document, skip=set(private_documents))
+    hubs = hub_documents(graph, hub_min_references) if hub_min_references else set()
+    paths = reference_paths(graph, changed_document, skip=set(private_documents), no_transit=hubs)
     return team_reference_paths(paths, team_documents)
 
 
