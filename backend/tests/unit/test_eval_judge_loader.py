@@ -7,6 +7,7 @@ import sys
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -71,11 +72,23 @@ def test_check_targets_stops_on_missing_extra_duplicate_team():
     assert "라벨에 없는 팀 ['PMO', '품질관리']" in str(err.value)   # 문제지에 판정 제외 팀이 남아 있어도 잡는다
 
 
-def test_minor_only_when_every_row_is_expression_fix():
-    fix, real = {"type": "수정 (표현 수정)"}, {"type": "수정"}
-    assert eval_judge.is_minor([fix, fix])
-    assert not eval_judge.is_minor([fix, real])   # 하나라도 경미하지 않으면 제출 전체를 판정
-    assert not eval_judge.is_minor([])
+def test_minor_check_uses_pipeline_rule_on_documents(tmp_path):
+    head = tmp_path / "head.md"
+    head.write_text("# 설계\n\n결재 후 배송하지 않는다.\n", encoding="utf-8")
+    data = SimpleNamespace(heads={"설계서": SimpleNamespace(path=head)})
+    parsed = eval_judge.Parsed(cache_dir=None)
+
+    def check(text, *, gold_diff=False):
+        new = tmp_path / f"new{len(list(tmp_path.iterdir()))}.md"
+        new.write_text(f"# 설계\n\n{text}\n", encoding="utf-8")
+        scenario = SimpleNamespace(file=new, docs=None, document="설계서")
+        return eval_judge.minor_check(data, parsed, scenario, gold_diff=gold_diff)
+
+    assert check("결재 후 배송하지 안는다.").is_minor          # 받침 오타
+    assert check("결재 후  배송하지 않는다").is_minor           # 공백·문장 부호
+    assert not check("결제 후 배송하지 않는다.").is_minor       # 모음 오타는 뜻이 바뀔 수 있다
+    assert not check("결재 후 배송하지 안는다. 5만원").is_minor  # 오타에 값이 섞이면 제출 전체가 판정 대상
+    assert check("결재 후 배송하지 안는다.", gold_diff=True) is None   # 정답 행만 있으면 판단하지 않는다
 
 
 def test_parse_cache_reuses_file_and_reparses_on_new_content(tmp_path, monkeypatch):

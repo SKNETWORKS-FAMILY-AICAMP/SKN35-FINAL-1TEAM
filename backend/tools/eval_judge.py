@@ -83,6 +83,7 @@ from app.intelligence.judge.llm import judge
 from app.intelligence.judge.outline import outline
 from app.intelligence.prompts.judge import PROMPT_VERSION
 from app.pipeline.analyze import (
+    AnalysisResult,
     InjectionBlocked,
     ParseError,
     PreparedDocument,
@@ -92,6 +93,7 @@ from app.pipeline.analyze import (
     prepare_stored,
 )
 from app.pipeline.diff.diff import paragraph_refs
+from app.pipeline.diff.minor import MinorCheck
 from app.pipeline.entities.extract import extract_entities
 from app.worker.parsed_cache import file_sha256, signature_id
 from app.worker.related_paragraphs import MIN_SIMILARITY
@@ -560,6 +562,7 @@ class Parsed:
         self._material: dict[Path, tuple[str, tuple]] = {}
         self._entities: dict[Path, tuple] = {}
         self._submitted: dict[Path, PreparedDocument] = {}
+        self._analysis: dict[tuple[Path, Path], AnalysisResult] = {}
 
     def team_material(self, path: Path) -> tuple[str, tuple]:
         """팀 문서의 (outline, 엔티티). 변경마다 같은 파일을 다시 뽑지 않게 파일당 한 번만 만든다."""
@@ -607,10 +610,17 @@ class Parsed:
             self._submitted[path] = prepare(path, kordoc_cli=settings.KORDOC_CLI, mask_key=self.mask_key)
         return self._submitted[path]
 
+    def analysis(self, scenario: Scenario, head_path: Path) -> AnalysisResult:
+        """제출본 vs 기준 버전 분석 (diff 행 + 경미 판단). 행과 경미 판단이 같이 쓰므로 한 번만 만든다."""
+        key = (scenario.file, head_path)
+        if key not in self._analysis:
+            new = self.submitted(scenario.file)
+            self._analysis[key] = analyze(prepared=new, head_document=self.stored(head_path).document,
+                                          mask_key=self.mask_key)
+        return self._analysis[key]
+
     def rows(self, scenario: Scenario, head_path: Path) -> list[dict]:
-        new = self.submitted(scenario.file)
-        result = analyze(prepared=new, head_document=self.stored(head_path).document, mask_key=self.mask_key)
-        return result.rows
+        return self.analysis(scenario, head_path).rows
 
 
 def team_objects(
@@ -721,15 +731,17 @@ def signal_pairs(problems: list[tuple[Scenario, dict, dict[int, Team]]], exclude
     return pairs
 
 
-def is_minor(changes: list[dict]) -> bool:
-    """경미한 변경: 모든 변경 행이 '표현 수정'(문장 부호·띄어쓰기만 다름, diff의 trivial)이다 → 판정 없이 반영 (기획서 4-2).
+def minor_check(data: Dataset, parsed: Parsed, scenario: Scenario, *, gold_diff: bool) -> MinorCheck | None:
+    """경미한 변경 판단 → 경미면 서비스에서 판정 없이 바로 반영된다 (기획서 4-2, 규칙: app/pipeline/diff/minor.py).
 
-    하나라도 경미하지 않은 행이 섞이면 제출 전체를 판정한다.
+    운영과 같은 값: analyze()가 낸 result.minor (= classify_minor(HEAD, 제출본, diff)).
+    판단은 제출 단위라 문서 두 개가 있어야 한다 → --gold-diff(정답 행만 있음)·제출본 파일이 없는 변경은 None (판단 안 함).
+    실험은 늘 기준 버전 = HEAD라 덮어쓰기(경미 아님) 경우는 없다.
     """
-    # ponytail: 지금은 diff의 trivial(문장 부호·띄어쓰기)만 본다. 기획서의 '철자 1~2자'는 아직 없다.
-    # 파이프라인에 경미 규칙이 들어오면 이 함수 안을 그 규칙으로 갈아끼운다 (테스트계획 0단계 8번).
-    # 정답 diff 시트에는 '(표현 수정)' 표시가 없어 --gold-diff에서는 걸리지 않는다
-    return bool(changes) and all(c["type"].endswith("(표현 수정)") for c in changes)
+    if gold_diff or scenario.file is None:
+        return None
+    head = (scenario.docs or data.heads)[scenario.document]
+    return parsed.analysis(scenario, head.path).minor
 
 
 def check_targets(problems: list[tuple[Scenario, dict]], excluded: set[str]) -> None:
@@ -923,7 +935,7 @@ def main() -> int:
     # 바뀐 문서가 '팀 내부'면 판정할 팀이 없다 (IMP-06). 라벨엔 '영향 없음'이 남아 있지만 판정·채점에서 빼고 건수만 적는다
     private = [s for s in scenarios if data.heads[s.document].private]
     scenarios = [s for s in scenarios if not data.heads[s.document].private]
-    minor: list[Scenario] = []
+    minor: list[tuple[Scenario, str]] = []   # (변경, 경미 사유)
     excluded = {t.name for t in data.teams if t.judge_excluded}
     for s in scenarios:
         try:
@@ -939,8 +951,9 @@ def main() -> int:
         if not problem["changes"]:
             input_errors.append({"scenario": s.id, "status": NO_ROWS, "error": "diff가 변경을 못 찾음"})
             print(f"  ! {s.id} 변경 행 0건", file=sys.stderr)
-        if is_minor(problem["changes"]):   # 서비스에서 판정기에 오지 않는다 → 판정·채점에서 빼고 건수만 적는다
-            minor.append(s)
+        check = minor_check(data, parsed, s, gold_diff=args.gold_diff)
+        if check is not None and check.is_minor:   # 서비스에서 판정기에 오지 않는다 → 판정·채점에서 빼고 건수만 적는다
+            minor.append((s, check.reason))
             continue
         problems.append((s, problem, teams))
 
@@ -949,12 +962,15 @@ def main() -> int:
           f" / 최대 {max(sizes or [0])}, 잘린 입력 {sum(bool(p.get('truncated')) for _, p, _ in problems)}건")
     check_targets([(s, p) for s, p, _ in problems], excluded)
     # 경미로 빠졌는데 영향 있음 라벨이 있는 변경: 판정기가 아니라 경미 규칙의 실수 → 경미 규칙 담당에게 넘길 목록
-    minor_misses = [s.id for s in minor
+    minor_misses = [s.id for s, _ in minor
                     if any(label.affected for team, label in s.labels.items() if team not in excluded)]
     print(f"  대상 일치 검증 통과: 판정 쌍 {sum(len(p['teams']) for _, p, _ in problems)}개"
           f" (판정 제외 팀 {sorted(excluded)})\n"
           f"  뺀 변경: 팀 내부 문서 {len(private)}건 {[s.id for s in private]},"
-          f" 경미 {len(minor)}건 {[s.id for s in minor]} (그중 영향 있음 라벨 있음 {minor_misses})")
+          f" 경미 {len(minor)}건 {[s.id for s, _ in minor]} (그중 영향 있음 라벨 있음 {minor_misses})"
+          + ("" if not args.gold_diff else " — --gold-diff는 문서가 없어 경미 판단을 하지 않는다"))
+    for s, reason in minor:
+        print(f"    경미 {s.id}: {reason}")
     report = signal_report(signal_pairs(problems, excluded)) if signals else None
     if report:
         print("  신호 확인 (구간별 '영향 있음' 비율, 구간끼리 비슷하면 판정에 도움이 안 되는 재료):\n"
@@ -1043,7 +1059,7 @@ def main() -> int:
         "input_errors": input_errors,
         "unlabeled_pairs": len(judged_pairs - labeled_pairs),
         "private_skipped": [s.id for s in private],  # 팀 내부 문서라 판정·채점에서 뺀 변경
-        "minor_skipped": [s.id for s in minor],      # 경미한 변경이라 판정·채점에서 뺀 변경
+        "minor_skipped": {s.id: reason for s, reason in minor},   # 경미한 변경이라 판정·채점에서 뺀 변경 → 사유
         "minor_misses": minor_misses,                # 그중 영향 있음 라벨이 있는 변경 → 경미 규칙 담당에게
         "call_errors": sum(c["status"] == API_ERROR for c in calls),
         # API 오류로 채점에서 뺀 변경 (--only로 다시 돌린다)
