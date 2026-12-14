@@ -34,6 +34,7 @@ PER_QUERY = 3  # 행·팀마다 가져오는 후보 수
 PER_TEAM = 3  # 팀마다 판정에 넣는 문단 수
 # 이보다 낮으면 관련 없다고 본다. 12/13 측정 (주문결제 인터페이스정의서 대상): 결제 변경 → IF-009 결제 승인 0.43~0.45,
 # 무관한 회원가입 변경 → 0.33~0.35. 둘 사이에 둔다. 판정 평가 스크립트로 다시 맞춘다
+# 실험에서는 이 파일을 고치지 않고 eval_judge.py --min-similarity로 바꿔 본다. 최종값은 LLM 판정 결과(G2)로 A·B에서 정해 여기에 확정한다
 MIN_SIMILARITY = 0.40
 TEXT_CHARS = 400  # 문단 한 개 길이 (판정 입력이 길어지지 않게)
 
@@ -47,7 +48,7 @@ def related_signals(record: Mapping, rows: list[dict]) -> tuple[dict[int, TeamSi
     if not record.get("project_id"):
         return {}, {"skipped": "no_project"}
     try:
-        queries = _queries(rows)
+        queries = change_queries(rows)
         if not queries:
             return {}, {"queries": 0}
         with _MODEL_LOCK:
@@ -67,7 +68,7 @@ def related_signals(record: Mapping, rows: list[dict]) -> tuple[dict[int, TeamSi
     }
 
 
-def _queries(rows: Iterable[dict]) -> list[str]:
+def change_queries(rows: Iterable[dict]) -> list[str]:
     """바뀐 행 → 검색 질문 ("위치 항목: 바뀐 뒤 글"). 삭제는 바뀌기 전 글로 찾는다. 노이즈 행은 뺀다."""
     queries = []
     for row in rows:
@@ -97,22 +98,39 @@ async def _search(record: Mapping, vectors: list[list[float]], revision: str) ->
                     team_versions.setdefault(version.project_team_id, []).append(version.version_id)
             by_team = {}
             for team_id, version_ids in team_versions.items():
-                best: dict[int, ChunkHit] = {}  # 청크 → 가장 비슷했던 행 기준 결과
-                for vector in vectors:
+                hits = [
+                    hit
+                    for vector in vectors
                     for hit in await search_chunks(
                         db, vector, project_id=project_id, revision=revision,
                         version_ids=version_ids, limit=PER_QUERY,
-                    ):
-                        if hit.similarity >= MIN_SIMILARITY and (
-                            hit.chunk_id not in best or best[hit.chunk_id].similarity < hit.similarity
-                        ):
-                            best[hit.chunk_id] = hit
-                top = sorted(best.values(), key=lambda hit: hit.similarity, reverse=True)[:PER_TEAM]
-                if top:
-                    by_team[team_id] = tuple(_paragraph(hit) for hit in top)
+                    )
+                ]
+                if paragraphs := top_paragraphs(hits):
+                    by_team[team_id] = paragraphs
             return by_team
     finally:
         await engine.dispose()
+
+
+def top_paragraphs(
+    hits: Iterable[ChunkHit], min_similarity: float = MIN_SIMILARITY,
+) -> tuple[RelatedParagraph, ...]:
+    """한 팀의 검색 결과(바뀐 행마다 PER_QUERY개씩) → 판정에 넣을 문단 PER_TEAM개.
+
+    실험(tools/judge_signals.py)도 이 함수를 쓴다. 고르는 규칙이 같아야 실험이 운영과 같은 재료를 잰다.
+    1. min_similarity 미만은 버린다. 운영은 기본값(MIN_SIMILARITY), 실험은 문턱 후보를 넘겨 비교한다.
+    2. 같은 청크가 여러 행에서 걸리면 가장 비슷했던 한 번만 남긴다.
+    3. 유사도 높은 순으로 PER_TEAM개.
+    """
+    best: dict[int, ChunkHit] = {}
+    for hit in hits:
+        if hit.similarity >= min_similarity and (
+            hit.chunk_id not in best or best[hit.chunk_id].similarity < hit.similarity
+        ):
+            best[hit.chunk_id] = hit
+    top = sorted(best.values(), key=lambda hit: hit.similarity, reverse=True)[:PER_TEAM]
+    return tuple(_paragraph(hit) for hit in top)
 
 
 def _paragraph(hit: ChunkHit) -> RelatedParagraph:

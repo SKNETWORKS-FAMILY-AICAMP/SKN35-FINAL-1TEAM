@@ -14,9 +14,9 @@ def test_queries_use_location_and_changed_text_skip_noise_and_are_capped(monkeyp
         _row("3. 비기능", before="삭제된 규칙", kind="삭제"),
         _row("머리말", "a", "b", 노이즈=True),
     ]
-    assert related._queries(rows) == ["2. 기능 요구사항 > SFR-012: 70,000원", "3. 비기능: 삭제된 규칙"]
+    assert related.change_queries(rows) == ["2. 기능 요구사항 > SFR-012: 70,000원", "3. 비기능: 삭제된 규칙"]
     monkeypatch.setattr(related, "MAX_QUERIES", 1)
-    assert len(related._queries(rows)) == 1
+    assert len(related.change_queries(rows)) == 1
 
 
 def test_signals_are_grouped_by_team_and_failures_do_not_raise(monkeypatch):
