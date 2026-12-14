@@ -9,6 +9,9 @@ import { useCurrentUser, useLogout, useSelectProject } from '../../hooks/useAuth
 import { useTheme } from '../../hooks/useTheme'
 import InvitationList from '../InvitationList'
 
+const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+const TOGGLE_SHORTCUT = IS_MAC ? '⌘\\' : 'Ctrl+\\'
+
 const WORKSPACE_MENU = [
   { to: '/dashboard', label: '대시보드', icon: 'ri-dashboard-line', end: true },
   { to: '/overview', label: '전체 현황', icon: 'ri-bar-chart-box-line', pmOnly: true },
@@ -75,23 +78,51 @@ function Sidebar({ onNavigate, collapsed = false, onToggleCollapse }: SidebarPro
 
   return (
     <div className="flex h-full flex-col">
-      <Link
-        to="/"
-        aria-label="헤디 홈"
-        className={`flex cursor-pointer items-center gap-2.5 pb-5 pt-6 ${collapsed ? 'justify-center px-0' : 'px-5'}`}
-      >
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-primary-500/30 bg-primary-500/10 text-subtitle font-semibold text-primary-300 shadow-glow">
-          헤
-        </span>
-        {!collapsed && (
-          <div className="min-w-0">
-            <p className="truncate text-subtitle font-semibold text-foreground-50">헤디</p>
-            <p className="text-caption uppercase tracking-[0.18em] text-foreground-500">
-              hedy workspace
-            </p>
-          </div>
-        )}
-      </Link>
+      {collapsed ? (
+        // 접힌 상태: 로고 자리에 마우스를 올리면 펼치기 아이콘으로 바뀐다
+        <div className="flex justify-center pb-5 pt-6">
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            aria-label={`사이드바 펼치기 (${TOGGLE_SHORTCUT})`}
+            title={`사이드바 펼치기 (${TOGGLE_SHORTCUT})`}
+            className="group relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-md border border-primary-500/30 bg-primary-500/10 text-subtitle font-semibold text-primary-300 shadow-glow"
+          >
+            <span className="transition-opacity group-hover:opacity-0 group-focus-visible:opacity-0">
+              헤
+            </span>
+            <i
+              aria-hidden
+              className="ri-sidebar-unfold-line absolute text-subtitle opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+            />
+          </button>
+        </div>
+      ) : (
+        <div className="flex items-center gap-2 pb-5 pl-5 pr-3 pt-6">
+          <Link to="/" className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-primary-500/30 bg-primary-500/10 text-subtitle font-semibold text-primary-300 shadow-glow">
+              헤
+            </span>
+            <div className="min-w-0">
+              <p className="truncate text-subtitle font-semibold text-foreground-50">헤디</p>
+              <p className="text-caption uppercase tracking-[0.18em] text-foreground-500">
+                hedy workspace
+              </p>
+            </div>
+          </Link>
+          {onToggleCollapse && (
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              aria-label={`사이드바 접기 (${TOGGLE_SHORTCUT})`}
+              title={`사이드바 접기 (${TOGGLE_SHORTCUT})`}
+              className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-500 transition hover:bg-background-800/70 hover:text-foreground-100"
+            >
+              <i aria-hidden className="ri-sidebar-fold-line text-subtitle" />
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="px-3">
         <button
@@ -249,24 +280,6 @@ function Sidebar({ onNavigate, collapsed = false, onToggleCollapse }: SidebarPro
       </nav>
 
       <div className="border-t border-background-700/70 px-3 py-3">
-        {onToggleCollapse && (
-          <button
-            type="button"
-            onClick={onToggleCollapse}
-            aria-label={collapsed ? '사이드바 펼치기' : '사이드바 접기'}
-            aria-expanded={!collapsed}
-            title={collapsed ? '사이드바 펼치기' : undefined}
-            className={`mb-1 flex w-full cursor-pointer items-center gap-2.5 rounded-md py-2 text-lead text-foreground-400 transition hover:bg-background-800/70 hover:text-foreground-100 ${collapsed ? 'justify-center px-0' : 'px-2.5'}`}
-          >
-            <span className="flex h-5 w-5 items-center justify-center">
-              <i
-                className={`${collapsed ? 'ri-sidebar-unfold-line' : 'ri-sidebar-fold-line'} text-subtitle`}
-                aria-hidden
-              />
-            </span>
-            {!collapsed && <span className="flex-1 text-left">사이드바 접기</span>}
-          </button>
-        )}
         <button
           type="button"
           role="switch"

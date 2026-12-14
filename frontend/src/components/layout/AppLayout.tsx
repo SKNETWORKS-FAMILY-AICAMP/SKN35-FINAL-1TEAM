@@ -34,6 +34,17 @@ function useSidebarCollapsed() {
       // 저장소를 못 쓰는 환경(사생활 보호 모드 등)에서는 이번 방문에만 유지한다
     }
   }, [collapsed])
+  // ⌘\ / Ctrl+\ 로 접고 편다 (데스크톱 사이드바가 보일 때만 의미가 있다)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === '\\') {
+        e.preventDefault()
+        setCollapsed((c) => !c)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
   return [collapsed, () => setCollapsed((c) => !c)] as const
 }
 
