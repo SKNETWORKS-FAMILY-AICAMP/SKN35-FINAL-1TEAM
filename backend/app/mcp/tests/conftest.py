@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -18,9 +19,10 @@ from app.core.enums import YN
 from app.db.base import Base
 from app.db.session import get_db
 from app.mcp.server import mcp_app
-from app.mcp_tokens.models import MCPPersonalToken
-from app.mcp_tokens.schemas import MCPScope
-from app.mcp_tokens.service import TOKEN_PREFIX, hash_personal_token
+from app.mcp_auth.models import MCPAuth, MCPOAuthClient
+from app.mcp_auth.schemas import MCPScope
+from app.mcp_auth.settings import resource_url
+from app.mcp_auth.tokens import ACCESS_PREFIX, hash_oauth_token
 from app.organizations.models import Company, Department, User, UserLevel, UserStatus
 
 
@@ -74,7 +76,8 @@ def database():
             Company.__table__,
             Department.__table__,
             User.__table__,
-            MCPPersonalToken.__table__,
+            MCPOAuthClient.__table__,
+            MCPAuth.__table__,
         ],
     )
     with Session(engine, expire_on_commit=False) as session:
@@ -101,21 +104,38 @@ def database():
             session.add(user)
         session.commit()
 
+        session.add(
+            MCPOAuthClient(
+                client_id="fixture-client",
+                name="test OAuth client",
+                redirect_uris=["https://chatgpt.com/connector/oauth/test"],
+                auth_method="none",
+                grant_types=["authorization_code", "refresh_token"],
+                secret_hash=None,
+                scopes=[scope.value for scope in MCPScope],
+            )
+        )
+        session.commit()
+
         def issue_token(user_id=7, company_id=3, **overrides):
-            raw = TOKEN_PREFIX + secrets.token_urlsafe(32)
+            raw = ACCESS_PREFIX + secrets.token_urlsafe(32)
             now = datetime.now(UTC)
             values = {
                 "user_id": user_id,
                 "company_id": company_id,
-                "name": "test token",
-                "token_hash": hash_personal_token(raw),
-                "token_prefix": raw[:18],
+                "name": "test OAuth connection",
+                "grant_id": uuid4().hex,
+                "client_id": "fixture-client",
+                "resource": resource_url(),
+                "token_hash": hash_oauth_token(raw),
+                "refresh_token_hash": hash_oauth_token(secrets.token_urlsafe(32)),
                 "scopes": [MCPScope.CONNECT.value],
                 "created_at": now - timedelta(days=1),
                 "expires_at": now + timedelta(days=30),
+                "refresh_expires_at": now + timedelta(days=30),
                 **overrides,
             }
-            record = MCPPersonalToken(**values)
+            record = MCPAuth(**values)
             session.add(record)
             session.commit()
             return raw, record.token_id
@@ -151,6 +171,9 @@ def main_client():
 
 @pytest.fixture
 def connection(main_client, database, monkeypatch):
+    monkeypatch.setattr(
+        security.settings, "MCP_PUBLIC_BASE_URL", "http://127.0.0.1:8000"
+    )
     monkeypatch.setattr(
         security.settings, "JWT_SECRET_KEY", "mcp-web-login-test-key-" * 4
     )

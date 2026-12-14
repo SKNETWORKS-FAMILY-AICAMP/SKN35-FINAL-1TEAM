@@ -1,4 +1,4 @@
-"""MCP 개인 토큰으로 사용자를 식별하고 접근 정책·scope를 검사한다."""
+"""OAuth 액세스 토큰으로 MCP 사용자를 식별하고 접근 정책·scope를 검사한다."""
 
 from collections.abc import Collection
 from dataclasses import dataclass, field
@@ -8,10 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.enums import YN
 from app.core.exceptions import ForbiddenError, UnauthorizedError
-from app.mcp_tokens import repository as token_repo
-from app.mcp_tokens.models import MCPPersonalToken
-from app.mcp_tokens.schemas import MCPScope
-from app.mcp_tokens.service import TOKEN_PATTERN, hash_personal_token
+from app.mcp_auth import repository as token_repo
+from app.mcp_auth.models import MCPAuth
+from app.mcp_auth.schemas import MCPScope
+from app.mcp_auth.settings import resource_url
+from app.mcp_auth.tokens import ACCESS_PATTERN, hash_oauth_token
 from app.organizations import repository as user_repo
 from app.organizations.models import User, UserStatus
 
@@ -58,12 +59,12 @@ class MCPIdentity:
 def _access_token(authorization: str | None) -> str:
     """Authorization 헤더만 허용한다. URL·쿠키·도구 인자는 인증에 쓰지 않는다."""
     if not authorization:
-        raise UnauthorizedError("MCP 전용 개인 토큰이 필요합니다.")
+        raise UnauthorizedError("MCP OAuth 액세스 토큰이 필요합니다.")
     parts = authorization.split()
     if len(parts) != 2 or parts[0].lower() != "bearer":
         raise UnauthorizedError("Authorization: Bearer <mcp_token>이 필요합니다.")
-    if TOKEN_PATTERN.fullmatch(parts[1]) is None:
-        raise UnauthorizedError("유효한 MCP 개인 토큰이 필요합니다.")
+    if ACCESS_PATTERN.fullmatch(parts[1]) is None:
+        raise UnauthorizedError("유효한 MCP OAuth 액세스 토큰이 필요합니다.")
     return parts[1]
 
 
@@ -80,7 +81,7 @@ async def authenticate_mcp_user(
     기준으로 한다. 마지막 사용 시각의 commit은 호출자가 하위 앱 실행 전에 한다.
     """
     token = _access_token(authorization)
-    record = await token_repo.get_token_by_hash(db, hash_personal_token(token))
+    record = await token_repo.get_token_by_hash(db, hash_oauth_token(token))
     return await _authenticate_record(db, record, policy, required_scopes)
 
 
@@ -91,7 +92,7 @@ async def authenticate_mcp_transfer(
     required_scope: MCPScope,
     policy: MCPAccessPolicy | None = None,
 ) -> MCPIdentity:
-    """서버가 발급한 전송권의 원래 PAT를 재검증한다. 외부 입력 ID 인증용이 아니다."""
+    """전송권에 연결된 OAuth 액세스 토큰을 재검증한다. 파일 전송 방식은 유지한다."""
     record = await token_repo.get_token_by_id(db, token_id)
     return await _authenticate_record(
         db, record, policy, (MCPScope.CONNECT, required_scope)
@@ -100,23 +101,28 @@ async def authenticate_mcp_transfer(
 
 async def _authenticate_record(
     db: AsyncSession,
-    record: MCPPersonalToken | None,
+    record: MCPAuth | None,
     policy: MCPAccessPolicy | None,
     required_scopes: Collection[MCPScope],
 ) -> MCPIdentity:
-    if record is None or record.revoked_at is not None:
-        raise UnauthorizedError("유효한 MCP 개인 토큰이 필요합니다.")
+    if (
+        record is None
+        or record.revoked_at is not None
+        or record.rotated_at is not None
+        or record.resource != resource_url()
+    ):
+        raise UnauthorizedError("유효한 MCP OAuth 액세스 토큰이 필요합니다.")
     expires_at = record.expires_at
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=UTC)
     if expires_at <= datetime.now(UTC):
-        raise UnauthorizedError("유효한 MCP 개인 토큰이 필요합니다.")
+        raise UnauthorizedError("유효한 MCP OAuth 액세스 토큰이 필요합니다.")
 
     user = await user_repo.get_active_user_by_id(db, record.user_id)
     if user is None or user.is_deleted != YN.N:
-        raise UnauthorizedError("유효한 MCP 개인 토큰이 필요합니다.")
+        raise UnauthorizedError("유효한 MCP OAuth 액세스 토큰이 필요합니다.")
     if user.company_id != record.company_id:
-        raise UnauthorizedError("유효한 MCP 개인 토큰이 필요합니다.")
+        raise UnauthorizedError("유효한 MCP OAuth 액세스 토큰이 필요합니다.")
     if user.status != UserStatus.ACTIVE or not user.password_hash:
         raise ForbiddenError("활성화된 계정만 MCP에 접근할 수 있습니다.")
 
@@ -129,5 +135,5 @@ async def _authenticate_record(
         raise ForbiddenError("이 작업에 필요한 MCP 토큰 권한이 없습니다.")
 
     if not await token_repo.mark_used(db, record.token_id, datetime.now(UTC)):
-        raise UnauthorizedError("유효한 MCP 개인 토큰이 필요합니다.")
+        raise UnauthorizedError("유효한 MCP OAuth 액세스 토큰이 필요합니다.")
     return MCPIdentity(user=user, token_id=record.token_id, scopes=scopes)

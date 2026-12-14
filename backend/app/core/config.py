@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 from urllib.parse import quote_plus
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
@@ -24,6 +25,16 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1
     REFRESH_TOKEN_EXPIRE_DAYS: int = 14
+
+    # MCP OAuth. 웹 로그인 JWT와 별도로 관리한다. 배포 시 공개 HTTPS origin을 지정한다.
+    MCP_PUBLIC_BASE_URL: str = "http://127.0.0.1:8000"
+    MCP_OAUTH_ACCESS_SECONDS: int = Field(default=3600, ge=60, le=86400)
+    MCP_OAUTH_REFRESH_DAYS: int = Field(default=30, ge=1, le=365)
+    MCP_OAUTH_REDIRECT_HOSTS: list[str] = ["chatgpt.com", "chat.openai.com", "claude.ai", "localhost", "127.0.0.1", "::1"]
+    
+    # AI 호스트가 제공한 임시 파일 URL만 허용한다. 임의 URL/사설망은 허용하지 않는다.
+    MCP_ATTACHMENT_DOWNLOAD_HOSTS: list[str] = ["files.oaiusercontent.com"]
+    MCP_ATTACHMENT_DOWNLOAD_TIMEOUT_SECONDS: int = Field(default=90, ge=5, le=300)
 
     # 쿠키 및 CORS 관련
 
