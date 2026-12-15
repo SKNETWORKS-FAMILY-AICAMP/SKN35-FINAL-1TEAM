@@ -112,6 +112,7 @@ interface ReviewStepProps {
   submitting: boolean
   submitError: string
   onBack: () => void
+  onRetryImpact: () => void
   onRequestApproval: (body: ApprovalRequestBody) => void
 }
 
@@ -125,6 +126,7 @@ function ReviewStep({
   submitting,
   submitError,
   onBack,
+  onRetryImpact,
   onRequestApproval,
 }: ReviewStepProps) {
   // 사용자가 체크를 바꾸기 전까지는 AI 판정 결과를 그대로 쓴다
@@ -145,6 +147,17 @@ function ReviewStep({
 
   const included = teams.filter((t) => t.checked)
   const excluded = teams.filter((t) => !t.checked)
+
+  // 판정·요약이 끝나기 전에 보내면 영향 팀 0개·빈 요약으로 확정된다 (서버도 같은 조건으로 거절).
+  // 경미한 변경은 팀·요약을 쓰지 않는다. 요약은 직접 작성했으면 기다리지 않는다
+  const waitReason =
+    approvalMode === 'minor' || !impact
+      ? ''
+      : teamsPending
+        ? '영향 팀 판정이 끝나면 보낼 수 있어요'
+        : summaryPending && !summaryOverride.trim()
+          ? '요약이 만들어지면 보낼 수 있어요'
+          : ''
 
   const setChecked = (name: string, checked: boolean) =>
     setEditedTeams(teams.map((t) => (t.name === name ? { ...t, checked } : t)))
@@ -243,7 +256,16 @@ function ReviewStep({
             {!impact && (
               <p className="mt-3 flex items-center gap-1.5 text-small text-foreground-500">
                 {impactError ? (
-                  '영향 팀 판정 결과를 불러오지 못했습니다.'
+                  <>
+                    영향 팀 판정 결과를 불러오지 못했습니다.
+                    <button
+                      type="button"
+                      onClick={onRetryImpact}
+                      className="cursor-pointer text-primary-300 underline-offset-2 transition hover:text-primary-200 hover:underline"
+                    >
+                      다시 불러오기
+                    </button>
+                  </>
                 ) : (
                   <>
                     <i className="ri-loader-4-line animate-spin text-body" /> 영향 팀을 판정하고
@@ -416,15 +438,22 @@ function ReviewStep({
           )}
 
           <div className="panel p-4">
-            {(summaryPending || scenario === 'failed') && (
+            {summaryPending && approvalMode !== 'minor' ? (
               <p className="mb-2 flex items-start gap-1.5 rounded-md border border-background-700/70 bg-background-800/40 px-2.5 py-2 text-caption leading-relaxed text-foreground-500">
                 <i className="ri-information-line mt-px text-body text-primary-400" />
-                요약을 직접 작성하지 않으면 바뀐 문단 원문이 그대로 알림에 전달됩니다.
+                요약을 만드는 중입니다. 기다리거나 직접 작성하면 보낼 수 있어요.
               </p>
+            ) : (
+              scenario === 'failed' && (
+                <p className="mb-2 flex items-start gap-1.5 rounded-md border border-background-700/70 bg-background-800/40 px-2.5 py-2 text-caption leading-relaxed text-foreground-500">
+                  <i className="ri-information-line mt-px text-body text-primary-400" />
+                  요약을 직접 작성하지 않으면 바뀐 문단 원문이 그대로 알림에 전달됩니다.
+                </p>
+              )
             )}
             <button
               type="button"
-              disabled={submitting || !impact}
+              disabled={submitting || !impact || waitReason !== ''}
               onClick={() =>
                 onRequestApproval({
                   teams: included.map((t) => t.name),
@@ -434,7 +463,9 @@ function ReviewStep({
               }
               className="h-9 w-full cursor-pointer whitespace-nowrap rounded-md bg-primary-500 text-body font-semibold text-background-950 shadow-glow transition hover:bg-primary-400 disabled:cursor-default disabled:opacity-60"
             >
-              {approvalMode === 'minor'
+              {waitReason
+                ? waitReason
+                : approvalMode === 'minor'
                 ? '경미한 변경으로 바로 반영'
                 : approvalMode === 'self'
                 ? '본인 승인으로 반영'

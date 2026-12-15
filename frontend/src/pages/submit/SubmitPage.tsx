@@ -261,6 +261,7 @@ function SubmitPage() {
           submitting={approval.isPending}
           submitError={approval.error ? errorMessage(approval.error, '승인 요청을 보내지 못했습니다.') : ''}
           onBack={restart}
+          onRetryImpact={() => void impact.refetch()}
           onRequestApproval={(body) => approval.mutate(body)}
         />
       )}

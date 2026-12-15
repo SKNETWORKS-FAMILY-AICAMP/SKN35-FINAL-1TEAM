@@ -10,6 +10,12 @@ const CubeAssembly = lazy(() => import('./hero/CubeAssembly'))
 
 const KEYWORDS = ['기준 문서 HEAD', '3줄 변경 요약', '팀 확인 추적']
 
+// 진행률 기준점 (CubeAssembly 의 ASSEMBLE_END, index.css 의 .hero-outro 와 맞춘다)
+const COMPLETE_AT = 0.86 // 큐브가 다 모이는 지점
+// 완성 문구가 다 나타나는 지점 (index.css .hero-outro: (p - 0.8) × 12 = 1)
+const TEXT_SHOWN_AT = 0.8 + 1 / 12
+const GATE_AT = 0.9 // 완성 장면에서 스크롤을 잠깐 붙잡는 지점 (풀리면 0.4화면 안에 다음 섹션)
+
 // 첫 화면은 화면 높이보다 길게 두고 안쪽 무대를 고정(sticky)한다.
 // 이 구간을 스크롤하는 동안 진행률 0→1 에 맞춰 큐브가 모이고 문구가 바뀐다.
 function HeroSection() {
@@ -28,27 +34,130 @@ function HeroSection() {
     const stage = stageRef.current
     if (!track || !stage) return
 
-    let frame = 0
-    const update = () => {
-      frame = 0
+    // 스크롤 위치(target)를 바로 쓰지 않고, 화면에 보이는 진행률(shown)이 따라가게 한다.
+    //  - 부드럽게: 남은 거리에 비례해 다가간다
+    //  - 속도 상한: 스크롤을 한 번에 확 내려도 초당 MAX_SPEED 이상은 진행하지 않는다
+    // 큐브와 문구가 같은 값을 쓰므로 둘의 진행이 어긋나지 않는다
+    const MAX_SPEED = 0.2 // 전체(0→1)를 최소 5초에 걸쳐 재생
+    const readTarget = () => {
       const rect = track.getBoundingClientRect()
       const scrollable = rect.height - window.innerHeight
-      const p = scrollable > 0 ? Math.min(1, Math.max(0, -rect.top / scrollable)) : 0
+      return scrollable > 0 ? Math.min(1, Math.max(0, -rect.top / scrollable)) : 0
+    }
+    const apply = (p: number) => {
       progress.current = p
       // 문구 전환은 CSS 변수로만 바꿔 스크롤마다 리렌더하지 않는다
       stage.style.setProperty('--p', p.toFixed(4))
-      stage.dataset.phase = p < 0.3 ? 'intro' : p > 0.7 ? 'done' : 'moving'
+      stage.dataset.phase = p < 0.25 ? 'intro' : p >= COMPLETE_AT ? 'done' : 'moving'
+    }
+
+    // 완성 지점 멈춤: GATE 위치에서 아래로 가는 스크롤을 붙잡고,
+    // 큐브가 다 모이고 완성 문구가 다 나타난 뒤 HOLD_MS 가 지나면 풀어 준다.
+    //  - 한 번 지나가면 풀리고, 히어로 앞부분(p < 0.4)으로 돌아가면 다시 걸린다
+    //  - 위로 올리는 스크롤은 막지 않는다
+    //  - 스크롤 입력과 상관없이 시간으로만 푼다 (트랙패드 관성이 이어져도 1초 뒤엔 풀린다)
+    const HOLD_MS = 1000
+    //  - 메뉴 링크(#capabilities 등)·뒤로 가기·End 키처럼 한 번에 크게 이동하면 걸지 않는다
+    let gateArmed = readTarget() < GATE_AT
+    let lastY = window.scrollY
+    let navUntil = 0 // 메뉴 링크로 이동하는 동안(부드러운 스크롤)은 걸지도, 다시 걸지도 않는다
+    let textShownAt = 0 // 완성 문구가 다 나타난 시각
+    const gateY = () => {
+      const rect = track.getBoundingClientRect()
+      return window.scrollY + rect.top + (rect.height - window.innerHeight) * GATE_AT
+    }
+    const holding = () => {
+      if (!gateArmed || performance.now() < navUntil) return false
+      const now = performance.now()
+      const ready = textShownAt > 0 && now - textShownAt >= HOLD_MS
+      if (ready) {
+        gateArmed = false
+        return false
+      }
+      return true
+    }
+    const atGate = () => window.scrollY >= gateY() - 2
+
+    let target = readTarget()
+    let shown = target
+    let frame = 0
+    let last = 0
+    const tick = (time: number) => {
+      const dt = last ? Math.min((time - last) / 1000, 0.5) : 1 / 60
+      last = time
+      const step = (target - shown) * (1 - Math.exp(-dt * 4))
+      const limit = MAX_SPEED * dt
+      shown += Math.max(-limit, Math.min(limit, step))
+      if (Math.abs(target - shown) < 0.0005) shown = target
+      apply(shown)
+      if (shown >= TEXT_SHOWN_AT && !textShownAt) textShownAt = performance.now()
+      if (shown < TEXT_SHOWN_AT) textShownAt = 0
+      if (shown !== target) frame = requestAnimationFrame(tick)
+      else {
+        frame = 0
+        last = 0
+      }
     }
     const onScroll = () => {
-      if (!frame) frame = requestAnimationFrame(update)
+      const movingUp = window.scrollY < lastY
+      const jump = Math.abs(window.scrollY - lastY)
+      lastY = window.scrollY
+      if (jump > window.innerHeight * 1.5) gateArmed = false
+      // 키보드(스페이스·PageDown)·모바일 관성처럼 막을 수 없는 스크롤은 GATE 로 되돌린다
+      if (holding()) {
+        const y = gateY()
+        if (window.scrollY > y + 1) {
+          window.scrollTo(0, y)
+          lastY = y
+        }
+      }
+      target = readTarget()
+      // 위로 올려 히어로 앞부분으로 돌아왔을 때만 다시 건다 (링크로 내려가는 중에는 걸지 않게)
+      if (target < 0.4 && movingUp && performance.now() >= navUntil) {
+        gateArmed = true
+      }
+      if (!frame) frame = requestAnimationFrame(tick)
     }
-    update()
+    // 휠·트랙패드: GATE 에 닿은 뒤 아래로 가는 입력은 아예 막아 화면이 튀지 않게 한다
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY > 0 && atGate() && holding()) {
+        e.preventDefault()
+      }
+    }
+    let touchY = 0
+    const onTouchStart = (e: TouchEvent) => {
+      touchY = e.touches[0]?.clientY ?? 0
+    }
+    const onTouchMove = (e: TouchEvent) => {
+      const y = e.touches[0]?.clientY ?? 0
+      if (touchY - y > 0 && atGate() && holding()) {
+        e.preventDefault()
+      }
+    }
+
+    const onAnchorClick = (e: MouseEvent) => {
+      const link = (e.target as Element | null)?.closest?.('a[href*="#"]')
+      if (link) {
+        gateArmed = false
+        navUntil = performance.now() + 3000
+      }
+    }
+
+    apply(shown)
+    document.addEventListener('click', onAnchorClick, true)
     window.addEventListener('scroll', onScroll, { passive: true })
     window.addEventListener('resize', onScroll)
+    window.addEventListener('wheel', onWheel, { passive: false })
+    window.addEventListener('touchstart', onTouchStart, { passive: true })
+    window.addEventListener('touchmove', onTouchMove, { passive: false })
     return () => {
       cancelAnimationFrame(frame)
       window.removeEventListener('scroll', onScroll)
       window.removeEventListener('resize', onScroll)
+      document.removeEventListener('click', onAnchorClick, true)
+      window.removeEventListener('wheel', onWheel)
+      window.removeEventListener('touchstart', onTouchStart)
+      window.removeEventListener('touchmove', onTouchMove)
     }
   }, [reducedMotion])
 
@@ -56,7 +165,7 @@ function HeroSection() {
     <section
       ref={trackRef}
       aria-label="확정은 여기서, 전달은 자동으로"
-      className={`relative w-full ${reducedMotion ? '' : 'h-[230vh]'}`}
+      className={`relative w-full ${reducedMotion ? '' : 'h-[520vh]'}`}
     >
       <div
         ref={stageRef}

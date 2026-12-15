@@ -36,12 +36,12 @@ const GRID = 3
 const SIZE = 1
 const GAP = 0.08
 const STEP = SIZE + GAP
-// 완성 큐브에서 보이는 자리의 발광 큐브: 위·앞·왼쪽 모서리, 오른쪽 면 가운데
-const GLOW_CORE = new Set([24, 5])
+// 발광(유리) 큐브: 영상처럼 4개 안팎. 완성 큐브의 위·앞·왼쪽 모서리, 오른쪽 면 가운데, 왼쪽 면 위
+const GLOW_CORE = new Set([24, 5, 15])
 const MAX_DELAY = 0.35 // 큐브마다 출발 시점을 이만큼 흩어 놓는다
 
-const ASSEMBLE_START = 0.1 // 스크롤 진행률 중 모이기 시작하는 지점
-const ASSEMBLE_END = 0.7
+const ASSEMBLE_START = 0.05 // 진행률 중 모이기 시작하는 지점
+const ASSEMBLE_END = 0.86 // 5.2화면 높이 구간(스크롤 4.2화면)에서 약 3.4화면을 내려야 완성 (HeroSection COMPLETE_AT 과 같게)
 
 interface Piece {
   scatterPos: THREE.Vector3
@@ -55,20 +55,34 @@ interface Piece {
   glow: boolean
 }
 
+// 영상처럼 큐브는 모두 같은 크기다. 멀고 가까움(z)만으로 크기 차이가 나게 한다.
+// 화면을 칸으로 나눠 칸마다 하나씩 두어 고르게 흩고, 글자 뒤 칸의 큐브는 멀리 보내 작고 흐리게 보이게 한다.
 function buildPieces(extraCount: number): Piece[] {
   const rand = mulberry32(20261214)
   const pieces: Piece[] = []
   const offset = ((GRID - 1) * STEP) / 2
+  const total = GRID ** 3 + extraCount
 
-  const scatter = (wide: boolean) => {
-    // 가운데 글자 영역과 맨 위 메뉴 줄을 피해 바깥쪽으로 흩는다
-    let sx = (rand() * 2 - 1) * (wide ? 11 : 9)
-    let sy = -4.8 + rand() * 8.4
-    if (Math.abs(sx) < 4.4 && Math.abs(sy) < 2.7) {
-      sx = Math.sign(sx || 1) * (4.4 + rand() * 4.8)
-      sy = Math.min(3.6, sy * 1.4)
-    }
-    const sz = wide ? -9 + rand() * 9 : -5 + rand() * 6
+  // 8×4 칸 (모바일은 extraCount 가 작아 앞쪽 칸만 쓴다)
+  const COLS = 8
+  const ROWS = 4
+  const X0 = -10.5
+  const X1 = 10.5
+  const Y0 = -4.9
+  const Y1 = 3.9 // 맨 위 메뉴 줄은 비운다
+  const cells = Array.from({ length: COLS * ROWS }, (_, i) => i)
+  for (let i = cells.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1))
+    ;[cells[i], cells[j]] = [cells[j], cells[i]]
+  }
+  const scatter = (slot: number) => {
+    const cell = cells[slot % cells.length]
+    const cx = cell % COLS
+    const cy = Math.floor(cell / COLS)
+    const sx = X0 + ((cx + 0.2 + rand() * 0.6) / COLS) * (X1 - X0)
+    const sy = Y0 + ((cy + 0.2 + rand() * 0.6) / ROWS) * (Y1 - Y0)
+    const behindText = Math.abs(sx) < 4.6 && Math.abs(sy) < 2.6
+    const sz = behindText ? -9 + rand() * 3 : -6 + rand() * 7.5
     return new THREE.Vector3(sx, sy, sz)
   }
   const narrow = (i: number) =>
@@ -82,42 +96,32 @@ function buildPieces(extraCount: number): Piece[] {
       new THREE.Euler(rand() * Math.PI * 2, rand() * Math.PI * 2, rand() * Math.PI * 2),
     )
   const spin = () =>
-    new THREE.Vector3(rand() - 0.5, rand() - 0.5, rand() - 0.5).multiplyScalar(0.6)
+    new THREE.Vector3(rand() - 0.5, rand() - 0.5, rand() - 0.5).multiplyScalar(0.35)
 
-  for (let i = 0; i < GRID ** 3; i++) {
+  for (let i = 0; i < total; i++) {
+    const core = i < GRID ** 3
     const x = i % GRID
     const y = Math.floor(i / GRID) % GRID
     const z = Math.floor(i / GRID ** 2)
     pieces.push({
-      scatterPos: scatter(false),
+      scatterPos: scatter(i),
       scatterPosNarrow: narrow(i),
       scatterRot: randomRot(),
-      scatterScale: 0.55 + rand() * 0.9,
-      homePos: new THREE.Vector3(x * STEP - offset, y * STEP - offset, z * STEP - offset),
+      scatterScale: 1,
+      homePos: core
+        ? new THREE.Vector3(x * STEP - offset, y * STEP - offset, z * STEP - offset)
+        : null,
       delay: rand() * MAX_DELAY,
       phase: rand() * Math.PI * 2,
       spin: spin(),
-      glow: GLOW_CORE.has(i),
-    })
-  }
-  for (let i = 0; i < extraCount; i++) {
-    pieces.push({
-      scatterPos: scatter(true),
-      scatterPosNarrow: narrow(i + 1),
-      scatterRot: randomRot(),
-      scatterScale: 0.5 + rand() * 1.2,
-      homePos: null,
-      delay: rand() * MAX_DELAY,
-      phase: rand() * Math.PI * 2,
-      spin: spin(),
-      glow: i === 2 || i === 7,
+      glow: core ? GLOW_CORE.has(i) : i === GRID ** 3 + 1,
     })
   }
   return pieces
 }
 
-const SPARK_POINTS = 14
-const SPARK_COUNT = 2
+const SPARK_POINTS = 28
+const SPARK_COUNT = 3
 
 function CubeAssembly({ progress, reducedMotion, onReady, onFail }: CubeAssemblyProps) {
   const hostRef = useRef<HTMLDivElement>(null)
@@ -149,7 +153,7 @@ function CubeAssembly({ progress, reducedMotion, onReady, onFail }: CubeAssembly
     under.position.set(2, -7, 4)
     scene.add(key, rim, under, new THREE.AmbientLight(0x6b8bb8, 0.22))
 
-    const pieces = buildPieces(small ? 7 : 14)
+    const pieces = buildPieces(small ? 2 : 4) // 영상처럼 전체 30개 안팎
     const darkCount = pieces.filter((p) => !p.glow).length
     const glowCount = pieces.length - darkCount
 
@@ -257,7 +261,7 @@ function CubeAssembly({ progress, reducedMotion, onReady, onFail }: CubeAssembly
       const line = new THREE.Line(geo, material)
       line.frustumCulled = false
       group.add(line)
-      return { line, material, from: -1, to: -1, until: 0, next: 0.6 + Math.random() * 1.2 }
+      return { line, material, from: -1, to: -1, until: 0, bend: 0.2, next: 0.6 + Math.random() * 1.2 }
     })
 
     // 빛 입자: 다 모이면 또렷해진다
@@ -291,7 +295,6 @@ function CubeAssembly({ progress, reducedMotion, onReady, onFail }: CubeAssembly
     const rot = new THREE.Quaternion()
     const spinQ = new THREE.Quaternion()
     const spinE = new THREE.Euler()
-    const spinAxis = new THREE.Vector3()
     const scl = new THREE.Vector3()
     const matrix = new THREE.Matrix4()
     const identity = new THREE.Quaternion()
@@ -312,20 +315,20 @@ function CubeAssembly({ progress, reducedMotion, onReady, onFail }: CubeAssembly
       camera.updateProjectionMatrix()
     }
 
+    // 영상의 번개 호: 떨어진 두 큐브 사이를 길게 휘어 잇고, 잠깐 지직거리다 사라진다
     const updateSpark = (spark: (typeof sparks)[number], t: number, strength: number) => {
       if (strength <= 0) {
         spark.material.opacity = 0
         return
       }
       if (t >= spark.next) {
-        // 가까운 이웃과 잇는다 (너무 멀거나 붙어 있으면 건너뛴다)
         const from = Math.floor(Math.random() * pieces.length)
         let best = -1
-        let bestDist = 4.8
+        let bestDist = 8
         positions.forEach((p, j) => {
           if (j === from) return
           const dist = p.distanceTo(positions[from])
-          if (dist < bestDist && dist > 1.2) {
+          if (dist < bestDist && dist > 2.5) {
             bestDist = dist
             best = j
           }
@@ -333,42 +336,50 @@ function CubeAssembly({ progress, reducedMotion, onReady, onFail }: CubeAssembly
         if (best >= 0) {
           spark.from = from
           spark.to = best
-          spark.until = t + 0.16 + Math.random() * 0.12
+          spark.until = t + 0.35 + Math.random() * 0.35
+          spark.bend = (Math.random() < 0.5 ? -1 : 1) * (0.12 + Math.random() * 0.14)
         }
-        spark.next = t + 0.5 + Math.random() * 1.3
+        spark.next = t + 0.6 + Math.random() * 1.4
       }
       if (t > spark.until || spark.from < 0) {
         spark.material.opacity = 0
         return
       }
-      const a = positions[spark.from]
-      const b = positions[spark.to]
-      dir.subVectors(b, a)
+      dir.subVectors(positions[spark.to], positions[spark.from])
+      const len = dir.length()
+      dir.normalize()
       perp.set(-dir.y, dir.x, 0).normalize()
+      // 큐브 중심이 아니라 겉면에서 시작하고 끝나게 반 칸씩 안쪽으로 당긴다
+      const ax = positions[spark.from].x + dir.x * 0.5
+      const ay = positions[spark.from].y + dir.y * 0.5
+      const az = positions[spark.from].z + dir.z * 0.5
+      const span = Math.max(len - 1, 0.1)
       const attr = spark.line.geometry.getAttribute('position') as THREE.BufferAttribute
       for (let k = 0; k < SPARK_POINTS; k++) {
         const f = k / (SPARK_POINTS - 1)
-        const jitter = k === 0 || k === SPARK_POINTS - 1 ? 0 : (Math.random() - 0.5) * 0.35
+        const end = k === 0 || k === SPARK_POINTS - 1
+        const curve = Math.sin(f * Math.PI) * span * spark.bend
+        const jitter = end ? 0 : (Math.random() - 0.5) * 0.12
         attr.setXYZ(
           k,
-          a.x + dir.x * f + perp.x * jitter,
-          a.y + dir.y * f + perp.y * jitter,
-          a.z + dir.z * f + (Math.random() - 0.5) * 0.1,
+          ax + dir.x * span * f + perp.x * (curve + jitter),
+          ay + dir.y * span * f + perp.y * (curve + jitter),
+          az + dir.z * span * f,
         )
       }
       attr.needsUpdate = true
-      spark.material.opacity = strength * (0.55 + Math.random() * 0.45)
+      spark.material.opacity = strength * (0.5 + Math.random() * 0.5)
     }
 
     let shown = reducedMotion ? 1 : progress.current
     let last = 0
     const draw = (time: number) => {
-      // 스크롤 값에 바로 붙지 않고 따라가게 해서 움직임을 부드럽게 한다
+      // 진행률은 HeroSection 에서 이미 속도 상한을 걸어 넘겨준다. 여기선 프레임 떨림만 다듬는다
       const target = reducedMotion ? 1 : progress.current
       // 프레임 수가 아니라 시간 기준으로 따라간다 (저사양 기기에서 늦게 모이지 않게)
       const dt = last ? Math.min((time - last) / 1000, 0.25) : 0
       last = time
-      shown += (target - shown) * (1 - Math.exp(-dt * 5))
+      shown += (target - shown) * (1 - Math.exp(-dt * 12))
       const a = clamp01((shown - ASSEMBLE_START) / (ASSEMBLE_END - ASSEMBLE_START))
       const ea = easeInOutCubic(a)
       const t = time / 1000
@@ -403,9 +414,8 @@ function CubeAssembly({ progress, reducedMotion, onReady, onFail }: CubeAssembly
           spinE.set(piece.spin.x * sway, piece.spin.y * sway, piece.spin.z * sway)
           rot.multiply(spinQ.setFromEuler(spinE))
         }
+        // 모일 때는 한 바퀴씩 돌지 않고, 지금 각도에서 제자리 각도로 가장 짧게 돌아 들어간다
         rot.slerp(identity, local)
-        spinQ.setFromAxisAngle(spinAxis.copy(piece.spin).normalize(), Math.PI * 2 * (1 - local))
-        rot.premultiply(spinQ)
         positions[i].copy(pos)
 
         const s = Math.max(scale, 0.0001)
@@ -425,7 +435,8 @@ function CubeAssembly({ progress, reducedMotion, onReady, onFail }: CubeAssembly
       darkMaterial.color.copy(darkColor).lerp(assembledColor, ea)
       group.quaternion.copy(identity).slerp(assembledTilt, ea)
       // 전체 큐브는 모이는 동안 1바퀴만 돌고, 완성 뒤엔 좌우로 살짝 흔들리기만 한다
-      group.rotateY(Math.PI * 2 * ea + (reducedMotion ? 0 : Math.sin(t * 0.35) * 0.18 * ea))
+      // 완성된 큐브는 돌지 않고 좌우로 살짝 흔들리기만 한다
+      group.rotateY(reducedMotion ? 0 : Math.sin(t * 0.35) * 0.18 * ea)
       // 다 모인 큐브가 아래 문구와 겹치지 않게 조금 올린다
       group.position.y = 0.55 * ea
 
