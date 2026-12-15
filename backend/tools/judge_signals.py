@@ -1,4 +1,4 @@
-"""판정 재료 5·6을 DB 없이 만든다 (테스트계획 6단계, ablation G1·G2·G3). eval_judge.py가 쓴다.
+"""판정 재료 5·6을 DB 없이 만든다 (테스트계획 ablation G1·G2·G3). eval_judge.py가 쓴다.
 
 재료 5 참조 경로: 문서 파일에서 뽑은 엔티티 → pipeline/entities/references.py (운영과 같은 순수 함수)
 재료 6 유사 문단: 운영은 DB(document_chunk, pgvector)를 검색한다. 실험의 A·B HEAD는 DB에 없으므로
@@ -6,9 +6,9 @@
        parse_stored_document → build_chunks(source_is_original=True) → embed_documents(document_input(청크 글))
     2. 검색만 numpy로 바꾼다 (운영은 근사 검색 HNSW, 여기는 전부 비교 → 결과가 아주 조금 다를 수 있다)
     3. 질문 만들기(change_queries)·문단 고르기(top_paragraphs)는 운영 함수를 그대로 쓴다
-    → 청크·모델·고르는 규칙이 운영과 같아야 실험이 서비스와 같은 재료를 잰다 (테스트계획 6단계).
+    → 청크·모델·고르는 규칙이 운영과 같아야 실험이 서비스와 같은 재료를 잰다 (테스트계획 3장 재료 5·6).
 
-신호 확인(signal_report): LLM 없이 참조 거리·유사도 구간별로 '영향 있음' 비율을 본다 (6단계 1번).
+신호 확인(signal_report): LLM 없이 참조 거리·유사도 구간별로 '영향 있음' 비율을 본다 (0단계 10·15번).
 """
 
 from __future__ import annotations
@@ -213,7 +213,7 @@ def merge_signals(
     }
 
 
-# ───────────── 신호 확인 (6단계 1번, LLM 없음) ─────────────
+# ───────────── 신호 확인 (0단계 10·15번, LLM 없음) ─────────────
 
 # 유사도 구간. 문턱(--min-similarity) 아래 문단은 문제지에 안 들어가 '문단 없음'으로 묶인다.
 # 0.35·0.40 구간은 문턱을 낮춰(예: 0.30) 돌릴 때만 보인다 → 어디부터 신호가 생기는지 본다
@@ -237,7 +237,7 @@ def _score_bucket(score: float | None) -> str:
 def signal_report(pairs: Iterable[dict]) -> dict[str, dict[str, dict]]:
     """판정 쌍마다 {label: 영향 있음 여부, distance: 참조 거리|None, score: 최고 유사도|None} → 구간별 '영향 있음' 비율.
 
-    구간끼리 비율이 거의 같으면 그 재료는 판정에 도움이 안 된다 → 파이프라인 담당에게 품질 피드백 (테스트계획 6단계 1번).
+    구간끼리 비율이 거의 같으면 그 재료는 판정에 도움이 안 된다 → 파이프라인 담당에게 품질 피드백 (테스트계획 0단계 10·15번).
     """
     tables: dict[str, dict[str, list[bool]]] = {"참조 거리": defaultdict(list), "유사도": defaultdict(list)}
     for pair in pairs:
