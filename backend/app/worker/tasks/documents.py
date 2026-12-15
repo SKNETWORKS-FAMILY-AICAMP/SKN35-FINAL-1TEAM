@@ -16,7 +16,7 @@ analyze_version(analysis_id)
     워커가 기록에 더하는 값:
         result   DocumentAnalysisResult 형식 (app/documents/schemas.py)
         content  {"hash", "version", "paragraph_count"}  본문 해시 → 승인 요청 때 analysis_metadata에 저장
-        new_document_rows  새 문서(head 없음)만. 판정·요약용 변경 행 (앞쪽 NEW_DOCUMENT_ROWS개, 모두 '추가')
+        new_document_rows  새 문서(head 없음)만. 판정·요약용 변경 행 (문서 전체, 모두 '추가')
     COMPLETED면 3줄 요약(impact.summarize)과 영향 팀 판정(impact.judge)을 이 순서로 default 큐에 등록한다.
     요약이 몇 초면 끝나서 판정(~30초)보다 먼저 화면에 뜬다.
 
@@ -61,8 +61,6 @@ SUMMARY_TASK = "impact.summarize"
 IMPACT_TASK = "impact.judge"
 # 업로드 원본 정리 목록 (sorted set: 저장 키 → 업로드 시각). Beat가 오래된 것 중 제출되지 않은 원본을 지운다
 UPLOAD_REGISTRY = "documents:temp_uploads"
-# 새 문서는 비교할 HEAD가 없어 내용 전체가 '추가'다. 판정·요약 입력이 너무 커지지 않게 앞쪽만 쓴다
-NEW_DOCUMENT_ROWS = 80
 
 
 
@@ -139,9 +137,13 @@ def _failed(analysis_id: int, message: str) -> dict:
 
 
 def new_document_rows(document: ParsedDocument) -> list[dict]:
-    """새 문서(HEAD 없음)의 판정·요약용 변경 행: 빈 문서와 비교해 앞쪽 NEW_DOCUMENT_ROWS개를 '추가'로."""
+    """새 문서(HEAD 없음)의 판정·요약용 변경 행: 빈 문서와 비교해 문서 전체를 '추가'로.
+
+    자르지 않는다. 앞부분만 넘기면 뒤에만 관련된 팀을 '영향 없음'으로 조용히 놓친다. 판정은 상한을 넘으면 나눠서 보고
+    (judge/split.py), 요약은 자체로 앞쪽 일부만 쓴다 (summary/llm.py MAX_CHANGES).
+    """
     empty = ParsedDocument(blocks=(), source_format=document.source_format)
-    return to_rows(diff_documents(empty, document), include_meta=False)[:NEW_DOCUMENT_ROWS]
+    return to_rows(diff_documents(empty, document), include_meta=False)
 
 
 def _new_rows_extra(analysis_id: int, record: dict, document: ParsedDocument) -> dict:

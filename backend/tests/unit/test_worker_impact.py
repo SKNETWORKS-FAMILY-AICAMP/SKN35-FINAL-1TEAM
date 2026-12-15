@@ -405,16 +405,19 @@ def test_rows_failure_falls_back_to_all_teams_affected_not_unaffected(env):
 
 
 
-def test_long_new_document_is_cut_to_first_rows(env):
-    # 새 문서는 비교할 HEAD가 없어 전체가 '추가'다. 판정·요약 입력이 너무 커지지 않게 앞쪽만 넘긴다
-    body = "\n\n".join(f"일반 문단 {i}번 설명입니다." for i in range(doc_tasks.NEW_DOCUMENT_ROWS + 20))
+def test_long_new_document_is_judged_whole_not_cut(env):
+    # 새 문서는 비교할 HEAD가 없어 전체가 '추가'다. 앞쪽만 자르면 뒤에만 관련된 팀을 놓치므로 전체를 넘긴다
+    # (상한을 넘으면 판정 쪽에서 나눈다: judge/split.py, test_judge_split.py)
+    body = "\n\n".join(f"일반 문단 {i}번 설명입니다." for i in range(100))
     client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, True), judgment(6, False)]),
                      summary=SummaryOutput(lines=["요약"]))
     use_llm(env, client)
     analyzed(env, 23, head=None, new=f"요구사항\n====\n\n{body}\n")
 
     assert run(23) == "COMPLETED"
-    assert len(client.inputs["JudgeOutput"]["changes"]) == doc_tasks.NEW_DOCUMENT_ROWS
+    assert len(client.inputs["JudgeOutput"]["changes"]) == 101   # 제목 1 + 문단 100
+    _, record = impact_of(env, 23)
+    assert (record["impact_log"]["judge"]["chunks"], record["impact_log"]["judge"]["unseen_changes"]) == (1, 0)
 
 
 def spy_prepared(env):

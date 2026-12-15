@@ -18,7 +18,8 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 from openai import OpenAI
 
@@ -44,6 +45,11 @@ class JudgeResult:
     output_tokens: int
     fallback_team_ids: tuple[int, ...] = ()   # 두 번 물어도 빠져서 규칙으로 채운 팀
     raw_outputs: tuple[JudgeOutput, ...] = () # 호출마다 LLM이 답한 그대로 (코드 검증 전). output 과 비교하면 무엇을 고쳤는지 보인다
+    # 분할 판정 (judge/split.py). judge() 한 번이면 1조각·못 본 부분 없음
+    chunks: int = 1                           # 문제지를 나눈 조각 수
+    unseen_changes: int = 0                   # 못 본 행 수 (조각 수 초과·조각 실패·칸 잘림)
+    truncated_team_ids: tuple[int, ...] = ()  # 못 본 부분이 있어 '영향 없음'을 '영향 있음·낮음'으로 바꾼 팀
+    change_locations: Mapping[int, str] = field(default_factory=dict)  # 근거에 쓴 변경 번호(전체 기준) → 그 행의 위치
 
 
 def judge(problem: dict, *, client: OpenAI, model: str, recency_rule: bool = False) -> JudgeResult:
