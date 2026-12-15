@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, Navigate } from 'react-router'
 
-import { APPROVAL_POLICY_LABEL } from '../api/documents'
+import { APPROVAL_POLICY_LABEL, documentPath, documentQueries } from '../api/documents'
 import { governanceQueries, type TeamReadCount } from '../api/governance'
 import Badge from '../components/Badge'
 import RecentUpdates from '../components/RecentUpdates'
@@ -30,6 +30,12 @@ function OverviewPage() {
     ...governanceQueries.overview(project.project_id),
     enabled: can.viewOverview,
   })
+  // 현황 응답에는 HEAD 버전 id 가 없어 문서 목록에서 찾아 링크를 만든다
+  const { data: documents = [] } = useQuery({
+    ...documentQueries.list(project.project_id),
+    enabled: can.viewOverview,
+  })
+  const docById = new Map(documents.map((d) => [d.id, d]))
 
   if (!can.viewOverview) return <Navigate to="/dashboard" replace />
   if (!overview) return null
@@ -89,12 +95,16 @@ function OverviewPage() {
                   {overview.documents.map((doc) => (
                     <tr key={doc.id} className="border-b border-background-800/70 last:border-0">
                       <td className="px-5 py-3 align-top">
-                        <Link
-                          to={`/documents/${doc.id}`}
-                          className="text-body text-foreground-100 transition hover:text-primary-300"
-                        >
-                          {doc.name}
-                        </Link>
+                        {docById.has(doc.id) ? (
+                          <Link
+                            to={documentPath(docById.get(doc.id)!)}
+                            className="text-body text-foreground-100 transition hover:text-primary-300"
+                          >
+                            {doc.name}
+                          </Link>
+                        ) : (
+                          <span className="text-body text-foreground-100">{doc.name}</span>
+                        )}
                         <p className="text-caption text-foreground-500">
                           {doc.team} · HEAD v{doc.head_version}
                         </p>

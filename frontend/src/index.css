@@ -412,4 +412,76 @@
       transparent 72%
     );
   }
+
+  /* 첫 화면 큐브 무대. --p(0~1)는 HeroSection 이 스크롤에 맞춰 넣는다 */
+  .hero-vignette {
+    background-image:
+      radial-gradient(
+        60% 55% at 50% 48%,
+        color-mix(in oklab, var(--color-background-950) 55%, transparent) 0%,
+        transparent 70%
+      ),
+      linear-gradient(to top, var(--color-background-950) 0%, transparent 22%);
+  }
+
+  /* 옅은 격자 배경 (가운데에서 가장자리로 사라진다) */
+  .hero-stage {
+    background-image:
+      linear-gradient(color-mix(in oklab, var(--color-foreground-50) 4%, transparent) 1px, transparent 1px),
+      linear-gradient(90deg, color-mix(in oklab, var(--color-foreground-50) 4%, transparent) 1px, transparent 1px);
+    background-size: 64px 64px;
+    background-position: center;
+  }
+
+  .hero-stage::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -30;
+    background: radial-gradient(
+      70% 60% at 50% 45%,
+      color-mix(in oklab, var(--color-primary-900) 35%, transparent) 0%,
+      var(--color-background-950) 80%
+    );
+    opacity: 0.85;
+  }
+
+  /* 플랫폼 섹션: 부서진 큐브 뒤에 번지는 푸른 연기 */
+  .platform-smoke {
+    right: -12%;
+    top: 4%;
+    width: 72%;
+    height: 92%;
+    background:
+      radial-gradient(38% 30% at 62% 38%, color-mix(in oklab, #2563eb 34%, transparent), transparent 70%),
+      radial-gradient(30% 26% at 78% 62%, color-mix(in oklab, #1d4ed8 30%, transparent), transparent 70%),
+      radial-gradient(46% 40% at 70% 50%, color-mix(in oklab, #0ea5e9 12%, transparent), transparent 75%);
+    filter: blur(28px);
+  }
+
+  /* 큐브가 글자 앞을 지나가는 동안 글자는 흐려지며 사라진다 */
+  .hero-intro {
+    opacity: clamp(0, calc(1 - (var(--p, 0) - 0.12) * 4), 1);
+    filter: blur(clamp(0px, calc((var(--p, 0) - 0.12) * 40px), 10px));
+    transform: scale(calc(1 - var(--p, 0) * 0.08));
+  }
+
+  .hero-outro {
+    opacity: clamp(0, calc((var(--p, 0) - 0.7) * 4), 1);
+    transform: translateY(calc((1 - var(--p, 0)) * 24px));
+  }
+
+  .hero-scroll-hint {
+    opacity: clamp(0, calc(1 - var(--p, 0) * 8), 1);
+  }
+
+  /* 보이지 않는 문구는 키보드로도 닿지 않게 숨긴다 */
+  .hero-stage:not([data-phase='intro']) .hero-intro,
+  .hero-stage:not([data-phase='done']) .hero-outro {
+    visibility: hidden;
+  }
+
+  .hero-stage[data-phase='done'] .hero-outro-cta {
+    pointer-events: auto;
+  }
 }

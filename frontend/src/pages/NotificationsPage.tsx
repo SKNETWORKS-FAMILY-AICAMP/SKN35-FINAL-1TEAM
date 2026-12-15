@@ -15,6 +15,7 @@ import {
 } from '../api/notifications'
 import Badge, { type BadgeTone } from '../components/Badge'
 import ChangeRequestDialog from '../components/ChangeRequestDialog'
+import { QueryError, SkeletonCards } from '../components/QueryState'
 import Toast from '../components/Toast'
 import { useCurrentUser } from '../hooks/useAuth'
 import { useMarkNotificationRead } from '../hooks/useNotificationRead'
@@ -150,9 +151,11 @@ function NotificationsPage() {
   const [tab, setTab] = useState<Tab>('received')
   const [requestTarget, setRequestTarget] = useState<ReceivedNotification | null>(null)
 
-  const { data: received = [] } = useQuery(notificationQueries.received())
+  const receivedQuery = useQuery(notificationQueries.received())
+  const received = receivedQuery.data ?? []
   const { data: unread = [] } = useQuery(notificationQueries.unread())
-  const { data: sent = [] } = useQuery(notificationQueries.sent())
+  const sentQuery = useQuery(notificationQueries.sent())
+  const sent = sentQuery.data ?? []
 
   const respond = useMutation({
     mutationFn: ({ id, response }: { id: string; response: TeamResponse }) =>
@@ -212,7 +215,16 @@ function NotificationsPage() {
         ))}
       </section>
 
-      {tab === 'received' && (
+      {tab === 'received' && receivedQuery.isLoading && (
+        <SkeletonCards count={3} className="space-y-3" />
+      )}
+      {tab === 'received' && receivedQuery.isError && (
+        <QueryError
+          message="받은 알림을 불러오지 못했습니다."
+          onRetry={() => receivedQuery.refetch()}
+        />
+      )}
+      {tab === 'received' && receivedQuery.isSuccess && (
         <section className="space-y-3">
           {received.map((n) => (
             <article
@@ -323,7 +335,11 @@ function NotificationsPage() {
         </section>
       )}
 
-      {tab === 'sent' && (
+      {tab === 'sent' && sentQuery.isLoading && <SkeletonCards count={3} className="space-y-3" />}
+      {tab === 'sent' && sentQuery.isError && (
+        <QueryError message="보낸 변경을 불러오지 못했습니다." onRetry={() => sentQuery.refetch()} />
+      )}
+      {tab === 'sent' && sentQuery.isSuccess && (
         <section className="space-y-3">
           {sent.map((change) => {
             const answerable = change.targetTeams.filter((t) => t.state !== 'none')

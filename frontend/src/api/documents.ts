@@ -332,6 +332,11 @@ const ANALYSIS_POLL_MS = 1000
 // /documents/{id}/review 는 목업에만 있다. 실서버 모드에서 부르면 404 만 쌓인다
 export const REVIEW_MOCKED = import.meta.env.DEV && import.meta.env.VITE_API_MOCKING !== 'off'
 
+// 문서를 여는 주소. 실서버는 HEAD 버전 상세(/versions/:id), 목업은 문서 기준 검토 화면
+export function documentPath(doc: Pick<DocumentSummary, 'id' | 'headVersionId'>): string {
+  return REVIEW_MOCKED ? `/documents/${doc.id}` : `/versions/${doc.headVersionId}`
+}
+
 export const documentQueries = {
   list: (projectId: number) =>
     queryOptions({

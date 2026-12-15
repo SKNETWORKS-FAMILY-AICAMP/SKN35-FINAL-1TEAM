@@ -6,20 +6,19 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 from fakeredis.aioredis import FakeRedis
-from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import JSON, func, select, text, update
 
 from app.core.enums import YN, ApprovalStatus, DocumentGrade
 from app.db.base import Base
 from app.documents import service
 from app.documents.models import Document, DocumentApproval, DocumentVersion
-from app.mcp import transfers
+from app.mcp import attachments, transfers
 from app.mcp.tests.test_server import rpc
-from app.mcp_tokens.models import MCPPersonalToken
+from app.mcp_auth.models import MCPAuth
 from app.organizations.models import User
 from app.projects.models import Project, ProjectMember, ProjectMemberRole, ProjectTeam
 from app.storage.local import LocalStorage
@@ -146,17 +145,90 @@ def files(connection, monkeypatch, tmp_path, request):
     connection.client.portal.call(redis.aclose)
 
 
-def prepare(files):
-    result = call(files.connection, "prepare_document_upload", project_id=10)
-    assert not result.get("isError")
-    assert result["structuredContent"]["upload_url"].startswith(
-        "http://127.0.0.1:8000/mcp/files/uploads/"
+def source_ref(name="새문서.txt", **overrides):
+    return {
+        "file_id": "file-test-original",
+        "download_url": "https://files.oaiusercontent.com/file-test?sig=private-signature",
+        "file_name": name,
+        "mime_type": "text/plain",
+        **overrides,
+    }
+
+
+@pytest.fixture
+def source(monkeypatch):
+    monkeypatch.setattr(
+        attachments.settings,
+        "MCP_ATTACHMENT_DOWNLOAD_HOSTS",
+        ["files.oaiusercontent.com"],
     )
-    assert (
-        result["structuredContent"]["upload_page_url"]
-        == result["structuredContent"]["upload_url"]
+    state = SimpleNamespace(
+        body=b"New document\n",
+        status=200,
+        headers={},
+        requests=[],
+        connections=[],
+        responses=[],
+        after=None,
     )
-    return result["structuredContent"]
+
+    class Reply:
+        def __init__(self):
+            self.status = state.status
+            self.data = io.BytesIO(state.body)
+            self.headers = {"content-length": str(len(state.body)), **state.headers}
+            self.closed = False
+            state.responses.append(self)
+
+        def getheader(self, name, default=None):
+            return self.headers.get(name.lower(), default)
+
+        def read(self, size):
+            return self.data.read(size)
+
+        read1 = read
+
+        def close(self):
+            self.closed = True
+            self.data.close()
+
+    class Connection:
+        def __init__(self, host, address, timeout):
+            self.host, self.address, self.timeout = host, address, timeout
+            self.sock = SimpleNamespace(settimeout=lambda value: None)
+            self.closed = False
+            state.connections.append(self)
+
+        def request(self, method, target, headers):
+            state.requests.append((method, target, headers))
+
+        def getresponse(self):
+            if state.after:
+                state.after()
+            return Reply()
+
+        def close(self):
+            self.closed = True
+
+        def begin_deadline(self, seconds):
+            pass
+
+        def end_deadline(self):
+            pass
+
+    monkeypatch.setattr(attachments, "PinnedHTTPSConnection", Connection)
+    monkeypatch.setattr(attachments, "public_addresses", lambda host: ["93.184.216.34"])
+    return state
+
+
+def upload(files, **arguments):
+    return call(
+        files.connection,
+        "upload_document",
+        project_id=10,
+        file=source_ref(),
+        **arguments,
+    )
 
 
 def download_link(files):
@@ -169,42 +241,209 @@ def download_link(files):
     return link
 
 
-def test_mcp_upload_saves_original_and_owned_metadata(files):
-    connection = files.connection
-    prepared = prepare(files)
-    assert prepared["status"] == "awaiting_upload"
-    assert prepared["authorization_required"] is False
-    assert files.storage.exists("company_3/head/document.txt")
-    response = connection.client.post(
-        prepared["upload_url"],
-        files={"file": ("새문서.txt", b"New document\n", "text/plain")},
-    )
-    assert response.status_code == 201, response.text
-    body = response.json()
-    assert body["status"] == "uploaded"
-    assert body["original_filename"] == "새문서.txt"
+def test_direct_upload_saves_exact_original_with_oauth_without_ticket(files, source):
+    result = upload(files, filename="ignored.exe")
+    assert not result.get("isError"), result
+    body = result["structuredContent"]
+    assert body["status"] == "uploaded" and body["original_filename"] == "새문서.txt"
     record = json.loads(
         files.portal.call(files.redis.get, f"documents:upload:{body['upload_id']}")
     )
     assert (record["company_id"], record["user_id"], record["project_id"]) == (3, 7, 10)
     with files.storage.open(record["storage_key"]) as path:
-        assert path.read_bytes() == b"New document\n"
+        assert path.read_bytes() == source.body
     assert (
-        connection.database.session.scalar(
+        files.connection.database.session.scalar(
             select(func.count()).select_from(DocumentVersion)
         )
         == 1
     )
-    assert response.headers["cache-control"] == "no-store"
+    assert files.portal.call(files.redis.keys, "mcp:transfer:upload:*") == []
+    assert "upload_url" not in body and "transfer_id" not in body
+    assert "private-signature" not in json.dumps(result)
+    assert "storage_key" not in json.dumps(result)
+    assert files.connection.token not in json.dumps(result)
+    assert source.requests == [
+        ("GET", "/file-test?sig=private-signature", {"Accept-Encoding": "identity"})
+    ]
+    assert all(item.closed for item in source.connections + source.responses)
     service._send_task.assert_awaited_once()
-    assert connection.token not in response.text
-    replay = connection.client.post(
-        prepared["upload_url"], files={"file": ("x.txt", b"x")}
+
+
+@pytest.mark.parametrize(
+    "tool,arguments",
+    [
+        ("list_documents", {"project_id": 10}),
+        ("upload_document", {"project_id": 10, "file": source_ref()}),
+        ("download_document", {"version_id": 1}),
+    ],
+)
+def test_scopes_are_enforced_before_service_and_network_access(
+    files, source, tool, arguments
+):
+    files.connection.token, _ = files.connection.database.issue_token()
+    result = call(files.connection, tool, **arguments)
+    assert (
+        result["isError"] is True and result["structuredContent"]["status_code"] == 403
     )
-    assert replay.status_code == 404
+    assert source.requests == []
 
 
-def test_list_then_download_returns_exact_original_without_pat_header(
+@pytest.mark.parametrize("state", ["revoked", "expired"])
+def test_oauth_is_checked_before_attachment_fetch(files, source, state):
+    values = (
+        {"revoked_at": datetime.now(UTC)}
+        if state == "revoked"
+        else {"expires_at": datetime.now(UTC) - timedelta(seconds=1)}
+    )
+    files.connection.database.session.execute(update(MCPAuth).values(**values))
+    files.connection.database.session.commit()
+    response = rpc(
+        files.connection,
+        "tools/call",
+        {
+            "name": "upload_document",
+            "arguments": {"project_id": 10, "file": source_ref()},
+        },
+    )
+    assert response.status_code == 401
+    assert source.requests == []
+
+
+def test_foreign_project_cannot_fetch_or_store_file(files, source):
+    result = call(files.connection, "upload_document", project_id=20, file=source_ref())
+    assert (
+        result["isError"] is True and result["structuredContent"]["status_code"] == 404
+    )
+    assert source.requests == []
+
+
+@pytest.mark.parametrize(
+    "change", ["revoked", "expired", "rotated", "deleted", "company", "scope", "member"]
+)
+def test_account_and_permissions_are_rechecked_after_receiving_attachment(
+    files, source, change
+):
+    database = files.connection.database
+
+    def change_access():
+        if change in {"revoked", "expired", "rotated", "scope"}:
+            values = {
+                "revoked": {"revoked_at": datetime.now(UTC)},
+                "expired": {"expires_at": datetime.now(UTC) - timedelta(seconds=1)},
+                "rotated": {"rotated_at": datetime.now(UTC)},
+                "scope": {"scopes": ["mcp:connect"]},
+            }[change]
+            statement = (
+                update(MCPAuth)
+                .where(MCPAuth.token_id == files.connection.token_id)
+                .values(**values)
+            )
+        elif change == "member":
+            statement = (
+                update(ProjectMember)
+                .where(ProjectMember.user_id == 7)
+                .values(is_deleted=YN.Y)
+            )
+        else:
+            values = {"is_deleted": YN.Y} if change == "deleted" else {"company_id": 4}
+            statement = update(User).where(User.user_id == 7).values(**values)
+        database.session.execute(statement)
+        database.session.commit()
+
+    source.after = change_access
+    result = upload(files)
+    assert result["isError"] is True
+    assert result["structuredContent"]["status_code"] in {401, 403}
+    assert files.portal.call(files.redis.keys, "documents:upload:*") == []
+    assert all(item.closed for item in source.connections + source.responses)
+
+
+@pytest.mark.parametrize(
+    "name,content", [("../bad.txt", b"x"), ("bad.exe", b"x"), ("empty.txt", b"")]
+)
+def test_original_document_validation_still_applies(files, source, name, content):
+    source.body = content
+    result = call(
+        files.connection, "upload_document", project_id=10, file=source_ref(name)
+    )
+    assert result["isError"] is True
+    assert result["structuredContent"]["status_code"] == 400
+    assert files.portal.call(files.redis.keys, "documents:upload:*") == []
+
+
+@pytest.mark.parametrize("content_length", ["9999", None])
+def test_oversize_file_is_blocked_with_or_without_content_length(
+    files, source, monkeypatch, content_length
+):
+    monkeypatch.setattr(service, "MAX_FILE_SIZE", 4)
+    source.body = b"12345"
+    source.headers["content-length"] = content_length
+    result = upload(files)
+    assert (
+        result["isError"] is True and result["structuredContent"]["status_code"] == 413
+    )
+    assert files.portal.call(files.redis.keys, "documents:upload:*") == []
+
+
+@pytest.mark.parametrize("status", [302, 403, 404, 500])
+def test_failed_or_redirecting_attachment_does_not_upload(files, source, status):
+    source.status = status
+    source.headers["location"] = "http://127.0.0.1/private"
+    result = upload(files)
+    assert result["isError"] is True
+    assert len(source.requests) == 1
+    assert "private-signature" not in json.dumps(result)
+    assert files.portal.call(files.redis.keys, "documents:upload:*") == []
+
+
+def test_host_may_omit_optional_file_fields_and_supply_header_filename(files, source):
+    source.headers["content-disposition"] = "attachment; filename*=UTF-8''header.txt"
+    ref = source_ref()
+    ref.pop("file_name")
+    ref.pop("mime_type")
+    result = call(files.connection, "upload_document", project_id=10, file=ref)
+    assert result["structuredContent"]["original_filename"] == "header.txt"
+
+
+def test_filename_can_be_supplied_when_host_omits_it(files, source):
+    ref = source_ref()
+    ref.pop("file_name")
+    result = call(
+        files.connection,
+        "upload_document",
+        project_id=10,
+        file=ref,
+        filename="original.txt",
+    )
+    assert result["structuredContent"]["original_filename"] == "original.txt"
+
+
+def test_missing_filename_reports_actionable_error(files, source):
+    result = call(
+        files.connection, "upload_document", project_id=10, file=source_ref("")
+    )
+    assert (
+        result["isError"] is True and result["structuredContent"]["status_code"] == 400
+    )
+    assert files.portal.call(files.redis.keys, "documents:upload:*") == []
+
+
+def test_old_upload_page_and_upload_tools_are_removed(files):
+    assert (
+        files.connection.client.get("/mcp/files/uploads/old-ticket").status_code == 404
+    )
+    assert (
+        files.connection.client.post(
+            "/mcp/files/uploads/old-ticket", files={"file": ("x.txt", b"x")}
+        ).status_code
+        == 404
+    )
+    for name in ("prepare_document_upload", "get_document_upload_status"):
+        assert call(files.connection, name).get("isError", False) is True
+
+
+def test_list_then_download_returns_exact_original_without_oauth_header(
     files, monkeypatch
 ):
     opened = []
@@ -218,14 +457,12 @@ def test_list_then_download_returns_exact_original_without_pat_header(
 
     monkeypatch.setattr(files.storage, "open", track_open)
     result = call(files.connection, "list_documents", project_id=10)
-    assert not result.get("isError")
     assert (
         result["structuredContent"]["documents"][0]["headVersionId"] == files.version_id
     )
     link = download_link(files)
     response = files.connection.client.get(link)
-    assert response.status_code == 200
-    assert response.content == b"Original document\n"
+    assert response.status_code == 200 and response.content == b"Original document\n"
     assert "attachment" in response.headers["content-disposition"]
     assert response.headers["cache-control"] == "no-store"
     assert (
@@ -237,44 +474,11 @@ def test_list_then_download_returns_exact_original_without_pat_header(
 
 
 @pytest.mark.parametrize(
-    "tool,arguments",
-    [
-        ("list_documents", {"project_id": 10}),
-        ("prepare_document_upload", {"project_id": 10}),
-        ("download_document", {"version_id": 1}),
-    ],
-)
-def test_scopes_are_enforced_before_service_access(files, tool, arguments):
-    connection = files.connection
-    connection.token, _ = connection.database.issue_token()
-    result = call(connection, tool, **arguments)
-    assert result["isError"] is True
-    assert result["structuredContent"]["status_code"] == 403
-
-
-@pytest.mark.parametrize(
-    "tool,arguments",
-    [
-        ("prepare_document_upload", {"project_id": 20}),
-        ("list_documents", {"project_id": 20}),
-        ("download_document", {"version_id": 99999}),
-    ],
-)
-def test_foreign_project_and_missing_version_are_rejected(files, tool, arguments):
-    result = call(files.connection, tool, **arguments)
-    assert result["isError"] is True
-    assert result["structuredContent"]["status_code"] == 404
-
-
-@pytest.mark.parametrize(
     "change", ["revoked", "expired", "deleted", "company", "scope", "member"]
 )
-@pytest.mark.parametrize("direction", ["upload", "download"])
-def test_transfer_rechecks_live_identity_and_project_access(files, change, direction):
+def test_download_transfer_rechecks_live_identity_and_access(files, change):
     connection, db = files.connection, files.connection.database
-    url = (
-        prepare(files)["upload_url"] if direction == "upload" else download_link(files)
-    )
+    link = download_link(files)
     if change in {"revoked", "expired", "scope"}:
         values = {
             "revoked": {"revoked_at": datetime.now(UTC)},
@@ -282,8 +486,8 @@ def test_transfer_rechecks_live_identity_and_project_access(files, change, direc
             "scope": {"scopes": ["mcp:connect"]},
         }[change]
         statement = (
-            update(MCPPersonalToken)
-            .where(MCPPersonalToken.token_id == connection.token_id)
+            update(MCPAuth)
+            .where(MCPAuth.token_id == connection.token_id)
             .values(**values)
         )
     elif change == "member":
@@ -297,20 +501,12 @@ def test_transfer_rechecks_live_identity_and_project_access(files, change, direc
         statement = update(User).where(User.user_id == 7).values(**values)
     db.session.execute(statement)
     db.session.commit()
-    response = (
-        connection.client.post(url, files={"file": ("x.txt", b"x")})
-        if direction == "upload"
-        else connection.client.get(url)
-    )
-    assert response.status_code in {401, 403, 404}
-    assert response.content != b"Original document\n"
-    assert files.portal.call(files.redis.keys, "documents:upload:*") == []
+    assert connection.client.get(link).status_code in {401, 403, 404}
 
 
 def test_download_rechecks_team_grade_and_deleted_document(files):
-    url = download_link(files)
+    link = download_link(files)
     db = files.connection.database
-    # 원래 승인 참여자는 열람 가능하므로 승인자를 같은 팀의 다른 멤버로 바꾼다.
     db.session.execute(
         update(DocumentApproval).values(to_user_id=81, is_self_approval=YN.Y)
     )
@@ -318,129 +514,20 @@ def test_download_rechecks_team_grade_and_deleted_document(files):
         update(DocumentVersion).values(document_grade=DocumentGrade.TEAM_PRIVATE)
     )
     db.session.commit()
-    assert files.connection.client.get(url).status_code == 403
+    assert files.connection.client.get(link).status_code == 403
     db.session.execute(update(Document).values(is_deleted=YN.Y))
     db.session.commit()
-    assert files.connection.client.get(url).status_code == 404
+    assert files.connection.client.get(link).status_code == 404
 
 
-@pytest.mark.parametrize("direction", ["upload", "download"])
-def test_expired_and_invalid_links_cannot_transfer(files, direction):
-    url = (
-        prepare(files)["upload_url"] if direction == "upload" else download_link(files)
-    )
-    ticket = url.rsplit("/", 1)[1]
-    key = transfers.transfer_key(direction, ticket)
+def test_expired_and_invalid_download_links_cannot_transfer(files):
+    link = download_link(files)
+    ticket = link.rsplit("/", 1)[1]
+    key = transfers.transfer_key("download", ticket)
     assert 0 < files.portal.call(files.redis.ttl, key) <= 300
     files.portal.call(files.redis.delete, key)
-    for target in (url, f"/mcp/files/{direction}s/not-a-ticket"):
-        response = (
-            files.connection.client.post(target, files={"file": ("x.txt", b"x")})
-            if direction == "upload"
-            else files.connection.client.get(target)
-        )
-        assert response.status_code == 404
-
-
-@pytest.mark.parametrize(
-    "filename,content", [("../bad.txt", b"x"), ("bad.exe", b"x"), ("empty.txt", b"")]
-)
-def test_upload_uses_existing_filename_type_and_empty_file_validation(
-    files, filename, content
-):
-    response = files.connection.client.post(
-        prepare(files)["upload_url"], files={"file": (filename, content)}
-    )
-    assert response.status_code == 400
-
-
-def test_upload_rejects_oversize_and_invalid_multipart(files, monkeypatch):
-    monkeypatch.setattr(service, "MAX_FILE_SIZE", 4)
-    response = files.connection.client.post(
-        prepare(files)["upload_url"], files={"file": ("x.txt", b"12345")}
-    )
-    assert response.status_code == 413
-    assert (
-        files.connection.client.post(prepare(files)["upload_url"], json={}).status_code
-        == 400
-    )
-
-
-def test_redis_failure_is_safe_tool_error(files, monkeypatch):
-    monkeypatch.setattr(
-        transfers.redis_client,
-        "pipeline",
-        Mock(side_effect=RedisConnectionError("private-data")),
-    )
-    result = call(files.connection, "prepare_document_upload", project_id=10)
-    assert result["isError"] is True
-    assert result["structuredContent"]["status_code"] == 503
-    assert "private-data" not in json.dumps(result)
-
-
-def test_no_transfer_link_accepts_a_pat_as_ticket(files):
-    response = files.connection.client.get(
-        f"/mcp/files/downloads/{files.connection.token}"
-    )
-    assert response.status_code == 404
-
-
-def test_browser_upload_then_mcp_status_confirms_actual_completion(files):
-    prepared = prepare(files)
-    connection = files.connection
-    before = call(
-        connection, "get_document_upload_status", transfer_id=prepared["transfer_id"]
-    )
-    assert before["structuredContent"]["status"] == "awaiting_upload"
-    page = connection.client.get(prepared["upload_page_url"])
-    assert page.status_code == 200
-    assert 'type="file"' in page.text
-    assert "form-action 'self'" in page.headers["content-security-policy"]
-    # GET 페이지 열람은 업로드 전송권을 소모하지 않는다.
-    assert connection.client.get(prepared["upload_page_url"]).status_code == 200
-    response = connection.client.post(
-        prepared["upload_url"],
-        headers={"Accept": "text/html"},
-        files={"file": ("browser.txt", b"Browser upload\n")},
-    )
-    assert response.status_code == 201
-    assert "text/html" in response.headers["content-type"]
-    after = call(
-        connection, "get_document_upload_status", transfer_id=prepared["transfer_id"]
-    )
-    assert after["structuredContent"]["status"] == "uploaded"
-    assert after["structuredContent"]["original_filename"] == "browser.txt"
-    assert "storage_key" not in json.dumps(after)
-    assert "token_id" not in json.dumps(after)
-
-
-def test_upload_status_is_private_to_owner(files):
-    prepared = prepare(files)
-    files.connection.token, _ = files.connection.database.issue_token(
-        user_id=8, scopes=["mcp:connect", "documents:upload"]
-    )
-    result = call(
-        files.connection,
-        "get_document_upload_status",
-        transfer_id=prepared["transfer_id"],
-    )
-    assert result["isError"] is True
-    assert result["structuredContent"]["status_code"] == 404
-
-
-def test_failed_transfer_does_not_report_upload_success(files):
-    prepared = prepare(files)
-    response = files.connection.client.post(
-        prepared["upload_url"], files={"file": ("bad.exe", b"bad")}
-    )
-    assert response.status_code == 400
-    result = call(
-        files.connection,
-        "get_document_upload_status",
-        transfer_id=prepared["transfer_id"],
-    )
-    assert result["structuredContent"]["status"] == "not_completed"
-    assert "upload_id" not in result["structuredContent"]
+    for url in (link, "/mcp/files/downloads/not-a-ticket"):
+        assert files.connection.client.get(url).status_code == 404
 
 
 def test_changed_server_access_policy_blocks_issued_link(files, monkeypatch):

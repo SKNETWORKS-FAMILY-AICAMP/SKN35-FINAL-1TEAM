@@ -20,6 +20,7 @@ export default defineConfig(({ mode }) => {
         '/api': { target: env.VITE_API_PROXY_TARGET || 'http://localhost:8000', ws: true },
         // MCP 프로토콜(/mcp/protocol/)과 HTTP API(/mcp/files/ 등)를 함께 전달한다.
         '/mcp': { target: env.VITE_API_PROXY_TARGET || 'http://localhost:8000' },
+        '/.well-known': { target: env.VITE_API_PROXY_TARGET || 'http://localhost:8000' },
       },
     },
   }

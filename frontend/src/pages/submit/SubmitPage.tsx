@@ -65,7 +65,11 @@ function SubmitPage() {
   const [documentId, setDocumentId] = useState<string | null>(null)
   // 분석 시작 응답의 version_id (Redis 임시 ID). 분석 결과·영향 팀·승인 요청을 이 값으로 부른다
   const [versionId, setVersionId] = useState<number | null>(null)
-  const [approvalSent, setApprovalSent] = useState<{ teamCount: number; minor: boolean } | null>(null)
+  const [approvalSent, setApprovalSent] = useState<{
+    teamCount: number
+    minor: boolean
+    savedVersionId: number // 승인 요청으로 생긴 실제 DB version_id (검토 화면 주소)
+  } | null>(null)
   const [approverId, setApproverId] = useState<number | null>(null)
 
   const { data: documents = [] } = useQuery(documentQueries.list(project.project_id))
@@ -158,6 +162,7 @@ function SubmitPage() {
       setApprovalSent({
         teamCount: res.approval_mode === 'MINOR' ? 0 : body.teams.length,
         minor: res.approval_mode === 'MINOR',
+        savedVersionId: res.version_id,
       }),
   })
 
@@ -283,7 +288,7 @@ function SubmitPage() {
           </p>
           <div className="mt-5 flex flex-wrap justify-center gap-2">
             <Link
-              to={selectedDoc ? `/documents/${selectedDoc.id}` : '/documents'}
+              to={approvalSent ? `/versions/${approvalSent.savedVersionId}` : '/documents'}
               className="flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-foreground-50 px-4 text-body font-medium text-background-950 transition hover:bg-foreground-100"
             >
               검토 화면 보기 <i className="ri-arrow-right-line text-body" />

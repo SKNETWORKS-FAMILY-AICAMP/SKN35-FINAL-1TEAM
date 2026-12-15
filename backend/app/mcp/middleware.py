@@ -13,7 +13,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from app.core.exceptions import ForbiddenError, UnauthorizedError
 from app.db.session import SessionLocal
 from app.mcp.auth import MCPAccessPolicy, MCPIdentity, authenticate_mcp_user
-from app.mcp_tokens.schemas import MCPScope
+from app.mcp_auth.schemas import MCPScope
+from app.mcp_auth.settings import metadata_url
 from app.organizations.models import User
 
 SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
@@ -65,7 +66,9 @@ class MCPAuthMiddleware:
         except (UnauthorizedError, ForbiddenError) as exc:
             headers = {"Cache-Control": "no-store"}
             if exc.status_code == 401:
-                headers["WWW-Authenticate"] = "Bearer"
+                headers["WWW-Authenticate"] = (
+                    f'Bearer resource_metadata="{metadata_url()}", error="invalid_token"'
+                )
             response = JSONResponse(
                 {"detail": exc.detail}, status_code=exc.status_code, headers=headers
             )

@@ -3,6 +3,8 @@
 from fastapi import APIRouter
 
 from app.mcp.routers.files import router as files_router
+from app.mcp.routers.oauth import router as oauth_router
 
 router = APIRouter(prefix="/mcp")
 router.include_router(files_router)
+router.include_router(oauth_router)

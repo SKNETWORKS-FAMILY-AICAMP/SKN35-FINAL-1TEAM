@@ -3,13 +3,14 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 
 import { documentQueries } from '../api/documents'
-import { formatUnreadCount, notificationQueries } from '../api/notifications'
+import { notificationQueries } from '../api/notifications'
 import {
   formatDate,
   PROJECT_STATUS_LABEL,
   projectQueries,
   type ProjectMetric,
 } from '../api/project'
+import MyTasks from '../components/MyTasks'
 import RecentUpdates from '../components/RecentUpdates'
 import { useCurrentUser } from '../hooks/useAuth'
 
@@ -28,12 +29,14 @@ function DashboardPage() {
   const { data: documents = [] } = useQuery(documentQueries.list(project.project_id))
   // 팀 확인률은 백엔드 API가 없어 아직 목업 지표(/projects/{id}/metrics)에서 받는다
   const { data: metrics = [] } = useQuery(projectQueries.metrics(project.project_id))
-  const { data: approvals = [] } = useQuery(projectQueries.pendingApprovals(project.project_id))
+  const approvalsQuery = useQuery(projectQueries.pendingApprovals(project.project_id))
+  const approvals = approvalsQuery.data ?? []
   // 내가 제출해 승인된 변경과 영향 팀 확인 현황 (GET /notifications/sent, 알림 페이지 보낸 변경 탭과 같은 목록)
   const { data: sent = [] } = useQuery(notificationQueries.sent())
   const changes = sent.slice(0, SENT_PREVIEW)
   // 종 아이콘과 같은 미확인 조회 (GET /notifications?unread_only=true)
-  const { data: unread = [] } = useQuery(notificationQueries.unread())
+  const unreadQuery = useQuery(notificationQueries.unread())
+  const unread = unreadQuery.data ?? []
 
   // HEAD 문서 수는 GET /documents 로, 승인 대기 수는 아래 목록과 같은 승인 대기 API로 센다
   const [since] = useState(() => Date.now() - RECENT_DAYS * DAY_MS)
@@ -53,14 +56,13 @@ function DashboardPage() {
       label: '승인 대기',
       value: String(pendingCount),
       unit: '건',
-      hint: '승인 요청이 걸린 문서',
+      hint: '내가 승인권자인 요청',
     },
   ]
   const visibleMetrics = [
     ...computedMetrics,
     ...metrics.filter((m) => m.key === 'confirmRate'),
   ]
-  const unreadCount = formatUnreadCount(unread.length)
 
   return (
     <div className="mx-auto w-full max-w-[1120px] space-y-16 pb-16 md:space-y-20">
@@ -95,7 +97,20 @@ function DashboardPage() {
         </div>
       </section>
 
-      <section className="grid grid-cols-1 gap-px overflow-hidden rounded-[3px] border border-background-700/70 bg-background-700/70 sm:grid-cols-3">
+      <MyTasks
+        approvals={approvals}
+        unread={unread}
+        loading={approvalsQuery.isLoading || unreadQuery.isLoading}
+        failed={approvalsQuery.isError || unreadQuery.isError}
+        onRetry={() => {
+          approvalsQuery.refetch()
+          unreadQuery.refetch()
+        }}
+      />
+
+      <section
+        className={`grid grid-cols-1 gap-px overflow-hidden rounded-[3px] border border-background-700/70 bg-background-700/70 ${visibleMetrics.length >= 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}
+      >
         {visibleMetrics.map((metric, i) => (
           <Link
             key={metric.key}
@@ -194,38 +209,6 @@ function DashboardPage() {
       </section>
 
       <RecentUpdates projectId={project.project_id} className="max-w-3xl" />
-
-      <section className="max-w-3xl">
-        <div className="flex items-baseline justify-between gap-3">
-          <h2 className="text-title font-normal tracking-[-0.02em] text-foreground-50">
-            승인 대기
-          </h2>
-          <span className="text-small text-foreground-500">{approvals.length}건</span>
-        </div>
-        <ul className="mt-3">
-          {approvals.map((approval) => (
-            <li key={approval.id} className="border-b border-background-800/70 last:border-0">
-              <Link
-                to={`/versions/${approval.versionId}`}
-                className="flex cursor-pointer items-center justify-between gap-4 py-4 transition hover:text-primary-200"
-              >
-                <span className="min-w-0">
-                  <span className="block truncate text-lead text-foreground-200">
-                    {approval.doc} <span className="text-foreground-600">{approval.version}</span>
-                  </span>
-                  <span className="mt-1 block truncate text-small text-foreground-600">
-                    {approval.submitter} · {approval.team} · {approval.time}
-                  </span>
-                </span>
-                <i className="ri-arrow-right-s-line shrink-0 text-subtitle text-foreground-600" />
-              </Link>
-            </li>
-          ))}
-        </ul>
-        <p className="mt-4 text-small text-foreground-600">
-          미확인 알림 {unreadCount}건 · 승인 대기 문서는 승인권자만 처리할 수 있습니다.
-        </p>
-      </section>
     </div>
   )
 }

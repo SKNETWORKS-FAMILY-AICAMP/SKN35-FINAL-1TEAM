@@ -1,8 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router'
 
-import { documentQueries } from '../../api/documents'
+import { documentPath, documentQueries } from '../../api/documents'
 import { formatUnreadCount, notificationQueries } from '../../api/notifications'
 import { useCurrentUser } from '../../hooks/useAuth'
 
@@ -19,6 +19,8 @@ const PAGE_TITLES: Record<string, string> = {
 }
 
 const SEARCH_LIMIT = 5
+const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+const SEARCH_SHORTCUT = IS_MAC ? '⌘K' : 'Ctrl K'
 
 interface HeaderProps {
   onOpenMenu: () => void
@@ -29,13 +31,28 @@ function Header({ onOpenMenu }: HeaderProps) {
   const { project } = useCurrentUser()
   const [keyword, setKeyword] = useState('')
   const [alertsOpen, setAlertsOpen] = useState(false)
+  const searchRef = useRef<HTMLInputElement>(null)
+
+  // ⌘K / Ctrl+K 로 어느 화면에서든 문서 검색창으로 간다
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        searchRef.current?.focus()
+        searchRef.current?.select()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   const { data: documents = [] } = useQuery(documentQueries.list(project.project_id))
   const { data: unread = [] } = useQuery(notificationQueries.unread())
 
-  const title = pathname.startsWith('/documents/')
-    ? '변경사항 비교'
-    : (PAGE_TITLES[pathname] ?? '프로젝트')
+  const title =
+    pathname.startsWith('/documents/') || pathname.startsWith('/versions/')
+      ? '변경사항 비교'
+      : (PAGE_TITLES[pathname] ?? '프로젝트')
 
   const searchResults = useMemo(() => {
     const q = keyword.trim()
@@ -74,12 +91,20 @@ function Header({ onOpenMenu }: HeaderProps) {
           </span>
           <input
             value={keyword}
+            ref={searchRef}
             onChange={(e) => setKeyword(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setKeyword('')
+                e.currentTarget.blur()
+              }
+            }}
+            aria-label={`문서·팀 검색 (${SEARCH_SHORTCUT})`}
             placeholder="문서·팀 검색"
             className="h-9 w-full rounded-md border border-background-600/70 bg-background-800/60 pl-9 pr-14 text-body text-foreground-100 outline-none transition placeholder:text-foreground-600 focus:border-primary-500/60 focus:bg-background-800"
           />
           <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded-sm border border-background-500/70 px-1.5 py-0.5 text-caption text-foreground-500">
-            ⌘K
+            {SEARCH_SHORTCUT}
           </span>
           {keyword.trim() && (
             <div className="absolute left-0 top-11 w-full overflow-hidden rounded-md border border-background-600/70 p-1 shadow-panel backdrop-blur-xl">
@@ -89,7 +114,7 @@ function Header({ onOpenMenu }: HeaderProps) {
                 searchResults.map((doc) => (
                   <Link
                     key={doc.id}
-                    to={`/documents/${doc.id}`}
+                    to={documentPath(doc)}
                     onClick={() => setKeyword('')}
                     className="flex cursor-pointer items-center gap-2 rounded-sm px-2.5 py-2 transition hover:bg-background-700/70"
                   >

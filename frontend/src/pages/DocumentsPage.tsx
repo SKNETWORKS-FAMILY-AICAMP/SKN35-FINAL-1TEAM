@@ -2,8 +2,9 @@ import { useQuery } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
 
-import { documentQueries, type FileExt, type Scope } from '../api/documents'
+import { documentPath, documentQueries, type FileExt, type Scope } from '../api/documents'
 import Badge, { type BadgeTone } from '../components/Badge'
+import { QueryError, SkeletonCards } from '../components/QueryState'
 import { useCurrentUser } from '../hooks/useAuth'
 
 const ALL_TEAMS = '전체'
@@ -34,7 +35,12 @@ function DocumentsPage() {
   const [keyword, setKeyword] = useState('')
   const [pendingOnly, setPendingOnly] = useState(false)
 
-  const { data: documents = [] } = useQuery(documentQueries.list(project.project_id))
+  const {
+    data: documents = [],
+    isLoading,
+    isError,
+    refetch,
+  } = useQuery(documentQueries.list(project.project_id))
 
   const teamFilters = [ALL_TEAMS, ...teams.flatMap((t) => (t.name ? [t.name] : []))]
 
@@ -114,11 +120,18 @@ function DocumentsPage() {
         </span>
       </section>
 
+      {isLoading && (
+        <SkeletonCards className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" />
+      )}
+      {isError && (
+        <QueryError message="기준 문서를 불러오지 못했습니다." onRetry={() => refetch()} />
+      )}
+
       <section className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
         {filtered.map((doc) => (
           <Link
             key={doc.id}
-            to={`/documents/${doc.id}`}
+            to={documentPath(doc)}
             className="panel group flex cursor-pointer flex-col p-4 transition hover:border-primary-500/35 hover:bg-background-800/50"
           >
             <div className="flex items-start justify-between gap-2">
@@ -164,7 +177,7 @@ function DocumentsPage() {
         ))}
       </section>
 
-      {filtered.length === 0 && (
+      {!isLoading && !isError && filtered.length === 0 && (
         <div className="panel flex flex-col items-center justify-center gap-2 py-16 text-center">
           <span className="flex h-10 w-10 items-center justify-center rounded-full border border-background-600/70 text-foreground-500">
             <i className="ri-file-search-line text-lg" />
