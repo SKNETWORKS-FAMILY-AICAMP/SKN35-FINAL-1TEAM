@@ -9,7 +9,7 @@ from app.core import security
 from app.core.enums import YN
 from app.mcp.middleware import MCPAuthMiddleware
 from app.mcp.server import mcp_app
-from app.mcp_tokens.models import MCPPersonalToken
+from app.mcp_auth.models import MCPAuth
 from app.organizations.models import User, UserStatus
 
 
@@ -33,7 +33,7 @@ def rpc(connection, method="tools/list", params=None, *, token=True, headers=Non
     )
 
 
-def test_initialize_reaches_actual_sdk_with_pat(connection):
+def test_initialize_reaches_actual_sdk_with_oauth(connection):
     response = rpc(
         connection,
         "initialize",
@@ -55,13 +55,26 @@ def test_tools_list_exposes_identity_and_document_tools(connection):
     assert [tool["name"] for tool in tools] == [
         "whoami",
         "list_documents",
-        "prepare_document_upload",
-        "get_document_upload_status",
+        "upload_document",
         "download_document",
     ]
     assert tools[0]["inputSchema"].get("properties", {}) == {}
     assert tools[0]["annotations"]["readOnlyHint"] is True
     assert tools[2]["annotations"]["readOnlyHint"] is False
+    upload = tools[2]
+    assert upload["_meta"]["openai/fileParams"] == ["file"]
+    schema = upload["inputSchema"]
+    file_schema = schema["$defs"][
+        schema["properties"]["file"]["$ref"].rsplit("/", 1)[1]
+    ]
+    assert set(file_schema["required"]) == {"download_url", "file_id"}
+    assert set(file_schema["properties"]) == {
+        "download_url",
+        "file_id",
+        "mime_type",
+        "file_name",
+    }
+    assert all(item["type"] == "string" for item in file_schema["properties"].values())
 
 
 def test_whoami_returns_only_authenticated_identity(connection):
@@ -80,14 +93,17 @@ def test_whoami_returns_only_authenticated_identity(connection):
 
 
 @pytest.mark.parametrize("method", ["initialize", "tools/list", "tools/call"])
-def test_all_rpc_methods_require_pat(connection, method):
+def test_all_rpc_methods_require_oauth(connection, method):
     response = rpc(connection, method, token=False)
     assert response.status_code == 401
-    assert response.headers["WWW-Authenticate"] == "Bearer"
+    assert (
+        'resource_metadata="http://127.0.0.1:8000/.well-known/oauth-protected-resource/mcp/protocol"'
+        in response.headers["WWW-Authenticate"]
+    )
 
 
 @pytest.mark.parametrize("method", ["get", "delete", "options"])
-def test_other_http_methods_require_pat(connection, method):
+def test_other_http_methods_require_oauth(connection, method):
     assert getattr(connection.client, method)("/mcp/protocol/").status_code == 401
 
 
@@ -119,8 +135,8 @@ def test_state_changes_take_effect_on_next_request(connection, state):
             else {"revoked_at": datetime.now(UTC)}
         )
         database.session.execute(
-            update(MCPPersonalToken)
-            .where(MCPPersonalToken.token_id == connection.token_id)
+            update(MCPAuth)
+            .where(MCPAuth.token_id == connection.token_id)
             .values(**values)
         )
     else:
@@ -134,7 +150,7 @@ def test_state_changes_take_effect_on_next_request(connection, state):
     assert rpc(connection).status_code == (403 if state == "invited" else 401)
 
 
-def test_separate_pat_resolves_its_own_user(connection):
+def test_separate_oauth_token_resolves_its_own_user(connection):
     first = rpc(connection, "tools/call", {"name": "whoami"})
     connection.token, _ = connection.database.issue_token(user_id=9, company_id=4)
     second = rpc(connection, "tools/call", {"name": "whoami"})
