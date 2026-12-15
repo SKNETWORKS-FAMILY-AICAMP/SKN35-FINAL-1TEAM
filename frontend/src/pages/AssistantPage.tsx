@@ -20,7 +20,6 @@ const SAMPLE_QUESTIONS = [
 ]
 const QUICK_QUESTION_COUNT = 3
 
-
 function BotAvatar({ className = '' }: { className?: string }) {
   return (
     <span
@@ -32,7 +31,7 @@ function BotAvatar({ className = '' }: { className?: string }) {
 }
 
 function AssistantPage() {
-  const { user: me, project } = useCurrentUser()
+  const { user: me } = useCurrentUser()
   const [input, setInput] = useState('')
   const [messages, setMessages] = useState<Message[]>([])
   const endRef = useRef<HTMLDivElement>(null)
@@ -48,7 +47,12 @@ function AssistantPage() {
     onSuccess: (answer) =>
       setMessages((prev) => [
         ...prev,
-        { id: `a-${Date.now()}`, role: 'assistant', text: answer.text, sources: answer.sources },
+        {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          text: answer.text,
+          sources: answer.sources,
+        },
       ]),
   })
 
@@ -73,10 +77,8 @@ function AssistantPage() {
     <div className="space-y-4 pb-12">
       <section className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <p className="overline">{project.name} · 어시스턴트</p>
-          <h1 className="mt-3 text-[28px] leading-tight text-foreground-50 md:text-[34px]">
-            <span className="font-semibold">기준 문서</span>{' '}
-            <span className="font-light text-foreground-200">어시스턴트</span>
+          <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.02em] text-foreground-50">
+            AI 어시스턴트
           </h1>
         </div>
       </section>
@@ -188,7 +190,7 @@ function AssistantPage() {
 
         <aside className="space-y-3">
           <div className="panel p-4">
-            <h2 className="text-subtitle text-foreground-50">질문 예시</h2>
+            <h2 className="text-subtitle font-semibold text-foreground-50">질문 예시</h2>
             <div className="mt-2.5 space-y-1.5">
               {SAMPLE_QUESTIONS.map((q) => (
                 <button
@@ -209,7 +211,7 @@ function AssistantPage() {
               <span className="flex h-6 w-6 items-center justify-center rounded-sm border border-background-600 text-foreground-400">
                 <i className="ri-plug-2-line text-body" />
               </span>
-              <h2 className="text-subtitle text-foreground-50">MCP로 쓰기</h2>
+              <h2 className="text-subtitle font-semibold text-foreground-50">MCP로 쓰기</h2>
             </div>
             {/* TODO: MCP 개인 토큰 발급 API 연결 */}
             <button

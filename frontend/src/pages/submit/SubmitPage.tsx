@@ -202,10 +202,8 @@ function SubmitPage() {
   return (
     <div className="space-y-6 pb-16">
       <section>
-        <p className="overline">{project.name} · 변경 제출</p>
-        <h1 className="mt-3 text-[28px] leading-tight text-foreground-50 md:text-[34px]">
-          <span className="font-semibold">변경</span>{' '}
-          <span className="font-light text-foreground-200">제출</span>
+        <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.02em] text-foreground-50">
+          변경 제출
         </h1>
       </section>
 
@@ -255,7 +253,9 @@ function SubmitPage() {
           approvalMode={reviewMode}
           approverName={selectedApprover?.name ?? ''}
           submitting={approval.isPending}
-          submitError={approval.error ? errorMessage(approval.error, '승인 요청을 보내지 못했습니다.') : ''}
+          submitError={
+            approval.error ? errorMessage(approval.error, '승인 요청을 보내지 못했습니다.') : ''
+          }
           onBack={restart}
           onRetryImpact={() => void impact.refetch()}
           onRequestApproval={(body) => approval.mutate(body)}
@@ -267,7 +267,7 @@ function SubmitPage() {
           <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-accent-500/40 text-accent-300">
             <i className="ri-checkbox-circle-line text-xl" />
           </span>
-          <h2 className="mt-4 text-heading text-foreground-50">
+          <h2 className="mt-4 text-subtitle font-semibold text-foreground-50">
             {approvalSent?.minor
               ? '경미한 변경으로 HEAD에 반영했습니다'
               : approvalMode === 'approver'

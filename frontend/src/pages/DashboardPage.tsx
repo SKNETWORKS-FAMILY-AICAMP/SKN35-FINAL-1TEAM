@@ -38,13 +38,22 @@ function DashboardPage() {
   // HEAD 문서 수는 GET /documents 로, 승인 대기 수는 승인 대기 API로 센다
   // (GET /documents 에는 아직 승인 안 된 새 문서가 없어 pending 으로 세면 0이 된다)
   const computedMetrics: ProjectMetric[] = [
-    { key: 'headDocuments', label: 'HEAD 문서', value: String(documents.length), unit: '건', hint: '' },
-    { key: 'pendingApprovals', label: '승인 대기', value: String(approvals.length), unit: '건', hint: '' },
+    {
+      key: 'headDocuments',
+      label: 'HEAD 문서',
+      value: String(documents.length),
+      unit: '건',
+      hint: '',
+    },
+    {
+      key: 'pendingApprovals',
+      label: '승인 대기',
+      value: String(approvals.length),
+      unit: '건',
+      hint: '',
+    },
   ]
-  const visibleMetrics = [
-    ...computedMetrics,
-    ...metrics.filter((m) => m.key === 'confirmRate'),
-  ]
+  const visibleMetrics = [...computedMetrics, ...metrics.filter((m) => m.key === 'confirmRate')]
 
   return (
     <div className="space-y-6 pb-12">
@@ -54,7 +63,7 @@ function DashboardPage() {
           <p className="text-small text-foreground-500">
             {PROJECT_STATUS_LABEL[project.status]} · {formatDate(project.created_at)} 시작
           </p>
-          <h1 className="mt-1.5 truncate text-[28px] font-normal leading-tight tracking-[-0.03em] text-foreground-50">
+          <h1 className="mt-1 truncate text-[24px] font-semibold leading-tight tracking-[-0.02em] text-foreground-50">
             {project.name}
           </h1>
         </div>
@@ -94,7 +103,7 @@ function DashboardPage() {
 
           <section className="panel animate-fade-up p-5 md:p-6" aria-labelledby="sent-title">
             <div className="flex items-center justify-between gap-3">
-              <h2 id="sent-title" className="text-subtitle font-medium text-foreground-50">
+              <h2 id="sent-title" className="text-subtitle font-semibold text-foreground-50">
                 내가 보낸 변경
               </h2>
               <Link
@@ -150,7 +159,9 @@ function DashboardPage() {
                               >
                                 <span
                                   className={`block h-full rounded-full ${allDone ? 'bg-accent-400' : 'bg-primary-500'}`}
-                                  style={{ width: `${Math.round(ratio * 100)}%` }}
+                                  style={{
+                                    width: `${Math.round(ratio * 100)}%`,
+                                  }}
                                 />
                               </span>
                               <span

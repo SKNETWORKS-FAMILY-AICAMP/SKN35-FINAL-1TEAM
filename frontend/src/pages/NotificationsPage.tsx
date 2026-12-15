@@ -141,7 +141,7 @@ function EmptyState({
 function NotificationsPage() {
   const queryClient = useQueryClient()
   const toast = useToast()
-  const { can, project } = useCurrentUser()
+  const { can } = useCurrentUser()
   const [tab, setTab] = useState<Tab>('received')
   const [requestTarget, setRequestTarget] = useState<ReceivedNotification | null>(null)
 
@@ -175,10 +175,8 @@ function NotificationsPage() {
     <div className="space-y-5 pb-16">
       <section className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <p className="overline">{project.name} · 알림</p>
-          <h1 className="mt-3 text-[28px] leading-tight text-foreground-50 md:text-[34px]">
-            <span className="font-semibold">변경</span>{' '}
-            <span className="font-light text-foreground-200">알림</span>
+          <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.02em] text-foreground-50">
+            변경 알림
           </h1>
         </div>
         <div className="flex h-9 w-fit items-center rounded-md border border-background-600/70 bg-background-900/60 p-1">
@@ -326,7 +324,10 @@ function NotificationsPage() {
 
       {tab === 'sent' && sentQuery.isLoading && <SkeletonCards count={3} className="space-y-3" />}
       {tab === 'sent' && sentQuery.isError && (
-        <QueryError message="보낸 변경을 불러오지 못했습니다." onRetry={() => sentQuery.refetch()} />
+        <QueryError
+          message="보낸 변경을 불러오지 못했습니다."
+          onRetry={() => sentQuery.refetch()}
+        />
       )}
       {tab === 'sent' && sentQuery.isSuccess && (
         <section className="space-y-3">
@@ -347,9 +348,7 @@ function NotificationsPage() {
                       <span className="rounded-sm border border-primary-500/30 bg-primary-500/10 px-1.5 py-0.5 text-caption text-primary-300">
                         검토 {change.version}
                       </span>
-                      <Badge tone={SENT_TONE[change.status]}>
-                        {change.status}
-                      </Badge>
+                      <Badge tone={SENT_TONE[change.status]}>{change.status}</Badge>
                     </div>
                     <p className="mt-1 flex items-center gap-1.5 text-caption text-foreground-500">
                       <i className="ri-upload-cloud-2-line text-small" /> 내가 제출 · {change.time}

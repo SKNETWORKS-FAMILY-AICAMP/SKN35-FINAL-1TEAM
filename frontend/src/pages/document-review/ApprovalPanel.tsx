@@ -62,7 +62,7 @@ function ApprovalPanel({
     <section className="panel p-5 md:p-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-title font-medium text-foreground-50">승인 처리</h2>
+          <h2 className="text-subtitle font-semibold text-foreground-50">승인 처리</h2>
           <p className="mt-1 text-small text-foreground-500">
             승인하면 {review.candidateVersion}이 HEAD가 되고 영향 팀에 요약이 발송됩니다.
           </p>
@@ -150,9 +150,7 @@ function ApprovalPanel({
             aria-modal="true"
             className="w-full max-w-md rounded-lg border border-background-600/80 bg-background-900 p-5 shadow-panel"
           >
-            <h3 className="text-title text-foreground-50">
-              승인하면 바로 알림이 발송됩니다
-            </h3>
+            <h3 className="text-title text-foreground-50">승인하면 바로 알림이 발송됩니다</h3>
             <ul className="mt-3 space-y-2 text-small leading-relaxed text-foreground-300">
               <li className="flex gap-2">
                 <i className="ri-arrow-right-s-line text-primary-400" />

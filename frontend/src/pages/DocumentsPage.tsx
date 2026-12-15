@@ -62,21 +62,10 @@ function DocumentsPage() {
 
   return (
     <div className="space-y-6">
-      <section className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-        <div>
-          <p className="overline">{project.name} · 문서</p>
-          <h1 className="mt-3 text-[28px] leading-tight text-foreground-50 md:text-[34px]">
-            <span className="font-semibold">기준</span>{' '}
-            <span className="font-light text-foreground-200">문서</span>
-          </h1>
-        </div>
-        <Link
-          to="/submit"
-          className="flex h-9 w-fit cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-foreground-50 px-4 text-body font-medium text-background-950 transition hover:bg-foreground-100"
-        >
-          <i className="ri-upload-cloud-2-line text-subtitle" /> 변경 제출
-        </Link>
-      </section>
+      {/* 변경 제출 버튼은 상단 헤더에 있어 여기서 다시 두지 않는다 */}
+      <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.02em] text-foreground-50">
+        기준 문서
+      </h1>
 
       <section className="flex flex-wrap items-center gap-3">
         <div className="flex flex-wrap items-center gap-1 rounded-full border border-background-700/70 bg-background-900/60 p-1">
@@ -190,16 +179,14 @@ function DocumentsPage() {
       )}
 
       <section className="panel p-5">
-        <h2 className="text-subtitle font-medium text-foreground-50">공개 범위 정책</h2>
+        <h2 className="text-subtitle font-semibold text-foreground-50">공개 범위 정책</h2>
         <ul className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
           {SCOPE_POLICIES.map((policy) => (
             <li key={policy.scope} className="flex items-start gap-2.5">
               <Badge tone={SCOPE_TONE[policy.scope]} className="shrink-0">
                 {policy.scope}
               </Badge>
-              <span className="text-small leading-relaxed text-foreground-400">
-                {policy.desc}
-              </span>
+              <span className="text-small leading-relaxed text-foreground-400">{policy.desc}</span>
             </li>
           ))}
         </ul>

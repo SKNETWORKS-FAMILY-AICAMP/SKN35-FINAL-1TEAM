@@ -1,10 +1,11 @@
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router'
 
 import { documentPath, documentQueries } from '../../api/documents'
 import { formatUnreadCount, notificationQueries } from '../../api/notifications'
 import { useCurrentUser } from '../../hooks/useAuth'
+import NotificationDrawer from '../NotificationDrawer'
 
 const PAGE_TITLES: Record<string, string> = {
   '/dashboard': '대시보드',
@@ -32,6 +33,7 @@ function Header({ onOpenMenu }: HeaderProps) {
   const [keyword, setKeyword] = useState('')
   const [alertsOpen, setAlertsOpen] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
+  const closeAlerts = useCallback(() => setAlertsOpen(false), [])
 
   // ⌘K / Ctrl+K 로 어느 화면에서든 문서 검색창으로 간다
   useEffect(() => {
@@ -63,7 +65,7 @@ function Header({ onOpenMenu }: HeaderProps) {
   }, [documents, keyword])
 
   return (
-    <header className="sticky top-0 z-20 border-b border-background-700/60 bg-background-950/85 backdrop-blur-xl">
+    <header className="sticky top-0 z-20 border-b border-background-700/60 bg-background-950/90 backdrop-blur-xl">
       <div className="flex h-16 items-center gap-3 px-4 md:px-8">
         <button
           type="button"
@@ -75,14 +77,11 @@ function Header({ onOpenMenu }: HeaderProps) {
         </button>
 
         <div className="hidden items-center gap-2 md:flex">
-          <span className="text-small uppercase tracking-[0.16em] text-foreground-500">
+          <span className="max-w-[200px] truncate text-body text-foreground-500">
             {project.name}
           </span>
           <i className="ri-arrow-right-s-line text-foreground-600" />
-          <span className="text-lead text-foreground-200">{title}</span>
-          <span className="ml-2 inline-flex items-center gap-1.5 rounded-full border border-accent-500/25 bg-accent-500/10 px-2 py-0.5 text-caption uppercase tracking-wider text-accent-400">
-            <span className="h-1.5 w-1.5 rounded-full bg-accent-400" /> live
-          </span>
+          <span className="text-body font-medium text-foreground-100">{title}</span>
         </div>
 
         <div className="relative ml-auto hidden w-[300px] md:block">
@@ -107,7 +106,7 @@ function Header({ onOpenMenu }: HeaderProps) {
             {SEARCH_SHORTCUT}
           </span>
           {keyword.trim() && (
-            <div className="absolute left-0 top-11 w-full overflow-hidden rounded-md border border-background-600/70 p-1 shadow-panel backdrop-blur-xl">
+            <div className="layer absolute left-0 top-11 w-full overflow-hidden rounded-md p-1">
               {searchResults.length === 0 ? (
                 <p className="px-3 py-3 text-body text-foreground-500">검색 결과가 없습니다.</p>
               ) : (
@@ -122,9 +121,7 @@ function Header({ onOpenMenu }: HeaderProps) {
                     <span className="min-w-0 flex-1 truncate text-body text-foreground-200">
                       {doc.name}
                     </span>
-                    <span className="text-caption text-foreground-500">
-                      v{doc.version}
-                    </span>
+                    <span className="text-caption text-foreground-500">v{doc.version}</span>
                   </Link>
                 ))
               )}
@@ -135,8 +132,9 @@ function Header({ onOpenMenu }: HeaderProps) {
         <div className="relative ml-auto md:ml-0">
           <button
             type="button"
-            onClick={() => setAlertsOpen((open) => !open)}
-            aria-label="알림"
+            onClick={() => setAlertsOpen(true)}
+            aria-label={unread.length > 0 ? `알림 ${unread.length}건` : '알림'}
+            aria-haspopup="dialog"
             className="relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-md border border-background-600/70 text-foreground-300 transition hover:border-background-500 hover:text-foreground-50"
           >
             <i className="ri-notification-3-line text-subtitle" />
@@ -147,43 +145,7 @@ function Header({ onOpenMenu }: HeaderProps) {
             )}
           </button>
 
-          {alertsOpen && (
-            <div className="absolute right-0 top-11 w-[320px] overflow-hidden rounded-md border border-background-600/70 shadow-panel backdrop-blur-xl">
-              <div className="flex items-center justify-between border-b border-background-700/80 px-3.5 py-2.5">
-                <p className="text-small uppercase tracking-[0.16em] text-foreground-400">
-                  미확인 알림
-                </p>
-                <Link
-                  to="/notifications"
-                  onClick={() => setAlertsOpen(false)}
-                  className="cursor-pointer text-small text-primary-300 hover:text-primary-200"
-                >
-                  전체 보기
-                </Link>
-              </div>
-              <ul>
-                {unread.map((n) => (
-                  <li key={n.id}>
-                    <Link
-                      to={n.href}
-                      onClick={() => setAlertsOpen(false)}
-                      className="flex cursor-pointer gap-2.5 border-b border-background-800/80 px-3.5 py-3 transition last:border-0 hover:bg-background-800/70"
-                    >
-                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-red-400" />
-                      <span className="min-w-0">
-                        <span className="block truncate text-body text-foreground-100">
-                          {n.title}
-                        </span>
-                        <span className="mt-0.5 block truncate text-small text-foreground-500">
-                          {n.summary[0] ?? ''} · {n.time}
-                        </span>
-                      </span>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+          {alertsOpen && <NotificationDrawer onClose={closeAlerts} />}
         </div>
 
         <Link

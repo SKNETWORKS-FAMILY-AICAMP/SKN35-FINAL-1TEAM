@@ -20,29 +20,28 @@ function AdminPage() {
   return (
     <div className="mx-auto w-full max-w-[1120px] space-y-12 pb-16">
       <section className="animate-fade-up">
-        <p className="overline">회사 관리</p>
-        <h1 className="mt-3 text-[28px] font-light leading-tight text-foreground-50 md:text-[34px]">
-          회사 · 부서 · 직원
+        <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.02em] text-foreground-50">
+          회사 관리
         </h1>
       </section>
 
       <section className="space-y-4">
-        <h2 className="text-heading text-foreground-50">회사 정보</h2>
+        <h2 className="text-subtitle font-semibold text-foreground-50">회사 정보</h2>
         <CompanyInfoPanel onNotify={toast.show} />
       </section>
 
       <section className="space-y-4">
-        <h2 className="text-heading text-foreground-50">부서</h2>
+        <h2 className="text-subtitle font-semibold text-foreground-50">부서</h2>
         <DepartmentManager onNotify={toast.show} />
       </section>
 
       <section className="space-y-4">
-        <h2 className="text-heading text-foreground-50">직원 일괄 등록</h2>
+        <h2 className="text-subtitle font-semibold text-foreground-50">직원 일괄 등록</h2>
         <EmployeeImport onNotify={toast.show} />
       </section>
 
       <section className="space-y-4">
-        <h2 className="text-heading text-foreground-50">직원</h2>
+        <h2 className="text-subtitle font-semibold text-foreground-50">직원</h2>
         <EmployeeTable myUserId={me.user_id} onNotify={toast.show} />
       </section>
 

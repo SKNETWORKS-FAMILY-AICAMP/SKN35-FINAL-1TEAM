@@ -66,7 +66,7 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
     <aside className="space-y-3 xl:sticky xl:top-[96px] xl:self-start">
       <div className="panel p-4">
         <div className="flex items-center justify-between">
-          <h2 className="text-subtitle font-medium text-foreground-50">변경 요약</h2>
+          <h2 className="text-subtitle font-semibold text-foreground-50">변경 요약</h2>
           <span className="text-caption uppercase tracking-[0.14em] text-foreground-600">
             총 {changeItems.length}건
           </span>
@@ -107,7 +107,7 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
 
       <div className="panel p-4">
         <div className="flex items-center justify-between">
-          <h2 className="text-subtitle font-medium text-foreground-50">3줄 요약</h2>
+          <h2 className="text-subtitle font-semibold text-foreground-50">3줄 요약</h2>
           {review.verification.passed && (
             <Badge tone="accent" icon="ri-checkbox-circle-line">
               검증 통과
@@ -133,7 +133,7 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
 
       <div className="panel p-4">
         <div className="flex items-center justify-between">
-          <h2 className="text-subtitle font-medium text-foreground-50">팀별 읽음</h2>
+          <h2 className="text-subtitle font-semibold text-foreground-50">팀별 읽음</h2>
           <span className="text-caption text-foreground-500">
             {doneCount}/{review.teams.length}팀 응답
           </span>
@@ -159,12 +159,13 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
           ))}
         </ul>
         <p className="mt-2.5 text-caption leading-relaxed text-foreground-600">
-          팀원이 작업 필요·작업 불필요 중 하나를 누르면 읽음 수가 올라갑니다. 2일 동안 응답이 없으면 리마인드가 갑니다.
+          팀원이 작업 필요·작업 불필요 중 하나를 누르면 읽음 수가 올라갑니다. 2일 동안 응답이 없으면
+          리마인드가 갑니다.
         </p>
       </div>
 
       <div className="panel p-4">
-        <h2 className="text-subtitle font-medium text-foreground-50">승인 상태</h2>
+        <h2 className="text-subtitle font-semibold text-foreground-50">승인 상태</h2>
         <p className={`mt-2 flex items-center gap-1.5 text-body ${status.color}`}>
           <i className={status.icon} />
           {status.label}

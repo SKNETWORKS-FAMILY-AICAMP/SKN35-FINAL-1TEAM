@@ -13,14 +13,12 @@ interface RecentUpdatesProps {
 // PM·PMO 는 승인권자로 지정된 건만 알림을 받고, 나머지 변경은 여기서 본다 (알림 피로 방지)
 function RecentUpdates({ projectId, limit = 5, className = '' }: RecentUpdatesProps) {
   const { data: documents = [] } = useQuery(documentQueries.list(projectId))
-  const recent = [...documents]
-    .sort((a, b) => b.updatedAtTime - a.updatedAtTime)
-    .slice(0, limit)
+  const recent = [...documents].sort((a, b) => b.updatedAtTime - a.updatedAtTime).slice(0, limit)
 
   return (
     <section className={className}>
       <div className="flex items-center justify-between gap-3">
-        <h2 className="text-subtitle font-medium text-foreground-50">최근 업데이트</h2>
+        <h2 className="text-subtitle font-semibold text-foreground-50">최근 업데이트</h2>
         <Link
           to="/documents"
           className="flex cursor-pointer items-center gap-0.5 whitespace-nowrap text-small text-foreground-400 transition hover:text-primary-300"

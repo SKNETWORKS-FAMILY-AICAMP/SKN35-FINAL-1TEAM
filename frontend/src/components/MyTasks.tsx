@@ -73,7 +73,7 @@ function MyTasks({ approvals, unread, loading = false, failed = false, onRetry }
   return (
     <section aria-labelledby="my-tasks-title" className="panel animate-fade-up p-5 md:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 id="my-tasks-title" className="text-subtitle font-medium text-foreground-50">
+        <h2 id="my-tasks-title" className="text-subtitle font-semibold text-foreground-50">
           내 할 일
         </h2>
         <div role="tablist" aria-label="할 일 종류" className="flex gap-1">
@@ -89,7 +89,9 @@ function MyTasks({ approvals, unread, loading = false, failed = false, onRetry }
                 className={`flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-small transition ${active ? 'bg-primary-500/15 text-primary-200' : 'text-foreground-400 hover:bg-background-800/70 hover:text-foreground-100'}`}
               >
                 {t.label}
-                <span className={`tabular-nums ${active ? 'text-primary-300' : 'text-foreground-600'}`}>
+                <span
+                  className={`tabular-nums ${active ? 'text-primary-300' : 'text-foreground-600'}`}
+                >
                   {t.count}
                 </span>
               </button>

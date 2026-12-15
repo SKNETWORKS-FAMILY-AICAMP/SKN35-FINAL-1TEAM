@@ -80,7 +80,9 @@ function DocumentReviewPage() {
   })
   // isPending 은 꺼진 조회에서도 true 라 isLoading(실제로 불러오는 중)으로 기다린다
   const review = versionId
-    ? detail && !mockLoading ? reviewFromVersion(detail, mockReview) : undefined
+    ? detail && !mockLoading
+      ? reviewFromVersion(detail, mockReview)
+      : undefined
     : mockReview
 
   const policyMutation = useMutation({
@@ -167,7 +169,7 @@ function DocumentReviewPage() {
       <section className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-[26px] leading-tight text-foreground-50 md:text-[32px]">
+            <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.02em] text-foreground-50">
               {review.name}
             </h1>
             <span className="flex items-center gap-1 text-small">

@@ -26,8 +26,7 @@ function NewProjectPage() {
   return (
     <div className="space-y-8">
       <section>
-        <p className="overline">새 프로젝트</p>
-        <h1 className="mt-3 text-[28px] font-light leading-tight text-foreground-50 md:text-[34px]">
+        <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.02em] text-foreground-50">
           {project ? project.name : '프로젝트 만들기'}
         </h1>
       </section>
@@ -40,7 +39,9 @@ function NewProjectPage() {
             >
               {i < step ? <i className="ri-check-line" /> : i + 1}
             </span>
-            <span className={`text-small ${i <= step ? 'text-foreground-100' : 'text-foreground-500'}`}>
+            <span
+              className={`text-small ${i <= step ? 'text-foreground-100' : 'text-foreground-500'}`}
+            >
               {label}
             </span>
             {i < STEPS.length - 1 && <span className="h-px flex-1 bg-background-700/80" />}
@@ -57,7 +58,7 @@ function NewProjectPage() {
       {project && (
         <section className="panel space-y-4 p-6">
           <div>
-            <h2 className="text-title text-foreground-50">PL 초대</h2>
+            <h2 className="text-subtitle font-semibold text-foreground-50">PL 초대</h2>
             <p className="mt-1 text-small leading-relaxed text-foreground-500">
               팀을 맡을 PL을 고르세요.
             </p>
@@ -67,8 +68,8 @@ function NewProjectPage() {
               role="status"
               className="flex items-center gap-1.5 rounded-md border border-accent-500/30 bg-accent-500/10 px-3 py-2.5 text-small text-accent-200"
             >
-              <i className="ri-mail-send-line text-body" /> PL {invitedCount}명에게 초대를
-              보냈습니다.
+              <i className="ri-mail-send-line text-body" /> PL {invitedCount}
+              명에게 초대를 보냈습니다.
             </p>
           )}
           <InvitePLForm
@@ -77,7 +78,10 @@ function NewProjectPage() {
             onInvited={(count) => setInvitedCount((n) => n + count)}
           />
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-background-700/60 pt-4">
-            <Link to="/settings" className="text-small text-foreground-400 transition hover:text-foreground-100">
+            <Link
+              to="/settings"
+              className="text-small text-foreground-400 transition hover:text-foreground-100"
+            >
               조직 관리에서 나중에 초대
             </Link>
             <button

@@ -51,9 +51,8 @@ function OverviewPage() {
   return (
     <div className="mx-auto w-full max-w-[1280px] space-y-10 pb-16">
       <section className="animate-fade-up">
-        <p className="overline">{project.name} · 전체 현황</p>
-        <h1 className="mt-4 text-[30px] font-light leading-[1.15] tracking-[-0.03em] text-foreground-50 md:text-[38px]">
-          프로젝트 전체 현황
+        <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.02em] text-foreground-50">
+          전체 현황
         </h1>
       </section>
 
@@ -74,8 +73,10 @@ function OverviewPage() {
         <div className="space-y-5">
           <section className="panel overflow-hidden">
             <div className="flex items-center justify-between border-b border-background-700/60 px-5 py-4">
-              <h2 className="text-title text-foreground-50">문서 현황</h2>
-              <span className="text-caption text-foreground-500">팀별 읽음은 마지막 변경 알림 기준</span>
+              <h2 className="text-subtitle font-semibold text-foreground-50">문서 현황</h2>
+              <span className="text-caption text-foreground-500">
+                팀별 읽음은 마지막 변경 알림 기준
+              </span>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full min-w-[720px] text-left">
@@ -134,7 +135,7 @@ function OverviewPage() {
 
           <section className="panel overflow-hidden">
             <div className="border-b border-background-700/60 px-5 py-4">
-              <h2 className="text-title text-foreground-50">팀 현황</h2>
+              <h2 className="text-subtitle font-semibold text-foreground-50">팀 현황</h2>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full min-w-[480px] text-left">

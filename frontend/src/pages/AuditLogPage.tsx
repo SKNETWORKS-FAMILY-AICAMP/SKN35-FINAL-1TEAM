@@ -67,8 +67,7 @@ function AuditLogPage() {
   return (
     <div className="mx-auto w-full max-w-[1120px] space-y-6 pb-16">
       <section className="animate-fade-up">
-        <p className="overline">{project.name} · 감사 로그</p>
-        <h1 className="mt-4 text-[30px] font-light leading-[1.15] tracking-[-0.03em] text-foreground-50 md:text-[38px]">
+        <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.02em] text-foreground-50">
           감사 · 추론 로그
         </h1>
       </section>
@@ -101,11 +100,18 @@ function AuditLogPage() {
       <section className="panel divide-y divide-background-800/70">
         {logs.length === 0 && (
           <p className="px-5 py-12 text-center text-body text-foreground-500">
-            {isPending ? '불러오는 중…' : isError ? '기록을 불러오지 못했습니다.' : '기록이 없습니다.'}
+            {isPending
+              ? '불러오는 중…'
+              : isError
+                ? '기록을 불러오지 못했습니다.'
+                : '기록이 없습니다.'}
           </p>
         )}
         {logs.map((log) => (
-          <article key={log.id} className="grid grid-cols-1 gap-2 px-5 py-4 md:grid-cols-[120px_1fr]">
+          <article
+            key={log.id}
+            className="grid grid-cols-1 gap-2 px-5 py-4 md:grid-cols-[120px_1fr]"
+          >
             <time dateTime={log.at} className="text-small text-foreground-500">
               {formatTime(log.at)}
             </time>

@@ -1,6 +1,5 @@
 import { useSearchParams } from 'react-router'
 
-import { formatDate, PROJECT_STATUS_LABEL } from '../../api/project'
 import { useCurrentUser } from '../../hooks/useAuth'
 import PLInvitePanel from './PLInvitePanel'
 import ProjectManagePanel from './ProjectManagePanel'
@@ -39,11 +38,8 @@ function SettingsPage() {
   return (
     <div className="mx-auto w-full max-w-[1120px] space-y-8 pb-16">
       <section className="animate-fade-up">
-        <p className="overline">
-          조직 관리 · {PROJECT_STATUS_LABEL[project.status]} · {formatDate(project.created_at)} 시작
-        </p>
-        <h1 className="mt-4 text-[30px] font-light leading-[1.15] tracking-[-0.03em] text-foreground-50 md:text-[38px]">
-          {project.name}
+        <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.02em] text-foreground-50">
+          조직 관리
         </h1>
       </section>
 
@@ -83,7 +79,6 @@ function SettingsPage() {
         {tab === 'invite' && <PLInvitePanel />}
         {tab === 'project' && <ProjectManagePanel />}
       </section>
-
     </div>
   )
 }

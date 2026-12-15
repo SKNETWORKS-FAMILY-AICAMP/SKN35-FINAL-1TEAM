@@ -207,15 +207,11 @@ function ReviewStep({
             </div>
           )}
 
-          <AnalysisNotices
-            pii={analysis.pii}
-            warnings={analysis.warnings}
-            audience="submitter"
-          />
+          <AnalysisNotices pii={analysis.pii} warnings={analysis.warnings} audience="submitter" />
 
           <div className="panel p-4 md:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-subtitle text-foreground-50">변경 내용 확인</h2>
+              <h2 className="text-subtitle font-semibold text-foreground-50">변경 내용 확인</h2>
               {!isNewDocument && (
                 <div className="flex items-center gap-1.5">
                   <Badge tone="accent">추가 {countOf('추가')}</Badge>
@@ -243,7 +239,7 @@ function ReviewStep({
           </div>
 
           <div className="panel p-4 md:p-5">
-            <h2 className="text-subtitle text-foreground-50">영향 팀 확인</h2>
+            <h2 className="text-subtitle font-semibold text-foreground-50">영향 팀 확인</h2>
             <p className="mt-1 text-small leading-relaxed text-foreground-500">
               불필요한 팀은 제외하세요.
             </p>
@@ -360,7 +356,7 @@ function ReviewStep({
           {summaryPending ? (
             <div className="panel p-4">
               <div className="flex items-center justify-between">
-                <h2 className="text-subtitle text-foreground-50">3줄 요약</h2>
+                <h2 className="text-subtitle font-semibold text-foreground-50">3줄 요약</h2>
                 <Badge icon="ri-time-line">준비 중</Badge>
               </div>
               <p className="mt-3 rounded-md border border-background-700/70 bg-background-800/30 px-3 py-2.5 text-small leading-relaxed text-foreground-400">
@@ -384,7 +380,7 @@ function ReviewStep({
           ) : scenario === 'verified' ? (
             <div className="panel p-4">
               <div className="flex items-center justify-between">
-                <h2 className="text-subtitle text-foreground-50">AI 3줄 요약</h2>
+                <h2 className="text-subtitle font-semibold text-foreground-50">AI 3줄 요약</h2>
                 <Badge tone="accent" icon="ri-checkbox-circle-line">
                   검증 통과
                 </Badge>
@@ -410,7 +406,7 @@ function ReviewStep({
           ) : (
             <div className="panel border-amber-400/25 p-4">
               <div className="flex items-center justify-between">
-                <h2 className="text-subtitle text-foreground-50">3줄 요약</h2>
+                <h2 className="text-subtitle font-semibold text-foreground-50">3줄 요약</h2>
                 <Badge tone="warning" icon="ri-error-warning-line">
                   검증 실패
                 </Badge>
@@ -465,12 +461,12 @@ function ReviewStep({
               {waitReason
                 ? waitReason
                 : approvalMode === 'minor'
-                ? '경미한 변경으로 바로 반영'
-                : approvalMode === 'self'
-                ? '본인 승인으로 반영'
-                : approvalMode === 'skip'
-                  ? 'HEAD에 바로 반영'
-                  : '승인 요청 보내기'}
+                  ? '경미한 변경으로 바로 반영'
+                  : approvalMode === 'self'
+                    ? '본인 승인으로 반영'
+                    : approvalMode === 'skip'
+                      ? 'HEAD에 바로 반영'
+                      : '승인 요청 보내기'}
             </button>
             {submitError && (
               <p role="alert" className="mt-2 text-caption text-red-300">
@@ -481,10 +477,10 @@ function ReviewStep({
               {approvalMode === 'minor'
                 ? `${analysis.minor?.reason ?? ''} 승인과 영향 팀 알림 없이 반영되고 "자동 반영(경미)"로 기록됩니다.`
                 : approvalMode === 'self'
-                ? '본인 승인: PM·PL은 자기 문서를 바로 승인합니다. 감사 로그에 "자기 승인"으로 남습니다.'
-                : approvalMode === 'skip'
-                  ? '승인 생략 문서라 승인 없이 반영됩니다. 영향 팀 알림은 똑같이 갑니다.'
-                  : `승인자: ${approverName}. 제출 뒤에도 승인권자를 바꾸거나 제출을 취소할 수 있습니다.`}
+                  ? '본인 승인: PM·PL은 자기 문서를 바로 승인합니다. 감사 로그에 "자기 승인"으로 남습니다.'
+                  : approvalMode === 'skip'
+                    ? '승인 생략 문서라 승인 없이 반영됩니다. 영향 팀 알림은 똑같이 갑니다.'
+                    : `승인자: ${approverName}. 제출 뒤에도 승인권자를 바꾸거나 제출을 취소할 수 있습니다.`}
             </p>
             <button
               type="button"
