@@ -17,3 +17,11 @@ def analysis_key(version_id: int) -> str:
 
 def upload_key(upload_id: str) -> str:
     return f"{UPLOAD_PREFIX}:{upload_id}"
+
+
+# 감사 로그 열람 중복 방지 (같은 사용자·같은 버전은 TTL 동안 한 번만 기록)
+AUDIT_VIEW_PREFIX = "audit:view"
+
+
+def audit_view_key(user_id: int, version_id: int) -> str:
+    return f"{AUDIT_VIEW_PREFIX}:{user_id}:{version_id}"
