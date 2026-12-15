@@ -1,11 +1,12 @@
 import { useSearchParams } from 'react-router'
 
-import { formatDate, PROJECT_STATUS_LABEL } from '../../api/project'
 import { useCurrentUser } from '../../hooks/useAuth'
 import PLInvitePanel from './PLInvitePanel'
 import ProjectManagePanel from './ProjectManagePanel'
 import ProjectStatusButton from './ProjectStatusButton'
 import TeamsTab from './TeamsTab'
+import Page from '../../components/Page'
+import SegmentedTabs from '../../components/SegmentedTabs'
 
 type SettingsTab = 'teams' | 'invite' | 'project'
 
@@ -37,40 +38,15 @@ function SettingsPage() {
     setParams(key === 'teams' ? {} : { tab: key }, { replace: true })
 
   return (
-    <div className="mx-auto w-full max-w-[1120px] space-y-8 pb-16">
-      <section className="animate-fade-up">
-        <p className="overline">
-          조직 관리 · {PROJECT_STATUS_LABEL[project.status]} · {formatDate(project.created_at)} 시작
-        </p>
-        <h1 className="mt-4 text-[30px] font-light leading-[1.15] tracking-[-0.03em] text-foreground-50 md:text-[38px]">
-          {project.name}
-        </h1>
-        <p className="mt-3 max-w-xl text-lead leading-[1.8] text-foreground-400">
-          PM은 PL을 초대하고, PL은 초대를 수락하면서 자기 팀을 만들어 팀원을 초대합니다. 팀은 영향 팀
-          알림의 단위이고, 제출자는 PM과 자기 팀 PL 중 1명을 승인권자로 고릅니다.
-        </p>
-      </section>
-
+    <Page title="조직 관리">
       {tabs.length > 1 && (
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div
-            role="tablist"
-            aria-label="조직 관리"
-            className="inline-flex flex-wrap items-center gap-1 rounded-full border border-background-700/70 bg-background-900/60 p-1"
-          >
-            {tabs.map((t) => (
-              <button
-                key={t.key}
-                type="button"
-                role="tab"
-                aria-selected={tab === t.key}
-                onClick={() => selectTab(t.key)}
-                className={`h-8 cursor-pointer whitespace-nowrap rounded-full px-4 text-small transition ${tab === t.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedTabs
+            items={tabs.map((t) => ({ id: t.key, label: t.label }))}
+            value={tab}
+            onChange={selectTab}
+            label="조직 관리"
+          />
           {/* 종료는 되돌리기 어려운 동작이라 관리 박스와 떼어 오른쪽 위에 따로 둔다 */}
           {tab === 'project' && isPM && <ProjectStatusButton />}
         </div>
@@ -87,8 +63,7 @@ function SettingsPage() {
         {tab === 'invite' && <PLInvitePanel />}
         {tab === 'project' && <ProjectManagePanel />}
       </section>
-
-    </div>
+    </Page>
   )
 }
 

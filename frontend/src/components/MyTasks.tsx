@@ -1,10 +1,12 @@
+import { useState } from 'react'
 import { Link } from 'react-router'
 
 import type { ReceivedNotification } from '../api/notifications'
 import type { PendingApproval } from '../api/project'
 import { QueryError, SkeletonRows } from './QueryState'
+import SegmentedTabs from './SegmentedTabs'
 
-const PREVIEW = 5
+const PREVIEW = 6
 
 interface MyTasksProps {
   approvals: PendingApproval[] // 내가 승인권자로 지정된 승인 대기 (GET /documents/approval-request/{project_id})
@@ -14,140 +16,127 @@ interface MyTasksProps {
   onRetry?: () => void
 }
 
+type TaskKind = 'approve' | 'check'
+type Tab = 'all' | TaskKind
+
 interface TaskRow {
   key: string
+  kind: TaskKind
   href: string
   title: string
   meta: string
   overdue?: boolean
 }
 
-function TaskColumn({
-  title,
-  icon,
-  rows,
-  total,
-  moreHref,
-  empty,
-}: {
-  title: string
-  icon: string
-  rows: TaskRow[]
-  total: number
-  moreHref: string
-  empty: string
-}) {
-  return (
-    <div className="bg-background-950/70 px-6 py-6 md:px-7">
-      <div className="flex items-center justify-between gap-3">
-        <h3 className="flex items-center gap-2 text-subtitle text-foreground-100">
-          <i className={`${icon} text-lead text-foreground-500`} />
-          {title}
-          <span
-            className={`rounded-full px-2 py-0.5 text-caption ${total > 0 ? 'bg-primary-500/15 text-primary-200' : 'bg-background-800 text-foreground-500'}`}
-          >
-            {total}
-          </span>
-        </h3>
-        {total > PREVIEW && (
-          <Link
-            to={moreHref}
-            className="whitespace-nowrap text-small text-foreground-400 transition hover:text-primary-300"
-          >
-            전체 {total}건 보기
-          </Link>
-        )}
-      </div>
-      {rows.length === 0 ? (
-        <p className="mt-4 text-body text-foreground-500">{empty}</p>
-      ) : (
-        <ul className="mt-3">
-          {rows.map((row) => (
-            <li key={row.key} className="border-b border-background-800/70 last:border-0">
-              <Link
-                to={row.href}
-                className="group flex cursor-pointer items-center justify-between gap-3 py-3"
-              >
-                <span className="min-w-0">
-                  <span className="block truncate text-body text-foreground-200 transition group-hover:text-primary-200">
-                    {row.title}
-                  </span>
-                  <span className="mt-0.5 flex items-center gap-2 truncate text-small text-foreground-600">
-                    {row.overdue && (
-                      <span className="shrink-0 rounded-sm bg-amber-400/15 px-1.5 text-caption text-amber-300">
-                        2일 경과
-                      </span>
-                    )}
-                    <span className="truncate">{row.meta}</span>
-                  </span>
-                </span>
-                <i className="ri-arrow-right-s-line shrink-0 text-subtitle text-foreground-600" />
-              </Link>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  )
+const KIND_BADGE: Record<TaskKind, { label: string; className: string; icon: string }> = {
+  approve: {
+    label: '승인',
+    className: 'border-primary-500/30 bg-primary-500/10 text-primary-200',
+    icon: 'ri-shield-check-line',
+  },
+  check: {
+    label: '확인',
+    className: 'border-background-600/80 bg-background-800/60 text-foreground-300',
+    icon: 'ri-notification-3-line',
+  },
 }
 
-// 대시보드 맨 위 "내가 할 일": 내가 처리해야 끝나는 일만 모은다
+// 대시보드 "내 할 일": 내가 처리해야 끝나는 일만 한 목록에 모으고 탭으로 거른다
 function MyTasks({ approvals, unread, loading = false, failed = false, onRetry }: MyTasksProps) {
+  const [tab, setTab] = useState<Tab>('all')
   const toCheck = unread.filter((n) => n.kind !== 'APPROVAL_REQUEST')
-  const total = approvals.length + toCheck.length
 
-  const approvalRows: TaskRow[] = approvals.slice(0, PREVIEW).map((a) => ({
-    key: a.id,
+  const approvalRows: TaskRow[] = approvals.map((a) => ({
+    key: `a-${a.id}`,
+    kind: 'approve',
     href: `/versions/${a.versionId}`,
     title: `${a.doc} ${a.version}`.trim(),
     meta: `${a.submitter} · ${a.team} · ${a.time}`,
   }))
-  const checkRows: TaskRow[] = toCheck.slice(0, PREVIEW).map((n) => ({
-    key: n.id,
+  const checkRows: TaskRow[] = toCheck.map((n) => ({
+    key: `c-${n.id}`,
+    kind: 'check',
     href: n.href,
     title: n.title,
     meta: `${n.summary[0] ?? ''}${n.summary[0] ? ' · ' : ''}${n.time}`,
     overdue: n.overdue,
   }))
 
+  const tabs: { id: Tab; label: string; count: number }[] = [
+    { id: 'all', label: '전체', count: approvalRows.length + checkRows.length },
+    { id: 'approve', label: '승인', count: approvalRows.length },
+    { id: 'check', label: '확인', count: checkRows.length },
+  ]
+  const rows =
+    tab === 'approve' ? approvalRows : tab === 'check' ? checkRows : [...approvalRows, ...checkRows]
+  const visible = rows.slice(0, PREVIEW)
+
   return (
-    <section aria-labelledby="my-tasks-title" className="animate-fade-up">
-      <div className="flex items-baseline justify-between gap-3">
-        <h2
-          id="my-tasks-title"
-          className="text-heading font-normal tracking-[-0.02em] text-foreground-50"
-        >
-          내가 할 일
+    <section aria-labelledby="my-tasks-title" className="panel animate-fade-up p-5 md:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id="my-tasks-title" className="text-subtitle font-semibold text-foreground-50">
+          내 할 일
         </h2>
-        {!loading && !failed && (
-          <span className="text-small text-foreground-500">
-            {total > 0 ? `처리할 일 ${total}건` : '처리할 일이 없습니다'}
-          </span>
-        )}
+        <SegmentedTabs items={tabs} value={tab} onChange={setTab} label="할 일 종류" />
       </div>
-      {loading && <SkeletonRows rows={2} className="mt-4" />}
+
+      {loading && <SkeletonRows rows={3} className="mt-4" />}
       {failed && !loading && (
         <QueryError compact message="할 일 목록을 불러오지 못했습니다." onRetry={onRetry} />
       )}
       {!loading && !failed && (
-        <div className="mt-4 grid grid-cols-1 gap-px overflow-hidden rounded-[3px] border border-background-700/70 bg-background-700/70 md:grid-cols-2">
-          <TaskColumn
-            title="승인할 요청"
-            icon="ri-shield-check-line"
-            rows={approvalRows}
-            total={approvals.length}
-            moreHref="/notifications"
-            empty="나에게 온 승인 요청이 없습니다."
-          />
-          <TaskColumn
-            title="확인할 변경"
-            icon="ri-notification-3-line"
-            rows={checkRows}
-            total={toCheck.length}
-            moreHref="/notifications"
-            empty="확인하지 않은 변경 알림이 없습니다."
-          />
-        </div>
+        <>
+          {visible.length === 0 ? (
+            <p className="mt-4 text-body text-foreground-500">처리할 일이 없습니다.</p>
+          ) : (
+            <ul className="mt-2">
+              {visible.map((row) => {
+                const badge = KIND_BADGE[row.kind]
+                return (
+                  <li key={row.key} className="border-b border-background-800/70 last:border-0">
+                    <Link
+                      to={row.href}
+                      className="group flex cursor-pointer items-center gap-3 py-3"
+                    >
+                      <span
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border ${badge.className}`}
+                        aria-hidden
+                      >
+                        <i className={`${badge.icon} text-lead`} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-body text-foreground-100 transition group-hover:text-primary-200">
+                          {row.title}
+                        </span>
+                        <span className="mt-0.5 block truncate text-small text-foreground-500">
+                          {row.meta}
+                        </span>
+                      </span>
+                      {row.overdue && (
+                        <span className="shrink-0 rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-caption text-amber-300">
+                          2일 경과
+                        </span>
+                      )}
+                      <span
+                        className={`shrink-0 rounded-full border px-2 py-0.5 text-caption ${badge.className}`}
+                      >
+                        {badge.label}
+                      </span>
+                    </Link>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+          {rows.length > PREVIEW && (
+            <Link
+              to="/notifications"
+              className="mt-3 flex cursor-pointer items-center justify-center gap-0.5 rounded-md py-2 text-small text-foreground-400 transition hover:bg-background-800/60 hover:text-primary-300"
+            >
+              {rows.length - PREVIEW}건 더 보기 <i className="ri-arrow-right-s-line" />
+            </Link>
+          )}
+        </>
       )}
     </section>
   )

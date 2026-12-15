@@ -6,6 +6,7 @@ import { governanceQueries, type TeamReadCount } from '../api/governance'
 import Badge from '../components/Badge'
 import RecentUpdates from '../components/RecentUpdates'
 import { useCurrentUser } from '../hooks/useAuth'
+import Page from '../components/Page'
 
 function ReadCounts({ counts }: { counts: TeamReadCount[] }) {
   if (counts.length === 0) return <span className="text-caption text-foreground-600">알림 전</span>
@@ -42,25 +43,36 @@ function OverviewPage() {
 
   const { stats } = overview
   const statCards = [
-    { label: '승인된 HEAD 문서', value: stats.head_documents, unit: '건', tone: 'text-foreground-50' },
-    { label: '승인 대기', value: stats.pending_approvals, unit: '건', hint: `평균 ${stats.avg_approval_days}일`, tone: 'text-foreground-50' },
-    { label: '미확인 알림', value: stats.unread_alerts, unit: '건', hint: `2일 경과 ${stats.overdue_alerts}건`, tone: 'text-amber-300' },
-    { label: '열린 변경 요청', value: stats.open_change_requests, unit: '건', tone: 'text-primary-300' },
+    {
+      label: '승인된 HEAD 문서',
+      value: stats.head_documents,
+      unit: '건',
+      tone: 'text-foreground-50',
+    },
+    {
+      label: '승인 대기',
+      value: stats.pending_approvals,
+      unit: '건',
+      hint: `평균 ${stats.avg_approval_days}일`,
+      tone: 'text-foreground-50',
+    },
+    {
+      label: '미확인 알림',
+      value: stats.unread_alerts,
+      unit: '건',
+      hint: `2일 경과 ${stats.overdue_alerts}건`,
+      tone: 'text-amber-300',
+    },
+    {
+      label: '열린 변경 요청',
+      value: stats.open_change_requests,
+      unit: '건',
+      tone: 'text-primary-300',
+    },
   ]
 
   return (
-    <div className="mx-auto w-full max-w-[1280px] space-y-10 pb-16">
-      <section className="animate-fade-up">
-        <p className="overline">{project.name} · 전체 현황</p>
-        <h1 className="mt-4 text-[30px] font-light leading-[1.15] tracking-[-0.03em] text-foreground-50 md:text-[38px]">
-          프로젝트 전체 현황
-        </h1>
-        <p className="mt-3 max-w-2xl text-lead leading-[1.8] text-foreground-400">
-          PM·PMO는 모든 팀과 문서의 진행 상황을 봅니다. 알림은 승인권자로 지정된 건만 받고, 나머지
-          변경은 최근 업데이트에서 확인합니다.
-        </p>
-      </section>
-
+    <Page title="전체 현황">
       <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {statCards.map((card) => (
           <div key={card.label} className="panel-flat px-4 py-4">
@@ -78,8 +90,10 @@ function OverviewPage() {
         <div className="space-y-5">
           <section className="panel overflow-hidden">
             <div className="flex items-center justify-between border-b border-background-700/60 px-5 py-4">
-              <h2 className="text-title text-foreground-50">문서 현황</h2>
-              <span className="text-caption text-foreground-500">팀별 읽음은 마지막 변경 알림 기준</span>
+              <h2 className="text-subtitle font-semibold text-foreground-50">문서 현황</h2>
+              <span className="text-caption text-foreground-500">
+                팀별 읽음은 마지막 변경 알림 기준
+              </span>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full min-w-[720px] text-left">
@@ -138,7 +152,7 @@ function OverviewPage() {
 
           <section className="panel overflow-hidden">
             <div className="border-b border-background-700/60 px-5 py-4">
-              <h2 className="text-title text-foreground-50">팀 현황</h2>
+              <h2 className="text-subtitle font-semibold text-foreground-50">팀 현황</h2>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full min-w-[480px] text-left">
@@ -183,7 +197,7 @@ function OverviewPage() {
           <RecentUpdates projectId={project.project_id} />
         </aside>
       </div>
-    </div>
+    </Page>
   )
 }
 

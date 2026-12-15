@@ -219,9 +219,7 @@ function UploadStep({
         )}
 
         <div className="mt-5">
-          <p className="text-caption uppercase tracking-[0.18em] text-foreground-600">
-            문서 연결
-          </p>
+          <p className="text-caption uppercase tracking-[0.18em] text-foreground-600">문서 연결</p>
           <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
             <ModeOption
               selected={mode === 'existing'}
@@ -246,7 +244,10 @@ function UploadStep({
             <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
               <label className="block">
                 <span className="mb-1 block text-caption text-foreground-500">우리 팀 문서</span>
-                <SelectBox value={selectedDoc.id} onChange={(e) => onDocumentChange(e.target.value)}>
+                <SelectBox
+                  value={selectedDoc.id}
+                  onChange={(e) => onDocumentChange(e.target.value)}
+                >
                   {teamDocuments.map((doc) => (
                     <option key={doc.id} value={doc.id}>
                       {doc.name}
@@ -271,9 +272,7 @@ function UploadStep({
         </div>
 
         <div className="mt-5">
-          <p className="text-caption uppercase tracking-[0.18em] text-foreground-600">
-            승인자
-          </p>
+          <p className="text-caption uppercase tracking-[0.18em] text-foreground-600">승인자</p>
           {approvalMode === 'self' ? (
             <p className="mt-2.5 flex items-center gap-2 rounded-md border border-primary-500/30 bg-primary-500/[0.06] px-3 py-2.5 text-body text-primary-200 sm:max-w-[calc(50%-4px)]">
               <i className="ri-shield-user-line text-subtitle" /> 본인 승인
@@ -337,7 +336,7 @@ function UploadStep({
 
       <aside className="space-y-3">
         <div className="panel p-4">
-          <h2 className="text-subtitle text-foreground-50">제출 전 확인</h2>
+          <h2 className="text-subtitle font-semibold text-foreground-50">제출 전 확인</h2>
           <ul className="mt-3 space-y-2 text-small leading-relaxed text-foreground-400">
             {CHECKLIST.map((item) => (
               <li key={item} className="flex gap-2">
@@ -349,13 +348,11 @@ function UploadStep({
         </div>
 
         <div className="panel p-4">
-          <h2 className="text-subtitle text-foreground-50">이 프로젝트의 문서</h2>
+          <h2 className="text-subtitle font-semibold text-foreground-50">이 프로젝트의 문서</h2>
           <ul className="mt-2 divide-y divide-background-700/60">
             {projectDocuments.slice(0, PROJECT_DOC_PREVIEW).map((doc) => (
               <li key={doc.id} className="flex items-center justify-between gap-2 py-2">
-                <span className="min-w-0 truncate text-small text-foreground-300">
-                  {doc.name}
-                </span>
+                <span className="min-w-0 truncate text-small text-foreground-300">{doc.name}</span>
                 <span className="flex shrink-0 items-center gap-1 text-caption text-foreground-500">
                   v{doc.version}
                   {doc.pending && <span className="h-1.5 w-1.5 rounded-full bg-red-400" />}

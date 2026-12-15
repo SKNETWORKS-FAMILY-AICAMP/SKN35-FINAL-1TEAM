@@ -48,6 +48,7 @@ from app.documents.schemas import (
     ApprovalRequest,
     DocumentAnalysisRequest,
     DocumentAnalysisResult,
+    DocumentImpactResult,
 )
 from app.notifications import repository as notification_repo
 from app.notifications import service as notification_service
@@ -162,6 +163,12 @@ async def env(sqlite_schema, monkeypatch, tmp_path, request):
             })
 
         monkeypatch.setattr(service, "_run_document_analysis", completed_analysis)
+
+        async def finished_impact(record):
+            """워커가 판정·요약을 다 채운 상태. 판정 중 거절은 해당 테스트에서 record["impact"]를 되돌려 확인한다."""
+            return DocumentImpactResult(summaryReady=True, teamsReady=True, placeholder=False)
+
+        monkeypatch.setattr(service, "_judge_document_impact", finished_impact)
         yield SimpleNamespace(session=session, db=AsyncSessionAdapter(session), redis=redis,
                               user=lambda i: session.get(User, i), root=tmp_path, storage=storage,
                               unconnected_analysis=unconnected_analysis, sent=sent)
@@ -1042,3 +1049,54 @@ async def test_exclude_reason_is_optional_even_when_ai_checked_team_is_dropped(e
         ApprovalRequest(teams=[], excludeReason="", summaryOverride="요약"), env.user(3),
     )
     assert response.approval_id is not None
+
+
+async def _set_impact(env, analysis_id, **impact):
+    key = service._analysis_key(analysis_id)
+    record = json.loads(await env.redis.get(key))
+    record["impact"] = {"summary": [], "impactTeams": [], **impact}
+    await env.redis.set(key, json.dumps(record, ensure_ascii=False))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("override", ["", "직접 쓴 요약"])
+async def test_approval_is_rejected_while_impact_teams_are_being_judged(env, override):
+    # 판정 중에 보내면 영향 팀 0개로 확정되므로, 요약을 직접 썼어도 판정은 기다린다
+    started = await analyzed(env, 3, 102, 10, existing_document(env))
+    await _set_impact(env, started.version_id, summaryReady=True, teamsReady=False, placeholder=True)
+    before = env.session.query(DocumentApproval).count()
+
+    with pytest.raises(ConflictError, match="영향 팀 판정"):
+        await service.request_document_approval(
+            env.db, started.version_id,
+            ApprovalRequest(teams=[], excludeReason="", summaryOverride=override), env.user(3),
+        )
+    assert env.session.query(DocumentApproval).count() == before
+
+
+@pytest.mark.asyncio
+async def test_approval_waits_for_summary_unless_submitter_wrote_one(env):
+    started = await analyzed(env, 3, 102, 10, existing_document(env))
+    await _set_impact(env, started.version_id, summaryReady=False, teamsReady=True, placeholder=True)
+
+    with pytest.raises(ConflictError, match="요약"):
+        await service.request_document_approval(
+            env.db, started.version_id,
+            ApprovalRequest(teams=[], excludeReason="", summaryOverride="  \n "), env.user(3),
+        )
+    response = await service.request_document_approval(
+        env.db, started.version_id,
+        ApprovalRequest(teams=[], excludeReason="", summaryOverride="직접 쓴 요약"), env.user(3),
+    )
+    assert response.approval_id is not None
+
+
+@pytest.mark.asyncio
+async def test_minor_change_does_not_wait_for_impact(env):
+    # 경미한 변경은 팀·요약을 쓰지 않으므로 판정 상태와 관계없이 바로 반영된다
+    started = await analyzed(env, 3, 102, 10, existing_document(env))
+    await mark_minor(env, started.version_id)
+    await _set_impact(env, started.version_id, placeholder=True)
+
+    response = await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
+    assert response.approval_mode == "MINOR"

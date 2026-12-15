@@ -693,6 +693,13 @@ def _is_minor(record: dict) -> bool:
     return minor.get("is_minor") is True and record.get("base_version_id") is not None
 
 
+def _impact_ready(record: dict) -> tuple[bool, bool]:
+    """(요약 완료, 판정 완료). 나누기 전 기록(플래그 없음)은 placeholder=False면 둘 다 끝난 것으로 본다."""
+    impact = record.get("impact") or {}
+    done = impact.get("placeholder") is False
+    return impact.get("summaryReady", done) is True, impact.get("teamsReady", done) is True
+
+
 def _final_summary(record: dict, body: ApprovalRequest) -> list[str]:
     # 공백뿐인 수정본은 수정하지 않은 것으로 보고 AI 요약을 유지한다.
     override = [
@@ -755,6 +762,16 @@ async def request_document_approval(
                 approval_mode=approval.approval_mode,
             )
         else:
+            # 판정·요약이 끝나기 전에 보내면 영향 팀 0개·빈 요약으로 확정된다. 경미한 변경은 둘 다 쓰지 않는다.
+            # 요약은 제출자가 직접 작성했으면 기다리지 않는다 (재시도 경로는 이미 확정된 제출이라 검사하지 않는다)
+            if not _is_minor(record):
+                summary_ready, teams_ready = _impact_ready(record)
+                if not teams_ready:
+                    raise ConflictError("영향 팀 판정이 끝난 뒤 승인 요청을 보내주세요.")
+                if not summary_ready and not body.summaryOverride.strip():
+                    raise ConflictError(
+                        "요약이 만들어진 뒤 승인 요청을 보내거나 요약을 직접 작성해주세요."
+                    )
             upload_id = record.get("upload_id")
             if upload_id is not None:
                 await doc_repo.lock_upload_submission(db, upload_id)

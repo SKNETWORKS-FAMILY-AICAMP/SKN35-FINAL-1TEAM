@@ -26,7 +26,9 @@ function ChangeRequestList({ docId, canClose }: ChangeRequestListProps) {
   const close = useMutation({
     mutationFn: (requestId: string) => closeChangeRequest(docId, requestId),
     onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: changeRequestQueries.ofDocument(docId).queryKey }),
+      queryClient.invalidateQueries({
+        queryKey: changeRequestQueries.ofDocument(docId).queryKey,
+      }),
   })
 
   if (requests.length === 0) return null
@@ -34,7 +36,7 @@ function ChangeRequestList({ docId, canClose }: ChangeRequestListProps) {
   return (
     <section className="panel p-5 md:p-6">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-title font-medium text-foreground-50">변경 요청</h2>
+        <h2 className="text-subtitle font-semibold text-foreground-50">변경 요청</h2>
         <span className="text-caption text-foreground-500">
           열린 요청 {requests.filter((r) => r.status === '요청됨').length}건
         </span>

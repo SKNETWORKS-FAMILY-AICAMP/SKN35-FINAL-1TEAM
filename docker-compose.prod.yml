@@ -28,7 +28,10 @@ services:
       PGUSER: ${POSTGRES_USER}
       PGDATABASE: ${POSTGRES_DB}
       PGPASSWORD: ${POSTGRES_PASSWORD}
-    command: ["psql", "-v", "ON_ERROR_STOP=1", "-f", "/schema-migrations/01_document_embeddings.sql", "-f", "/schema-migrations/03_mcp_oauth.sql"]
+      PGOPTIONS: "-c client_min_messages=warning"  # "이미 있음, 건너뜀" 안내는 숨기고 경고·오류만 보인다
+    # docker/postgres/migrations의 SQL을 이름 순서(00, 01, …)대로 모두 실행한다. 하나라도 실패하면 멈춘다.
+    # 파일은 여러 번 실행해도 결과가 같아야 한다 (dev.py와 배포가 매번 실행).
+    command: ["sh", "-c", "for f in /schema-migrations/*.sql; do echo \"== $$f\"; psql -X -q -o /dev/null -v ON_ERROR_STOP=1 -f \"$$f\" || exit 1; done"]
     volumes:
       - ./docker/postgres/migrations:/schema-migrations:ro
     depends_on:

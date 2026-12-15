@@ -10,13 +10,6 @@ import type {
 import AnalysisNotices, { MaskedText } from '../../components/AnalysisNotices'
 import Badge from '../../components/Badge'
 
-type SummaryScenario = 'verified' | 'failed'
-
-const SCENARIOS: { key: SummaryScenario; label: string }[] = [
-  { key: 'verified', label: '요약 검증 통과' },
-  { key: 'failed', label: '요약 검증 실패' },
-]
-
 const CONFIDENCE_CLASS: Record<ImpactCandidate['confidence'], string> = {
   높음: 'text-accent-300',
   보통: 'text-amber-300',
@@ -112,6 +105,7 @@ interface ReviewStepProps {
   submitting: boolean
   submitError: string
   onBack: () => void
+  onRetryImpact: () => void
   onRequestApproval: (body: ApprovalRequestBody) => void
 }
 
@@ -125,18 +119,18 @@ function ReviewStep({
   submitting,
   submitError,
   onBack,
+  onRetryImpact,
   onRequestApproval,
 }: ReviewStepProps) {
   // 사용자가 체크를 바꾸기 전까지는 AI 판정 결과를 그대로 쓴다
   const [editedTeams, setEditedTeams] = useState<ImpactCandidate[] | null>(null)
   const [addOpen, setAddOpen] = useState(false)
   const [excludeReason, setExcludeReason] = useState('')
-  const [scenario, setScenario] = useState<SummaryScenario>('verified')
   const [summaryOverride, setSummaryOverride] = useState('')
 
-  // 워커가 영향 팀 판정·요약을 아직 채우지 않았을 때 (조회는 자동으로 반복). 요약(몇 초)이 판정(~30초)보다 먼저 온다
-  const notReady = impact?.placeholder === true
   const summaryPending = impact != null && !impact.summaryReady
+  // 요약 작업이 끝났는데 문장이 없으면 (검증 실패 등) 바뀐 문단 원문을 대신 보여 준다
+  const summaryMissing = impact != null && impact.summaryReady && impact.summary.length === 0
   const teamsPending = impact != null && !impact.teamsReady
   const teams = editedTeams ?? impact?.impactTeams ?? []
   const rows = analysis.changes
@@ -146,36 +140,22 @@ function ReviewStep({
   const included = teams.filter((t) => t.checked)
   const excluded = teams.filter((t) => !t.checked)
 
+  // 판정·요약이 끝나기 전에 보내면 영향 팀 0개·빈 요약으로 확정된다 (서버도 같은 조건으로 거절).
+  // 경미한 변경은 팀·요약을 쓰지 않는다. 요약은 직접 작성했으면 기다리지 않는다
+  const waitReason =
+    approvalMode === 'minor' || !impact
+      ? ''
+      : teamsPending
+        ? '영향 팀 판정이 끝나면 보낼 수 있어요'
+        : summaryPending && !summaryOverride.trim()
+          ? '요약이 만들어지면 보낼 수 있어요'
+          : ''
+
   const setChecked = (name: string, checked: boolean) =>
     setEditedTeams(teams.map((t) => (t.name === name ? { ...t, checked } : t)))
 
   return (
     <div className="space-y-4">
-      {!notReady && (
-        <section className="panel flex flex-wrap items-center gap-3 p-3">
-          <span className="flex items-center gap-1.5 text-caption uppercase tracking-[0.16em] text-foreground-600">
-            <i className="ri-flask-line text-body" /> 결과 시나리오 (데모)
-          </span>
-          <div className="flex h-8 items-center rounded-full border border-background-600/70 bg-background-900/60 p-1">
-            {SCENARIOS.map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => setScenario(item.key)}
-                className={`h-6 cursor-pointer whitespace-nowrap rounded-full px-3 text-small transition ${scenario === item.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-          <span className="ml-auto text-caption text-foreground-600">
-            {scenario === 'verified'
-              ? 'AI 3줄 요약이 표시됩니다.'
-              : '검증 실패 시 원문이 그대로 표시됩니다.'}
-          </span>
-        </section>
-      )}
-
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
         <section className="space-y-3">
           {analysis.overwrite && (
@@ -194,15 +174,11 @@ function ReviewStep({
             </div>
           )}
 
-          <AnalysisNotices
-            pii={analysis.pii}
-            warnings={analysis.warnings}
-            audience="submitter"
-          />
+          <AnalysisNotices pii={analysis.pii} warnings={analysis.warnings} audience="submitter" />
 
           <div className="panel p-4 md:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-subtitle text-foreground-50">변경 내용 확인</h2>
+              <h2 className="text-subtitle font-semibold text-foreground-50">변경 내용 확인</h2>
               {!isNewDocument && (
                 <div className="flex items-center gap-1.5">
                   <Badge tone="accent">추가 {countOf('추가')}</Badge>
@@ -230,10 +206,9 @@ function ReviewStep({
           </div>
 
           <div className="panel p-4 md:p-5">
-            <h2 className="text-subtitle text-foreground-50">영향 팀 확인</h2>
+            <h2 className="text-subtitle font-semibold text-foreground-50">영향 팀 확인</h2>
             <p className="mt-1 text-small leading-relaxed text-foreground-500">
-              AI가 영향 있다고 판정한 팀은 이미 알림 대상에 포함되어 있습니다. 불필요한 팀만
-              제외하세요.
+              불필요한 팀은 제외하세요.
             </p>
             {teamsPending && teams.length === 0 && (
               <p className="mt-3 flex items-center gap-1.5 text-small text-foreground-500">
@@ -243,7 +218,16 @@ function ReviewStep({
             {!impact && (
               <p className="mt-3 flex items-center gap-1.5 text-small text-foreground-500">
                 {impactError ? (
-                  '영향 팀 판정 결과를 불러오지 못했습니다.'
+                  <>
+                    영향 팀 판정 결과를 불러오지 못했습니다.
+                    <button
+                      type="button"
+                      onClick={onRetryImpact}
+                      className="cursor-pointer text-primary-300 underline-offset-2 transition hover:text-primary-200 hover:underline"
+                    >
+                      다시 불러오기
+                    </button>
+                  </>
                 ) : (
                   <>
                     <i className="ri-loader-4-line animate-spin text-body" /> 영향 팀을 판정하고
@@ -339,11 +323,11 @@ function ReviewStep({
           {summaryPending ? (
             <div className="panel p-4">
               <div className="flex items-center justify-between">
-                <h2 className="text-subtitle text-foreground-50">3줄 요약</h2>
+                <h2 className="text-subtitle font-semibold text-foreground-50">3줄 요약</h2>
                 <Badge icon="ri-time-line">준비 중</Badge>
               </div>
               <p className="mt-3 rounded-md border border-background-700/70 bg-background-800/30 px-3 py-2.5 text-small leading-relaxed text-foreground-400">
-                AI가 요약을 만들고 있어요. 그동안 바뀐 내용은 왼쪽 변경 목록을 확인하세요.
+                AI가 요약을 만들고 있어요.
               </p>
               <label className="mt-3 block">
                 <span className="mb-1 block text-caption text-foreground-500">요약 직접 작성</span>
@@ -360,13 +344,10 @@ function ReviewStep({
                 {summaryOverride.length} / {SUMMARY_MAX}
               </p>
             </div>
-          ) : scenario === 'verified' ? (
+          ) : !summaryMissing ? (
             <div className="panel p-4">
               <div className="flex items-center justify-between">
-                <h2 className="text-subtitle text-foreground-50">AI 3줄 요약</h2>
-                <Badge tone="accent" icon="ri-checkbox-circle-line">
-                  검증 통과
-                </Badge>
+                <h2 className="text-subtitle font-semibold text-foreground-50">AI 3줄 요약</h2>
               </div>
               <ol className="mt-3 space-y-2">
                 {(impact?.summary ?? []).map((line, i) => (
@@ -382,20 +363,19 @@ function ReviewStep({
                 ))}
               </ol>
               <p className="mt-3 border-t border-background-700/60 pt-2.5 text-caption text-foreground-600">
-                요약 에이전트 → 검증 에이전트 1회 재작성 후 통과. 승인 시 이 문구가 그대로 알림에
-                사용됩니다.
+                승인되면 이 문구가 그대로 알림에 쓰입니다.
               </p>
             </div>
           ) : (
             <div className="panel border-amber-400/25 p-4">
               <div className="flex items-center justify-between">
-                <h2 className="text-subtitle text-foreground-50">3줄 요약</h2>
+                <h2 className="text-subtitle font-semibold text-foreground-50">3줄 요약</h2>
                 <Badge tone="warning" icon="ri-error-warning-line">
-                  검증 실패
+                  요약 없음
                 </Badge>
               </div>
               <p className="mt-3 rounded-md border border-amber-400/25 bg-amber-400/[0.07] px-3 py-2.5 text-small leading-relaxed text-amber-100">
-                AI 요약 생략: 원문 대조 검증을 통과하지 못해 바뀐 문단을 그대로 보여드립니다
+                AI 요약을 만들지 못해 바뀐 문단을 그대로 보여드립니다
               </p>
               <ChangeRows rows={rows} compact />
               <label className="mt-3 block">
@@ -416,15 +396,22 @@ function ReviewStep({
           )}
 
           <div className="panel p-4">
-            {(summaryPending || scenario === 'failed') && (
+            {summaryPending && approvalMode !== 'minor' ? (
               <p className="mb-2 flex items-start gap-1.5 rounded-md border border-background-700/70 bg-background-800/40 px-2.5 py-2 text-caption leading-relaxed text-foreground-500">
                 <i className="ri-information-line mt-px text-body text-primary-400" />
-                요약을 직접 작성하지 않으면 바뀐 문단 원문이 그대로 알림에 전달됩니다.
+                요약을 만드는 중입니다. 기다리거나 직접 작성하면 보낼 수 있어요.
               </p>
+            ) : (
+              summaryMissing && (
+                <p className="mb-2 flex items-start gap-1.5 rounded-md border border-background-700/70 bg-background-800/40 px-2.5 py-2 text-caption leading-relaxed text-foreground-500">
+                  <i className="ri-information-line mt-px text-body text-primary-400" />
+                  요약을 직접 작성하지 않으면 바뀐 문단 원문이 그대로 알림에 전달됩니다.
+                </p>
+              )
             )}
             <button
               type="button"
-              disabled={submitting || !impact}
+              disabled={submitting || !impact || waitReason !== ''}
               onClick={() =>
                 onRequestApproval({
                   teams: included.map((t) => t.name),
@@ -434,13 +421,15 @@ function ReviewStep({
               }
               className="h-9 w-full cursor-pointer whitespace-nowrap rounded-md bg-primary-500 text-body font-semibold text-background-950 shadow-glow transition hover:bg-primary-400 disabled:cursor-default disabled:opacity-60"
             >
-              {approvalMode === 'minor'
-                ? '경미한 변경으로 바로 반영'
-                : approvalMode === 'self'
-                ? '본인 승인으로 반영'
-                : approvalMode === 'skip'
-                  ? 'HEAD에 바로 반영'
-                  : '승인 요청 보내기'}
+              {waitReason
+                ? waitReason
+                : approvalMode === 'minor'
+                  ? '경미한 변경으로 바로 반영'
+                  : approvalMode === 'self'
+                    ? '본인 승인으로 반영'
+                    : approvalMode === 'skip'
+                      ? 'HEAD에 바로 반영'
+                      : '승인 요청 보내기'}
             </button>
             {submitError && (
               <p role="alert" className="mt-2 text-caption text-red-300">
@@ -451,10 +440,10 @@ function ReviewStep({
               {approvalMode === 'minor'
                 ? `${analysis.minor?.reason ?? ''} 승인과 영향 팀 알림 없이 반영되고 "자동 반영(경미)"로 기록됩니다.`
                 : approvalMode === 'self'
-                ? '본인 승인: PM·PL은 자기 문서를 바로 승인합니다. 감사 로그에 "자기 승인"으로 남습니다.'
-                : approvalMode === 'skip'
-                  ? '승인 생략 문서라 승인 없이 반영됩니다. 영향 팀 알림은 똑같이 갑니다.'
-                  : `승인자: ${approverName}. 제출 뒤에도 승인권자를 바꾸거나 제출을 취소할 수 있습니다.`}
+                  ? '본인 승인: PM·PL은 자기 문서를 바로 승인합니다. 감사 로그에 "자기 승인"으로 남습니다.'
+                  : approvalMode === 'skip'
+                    ? '승인 생략 문서라 승인 없이 반영됩니다. 영향 팀 알림은 똑같이 갑니다.'
+                    : `승인자: ${approverName}. 제출 뒤에도 승인권자를 바꾸거나 제출을 취소할 수 있습니다.`}
             </p>
             <button
               type="button"
