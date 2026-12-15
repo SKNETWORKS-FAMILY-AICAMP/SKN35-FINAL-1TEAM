@@ -25,7 +25,7 @@ services:
       PGUSER: ${POSTGRES_USER}
       PGDATABASE: ${POSTGRES_DB}
       PGPASSWORD: ${POSTGRES_PASSWORD}
-    command: ["psql", "-f", "/schema-migrations/01_document_embeddings.sql"]
+    command: ["psql", "-f", "/schema-migrations/01_document_embeddings.sql", "-f", "/schema-migrations/04_audit_log.sql"]
     volumes:
       - ./docker/postgres/migrations:/schema-migrations:ro
     depends_on:
