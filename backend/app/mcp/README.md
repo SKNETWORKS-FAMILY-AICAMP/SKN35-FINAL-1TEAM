@@ -87,11 +87,11 @@ token/revoke 요청은 `application/x-www-form-urlencoded`를 사용한다. `POS
 갱신마다 새 행이 생기며 `grant_id`가 하나의 OAuth 연결을 식별한다. 토큰 원문은 보관하지 않는다.
 
 - 신규 DB: `docker/postgres/init/02_schema.sql`에서 두 테이블 생성.
-- 기존 DB: `docker/postgres/migrations/03_mcp_oauth.sql` 적용.
+- 기존 DB: `dev.py`(또는 `docker compose run --rm migrate`)가 `docker/postgres/migrations/00_sync_schema.sql`의 7번 단계로 자동 전환.
 - 기존 `mcp_personal_token`은 `mcp_auth`로 변경하고 개인 토큰 행은 감사 기록을 보존하며 폐기한다.
 - 두 테이블 이름이 모두 존재하면 임의 병합하지 않고 중단한다. 마이그레이션은 재실행 가능하게 작성했다.
-- `02_mcp_personal_tokens.sql`은 과거 이력이다. 신규 설치나 OAuth 전환 후에 다시 적용하지 않는다.
-- 배포 Compose의 migrate 작업도 `03_mcp_oauth.sql`을 실행한다.
+- 옛 `02_mcp_personal_tokens.sql`·`03_mcp_oauth.sql`은 `00_sync_schema.sql`로 합쳐 삭제했다. 스키마를 바꾸면 그 파일 맨 아래에 덧붙인다.
+- 배포 Compose의 migrate 작업도 migrations 폴더 전체(00, 01)를 실행한다.
 
 ## 파일 전송과 검증
 
