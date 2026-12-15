@@ -8,8 +8,8 @@
     PYTHONPATH=. uv run python tools/eval_judge.py --project A --sets 대조셋 --gold-diff   # 5단계: 대조셋만
     PYTHONPATH=. uv run python tools/eval_judge.py --project A --method rule      # 규칙 기준선 (LLM 없음, 0단계 10번)
     PYTHONPATH=. uv run python tools/eval_judge.py --project A --method all       # 전체 발송 기준선
-    PYTHONPATH=. uv run python tools/eval_judge.py --project A --signals ref --dry-run   # 6단계 1번: 참조 거리 신호 확인
-    PYTHONPATH=. uv run python tools/eval_judge.py --project A --signals related --label G2   # 6단계 3번: ablation G2
+    PYTHONPATH=. uv run python tools/eval_judge.py --project A --signals ref --dry-run   # 참조 거리 신호 확인 (0단계 10번)
+    PYTHONPATH=. uv run python tools/eval_judge.py --project A --signals related --label G2   # ablation G2 (5단계)
     PYTHONPATH=. uv run python tools/eval_judge.py --project A --signals related --min-similarity 0.45 --label G2_045
 
 무엇을 판정하나 (로더: load_teams·load_scenarios, 테스트계획 0단계 2번)
@@ -43,12 +43,12 @@
     → build_judge_input → judge(추론 정도 --effort)
     --gold-diff: 파이프라인 diff 대신 라벨 파일의 '변경 상세(diff)' 행을 쓴다 (diff 오류와 판정 오류를 나눠 볼 때)
 
-재료 5·6 (--signals, 테스트계획 6단계·ablation G1 ref / G2 related / G3 ref related, 만드는 법은 judge_signals.py)
+재료 5·6 (--signals, 테스트계획 ablation G1 ref / G2 related / G3 ref related, 만드는 법은 judge_signals.py)
     ref      참조 경로: 보이는 문서들의 엔티티(정의·참조)로 참조 관계를 만들고 바뀐 문서에서 팀 문서까지 가장 짧은 경로.
              바뀐 문서는 기준 버전 + 제출본의 엔티티를 합쳐 쓴다 (새로 생기는 연결과 끊기는 연결 모두. 대조셋은 기준 버전만)
     related  유사 문단: 팀 HEAD를 운영과 같은 청크·임베딩으로 캐시(tools/.embed_cache)하고 바뀐 행으로 검색.
              처음 한 번은 임베딩 모델을 올리고 문서마다 임베딩해서 느리다
-    --signals를 주면 LLM 없이 구간별 '영향 있음' 비율(신호 확인, 6단계 1번)을 먼저 출력하고 summary.json에도 남긴다
+    --signals를 주면 LLM 없이 구간별 '영향 있음' 비율(신호 확인, 0단계 10·15번)을 먼저 출력하고 summary.json에도 남긴다
 
 주의
     A·B는 조정용이다. 여기서 나온 점수는 발표·보고 수치로 쓰지 않는다 (data/docset/README.md, 최종 점수는 C 테스트셋).
@@ -84,6 +84,7 @@ from judge_signals import (
 )
 
 from app.core.config import settings
+from app.intelligence.judge import split
 from app.intelligence.judge.inputs import Team, TeamDocument, build_judge_input
 from app.intelligence.judge.outline import outline
 from app.intelligence.judge.split import Plan, judge_plan, plan_chunks
@@ -101,6 +102,7 @@ from app.pipeline.analyze import (
 from app.pipeline.diff.diff import paragraph_refs
 from app.pipeline.diff.minor import MinorCheck
 from app.pipeline.entities.extract import extract_entities
+from app.worker import related_paragraphs
 from app.worker.parsed_cache import file_sha256, signature_id
 from app.worker.related_paragraphs import MIN_SIMILARITY
 from app.worker.tasks.documents import new_document_rows
@@ -805,14 +807,15 @@ def signal_pairs(problems: list[tuple[Scenario, dict, dict[int, Team]]], exclude
     return pairs
 
 
-def minor_check(data: Dataset, parsed: Parsed, scenario: Scenario, *, gold_diff: bool) -> MinorCheck | None:
+def minor_check(data: Dataset, parsed: Parsed, scenario: Scenario) -> MinorCheck | None:
     """경미한 변경 판단 → 경미면 서비스에서 판정 없이 바로 반영된다 (기획서 4-2, 규칙: app/pipeline/diff/minor.py).
 
     운영과 같은 값: analyze()가 낸 result.minor (= classify_minor(HEAD, 제출본, diff)).
-    판단은 제출 단위라 문서 두 개가 있어야 한다 → --gold-diff(정답 행만 있음)·제출본 파일이 없는 변경은 None (판단 안 함).
+    판단은 제출 단위라 문서 두 개가 있어야 한다 → 제출본 파일이 없는 변경(대조셋)은 None (판단 안 함).
+    --gold-diff여도 판단한다: 경미 여부는 판정에 쓰는 diff 행이 아니라 제출본 파일로 정해지고, 서비스에서 판정기에 오지 않는 변경이다.
     실험은 늘 기준 버전 = HEAD라 덮어쓰기(경미 아님) 경우는 없다.
     """
-    if gold_diff or scenario.file is None or scenario.set == NEW:   # 새 문서는 경미 아님 (minor.NEW_DOCUMENT)
+    if scenario.file is None or scenario.set == NEW:   # 새 문서는 경미 아님 (minor.NEW_DOCUMENT)
         return None
     head = (scenario.docs or data.heads)[scenario.document]
     return parsed.analysis(scenario, head.path).minor
@@ -911,7 +914,7 @@ def breakdown(pairs: list[dict]) -> dict:
 
 
 def rule_by_distance(pairs: list[dict]) -> dict:
-    """참조 거리 기준 후보마다 규칙 점수 (기준은 A·B로 정한다, 테스트계획 6단계 2번). 쌍의 shared·distance로 다시 계산한다."""
+    """참조 거리 기준 후보마다 규칙 점수 (기준은 A·B로 정한다, 테스트계획 0단계 10번). 쌍의 shared·distance로 다시 계산한다."""
     return {
         name: metrics([{**p, "pred": rule_verdict(p["shared"], p["distance"], cut)} for p in pairs])["all"]
         for name, cut in RULE_DISTANCES.items()
@@ -993,7 +996,7 @@ def main() -> int:
     ap.add_argument("--gold-diff", action="store_true", help="파이프라인 diff 대신 정답 diff 행으로 판정")
     ap.add_argument("--dry-run", action="store_true", help="LLM을 부르지 않고 입력 크기만 본다")
     ap.add_argument("--signals", nargs="*", choices=(REFERENCE, RELATED), default=[],
-                    help="문제지에 넣을 재료 5·6 (ref 참조 경로, related 유사 문단). 6단계 ablation G1·G2·G3")
+                    help="문제지에 넣을 재료 5·6 (ref 참조 경로, related 유사 문단). ablation G1·G2·G3 (5단계)")
     # 유사 문단 문턱: 운영 파일(related_paragraphs.MIN_SIMILARITY)을 고치지 않고 후보값을 바꿔 보려고 옵션으로 뺐다.
     # 최종값은 신호 확인이 아니라 LLM 판정 결과(G2 재현율·정밀도·입력 길이)로 A·B에서 정하고, C 전에 운영 파일에 확정한다
     ap.add_argument("--min-similarity", type=float, default=MIN_SIMILARITY,
@@ -1004,8 +1007,21 @@ def main() -> int:
                     help="rule: 참조 거리가 이 값 이내면 영향 있음 (0 = 공유 엔티티만). summary의 rule_by_distance에 다른 기준도 나온다")
     ap.add_argument("--hub-min-refs", type=int, default=None,
                     help="ref: 다른 문서를 N개 이상 참조하는 문서(허브)는 참조 경로의 중간 경유지로 쓰지 않는다")
+    ap.add_argument("--per-team", type=int, default=None,
+                    help="related: 팀마다 넣는 유사 문단 수 (비우면 운영값 related_paragraphs.PER_TEAM)")
+    ap.add_argument("--text-chars", type=int, default=None,
+                    help="related: 문단 하나 글자 수 (0 = 청크 전체, 비우면 운영값 related_paragraphs.TEXT_CHARS)")
+    ap.add_argument("--chunk-tokens", type=int, default=None,
+                    help="조각 하나의 토큰 상한 (비우면 운영값 judge/split.CHUNK_TOKENS). 1단계 조각 크기 확정용")
     ap.add_argument("--label", default="", help="결과 폴더 이름에 붙일 말")
     args = ap.parse_args()
+    # 운영 파일은 고치지 않고 이 실행에서만 바꾼다 (top_paragraphs·_paragraph가 부를 때마다 모듈 값을 읽는다)
+    if args.per_team is not None:
+        related_paragraphs.PER_TEAM = args.per_team
+    if args.text_chars is not None:
+        related_paragraphs.TEXT_CHARS = args.text_chars or sys.maxsize
+    if args.chunk_tokens is not None:
+        split.CHUNK_TOKENS = args.chunk_tokens   # plan_chunks가 부를 때마다 모듈 값을 읽는다
     if CONTRAST in args.sets and not args.gold_diff:
         ap.error("대조셋은 제출본 파일이 없어 --gold-diff로만 판정할 수 있습니다")
     if args.method == RULE and REFERENCE not in args.signals:
@@ -1047,7 +1063,7 @@ def main() -> int:
         if not problem["changes"]:
             input_errors.append({"scenario": s.id, "status": NO_ROWS, "error": "diff가 변경을 못 찾음"})
             print(f"  ! {s.id} 변경 행 0건", file=sys.stderr)
-        check = minor_check(data, parsed, s, gold_diff=args.gold_diff)
+        check = minor_check(data, parsed, s)
         if check is not None and check.is_minor:   # 서비스에서 판정기에 오지 않는다 → 판정·채점에서 빼고 건수만 적는다
             minor.append((s, check.reason))
             continue
@@ -1071,7 +1087,7 @@ def main() -> int:
           f" (판정 제외 팀 {sorted(excluded)})\n"
           f"  뺀 변경: 팀 내부 문서 {len(private)}건 {[s.id for s in private]},"
           f" 경미 {len(minor)}건 {[s.id for s, _ in minor]} (그중 영향 있음 라벨 있음 {minor_misses})"
-          + ("" if not args.gold_diff else " — --gold-diff는 문서가 없어 경미 판단을 하지 않는다"))
+          + ("" if not args.gold_diff else " — 경미 판단은 --gold-diff여도 제출본 파일로 한다 (대조셋은 파일이 없어 안 함)"))
     for s, reason in minor:
         print(f"    경미 {s.id}: {reason}")
     report = signal_report(signal_pairs(problems, excluded)) if signals else None
@@ -1158,7 +1174,9 @@ def main() -> int:
         "model": model, "effort": args.effort, "prompt_version": PROMPT_VERSION if args.method == LLM else None,
         "prompt_hash": sorted({c["prompt_hash"] for c in judged if c["prompt_hash"]}),   # 한 실행 안에서는 1개여야 정상
         "status_counts": dict(Counter(c["status"] for c in calls)),
-        "gold_diff": args.gold_diff, "signals": list(signals), "min_similarity": args.min_similarity, "signal_report": report, "repeat": args.repeat, "sets": args.sets, "scenarios": len(problems),
+        "gold_diff": args.gold_diff, "signals": list(signals), "min_similarity": args.min_similarity,
+        "chunk_tokens": split.CHUNK_TOKENS, "per_team": related_paragraphs.PER_TEAM, "text_chars": "전체" if related_paragraphs.TEXT_CHARS == sys.maxsize else related_paragraphs.TEXT_CHARS,
+        "signal_report": report, "repeat": args.repeat, "sets": args.sets, "scenarios": len(problems),
         "input_errors": input_errors,
         "unlabeled_pairs": len(judged_pairs - labeled_pairs),
         "private_skipped": [s.id for s in private],  # 팀 내부 문서라 판정·채점에서 뺀 변경

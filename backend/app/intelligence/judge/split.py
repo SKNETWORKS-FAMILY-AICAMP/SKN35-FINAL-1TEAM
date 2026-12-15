@@ -16,7 +16,7 @@
     4. 못 본 부분(조각 실패·조각 수 초과·칸 잘림)이 있으면 '영향 없음'으로 끝난 팀을 코드가 '영향 있음·낮음'으로 바꾼다.
        프롬프트 지시로는 '영향 없음·낮음'이 그대로 나가 막지 못한다. 바꾼 팀은 truncated_team_ids에 남긴다.
 
-상한 숫자는 임시값이다. 1단계에서 조각 크기 8k/12k/16k로 시간을 재 확정하고 C 평가 전에 고정한다.
+상한 숫자: 조각 16k 토큰은 1단계(26.12.15)에서 확정했다 (gpt-5.6-luna·추론 low, 새 문서 3건 8k/12k/16k 모두 p95 16초 안 → 가장 큰 16k). C 평가 전에 고정한다.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from openai import OpenAI
 from app.intelligence.judge.llm import JudgeResult, judge
 from app.intelligence.judge.schemas import Evidence, JudgeOutput, TeamJudgment
 
-CHUNK_TOKENS = 12_000   # 조각 하나의 문제지 토큰 상한 (팀 정보 포함, 시스템 프롬프트 제외). 임시값
+CHUNK_TOKENS = 16_000   # 조각 하나의 문제지 토큰 상한 (팀 정보 포함, 시스템 프롬프트 제외). 1단계 확정 (26.12.15)
 MAX_CHUNKS = 20         # 가장 큰 문서(176k 토큰)도 약 15조각
 CELL_CHARS = 1_000      # 줄인 뒤 칸 하나의 글자 수 상한 (지금 데이터 최대 219자 → 발동하지 않는 안전장치)
 CONTEXT_CHARS = 40      # 칸 값 줄이기: 바뀐 곳 앞뒤로 남길 글자 수
