@@ -6,7 +6,7 @@ name: company-brain
 
 services:
   postgres:
-    image: pgvector/pgvector:0.8.7-pg16
+    build: ./docker/postgres
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
@@ -28,7 +28,7 @@ services:
       PGUSER: ${POSTGRES_USER}
       PGDATABASE: ${POSTGRES_DB}
       PGPASSWORD: ${POSTGRES_PASSWORD}
-    command: ["psql", "-v", "ON_ERROR_STOP=1", "-f", "/schema-migrations/01_document_embeddings.sql", "-f", "/schema-migrations/03_mcp_oauth.sql"]
+    command: ["psql", "-v", "ON_ERROR_STOP=1", "-f", "/schema-migrations/01_document_embeddings.sql", "-f", "/schema-migrations/03_mcp_oauth.sql", "-f", "/schema-migrations/04_hybrid_search.sql"]
     volumes:
       - ./docker/postgres/migrations:/schema-migrations:ro
     depends_on:

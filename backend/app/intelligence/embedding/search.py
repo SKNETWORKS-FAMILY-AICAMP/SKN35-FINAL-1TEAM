@@ -1,4 +1,4 @@
-"""document_chunk 벡터 검색. 챗봇·영향 팀 판정이 같이 쓴다.
+"""document_chunk 벡터 및 BM25 하이브리드 검색.
 
 질문 벡터는 호출하는 쪽이 만든다 (get_embedder(revision).embed_query). API 프로세스가 모델을 올리지 않게 하려는 것이다.
 이 파일은 pipeline/chunking 밖에 둔다. 그 폴더는 청크 해시(chunker_hash)에 들어가서, 고치면 모든 문서가 다시 적재된다.
@@ -24,7 +24,7 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from sqlalchemy import exists, or_, select, text
+from sqlalchemy import Text, exists, func, literal, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.enums import YN, ApprovalStatus, DocumentGrade
@@ -41,6 +41,8 @@ DEFAULT_LIMIT = 10
 MAX_LIMIT = 100
 # "approved"는 같은 글을 묶고 나서 limit개를 채워야 하므로 후보를 더 가져온다
 HISTORY_OVERFETCH = 5
+HYBRID_CANDIDATES = 20
+RRF_K = 60
 
 Scope = Literal["head", "approved"]
 
@@ -59,6 +61,7 @@ class ChunkHit:
     version_number: int | None = None  # 출처 표시용 (문서 이름 + 버전)
     is_head: bool = True
     same_text_versions: tuple[int, ...] = ()  # scope="approved": 같은 글이 있던 버전 번호들 (오름차순)
+    hybrid_score: float | None = None
 
 
 async def search_chunks(
@@ -67,13 +70,14 @@ async def search_chunks(
     *,
     project_id: int,
     revision: str,
+    query_text: str = "",
     user: User | None = None,
     version_ids: Collection[int] | None = None,
     document_ids: Collection[int] | None = None,
     scope: Scope = "head",
     limit: int = DEFAULT_LIMIT,
 ) -> list[ChunkHit]:
-    """질문 벡터와 가까운 청크를 유사도 높은 순으로 돌려준다.
+    """질문 원문이 있으면 벡터·BM25 순위를 합치고, 비어 있으면 벡터로 검색한다.
 
     version_ids·document_ids는 범위 안에서 더 좁힌다. scope="head"에 지난 버전 ID를 주면 아무것도 나오지 않는다.
     예) v3만: scope="approved", version_ids=[v3의 version_id] / 한 문서의 이력: scope="approved", document_ids=[문서 ID]
@@ -118,10 +122,11 @@ async def search_chunks(
     if document_ids is not None:
         query = query.where(Document.document_id.in_(list(document_ids)))
     if user is not None:
-        query = (
-            query.join(Project, Project.project_id == Document.project_id)
+        query = query.where(exists(
+            select(1).select_from(Project)
             .join(ProjectMember, ProjectMember.project_id == Project.project_id)
             .where(
+                Project.project_id == Document.project_id,
                 Project.company_id == user.company_id,
                 ProjectMember.user_id == user.user_id,
                 ProjectMember.is_deleted == YN.N,
@@ -130,19 +135,34 @@ async def search_chunks(
                     DocumentVersion.project_team_id == ProjectMember.project_team_id,
                 ),
             )
-        )
+        ))
 
     # HNSW 인덱스는 먼저 가까운 후보(ef_search개)를 고른 뒤 조건으로 거른다. 조건에 맞는 게 적으면 limit보다 적게 나온다.
     # iterative_scan을 켜면 모자랄 때 후보를 더 찾는다 (pgvector 0.8+, 이 트랜잭션에만 적용).
     # relaxed_order는 순서가 살짝 어긋날 수 있어 아래에서 거리로 다시 정렬한다.
     if (await db.connection()).dialect.name == "postgresql":
         await db.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
-    fetch = limit if scope == "head" else limit * HISTORY_OVERFETCH
-    rows = sorted((await db.execute(query.order_by(distance).limit(fetch))).all(), key=lambda row: row.distance)
-    if scope == "approved":
-        rows, versions = _latest_per_text(rows)
+    query_text = query_text.strip()
+    candidates = max(limit, HYBRID_CANDIDATES) if query_text else limit
+    fetch = candidates if scope == "head" else candidates * HISTORY_OVERFETCH
+    vector_rows = sorted(
+        (await db.execute(query.order_by(distance).limit(fetch))).all(),
+        key=lambda row: (row.distance, row.chunk_id),
+    )
+    scores = {}
+    if query_text:
+        # 같은 필터를 LIMIT 전에 적용한다. ||| 는 사용자 텍스트를 검색 문법으로 파싱하지 않는다.
+        keyword_query = query.where(DocumentChunk.text.bool_op("|||")(literal(query_text, Text())))
+        keyword_rows = (await db.execute(keyword_query.order_by(
+            func.pdb.score(DocumentChunk.chunk_id).desc(), DocumentChunk.chunk_id,
+        ).limit(fetch))).all()
+        rows, versions, scores = _fuse_rankings(
+            vector_rows, keyword_rows, scope=scope, candidates=candidates,
+        )
+    elif scope == "approved":
+        rows, versions = _latest_per_text(vector_rows)
     else:
-        versions = {}
+        rows, versions = vector_rows, {}
     return [
         ChunkHit(
             chunk_id=row.chunk_id, document_id=row.document_id, version_id=row.version_id,
@@ -150,9 +170,33 @@ async def search_chunks(
             metadata=list(row.chunk_metadata or []), similarity=1 - float(row.distance),
             version_number=row.version_number, is_head=bool(row.is_head),
             same_text_versions=versions.get((row.document_id, row.text_hash), ()),
+            hybrid_score=scores.get(row.chunk_id),
         )
         for row in rows[:limit]
     ]
+
+
+def _fuse_rankings(vector_rows, keyword_rows, *, scope: Scope, candidates: int):
+    histories = {}
+    representatives = {}
+    ranks = {}
+    for ranking in (vector_rows, keyword_rows):
+        if scope == "approved":
+            ranking, versions = _latest_per_text(ranking)
+            for key, numbers in versions.items():
+                histories.setdefault(key, set()).update(numbers)
+        for rank, row in enumerate(ranking[:candidates], 1):
+            key = (row.document_id, row.text_hash) if scope == "approved" else row.chunk_id
+            ranks[key] = ranks.get(key, 0) + 1 / (RRF_K + rank)
+            current = representatives.setdefault(key, row)
+            if (row.version_number or 0) > (current.version_number or 0):
+                representatives[key] = row
+    ordered = sorted(ranks, key=lambda key: (-ranks[key], representatives[key].chunk_id))
+    return (
+        [representatives[key] for key in ordered],
+        {key: tuple(sorted(numbers)) for key, numbers in histories.items()},
+        {representatives[key].chunk_id: ranks[key] for key in ordered},
+    )
 
 
 def _latest_per_text(rows: Sequence) -> tuple[list, dict[tuple[int, str], tuple[int, ...]]]:
