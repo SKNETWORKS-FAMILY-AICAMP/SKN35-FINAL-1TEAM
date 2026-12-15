@@ -1,7 +1,8 @@
 // 히어로 3D 장면의 큐브 27개 설계값.
 // 모두 같은 크기의 큐브가 화면 가장자리에 흩어져 있다가 3×3×3 큐브 하나로 모인다.
 //  - 출발 위치(origin): 화면을 9×6 칸으로 나누고, 가운데 글자 영역 칸을 뺀 칸에 하나씩 둔다
-//  - 모이는 순서(delay): 완성 큐브의 가운데에 가까운 조각부터 먼저 모인다
+//  - 모이는 순서(delay): 완성 큐브의 가운데에 가까운 조각부터 먼저 모인다.
+//    거리 대신 '순번'으로 0~1 에 고르게 펴서, 스크롤을 시작하자마자 누군가는 움직이게 한다
 //  - 재질(tone): 0·1 다크/미드 티타늄, 2 폴리시드 메탈, 3 스모크 글래스, 4 에너지 코어
 
 export const GRID = 3
@@ -62,7 +63,17 @@ export function buildModules(): ModuleSpec[] {
   }
 
   const half = (GRID - 1) / 2
-  const maxDist = Math.sqrt(3) * half
+  // 가운데에서 먼 순(약간 섞어서)으로 순번을 매겨 delay 를 0~1 에 고르게 편다
+  const order = Array.from({ length: COUNT }, (_, id) => {
+    const x = Math.floor(id / (GRID * GRID))
+    const y = Math.floor(id / GRID) % GRID
+    const z = id % GRID
+    return { id, key: Math.hypot(x - half, y - half, z - half) + rand() * 0.6 }
+  }).sort((a, b) => a.key - b.key)
+  const delayOf = new Array<number>(COUNT)
+  order.forEach(({ id }, rank) => {
+    delayOf[id] = rank / (COUNT - 1)
+  })
   return Array.from({ length: COUNT }, (_, id) => {
     const x = Math.floor(id / (GRID * GRID))
     const y = Math.floor(id / GRID) % GRID
@@ -74,8 +85,7 @@ export function buildModules(): ModuleSpec[] {
     const v = 0.08 + ((r + 0.2 + rand() * 0.6) / ROWS) * 0.84
     const depth = -7 + rand() * 10 // -7(멀리) ~ 3(가까이)
 
-    const dist = Math.hypot(x - half, y - half, z - half) / maxDist
-    const delay = Math.min(1, Math.max(0, dist * 0.8 + rand() * 0.2))
+    const delay = delayOf[id]
 
     const tone: ModuleSpec['tone'] = CORE.has(id)
       ? 4

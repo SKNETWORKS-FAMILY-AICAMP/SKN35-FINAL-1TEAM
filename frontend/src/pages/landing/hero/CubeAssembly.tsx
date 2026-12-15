@@ -17,6 +17,10 @@ const MAX_RETRY = 3
 const RETRY_MS = 300
 // 장면 시간표(HeroScene TIMELINE)에서 다 모이고(0.68) 번쩍인(0.685) 바로 뒤
 const SCENE_COMPLETE = 0.7
+// 장면은 0.1 부터 큐브를 움직인다 (그 앞은 마우스 hover 구간).
+// 우리 진행률의 첫 LEAD 만큼에서 그 빈 구간을 다 지나가게 해, 스크롤하자마자 큐브가 움직이게 한다
+const SCENE_START = 0.1
+const LEAD = 0.012 // 약 45px
 
 function CubeAssembly({ progress, completeAt, reducedMotion, onReady, onFail }: CubeAssemblyProps) {
   const hostRef = useRef<HTMLDivElement>(null)
@@ -31,9 +35,11 @@ function CubeAssembly({ progress, completeAt, reducedMotion, onReady, onFail }: 
 
     // 우리 진행률 completeAt 이 장면의 '완성 + 번쩍임' 지점에 오도록 늘려 맞춘다
     const toScene = (p: number) =>
-      p <= completeAt
-        ? (p / completeAt) * SCENE_COMPLETE
-        : SCENE_COMPLETE + ((p - completeAt) / (1 - completeAt)) * (1 - SCENE_COMPLETE)
+      p <= LEAD
+        ? (p / LEAD) * SCENE_START
+        : p <= completeAt
+          ? SCENE_START + ((p - LEAD) / (completeAt - LEAD)) * (SCENE_COMPLETE - SCENE_START)
+          : SCENE_COMPLETE + ((p - completeAt) / (1 - completeAt)) * (1 - SCENE_COMPLETE)
 
     let scene: HeroScene | null = null
     let frame = 0

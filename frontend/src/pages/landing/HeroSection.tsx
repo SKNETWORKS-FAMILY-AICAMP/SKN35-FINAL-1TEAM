@@ -87,7 +87,7 @@ function HeroSection() {
     const tick = (time: number) => {
       const dt = last ? Math.min((time - last) / 1000, 0.5) : 1 / 60
       last = time
-      const step = (target - shown) * (1 - Math.exp(-dt * 4))
+      const step = (target - shown) * (1 - Math.exp(-dt * 8))
       const limit = MAX_SPEED * dt
       shown += Math.max(-limit, Math.min(limit, step))
       if (Math.abs(target - shown) < 0.0005) shown = target

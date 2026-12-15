@@ -50,7 +50,8 @@ const smooth = (a: number, b: number, v: number) => {
   const t = clamp01((v - a) / (b - a));
   return t * t * (3 - 2 * t);
 };
-const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
+// ease-out: 스크롤하자마자 눈에 띄게 출발하고 제자리에 부드럽게 내려앉는다 (원래 ease-in-out 은 출발이 너무 느렸다)
+const ease = (t: number) => 1 - (1 - t) ** 3;
 const hash = (n: number) => {
   const x = Math.sin(n * 12.9898 + 78.233) * 43758.5453;
   return x - Math.floor(x);
@@ -695,7 +696,7 @@ export class HeroScene {
     const dt = Math.min(0.05, (now - (this.last || now)) / 1000);
     this.last = now;
     if (!this.visible || document.hidden) return;
-    this.progress += (this.target - this.progress) * (1 - Math.exp(-dt * 7));
+    this.progress += (this.target - this.progress) * (1 - Math.exp(-dt * 12));
     if (Math.abs(this.target - this.progress) < 1e-4) this.progress = this.target;
     if (!this.still) {
       if (this.armed && this.progress >= TIMELINE.burstAt) {
