@@ -202,7 +202,7 @@ function DocumentReviewPage() {
             <div
               role="group"
               aria-label="문서 승인 설정"
-              className="flex h-9 items-center rounded-md border border-background-600/70 bg-background-900/60 p-1"
+              className="flex h-10 items-center gap-0.5 rounded-md border border-background-700/70 bg-background-900/60 p-1"
             >
               {POLICIES.map((policy) => (
                 <button
@@ -211,20 +211,20 @@ function DocumentReviewPage() {
                   aria-pressed={review.approvalPolicy === policy}
                   disabled={policyMutation.isPending}
                   onClick={() => review.approvalPolicy !== policy && policyMutation.mutate(policy)}
-                  className={`h-7 cursor-pointer whitespace-nowrap rounded-full px-3 text-small transition ${review.approvalPolicy === policy ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
+                  className={`h-[30px] cursor-pointer whitespace-nowrap rounded-sm px-3 text-small transition ${review.approvalPolicy === policy ? 'bg-background-700 font-medium text-foreground-50 shadow-[0_1px_2px_rgb(0_0_0/0.25)]' : 'text-foreground-400 hover:text-foreground-100'}`}
                 >
                   {APPROVAL_POLICY_LABEL[policy]}
                 </button>
               ))}
             </div>
           )}
-          <div className="flex h-9 items-center rounded-md border border-background-600/70 bg-background-900/60 p-1">
+          <div className="flex h-10 items-center gap-0.5 rounded-md border border-background-700/70 bg-background-900/60 p-1">
             {DIFF_MODES.map((item) => (
               <button
                 key={item.key}
                 type="button"
                 onClick={() => setMode(item.key)}
-                className={`h-7 cursor-pointer whitespace-nowrap rounded-full px-3 text-small transition ${mode === item.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
+                className={`h-[30px] cursor-pointer whitespace-nowrap rounded-sm px-3 text-small transition ${mode === item.key ? 'bg-background-700 font-medium text-foreground-50 shadow-[0_1px_2px_rgb(0_0_0/0.25)]' : 'text-foreground-400 hover:text-foreground-100'}`}
               >
                 {item.label}
               </button>
@@ -234,7 +234,7 @@ function DocumentReviewPage() {
           <button
             type="button"
             onClick={() => toast.show('원본 파일 다운로드를 시작했습니다. 기준 버전이 기록됩니다.')}
-            className="flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-600/80 px-3 text-body text-foreground-200 transition hover:border-background-500 hover:bg-background-800/60"
+            className="flex h-10 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-600/80 px-3 text-body text-foreground-200 transition hover:border-background-500 hover:bg-background-800/60"
           >
             <i className="ri-download-2-line text-subtitle" /> 원본 다운로드
           </button>

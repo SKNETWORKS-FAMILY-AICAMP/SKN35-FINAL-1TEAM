@@ -7,6 +7,7 @@ import { PROJECT_CREATOR_LEVELS } from '../api/organizations'
 import type { Project } from '../api/project'
 import CreateProjectForm from '../components/CreateProjectForm'
 import InvitePLForm from '../components/InvitePLForm'
+import Page from '../components/Page'
 
 const STEPS = ['프로젝트 만들기', 'PL 초대']
 
@@ -24,13 +25,7 @@ function NewProjectPage() {
   const step = project ? 1 : 0
 
   return (
-    <div className="space-y-8">
-      <section>
-        <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.02em] text-foreground-50">
-          {project ? project.name : '프로젝트 만들기'}
-        </h1>
-      </section>
-
+    <Page title={project ? project.name : '프로젝트 만들기'}>
       <ol className="flex items-center gap-3">
         {STEPS.map((label, i) => (
           <li key={label} className="flex flex-1 items-center gap-2">
@@ -94,7 +89,7 @@ function NewProjectPage() {
           </div>
         </section>
       )}
-    </div>
+    </Page>
   )
 }
 

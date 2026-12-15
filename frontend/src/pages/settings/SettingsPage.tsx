@@ -5,6 +5,8 @@ import PLInvitePanel from './PLInvitePanel'
 import ProjectManagePanel from './ProjectManagePanel'
 import ProjectStatusButton from './ProjectStatusButton'
 import TeamsTab from './TeamsTab'
+import Page from '../../components/Page'
+import SegmentedTabs from '../../components/SegmentedTabs'
 
 type SettingsTab = 'teams' | 'invite' | 'project'
 
@@ -36,33 +38,15 @@ function SettingsPage() {
     setParams(key === 'teams' ? {} : { tab: key }, { replace: true })
 
   return (
-    <div className="mx-auto w-full max-w-[1120px] space-y-8 pb-16">
-      <section className="animate-fade-up">
-        <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.02em] text-foreground-50">
-          조직 관리
-        </h1>
-      </section>
-
+    <Page title="조직 관리">
       {tabs.length > 1 && (
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div
-            role="tablist"
-            aria-label="조직 관리"
-            className="inline-flex flex-wrap items-center gap-1 rounded-full border border-background-700/70 bg-background-900/60 p-1"
-          >
-            {tabs.map((t) => (
-              <button
-                key={t.key}
-                type="button"
-                role="tab"
-                aria-selected={tab === t.key}
-                onClick={() => selectTab(t.key)}
-                className={`h-8 cursor-pointer whitespace-nowrap rounded-full px-4 text-small transition ${tab === t.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedTabs
+            items={tabs.map((t) => ({ id: t.key, label: t.label }))}
+            value={tab}
+            onChange={selectTab}
+            label="조직 관리"
+          />
           {/* 종료는 되돌리기 어려운 동작이라 관리 박스와 떼어 오른쪽 위에 따로 둔다 */}
           {tab === 'project' && isPM && <ProjectStatusButton />}
         </div>
@@ -79,7 +63,7 @@ function SettingsPage() {
         {tab === 'invite' && <PLInvitePanel />}
         {tab === 'project' && <ProjectManagePanel />}
       </section>
-    </div>
+    </Page>
   )
 }
 

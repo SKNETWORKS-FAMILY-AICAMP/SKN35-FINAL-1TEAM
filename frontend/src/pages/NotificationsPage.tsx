@@ -20,6 +20,8 @@ import Toast from '../components/Toast'
 import { useCurrentUser } from '../hooks/useAuth'
 import { useMarkNotificationRead } from '../hooks/useNotificationRead'
 import { useToast } from '../hooks/useToast'
+import Page from '../components/Page'
+import SegmentedTabs, { type SegmentedTabItem } from '../components/SegmentedTabs'
 
 type Tab = 'received' | 'sent'
 
@@ -127,7 +129,7 @@ function EmptyState({
   message: string
 }) {
   return (
-    <div className="panel flex flex-col items-center gap-2 py-16 text-center">
+    <div className="flex flex-col items-center gap-2 py-16 text-center">
       <span
         className={`flex h-10 w-10 items-center justify-center rounded-full border border-background-600/70 ${iconColor}`}
       >
@@ -166,36 +168,19 @@ function NotificationsPage() {
 
   const unreadCount = unread.length
   const stats = tab === 'received' ? receivedStats(received, unreadCount) : sentStats(sent)
-  const tabs: { key: Tab; label: string }[] = [
-    { key: 'received', label: `받은 알림 ${formatUnreadCount(unreadCount)}` },
-    { key: 'sent', label: `보낸 변경 ${sent.length}` },
+  const tabs: SegmentedTabItem<Tab>[] = [
+    { id: 'received', label: '받은 알림', count: formatUnreadCount(unreadCount) },
+    { id: 'sent', label: '보낸 변경', count: sent.length },
   ]
 
   return (
-    <div className="space-y-5 pb-16">
-      <section className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-        <div>
-          <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.02em] text-foreground-50">
-            변경 알림
-          </h1>
-        </div>
-        <div className="flex h-9 w-fit items-center rounded-md border border-background-600/70 bg-background-900/60 p-1">
-          {tabs.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              onClick={() => setTab(item.key)}
-              className={`h-7 cursor-pointer whitespace-nowrap rounded-full px-3.5 text-small transition ${tab === item.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-      </section>
-
-      <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+    <Page
+      title="변경 알림"
+      actions={<SegmentedTabs items={tabs} value={tab} onChange={setTab} label="알림 구분" />}
+    >
+      <section className="panel grid grid-cols-1 divide-y divide-background-700/60 overflow-hidden sm:grid-cols-3 sm:divide-x sm:divide-y-0">
         {stats.map((stat) => (
-          <div key={stat.label} className="panel-flat px-4 py-3.5">
+          <div key={stat.label} className="px-5 py-4">
             <p className="text-small text-foreground-400">{stat.label}</p>
             <p className={`stat-value mt-2 text-[24px] leading-none ${stat.tone}`}>{stat.value}</p>
           </div>
@@ -212,11 +197,11 @@ function NotificationsPage() {
         />
       )}
       {tab === 'received' && receivedQuery.isSuccess && (
-        <section className="space-y-3">
+        <section className="panel divide-y divide-background-700/60 overflow-hidden">
           {received.map((n) => (
             <article
               key={n.id}
-              className={`panel p-4 transition md:p-5 ${n.unread ? 'border-background-600/90' : 'opacity-90 hover:opacity-100'}`}
+              className={`px-5 py-4 transition md:px-6 ${n.unread ? '' : 'opacity-75 hover:opacity-100'}`}
             >
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="flex min-w-0 items-start gap-2.5">
@@ -245,7 +230,7 @@ function NotificationsPage() {
 
               <SummaryLines lines={n.summary} />
 
-              <div className="mt-3.5 flex flex-wrap items-center gap-2 border-t border-background-700/60 pt-3">
+              <div className="mt-3 flex flex-wrap items-center gap-2">
                 <Link
                   to={n.href}
                   className="flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-background-600/80 px-2.5 py-1.5 text-small text-foreground-200 transition hover:border-primary-500/40 hover:text-primary-200"
@@ -330,12 +315,12 @@ function NotificationsPage() {
         />
       )}
       {tab === 'sent' && sentQuery.isSuccess && (
-        <section className="space-y-3">
+        <section className="panel divide-y divide-background-700/60 overflow-hidden">
           {sent.map((change) => {
             const answerable = change.targetTeams.filter((t) => t.state !== 'none')
             const doneCount = answerable.filter((t) => t.state === 'done').length
             return (
-              <article key={change.id} className="panel p-4 md:p-5">
+              <article key={change.id} className="px-5 py-4 md:px-6">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
@@ -361,7 +346,7 @@ function NotificationsPage() {
 
                 <SummaryLines lines={change.summary} />
 
-                <div className="mt-3.5 flex flex-wrap items-center gap-1.5 border-t border-background-700/60 pt-3">
+                <div className="mt-3 flex flex-wrap items-center gap-1.5">
                   <span className="mr-1 text-caption uppercase tracking-[0.14em] text-foreground-600">
                     영향 팀
                   </span>
@@ -417,7 +402,7 @@ function NotificationsPage() {
       )}
 
       <Toast message={toast.message} textSize="text-small" />
-    </div>
+    </Page>
   )
 }
 

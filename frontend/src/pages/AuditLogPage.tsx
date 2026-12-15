@@ -6,6 +6,8 @@ import { governanceQueries, type AuditLog, type AuditLogFilter } from '../api/go
 import Badge from '../components/Badge'
 import { useCurrentUser } from '../hooks/useAuth'
 import { useDebouncedValue } from '../hooks/useDebouncedValue'
+import Page from '../components/Page'
+import SegmentedTabs from '../components/SegmentedTabs'
 
 // 지금 기록하는 분류만 둔다 (확인·변경 요청, 특수 기록, AI 추론 로그는 기록이 생기면 추가)
 const CATEGORIES: { key: AuditLogFilter['category']; label: string }[] = [
@@ -65,32 +67,19 @@ function AuditLogPage() {
   const logs = data?.pages.flat() ?? []
 
   return (
-    <div className="mx-auto w-full max-w-[1120px] space-y-6 pb-16">
-      <section className="animate-fade-up">
-        <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.02em] text-foreground-50">
-          감사 · 추론 로그
-        </h1>
-      </section>
-
+    <Page title="감사 · 추론 로그">
       <section className="flex flex-wrap items-center gap-3">
-        <div className="flex flex-wrap items-center gap-1 rounded-full border border-background-700/70 bg-background-900/60 p-1">
-          {CATEGORIES.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              onClick={() => setCategory(item.key)}
-              aria-pressed={category === item.key}
-              className={`h-7 cursor-pointer whitespace-nowrap rounded-full px-3 text-small transition ${category === item.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
+        <SegmentedTabs
+          items={CATEGORIES.map((c) => ({ id: c.key ?? ('ALL' as const), label: c.label }))}
+          value={category ?? 'ALL'}
+          onChange={(id) => setCategory(id === 'ALL' ? null : id)}
+          label="기록 종류"
+        />
         <input
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
           placeholder="사람·문서·내용 검색"
-          className="h-9 min-w-[200px] flex-1 rounded-md border border-background-600/70 bg-background-800/50 px-3 text-body text-foreground-100 outline-none transition placeholder:text-foreground-600 focus:border-primary-500/60 md:max-w-[280px]"
+          className="h-10 min-w-[200px] flex-1 rounded-md border border-background-600/70 bg-background-800/50 px-3 text-body text-foreground-100 outline-none transition placeholder:text-foreground-600 focus:border-primary-500/60 md:max-w-[280px]"
         />
         <span className="ml-auto text-caption text-foreground-500">
           {logs.length}건{hasNextPage ? '+' : ''}
@@ -141,7 +130,7 @@ function AuditLogPage() {
           </button>
         </div>
       )}
-    </div>
+    </Page>
   )
 }
 

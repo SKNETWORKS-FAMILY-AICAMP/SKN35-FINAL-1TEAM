@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 
 import { askAssistant, type AnswerSource } from '../api/assistant'
 import { useCurrentUser } from '../hooks/useAuth'
+import Page from '../components/Page'
 
 interface Message {
   id: string
@@ -74,15 +75,7 @@ function AssistantPage() {
   }
 
   return (
-    <div className="space-y-4 pb-12">
-      <section className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-        <div>
-          <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.02em] text-foreground-50">
-            AI 어시스턴트
-          </h1>
-        </div>
-      </section>
-
+    <Page title="AI 어시스턴트">
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_300px]">
         <section className="panel flex h-[calc(100vh-290px)] min-h-[520px] flex-col overflow-hidden">
           <div className="flex items-center justify-between border-b border-background-700/60 px-4 py-2.5">
@@ -223,7 +216,7 @@ function AssistantPage() {
           </div>
         </aside>
       </div>
-    </div>
+    </Page>
   )
 }
 

@@ -6,6 +6,7 @@ import { governanceQueries, type TeamReadCount } from '../api/governance'
 import Badge from '../components/Badge'
 import RecentUpdates from '../components/RecentUpdates'
 import { useCurrentUser } from '../hooks/useAuth'
+import Page from '../components/Page'
 
 function ReadCounts({ counts }: { counts: TeamReadCount[] }) {
   if (counts.length === 0) return <span className="text-caption text-foreground-600">알림 전</span>
@@ -42,20 +43,36 @@ function OverviewPage() {
 
   const { stats } = overview
   const statCards = [
-    { label: '승인된 HEAD 문서', value: stats.head_documents, unit: '건', tone: 'text-foreground-50' },
-    { label: '승인 대기', value: stats.pending_approvals, unit: '건', hint: `평균 ${stats.avg_approval_days}일`, tone: 'text-foreground-50' },
-    { label: '미확인 알림', value: stats.unread_alerts, unit: '건', hint: `2일 경과 ${stats.overdue_alerts}건`, tone: 'text-amber-300' },
-    { label: '열린 변경 요청', value: stats.open_change_requests, unit: '건', tone: 'text-primary-300' },
+    {
+      label: '승인된 HEAD 문서',
+      value: stats.head_documents,
+      unit: '건',
+      tone: 'text-foreground-50',
+    },
+    {
+      label: '승인 대기',
+      value: stats.pending_approvals,
+      unit: '건',
+      hint: `평균 ${stats.avg_approval_days}일`,
+      tone: 'text-foreground-50',
+    },
+    {
+      label: '미확인 알림',
+      value: stats.unread_alerts,
+      unit: '건',
+      hint: `2일 경과 ${stats.overdue_alerts}건`,
+      tone: 'text-amber-300',
+    },
+    {
+      label: '열린 변경 요청',
+      value: stats.open_change_requests,
+      unit: '건',
+      tone: 'text-primary-300',
+    },
   ]
 
   return (
-    <div className="mx-auto w-full max-w-[1280px] space-y-10 pb-16">
-      <section className="animate-fade-up">
-        <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.02em] text-foreground-50">
-          전체 현황
-        </h1>
-      </section>
-
+    <Page title="전체 현황">
       <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {statCards.map((card) => (
           <div key={card.label} className="panel-flat px-4 py-4">
@@ -180,7 +197,7 @@ function OverviewPage() {
           <RecentUpdates projectId={project.project_id} />
         </aside>
       </div>
-    </div>
+    </Page>
   )
 }
 

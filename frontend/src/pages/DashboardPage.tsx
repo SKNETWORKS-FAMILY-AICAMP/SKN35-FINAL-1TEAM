@@ -12,6 +12,7 @@ import {
 import MyTasks from '../components/MyTasks'
 import RecentUpdates from '../components/RecentUpdates'
 import { useCurrentUser } from '../hooks/useAuth'
+import Page from '../components/Page'
 
 const METRIC_LINKS: Partial<Record<ProjectMetric['key'], string>> = {
   headDocuments: '/documents',
@@ -56,38 +57,29 @@ function DashboardPage() {
   const visibleMetrics = [...computedMetrics, ...metrics.filter((m) => m.key === 'confirmRate')]
 
   return (
-    <div className="space-y-6 pb-12">
-      {/* 머리: 프로젝트 이름 + 핵심 지표 (변경 제출 버튼은 상단 헤더에 이미 있다) */}
-      <section className="flex animate-fade-up flex-col gap-5 xl:flex-row xl:items-end xl:justify-between">
-        <div className="min-w-0">
-          <p className="text-small text-foreground-500">
-            {PROJECT_STATUS_LABEL[project.status]} · {formatDate(project.created_at)} 시작
-          </p>
-          <h1 className="mt-1 truncate text-[24px] font-semibold leading-tight tracking-[-0.02em] text-foreground-50">
-            {project.name}
-          </h1>
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <dl className="flex flex-1 divide-x divide-background-700/70 rounded-md border border-background-700/70 bg-background-900/40 sm:flex-none">
-            {visibleMetrics.map((metric) => (
-              <Link
-                key={metric.key}
-                to={METRIC_LINKS[metric.key]!}
-                className="flex min-w-0 flex-1 cursor-pointer flex-col px-4 py-2.5 transition first:rounded-l-md last:rounded-r-md hover:bg-background-800/60 sm:min-w-[112px]"
-              >
-                <dt className="truncate text-caption text-foreground-500">{metric.label}</dt>
-                <dd className="mt-0.5 text-[22px] font-light leading-none tracking-[-0.03em] text-foreground-50">
-                  {metric.value}
-                  <span className="ml-1 text-small font-normal tracking-normal text-foreground-500">
-                    {metric.unit}
-                  </span>
-                </dd>
-              </Link>
-            ))}
-          </dl>
-        </div>
-      </section>
-
+    <Page
+      title={project.name}
+      meta={`${PROJECT_STATUS_LABEL[project.status]} · ${formatDate(project.created_at)} 시작`}
+      actions={
+        <dl className="flex divide-x divide-background-700/70 rounded-md border border-background-700/70 bg-background-900/40 sm:flex-none">
+          {visibleMetrics.map((metric) => (
+            <Link
+              key={metric.key}
+              to={METRIC_LINKS[metric.key]!}
+              className="flex min-w-0 flex-1 cursor-pointer flex-col px-4 py-2.5 transition first:rounded-l-md last:rounded-r-md hover:bg-background-800/60 sm:min-w-[112px]"
+            >
+              <dt className="truncate text-caption text-foreground-500">{metric.label}</dt>
+              <dd className="mt-0.5 text-[22px] font-light leading-none tracking-[-0.03em] text-foreground-50">
+                {metric.value}
+                <span className="ml-1 text-small font-normal tracking-normal text-foreground-500">
+                  {metric.unit}
+                </span>
+              </dd>
+            </Link>
+          ))}
+        </dl>
+      }
+    >
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="space-y-6 lg:col-span-8">
           <MyTasks
@@ -185,7 +177,7 @@ function DashboardPage() {
           <RecentUpdates projectId={project.project_id} limit={8} />
         </aside>
       </div>
-    </div>
+    </Page>
   )
 }
 

@@ -71,12 +71,9 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
             총 {changeItems.length}건
           </span>
         </div>
-        <div className="mt-3 grid grid-cols-3 gap-2">
+        <div className="mt-3 grid grid-cols-3 divide-x divide-background-700/60">
           {CHANGE_TYPES.map((type) => (
-            <div
-              key={type}
-              className="rounded-md border border-background-700/70 bg-background-800/40 px-2 py-2 text-center"
-            >
+            <div key={type} className="px-2 py-1 text-center">
               <p className={`stat-value text-heading leading-none ${CHANGE_STYLE[type].text}`}>
                 {counts[type]}
               </p>
@@ -138,12 +135,9 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
             {doneCount}/{review.teams.length}팀 응답
           </span>
         </div>
-        <ul className="mt-3 space-y-2">
+        <ul className="mt-2 divide-y divide-background-700/60">
           {review.teams.map((team) => (
-            <li
-              key={team.name}
-              className="flex items-center justify-between gap-2 rounded-md border border-background-700/70 bg-background-800/30 px-2.5 py-2"
-            >
+            <li key={team.name} className="flex items-center justify-between gap-2 py-2.5">
               <span className="flex items-center gap-1.5 text-body text-foreground-100">
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${team.state === 'done' ? 'bg-accent-400' : 'bg-amber-400'}`}

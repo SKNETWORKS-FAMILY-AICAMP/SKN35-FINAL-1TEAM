@@ -9,6 +9,7 @@ import {
 } from '../api/notifications'
 import Drawer from './Drawer'
 import { QueryError, SkeletonRows } from './QueryState'
+import SegmentedTabs from './SegmentedTabs'
 
 type Filter = 'all' | 'approval' | 'change'
 
@@ -79,27 +80,8 @@ function NotificationDrawer({ onClose }: NotificationDrawerProps) {
         </Link>
       }
     >
-      <div role="tablist" aria-label="알림 종류" className="flex gap-1 px-5 pb-2 pt-4">
-        {filters.map((f) => {
-          const active = filter === f.id
-          return (
-            <button
-              key={f.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setFilter(f.id)}
-              className={`flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-small transition ${active ? 'bg-primary-500/15 text-primary-200' : 'text-foreground-400 hover:bg-background-800/70 hover:text-foreground-100'}`}
-            >
-              {f.label}
-              <span
-                className={`tabular-nums ${active ? 'text-primary-300' : 'text-foreground-600'}`}
-              >
-                {f.count}
-              </span>
-            </button>
-          )
-        })}
+      <div className="px-5 pb-2 pt-4">
+        <SegmentedTabs items={filters} value={filter} onChange={setFilter} label="알림 종류" />
       </div>
 
       {unreadQuery.isLoading && <SkeletonRows rows={4} className="px-5 pt-2" />}

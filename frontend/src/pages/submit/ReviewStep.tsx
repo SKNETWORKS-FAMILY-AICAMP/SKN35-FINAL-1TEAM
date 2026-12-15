@@ -169,13 +169,13 @@ function ReviewStep({
           <span className="flex items-center gap-1.5 text-caption uppercase tracking-[0.16em] text-foreground-600">
             <i className="ri-flask-line text-body" /> 결과 시나리오 (데모)
           </span>
-          <div className="flex h-8 items-center rounded-full border border-background-600/70 bg-background-900/60 p-1">
+          <div className="flex h-9 items-center gap-0.5 rounded-md border border-background-700/70 bg-background-900/60 p-1">
             {SCENARIOS.map((item) => (
               <button
                 key={item.key}
                 type="button"
                 onClick={() => setScenario(item.key)}
-                className={`h-6 cursor-pointer whitespace-nowrap rounded-full px-3 text-small transition ${scenario === item.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
+                className={`h-[26px] cursor-pointer whitespace-nowrap rounded-sm px-3 text-small transition ${scenario === item.key ? 'bg-background-700 font-medium text-foreground-50' : 'text-foreground-400 hover:text-foreground-100'}`}
               >
                 {item.label}
               </button>

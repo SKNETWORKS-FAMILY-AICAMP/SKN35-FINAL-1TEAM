@@ -4,6 +4,7 @@ import { Link } from 'react-router'
 import type { ReceivedNotification } from '../api/notifications'
 import type { PendingApproval } from '../api/project'
 import { QueryError, SkeletonRows } from './QueryState'
+import SegmentedTabs from './SegmentedTabs'
 
 const PREVIEW = 6
 
@@ -76,28 +77,7 @@ function MyTasks({ approvals, unread, loading = false, failed = false, onRetry }
         <h2 id="my-tasks-title" className="text-subtitle font-semibold text-foreground-50">
           내 할 일
         </h2>
-        <div role="tablist" aria-label="할 일 종류" className="flex gap-1">
-          {tabs.map((t) => {
-            const active = tab === t.id
-            return (
-              <button
-                key={t.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setTab(t.id)}
-                className={`flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-small transition ${active ? 'bg-primary-500/15 text-primary-200' : 'text-foreground-400 hover:bg-background-800/70 hover:text-foreground-100'}`}
-              >
-                {t.label}
-                <span
-                  className={`tabular-nums ${active ? 'text-primary-300' : 'text-foreground-600'}`}
-                >
-                  {t.count}
-                </span>
-              </button>
-            )
-          })}
-        </div>
+        <SegmentedTabs items={tabs} value={tab} onChange={setTab} label="할 일 종류" />
       </div>
 
       {loading && <SkeletonRows rows={3} className="mt-4" />}

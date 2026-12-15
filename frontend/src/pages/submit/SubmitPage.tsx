@@ -16,6 +16,7 @@ import { useCurrentUser } from '../../hooks/useAuth'
 import AnalyzingStep from './AnalyzingStep'
 import ReviewStep from './ReviewStep'
 import UploadStep from './UploadStep'
+import Page from '../../components/Page'
 
 const STEPS = ['업로드', '변경 분석', '영향 팀 확인', '승인 요청']
 
@@ -200,13 +201,7 @@ function SubmitPage() {
   const currentStep = approvalSent ? 3 : analysisDone ? 2 : versionId != null ? 1 : 0
 
   return (
-    <div className="space-y-6 pb-16">
-      <section>
-        <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.02em] text-foreground-50">
-          변경 제출
-        </h1>
-      </section>
-
+    <Page title="변경 제출">
       <Stepper current={currentStep} />
 
       {currentStep === 0 && (
@@ -300,7 +295,7 @@ function SubmitPage() {
           </div>
         </section>
       )}
-    </div>
+    </Page>
   )
 }
 

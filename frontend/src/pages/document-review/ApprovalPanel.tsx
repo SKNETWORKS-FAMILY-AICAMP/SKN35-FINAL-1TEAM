@@ -115,7 +115,7 @@ function ApprovalPanel({
       )}
 
       {rejectOpen && status === 'pending' && (
-        <div className="mt-4 rounded-md border border-background-700/70 bg-background-900/60 p-3.5">
+        <div className="mt-4 border-t border-background-700/60 pt-4">
           <label className="block">
             <span className="mb-1.5 block text-small text-foreground-400">반려 사유</span>
             <textarea

@@ -82,8 +82,8 @@ function SubmitterPanel({ review, onNotify }: SubmitterPanelProps) {
         </Badge>
       </div>
 
-      <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-3">
-        <div className="rounded-md border border-background-700/70 bg-background-900/40 p-3.5 lg:col-span-2">
+      <div className="mt-4 grid grid-cols-1 gap-4 border-t border-background-700/60 pt-4 lg:grid-cols-3">
+        <div className="lg:col-span-2">
           <p className="text-small text-foreground-400">
             승인권자 <span className="text-foreground-100">{review.approver}</span>
           </p>
@@ -118,7 +118,7 @@ function SubmitterPanel({ review, onNotify }: SubmitterPanelProps) {
           )}
         </div>
 
-        <div className="flex flex-col gap-2 rounded-md border border-background-700/70 bg-background-900/40 p-3.5">
+        <div className="flex flex-col justify-end gap-2">
           <button
             type="button"
             onClick={() => setCancelOpen(true)}
