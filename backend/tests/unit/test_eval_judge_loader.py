@@ -81,7 +81,7 @@ def test_minor_check_uses_pipeline_rule_on_documents(tmp_path):
     def check(text, *, gold_diff=False):
         new = tmp_path / f"new{len(list(tmp_path.iterdir()))}.md"
         new.write_text(f"# 설계\n\n{text}\n", encoding="utf-8")
-        scenario = SimpleNamespace(file=new, docs=None, document="설계서")
+        scenario = SimpleNamespace(file=new, docs=None, document="설계서", set="기존")
         return eval_judge.minor_check(data, parsed, scenario, gold_diff=gold_diff)
 
     assert check("결재 후 배송하지 안는다.").is_minor          # 받침 오타

@@ -56,8 +56,8 @@ from app.intelligence.judge.inputs import (
     TeamSignals,
     build_judge_input,
 )
-from app.intelligence.judge.llm import judge
 from app.intelligence.judge.outline import outline
+from app.intelligence.judge.split import judge_plan, plan_chunks
 from app.intelligence.summary.llm import build_summary_input, summarize
 from app.pipeline.entities.extract import extract_entities
 from app.pipeline.models import ParsedDocument
@@ -230,17 +230,21 @@ def _judge(
         for team in info.get("teams", [])
     }
     owner = teams.get(info.get("owner_team_id"))
-    problem = build_judge_input(
-        document_name=info.get("document_name", ""),
-        owner_team=owner,
-        rows=rows,
-        teams=teams.values(),
-        document_team_private=bool(info.get("document_team_private")),
-        signals=signals,
-    )
+
+    def build(part: list[dict]) -> dict:
+        return build_judge_input(
+            document_name=info.get("document_name", ""),
+            owner_team=owner,
+            rows=part,
+            teams=teams.values(),
+            document_team_private=bool(info.get("document_team_private")),
+            signals=signals,
+        )
+
     model = model_name()
     effort = reasoning_effort("LLM_JUDGE_REASONING_EFFORT")
-    result = judge(problem, client=with_reasoning(client, model, effort), model=model)
+    # 문제지가 상한(12k 토큰)을 넘으면 나눠서 동시에 판정하고 합친다. 수정본은 거의 1조각 = judge() 한 번 (judge/split.py)
+    result = judge_plan(plan_chunks(rows, build), client=with_reasoning(client, model, effort), model=model)
     impact_teams = [
         {
             "name": teams[item.team_id].name,
@@ -259,6 +263,10 @@ def _judge(
         "input_tokens": result.input_tokens,
         "output_tokens": result.output_tokens,
         "fallback_team_ids": list(result.fallback_team_ids),
+        "chunks": result.chunks,                                   # 나눈 조각 수
+        "unseen_changes": result.unseen_changes,                   # 못 본 행 (조각 수 초과·조각 실패·칸 잘림)
+        "truncated_team_ids": list(result.truncated_team_ids),     # 그 때문에 '영향 있음·낮음'으로 바꾼 팀
+        "change_locations": {str(no): loc for no, loc in result.change_locations.items()},   # 근거 번호 → 행 위치
     }
     return impact_teams, log
 
