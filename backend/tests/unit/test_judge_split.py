@@ -4,6 +4,8 @@ import json
 from functools import partial
 from types import SimpleNamespace
 
+import httpx
+import openai
 import pytest
 
 from app.intelligence.judge import split
@@ -28,17 +30,31 @@ def build(rows):
     return build_judge_input(document_name="요구사항정의서", owner_team=OWNER, rows=rows, teams=[OWNER, ORDER, QA])
 
 
-class FakeClient:
-    """'SFR-090'이 들어 있는 조각에서만 주문팀이 영향 있음. fail에 든 SFR이 보이는 조각은 오류."""
+REQUEST = httpx.Request("POST", "https://api.openai.com/v1/responses")
 
-    def __init__(self, fail: str = ""):
-        self.fail = fail
+
+def timeout() -> Exception:
+    return openai.APITimeoutError(request=REQUEST)
+
+
+def rate_limited() -> Exception:
+    return openai.RateLimitError("호출 수 제한", response=httpx.Response(429, request=REQUEST), body=None)
+
+
+class FakeClient:
+    """'SFR-090'이 들어 있는 조각에서만 주문팀이 영향 있음. fail에 든 SFR이 보이는 조각은 error() 오류."""
+
+    def __init__(self, fail: str = "", error=timeout, times: int = 10**9):
+        self.fail, self.error, self.times = fail, error, times   # times: 처음 몇 번만 실패하고 그 뒤로는 답한다
+        self.asked: list[str] = []                               # 부른 조각의 첫 행 위치 (다시 부른 조각 확인용)
         self.responses = self
 
     def parse(self, *, model, instructions, input, text_format):
         problem = json.loads(input)
-        if self.fail and self.fail in input:
-            raise TimeoutError("조각 시간 초과")
+        self.asked.append(problem["changes"][0]["location"])
+        if self.fail and self.fail in input and self.times > 0:
+            self.times -= 1
+            raise self.error()
         hit = [c["no"] for c in problem["changes"] if "SFR-090" in c["location"]]
         teams = [TeamJudgment(team_id=t["team_id"], reason=f"조각 {problem['changes'][0]['location']}",
                               evidence=Evidence(change_nos=hit if t["team_id"] == 2 else [], shared_entities=[],
@@ -113,8 +129,35 @@ def test_못_본_부분이_있으면_영향_없음을_영향_있음_낮음으로
 def test_조각이_모두_실패하면_오류를_올린다():
     plan = split.plan_chunks([row("1. 기능", 1)], build)
 
-    with pytest.raises(TimeoutError):
+    with pytest.raises(openai.APITimeoutError):
         split.judge_plan(plan, client=FakeClient(fail="SFR-001"), model="test")
+
+
+def two_chunks(monkeypatch):
+    rows = [row("1. 회원", 1), row("2. 주문", 90)]
+    base = split.estimate_tokens(build([]))
+    per_row = split.estimate_tokens(build([rows[0]])) - base
+    monkeypatch.setattr(split, "CHUNK_TOKENS", base + per_row + 5)   # 한 조각에 1행
+    monkeypatch.setattr(split, "RETRY_WAIT_SECONDS", 0)
+    return split.plan_chunks(rows, build)
+
+
+def test_일시적인_오류가_난_조각만_다시_부른다(monkeypatch):
+    # 호출 수 제한은 잠깐 뒤 다시 하면 된다. '못 본 부분'으로 넘기면 '영향 없음' 팀이 전부 '있음·낮음'이 된다
+    client = FakeClient(fail="SFR-001", error=rate_limited, times=1)
+
+    result = split.judge_plan(two_chunks(monkeypatch), client=client, model="test")
+
+    assert sorted(client.asked) == ["1. 회원 > SFR-001", "1. 회원 > SFR-001", "2. 주문 > SFR-090"]  # 성공한 조각은 한 번만
+    assert (result.unseen_changes, result.truncated_team_ids, result.output.teams[0].affected) == (0, (), True)
+
+
+def test_다시_불러도_안_되면_오류를_올려_워커가_다시_시도하게_한다(monkeypatch):
+    client = FakeClient(fail="SFR-001", error=rate_limited)
+
+    with pytest.raises(openai.RateLimitError):
+        split.judge_plan(two_chunks(monkeypatch), client=client, model="test")
+    assert client.asked.count("1. 회원 > SFR-001") == 1 + split.CHUNK_RETRIES
 
 
 def test_노이즈_행은_조각에서도_빠진다():

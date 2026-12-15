@@ -28,6 +28,7 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 
+import openai
 from openai import OpenAI
 
 from app.intelligence.judge.llm import JudgeResult, judge
@@ -43,6 +44,12 @@ CONTEXT_CHARS = 40      # 칸 값 줄이기: 바뀐 곳 앞뒤로 남길 글자 
 CHARS_PER_TOKEN = 2.0
 UNSEEN_REASON = "내용 {n}건을 보지 못해 놓치지 않도록 영향 있음으로 두었습니다. 직접 확인이 필요합니다."
 CONFIDENCE_ORDER = {"낮음": 0, "중간": 1, "높음": 2}
+# 잠깐 기다렸다 다시 하면 되는 오류 (호출 수 제한·연결·서버, 워커 impact.TRANSIENT_ERRORS와 같은 묶음).
+# 이 오류가 난 조각만 기다렸다가 다시 부른다 (성공한 조각은 다시 부르지 않는다). 그래도 안 되면 오류를 올려
+# 부르는 쪽(워커)이 작업 전체를 다시 시도하게 한다. 시간 초과는 다시 해도 같으므로 '못 본 부분'
+RETRY_ERRORS = (openai.RateLimitError, openai.APIConnectionError, openai.InternalServerError)
+CHUNK_RETRIES = 2          # 실패한 조각만 다시 부르는 횟수
+RETRY_WAIT_SECONDS = 5.0   # n번째 다시 부르기 전에 n × 이 값만큼 기다린다 (5초, 10초)
 
 
 @dataclass(frozen=True)
@@ -145,17 +152,37 @@ def shorten(before: str, after: str) -> tuple[str, str, bool]:
 
 
 def judge_plan(plan: Plan, *, client: OpenAI, model: str, recency_rule: bool = False) -> JudgeResult:
-    """조각을 동시에 판정하고 합친다. 조각이 하나도 답하지 못하면 첫 오류를 그대로 올린다 (judge와 같은 규칙)."""
+    """조각을 동시에 판정하고 합친다.
+
+    오류를 그대로 올리는 경우 (judge와 같은 규칙: 실패를 '영향 있음'으로 덮지 않는다)
+      - 조각이 하나도 답하지 못함
+      - 일시적인 오류(RETRY_ERRORS)가 난 조각을 CHUNK_RETRIES번 다시 불러도 안 됨 → 부르는 쪽이 다시 시도한다
+    그 밖의 조각 실패(시간 초과 등)는 '못 본 부분'이다.
+    """
     started = time.perf_counter()
-    with ThreadPoolExecutor(max(1, len(plan.chunks))) as pool:
-        futures = [pool.submit(judge, c.problem, client=client, model=model, recency_rule=recency_rule)
-                   for c in plan.chunks]
-    outcomes: list[JudgeResult | Exception] = []
-    for future in futures:
-        try:
-            outcomes.append(future.result())
-        except Exception as exc:  # noqa: BLE001 — 조각 하나의 실패는 '못 본 부분'으로 처리한다
-            outcomes.append(exc)
+
+    def run(chunks: Sequence[Chunk]) -> list[JudgeResult | Exception]:
+        with ThreadPoolExecutor(max(1, len(chunks))) as pool:
+            futures = [pool.submit(judge, c.problem, client=client, model=model, recency_rule=recency_rule)
+                       for c in chunks]
+        results: list[JudgeResult | Exception] = []
+        for future in futures:
+            try:
+                results.append(future.result())
+            except Exception as exc:  # noqa: BLE001 — 조각 하나의 실패는 다시 부르거나 '못 본 부분'으로 처리한다
+                results.append(exc)
+        return results
+
+    outcomes = run(plan.chunks)
+    for attempt in range(1, CHUNK_RETRIES + 1):
+        again = [i for i, r in enumerate(outcomes) if _retryable(r)]
+        if not again:
+            break
+        time.sleep(RETRY_WAIT_SECONDS * attempt)
+        for i, result in zip(again, run([plan.chunks[i] for i in again]), strict=True):
+            outcomes[i] = result
+    if retry := [r for r in outcomes if _retryable(r)]:
+        raise retry[0]
     done = [(c, r) for c, r in zip(plan.chunks, outcomes, strict=True) if isinstance(r, JudgeResult)]
     if not done:
         raise next(r for r in outcomes if isinstance(r, Exception))
@@ -188,6 +215,11 @@ def judge_plan(plan: Plan, *, client: OpenAI, model: str, recency_rule: bool = F
         truncated_team_ids=truncated_ids,
         change_locations={no: locations[no] for no in cited},
     )
+
+
+def _retryable(outcome: JudgeResult | Exception) -> bool:
+    # 시간 초과(APITimeoutError)는 연결 오류의 하위 종류지만 다시 해도 같으므로 뺀다
+    return isinstance(outcome, RETRY_ERRORS) and not isinstance(outcome, openai.APITimeoutError)
 
 
 def _judgment(result: JudgeResult, team_id: int) -> TeamJudgment:
