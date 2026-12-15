@@ -30,10 +30,6 @@ function NewProjectPage() {
         <h1 className="mt-3 text-[28px] font-light leading-tight text-foreground-50 md:text-[34px]">
           {project ? project.name : '프로젝트 만들기'}
         </h1>
-        <p className="mt-2 text-body leading-relaxed text-foreground-400">
-          프로젝트를 만든 사람이 PM이 됩니다. PM은 PL만 초대하고, 각 PL이 자기 팀을 만들어 팀원을
-          초대합니다.
-        </p>
       </section>
 
       <ol className="flex items-center gap-3">
@@ -63,8 +59,7 @@ function NewProjectPage() {
           <div>
             <h2 className="text-title text-foreground-50">PL 초대</h2>
             <p className="mt-1 text-small leading-relaxed text-foreground-500">
-              팀을 맡을 PL을 고르세요. 초대를 받은 PL은 "참여하기"를 누르면 팀 이름·설명·키워드를
-              입력해 팀을 만들고 팀원을 초대합니다.
+              팀을 맡을 PL을 고르세요.
             </p>
           </div>
           {invitedCount > 0 && (

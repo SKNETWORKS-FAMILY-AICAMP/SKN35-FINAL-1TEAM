@@ -69,10 +69,6 @@ function DocumentsPage() {
             <span className="font-semibold">기준</span>{' '}
             <span className="font-light text-foreground-200">문서</span>
           </h1>
-          <p className="mt-2 max-w-xl text-lead leading-relaxed text-foreground-400">
-            승인된 HEAD 버전과 공개 범위를 확인합니다. 버전은 문서마다 따로 매겨지고, 승인 대기 중인
-            제출본은 ‘검토 중’으로 표시됩니다.
-          </p>
         </div>
         <Link
           to="/submit"

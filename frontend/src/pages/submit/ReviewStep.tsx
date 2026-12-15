@@ -245,8 +245,7 @@ function ReviewStep({
           <div className="panel p-4 md:p-5">
             <h2 className="text-subtitle text-foreground-50">영향 팀 확인</h2>
             <p className="mt-1 text-small leading-relaxed text-foreground-500">
-              AI가 영향 있다고 판정한 팀은 이미 알림 대상에 포함되어 있습니다. 불필요한 팀만
-              제외하세요.
+              불필요한 팀은 제외하세요.
             </p>
             {teamsPending && teams.length === 0 && (
               <p className="mt-3 flex items-center gap-1.5 text-small text-foreground-500">
@@ -365,7 +364,7 @@ function ReviewStep({
                 <Badge icon="ri-time-line">준비 중</Badge>
               </div>
               <p className="mt-3 rounded-md border border-background-700/70 bg-background-800/30 px-3 py-2.5 text-small leading-relaxed text-foreground-400">
-                AI가 요약을 만들고 있어요. 그동안 바뀐 내용은 왼쪽 변경 목록을 확인하세요.
+                AI가 요약을 만들고 있어요.
               </p>
               <label className="mt-3 block">
                 <span className="mb-1 block text-caption text-foreground-500">요약 직접 작성</span>

@@ -74,7 +74,7 @@ function SubmitterPanel({ review, onNotify }: SubmitterPanelProps) {
         <div>
           <h2 className="text-title font-medium text-foreground-50">내 제출</h2>
           <p className="mt-1 text-small text-foreground-500">
-            승인 대기 중입니다. 승인권자가 자리를 비웠으면 바꾸고, 내용을 고쳐야 하면 제출을 취소하고 다시 올리세요.
+            승인 대기 중입니다.
           </p>
         </div>
         <Badge tone="warning" icon="ri-time-line">

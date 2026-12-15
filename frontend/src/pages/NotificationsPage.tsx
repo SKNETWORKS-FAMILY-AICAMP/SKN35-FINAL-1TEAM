@@ -38,7 +38,6 @@ interface Stat {
   label: string
   value: number
   tone: string
-  hint: string
 }
 
 // 미확인 수는 목록(최근 100건)이 아니라 unread 조회로 센다
@@ -48,19 +47,16 @@ function receivedStats(items: ReceivedNotification[], unreadCount: number): Stat
       label: '미확인',
       value: unreadCount,
       tone: 'text-red-300',
-      hint: '빨간 점으로 표시',
     },
     {
       label: '2일 경과',
       value: items.filter((n) => n.overdue).length,
       tone: 'text-amber-300',
-      hint: '자동 리마인드 대상',
     },
     {
       label: '확인 완료',
       value: items.filter((n) => !n.unread).length,
       tone: 'text-accent-400',
-      hint: '누가 눌렀는지 기록',
     },
   ]
 }
@@ -95,18 +91,16 @@ function sentStats(items: SentChange[]): Stat[] {
   const teams = items.flatMap((c) => c.targetTeams).filter((t) => t.state !== 'none')
   const done = teams.filter((t) => t.state === 'done').length
   return [
-    { label: '확인 완료 팀', value: done, tone: 'text-accent-400', hint: '영향 팀 응답 기준' },
+    { label: '확인 완료 팀', value: done, tone: 'text-accent-400' },
     {
       label: '미확인 팀',
       value: teams.length - done,
       tone: 'text-amber-300',
-      hint: '아직 응답 없음',
     },
     {
       label: '확인 완료한 변경',
       value: items.filter((c) => c.status === '확인 완료').length,
       tone: 'text-primary-300',
-      hint: '모든 팀 확인',
     },
   ]
 }
@@ -147,7 +141,7 @@ function EmptyState({
 function NotificationsPage() {
   const queryClient = useQueryClient()
   const toast = useToast()
-  const { can } = useCurrentUser()
+  const { can, project } = useCurrentUser()
   const [tab, setTab] = useState<Tab>('received')
   const [requestTarget, setRequestTarget] = useState<ReceivedNotification | null>(null)
 
@@ -181,15 +175,11 @@ function NotificationsPage() {
     <div className="space-y-5 pb-16">
       <section className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <p className="overline">SHOP · 쇼핑몰 구축 · 알림</p>
+          <p className="overline">{project.name} · 알림</p>
           <h1 className="mt-3 text-[28px] leading-tight text-foreground-50 md:text-[34px]">
             <span className="font-semibold">변경</span>{' '}
             <span className="font-light text-foreground-200">알림</span>
           </h1>
-          <p className="mt-2 max-w-2xl text-lead leading-relaxed text-foreground-400">
-            확정된 변경만 발송됩니다. 내가 받은 변경과 내가 보낸 변경의 확인 상태를 탭으로 나눠
-            봅니다.
-          </p>
         </div>
         <div className="flex h-9 w-fit items-center rounded-md border border-background-600/70 bg-background-900/60 p-1">
           {tabs.map((item) => (
@@ -210,7 +200,6 @@ function NotificationsPage() {
           <div key={stat.label} className="panel-flat px-4 py-3.5">
             <p className="text-small text-foreground-400">{stat.label}</p>
             <p className={`stat-value mt-2 text-[24px] leading-none ${stat.tone}`}>{stat.value}</p>
-            <p className="mt-1.5 text-caption text-foreground-600">{stat.hint}</p>
           </div>
         ))}
       </section>

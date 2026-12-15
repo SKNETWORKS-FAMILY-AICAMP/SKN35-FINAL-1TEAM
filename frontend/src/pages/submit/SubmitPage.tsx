@@ -207,10 +207,6 @@ function SubmitPage() {
           <span className="font-semibold">변경</span>{' '}
           <span className="font-light text-foreground-200">제출</span>
         </h1>
-        <p className="mt-2 max-w-2xl text-body leading-relaxed text-foreground-400">
-          팀 안 작업은 원래 쓰던 도구에서 그대로 하고, 확정하려는 산출물만 여기에 한 번 올립니다.
-          승인 전 제출본은 제출자·승인자·같은 팀만 볼 수 있습니다.
-        </p>
       </section>
 
       <Stepper current={currentStep} />

@@ -19,27 +19,30 @@ function RecentUpdates({ projectId, limit = 5, className = '' }: RecentUpdatesPr
 
   return (
     <section className={className}>
-      <div className="flex items-baseline justify-between gap-3">
-        <h2 className="text-title font-normal tracking-[-0.02em] text-foreground-50">
-          최근 업데이트
-        </h2>
-        <span className="text-small text-foreground-500">최근 {recent.length}건</span>
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="text-subtitle font-medium text-foreground-50">최근 업데이트</h2>
+        <Link
+          to="/documents"
+          className="flex cursor-pointer items-center gap-0.5 whitespace-nowrap text-small text-foreground-400 transition hover:text-primary-300"
+        >
+          전체 보기 <i className="ri-arrow-right-s-line" />
+        </Link>
       </div>
       {recent.length === 0 ? (
-        <p className="mt-3 text-body text-foreground-500">아직 승인된 문서가 없습니다.</p>
+        <p className="mt-4 text-body text-foreground-500">승인된 문서가 없습니다.</p>
       ) : (
-        <ul className="mt-3">
+        <ul className="mt-2">
           {recent.map((doc) => (
             <li key={doc.id} className="border-b border-background-800/70 last:border-0">
               <Link
                 to={documentPath(doc)}
-                className="flex cursor-pointer items-center justify-between gap-4 py-4 transition hover:text-primary-200"
+                className="group flex cursor-pointer items-center justify-between gap-4 py-3"
               >
                 <span className="min-w-0">
-                  <span className="block truncate text-lead text-foreground-200">
+                  <span className="block truncate text-body text-foreground-100 transition group-hover:text-primary-200">
                     {doc.name} <span className="text-foreground-600">v{doc.version}</span>
                   </span>
-                  <span className="mt-1 block truncate text-small text-foreground-600">
+                  <span className="mt-0.5 block truncate text-small text-foreground-500">
                     {doc.team} · {doc.updatedAt}
                     {doc.summary && ` · ${doc.summary}`}
                   </span>

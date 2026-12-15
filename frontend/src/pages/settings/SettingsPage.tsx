@@ -45,10 +45,6 @@ function SettingsPage() {
         <h1 className="mt-4 text-[30px] font-light leading-[1.15] tracking-[-0.03em] text-foreground-50 md:text-[38px]">
           {project.name}
         </h1>
-        <p className="mt-3 max-w-xl text-lead leading-[1.8] text-foreground-400">
-          PM은 PL을 초대하고, PL은 초대를 수락하면서 자기 팀을 만들어 팀원을 초대합니다. 팀은 영향 팀
-          알림의 단위이고, 제출자는 PM과 자기 팀 PL 중 1명을 승인권자로 고릅니다.
-        </p>
       </section>
 
       {tabs.length > 1 && (

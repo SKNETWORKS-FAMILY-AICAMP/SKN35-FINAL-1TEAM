@@ -64,8 +64,7 @@ function ApprovalPanel({
         <div>
           <h2 className="text-title font-medium text-foreground-50">승인 처리</h2>
           <p className="mt-1 text-small text-foreground-500">
-            승인권자로 처리합니다. 승인하면 {review.candidateVersion}이 HEAD가 되고 영향 팀에 요약이
-            발송됩니다.
+            승인하면 {review.candidateVersion}이 HEAD가 되고 영향 팀에 요약이 발송됩니다.
           </p>
         </div>
         <Badge tone="warning" icon="ri-checkbox-circle-line">

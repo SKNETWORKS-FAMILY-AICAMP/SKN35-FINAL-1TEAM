@@ -55,10 +55,6 @@ function OverviewPage() {
         <h1 className="mt-4 text-[30px] font-light leading-[1.15] tracking-[-0.03em] text-foreground-50 md:text-[38px]">
           프로젝트 전체 현황
         </h1>
-        <p className="mt-3 max-w-2xl text-lead leading-[1.8] text-foreground-400">
-          PM·PMO는 모든 팀과 문서의 진행 상황을 봅니다. 알림은 승인권자로 지정된 건만 받고, 나머지
-          변경은 최근 업데이트에서 확인합니다.
-        </p>
       </section>
 
       <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">

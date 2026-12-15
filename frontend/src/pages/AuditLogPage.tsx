@@ -71,10 +71,6 @@ function AuditLogPage() {
         <h1 className="mt-4 text-[30px] font-light leading-[1.15] tracking-[-0.03em] text-foreground-50 md:text-[38px]">
           감사 · 추론 로그
         </h1>
-        <p className="mt-3 max-w-2xl text-lead leading-[1.8] text-foreground-400">
-          HEAD 문서 열람·다운로드와 업로드·승인·반려 기록을 남깁니다. 자기 승인과 승인 없는
-          덮어쓰기는 따로 표시합니다.
-        </p>
       </section>
 
       <section className="flex flex-wrap items-center gap-3">

@@ -30,9 +30,6 @@ function PLInvitePanel() {
     <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
       <div className="panel p-6">
         <h3 className="text-subtitle text-foreground-100">PL 초대 보내기</h3>
-        <p className="mt-1 text-small text-foreground-500">
-          PL은 초대를 수락하면서 팀 이름·설명·키워드를 입력해 팀을 만들고 팀원을 초대합니다.
-        </p>
         <div className="mt-4">
           {isEnded ? (
             <p className="rounded-md border border-amber-400/25 bg-amber-400/10 px-4 py-3 text-small text-amber-200">
