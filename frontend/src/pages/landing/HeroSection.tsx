@@ -15,6 +15,8 @@ const COMPLETE_AT = 0.86 // 큐브가 다 모이는 지점
 // 완성 문구가 다 나타나는 지점 (index.css .hero-outro: (p - 0.8) × 12 = 1)
 const TEXT_SHOWN_AT = 0.8 + 1 / 12
 const GATE_AT = 0.9 // 완성 장면에서 스크롤을 잠깐 붙잡는 지점 (풀리면 0.4화면 안에 다음 섹션)
+// 첫 문구가 다 사라지는 지점 (index.css .hero-intro: 0.32 ~ 0.66, 큐브가 한창 모이는 동안)
+const INTRO_OUT_AT = 0.66
 
 // 첫 화면은 화면 높이보다 길게 두고 안쪽 무대를 고정(sticky)한다.
 // 이 구간을 스크롤하는 동안 진행률 0→1 에 맞춰 큐브가 모이고 문구가 바뀐다.
@@ -48,7 +50,7 @@ function HeroSection() {
       progress.current = p
       // 문구 전환은 CSS 변수로만 바꿔 스크롤마다 리렌더하지 않는다
       stage.style.setProperty('--p', p.toFixed(4))
-      stage.dataset.phase = p < 0.25 ? 'intro' : p >= COMPLETE_AT ? 'done' : 'moving'
+      stage.dataset.phase = p < INTRO_OUT_AT ? 'intro' : p >= COMPLETE_AT ? 'done' : 'moving'
     }
 
     // 완성 지점 멈춤: GATE 위치에서 아래로 가는 스크롤을 붙잡고,
@@ -188,6 +190,7 @@ function HeroSection() {
             <Suspense fallback={null}>
               <CubeAssembly
                 progress={progress}
+                completeAt={COMPLETE_AT}
                 reducedMotion={reducedMotion}
                 onReady={onReady}
                 onFail={onFail}
