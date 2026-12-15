@@ -852,15 +852,18 @@ export const projectOverview: ProjectOverview = {
   ],
 }
 
+// 백엔드 GET /projects/{id}/audit-logs 응답 모양 (최신순)
 export const auditLogs: AuditLog[] = [
-  { id: 'a9', at: '2026-12-02T09:30:00+09:00', actor: '박서연', category: 'RESPONSE', action: '변경 요청', target: '요구사항정의서 v2', detail: 'FR-012 적용 시점 확인 요청', flag: null, ai: null },
-  { id: 'a8', at: '2026-12-01T14:20:00+09:00', actor: '김민준', category: 'SUBMISSION', action: '승인', target: 'PMO 운영 계획 v3', detail: 'PM 본인 제출 문서', flag: '자기 승인', ai: null },
-  { id: 'a7', at: '2026-11-28T11:05:00+09:00', actor: '최유진', category: 'SPECIAL', action: 'HEAD 반영', target: '기능 목록 v4', detail: '승인 생략 문서에서 덮어쓰기 경고를 확인하고 그대로 반영 (사라진 문단 2곳)', flag: '승인 없는 덮어쓰기', ai: null },
-  { id: 'a6', at: '2026-11-24T09:12:00+09:00', actor: 'AI 판정', category: 'AI', action: '영향 팀 판정', target: '요구사항정의서 v2', detail: '공유 엔티티 FR-012, 참조 경로 요구사항정의서 → 배송비 계산 API 명세서', flag: null, ai: { suggested: ['디자인&퍼블리싱', '주문·결제 개발', '공통기술·데이터', 'QA', 'PMO'], added: [], removed: ['PMO'], reason: '일정·범위 변동 없음 (제출자 홍길동)' } },
-  { id: 'a5', at: '2026-11-24T09:10:00+09:00', actor: '홍길동', category: 'SUBMISSION', action: '제출', target: '요구사항정의서 v2', detail: '승인권자 최유진 지정', flag: null, ai: null },
-  { id: 'a4', at: '2026-11-24T08:55:00+09:00', actor: '시스템', category: 'SPECIAL', action: 'HEAD 반영', target: 'QA 테스트 케이스 v5', detail: '공백·문장부호만 바뀐 변경', flag: '자동 반영(경미)', ai: null },
-  { id: 'a3', at: '2026-11-23T17:02:00+09:00', actor: '박서연', category: 'RESPONSE', action: '작업 필요', target: 'UI 가이드 v4', detail: '주문·결제 개발 팀원 응답', flag: null, ai: null },
-  { id: 'a2', at: '2026-11-23T16:45:00+09:00', actor: '박서연', category: 'ACCESS', action: '다운로드', target: 'UI 가이드 v4', detail: '원본 파일 (문서 ID·버전 속성 기록)', flag: null, ai: null },
-  { id: 'a1', at: '2026-11-22T10:00:00+09:00', actor: '최유진', category: 'SPECIAL', action: '승인', target: '주문 테이블 정의서 v1', detail: '김민준 휴가 기간 PM 권한 위임', flag: 'PM 대행', ai: null },
-  { id: 'a0', at: '2026-11-21T15:30:00+09:00', actor: '김민준', category: 'SPECIAL', action: '롤백', target: '기능 목록 v3', detail: 'v3을 되돌려 v4 = v2와 같은 내용', flag: '롤백', ai: null },
+  { id: '12', at: '2026-12-15T16:00:00+09:00', actor: '이준호', category: 'SUBMISSION', action: '승인', target: '기능 목록 v5', detail: '승인 생략 문서 · 덮어쓰기 경고(사라진 문단 2곳)를 확인하고 반영', flag: '승인 없는 덮어쓰기', channel: 'WEB', ai: null },
+  { id: '11', at: '2026-12-15T16:00:00+09:00', actor: '이준호', category: 'SUBMISSION', action: '업로드', target: '기능 목록 (v3 기준)', detail: '승인 생략 문서라 바로 반영 · 기능목록_v5.xlsx (21,034 B)', flag: null, channel: 'WEB', ai: null },
+  { id: '10', at: '2026-12-15T15:00:00+09:00', actor: '최유진', category: 'SUBMISSION', action: '승인', target: 'UI 가이드 v5', detail: '본인 제출 문서', flag: '자기 승인', channel: 'WEB', ai: null },
+  { id: '9', at: '2026-12-15T15:00:00+09:00', actor: '최유진', category: 'SUBMISSION', action: '업로드', target: 'UI 가이드 (v4 기준)', detail: '자기 승인으로 바로 반영 · UI가이드.pdf (1,204,551 B)', flag: null, channel: 'WEB', ai: null },
+  { id: '8', at: '2026-12-15T14:00:00+09:00', actor: '최유진', category: 'SUBMISSION', action: '반려', target: '요구사항정의서', detail: '사유: FR-012 적용 시점 누락', flag: null, channel: 'WEB', ai: null },
+  { id: '7', at: '2026-12-15T13:00:00+09:00', actor: '홍길동', category: 'SUBMISSION', action: '업로드', target: '요구사항정의서 (v3 기준)', detail: '승인권자 최유진 지정 · 요구사항정의서.docx (50,112 B)', flag: null, channel: 'WEB', ai: null },
+  { id: '6', at: '2026-12-15T11:00:00+09:00', actor: '최유진', category: 'SUBMISSION', action: '승인', target: '요구사항정의서 v3', detail: '', flag: null, channel: 'WEB', ai: null },
+  { id: '5', at: '2026-12-15T10:00:00+09:00', actor: '홍길동', category: 'SUBMISSION', action: '업로드', target: '요구사항정의서 (v2 기준)', detail: '승인권자 최유진 지정 · 요구사항정의서_수정.docx (49,870 B)', flag: null, channel: 'WEB', ai: null },
+  { id: '4', at: '2026-12-15T09:05:00+09:00', actor: '홍길동', category: 'ACCESS', action: '다운로드', target: '요구사항정의서 v2', detail: '요구사항정의서.docx (48,213 B)', flag: null, channel: 'WEB', ai: null },
+  { id: '3', at: '2026-12-15T09:02:00+09:00', actor: '박서연', category: 'ACCESS', action: '다운로드', target: '요구사항정의서 v2', detail: '요구사항정의서.docx (48,213 B)', flag: null, channel: 'WEB', ai: null },
+  { id: '2', at: '2026-12-15T09:00:00+09:00', actor: '박서연', category: 'ACCESS', action: '열람', target: '요구사항정의서 v2', detail: '', flag: null, channel: 'WEB', ai: null },
+  { id: '1', at: '2026-12-14T17:30:00+09:00', actor: '김민준', category: 'ACCESS', action: '열람', target: 'PMO 운영 계획 v3', detail: '', flag: null, channel: 'WEB', ai: null },
 ]

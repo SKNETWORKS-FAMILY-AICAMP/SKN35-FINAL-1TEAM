@@ -1009,7 +1009,23 @@ export const pendingHandlers = [
 
 
   http.get(`${API}/projects/:projectId/overview`, () => HttpResponse.json(projectOverview)),
-  http.get(`${API}/projects/:projectId/audit-logs`, () => HttpResponse.json(auditLogs)),
+  http.get(`${API}/projects/:projectId/audit-logs`, ({ request }) => {
+    // 백엔드처럼 분류·검색·before_id 커서로 거른다
+    const params = new URL(request.url).searchParams
+    const category = params.get('category')
+    const q = params.get('q') ?? ''
+    const beforeId = params.get('before_id')
+    const limit = Number(params.get('limit') ?? 50)
+    const start = beforeId ? auditLogs.findIndex((log) => log.id === beforeId) + 1 : 0
+    const rows = auditLogs
+      .slice(start)
+      .filter(
+        (log) =>
+          (!category || log.category === category) &&
+          (!q || log.actor.includes(q) || log.target.includes(q) || log.detail.includes(q)),
+      )
+    return HttpResponse.json(rows.slice(0, limit))
+  }),
 
   http.put<{ docId: string }, { teams: string[]; reason: string }>(
     `${API}/documents/:docId/impact-teams`,

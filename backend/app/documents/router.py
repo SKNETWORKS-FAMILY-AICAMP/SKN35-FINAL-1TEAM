@@ -13,6 +13,15 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse
 
+from app.audit.decorators import audited
+from app.audit.documents import (
+    record_approve,
+    record_approver_change,
+    record_download,
+    record_reject,
+    record_upload,
+    record_view,
+)
 from app.auth.dependencies import CurrentUser
 from app.db.session import SessionDep
 from app.documents import service
@@ -99,6 +108,7 @@ async def get_document_analysis_result(
 
 # 특정 문서 버전의 상세 정보 및 저장된 분석 결과 조회 API
 @router.get("/document-version/{version_id}", response_model=DocumentVersionAnalysisResult)
+@audited(record_view)
 async def get_version_analysis(
     version_id: Annotated[int, Path(gt=0)], db: SessionDep, current_user: CurrentUser
 ):
@@ -117,6 +127,7 @@ async def get_document_impact_result(
 
 # 문서 승인 요청 전송 api
 @router.post("/approval-request/{version_id}", response_model=ApprovalRequestResponse)
+@audited(record_upload)
 async def request_document_approval(
     version_id: AnalysisId,
     db: SessionDep,
@@ -138,6 +149,7 @@ async def list_pending_approval_requests(
 
 # 제출자의 승인권자 변경 api
 @router.patch("/approval-request/{approval_id}", response_model=ApprovalApproverUpdateResponse)
+@audited(record_approver_change)
 async def update_approval_request_approver(
     approval_id: Annotated[int, Path(gt=0)],
     db: SessionDep,
@@ -160,6 +172,7 @@ async def cancel_approval_request(
 
 # 문서 다운로드 api
 @router.get("/download-document", response_class=FileResponse)
+@audited(record_download)
 async def download_document(
     db: SessionDep,
     current_user: CurrentUser,
@@ -171,6 +184,7 @@ async def download_document(
 
 # 승인권자의 문서 승인 api
 @router.post("/approve-document", response_model=DocumentApproveResponse)
+@audited(record_approve)
 async def approve_document(
     db: SessionDep, current_user: CurrentUser, body: DocumentApproveRequest
 ):
@@ -179,6 +193,7 @@ async def approve_document(
 
 # 승인권자의 문서 반려 api
 @router.post("/reject-document", response_model=DocumentRejectResponse)
+@audited(record_reject)
 async def reject_document(
     db: SessionDep, current_user: CurrentUser, body: DocumentRejectRequest
 ):
