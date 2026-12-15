@@ -243,7 +243,7 @@ def _judge(
 
     model = model_name()
     effort = reasoning_effort("LLM_JUDGE_REASONING_EFFORT")
-    # 문제지가 상한(12k 토큰)을 넘으면 나눠서 동시에 판정하고 합친다. 수정본은 거의 1조각 = judge() 한 번 (judge/split.py)
+    # 문제지가 상한(16k 토큰, judge/split.CHUNK_TOKENS)을 넘으면 나눠서 동시에 판정하고 합친다. 수정본은 거의 1조각 = judge() 한 번 (judge/split.py)
     result = judge_plan(plan_chunks(rows, build), client=with_reasoning(client, model, effort), model=model)
     impact_teams = [
         {
