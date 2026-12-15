@@ -54,7 +54,7 @@ function Stepper({ current }: { current: number }) {
 }
 
 function SubmitPage() {
-  const { user, project, can } = useCurrentUser()
+  const { user, project, can, isPM } = useCurrentUser()
   const [file, setFile] = useState<File | null>(null)
   // 파일을 고르자마자 올려 받은 ID. 서버는 이때부터 파싱·마스킹·인젝션 검사를 미리 한다
   const [uploadId, setUploadId] = useState<string | null>(null)
@@ -120,7 +120,8 @@ function SubmitPage() {
 
   const create = useMutation({
     mutationFn: async (target: string) => {
-      if (!project.my_project_team_id) throw new Error('소속 팀이 없어 제출할 수 없습니다.')
+      // 팀 없이 제출할 수 있는 건 PM 뿐이다 (PM 문서로 저장된다)
+      if (!project.my_project_team_id && !isPM) throw new Error('소속 팀이 없어 제출할 수 없습니다.')
       if (!approverMemberId) throw new Error('승인자를 선택해 주세요.')
       return startDocumentAnalysis({
         uploadId: target,
