@@ -412,7 +412,7 @@ export interface DocumentAnalysisStartResponse {
 export interface StartAnalysisBody {
   uploadId: string // uploadDocumentFile 응답의 upload_id (파일은 미리 올려 둔다)
   projectId: number
-  projectTeamId: number
+  projectTeamId: number | null // 팀 없는 PM 이 올리는 새 문서는 null (보내지 않는다)
   approverMemberId: number // 승인자의 project_member_id
   // 기존 문서의 새 버전일 때만 둘 다 보낸다 (없으면 새 문서)
   documentId?: number
@@ -425,7 +425,7 @@ export function startDocumentAnalysis(body: StartAnalysisBody) {
   const form = new FormData()
   form.append('upload_id', body.uploadId)
   form.append('project_id', String(body.projectId))
-  form.append('project_team_id', String(body.projectTeamId))
+  if (body.projectTeamId != null) form.append('project_team_id', String(body.projectTeamId))
   form.append('to_user_id', String(body.approverMemberId))
   if (body.documentId != null && body.baseVersionId != null) {
     form.append('document_id', String(body.documentId))
