@@ -1,4 +1,4 @@
--- 기존 DB에 수동 적용하는 추가 스키마. 이 파일 작성 과정에서 DB에는 적용하지 않는다.
+-- 기존 DB에 추가하는 스키마. migrate(dev.py가 매번 실행)가 자동으로 적용한다.
 -- 신규 DB 볼륨은 init/02_schema.sql에서 같은 테이블을 생성한다.
 \set ON_ERROR_STOP on
 
