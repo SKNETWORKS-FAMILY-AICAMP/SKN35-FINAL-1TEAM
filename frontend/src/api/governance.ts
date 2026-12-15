@@ -1,9 +1,9 @@
-import { queryOptions } from '@tanstack/react-query'
+import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 
 import { request } from './client'
 import type { ApprovalPolicy } from './documents'
 
-// PM·PMO 전체 현황과 감사 로그. 백엔드 미구현 (MSW 목업)
+// PM·PMO 전체 현황(백엔드 미구현, MSW 목업)과 감사 로그(GET /projects/{id}/audit-logs)
 
 export interface OverviewStats {
   head_documents: number
@@ -49,6 +49,7 @@ export interface ProjectOverview {
   documents: DocumentOverview[]
 }
 
+// 백엔드가 기록하는 건 SUBMISSION(업로드·승인·반려)·ACCESS(열람·다운로드). 나머지는 기록 예정
 export type AuditCategory = 'SUBMISSION' | 'ACCESS' | 'RESPONSE' | 'SPECIAL' | 'AI'
 
 // 기획서 4장 "감사 로그"에서 따로 표시하라고 한 기록
@@ -63,8 +64,16 @@ export interface AuditLog {
   target: string
   detail: string
   flag: AuditFlag | null
+  channel?: 'WEB' | 'MCP'
   // AI 판정 기록일 때만: AI 제안과 사람이 확정한 팀의 차이 (추론 로그)
   ai: { suggested: string[]; added: string[]; removed: string[]; reason: string } | null
+}
+
+export const AUDIT_PAGE_SIZE = 50
+
+export interface AuditLogFilter {
+  category: Extract<AuditCategory, 'SUBMISSION' | 'ACCESS'> | null
+  q: string
 }
 
 export const governanceQueries = {
@@ -73,9 +82,18 @@ export const governanceQueries = {
       queryKey: ['projects', projectId, 'overview'],
       queryFn: () => request<ProjectOverview>(`/projects/${projectId}/overview`),
     }),
-  auditLogs: (projectId: number) =>
-    queryOptions({
-      queryKey: ['projects', projectId, 'audit-logs'],
-      queryFn: () => request<AuditLog[]>(`/projects/${projectId}/audit-logs`),
+  // 최신순. 더 보기는 마지막 id를 before_id로 넘긴다 (한 번에 AUDIT_PAGE_SIZE건)
+  auditLogs: (projectId: number, filter: AuditLogFilter) =>
+    infiniteQueryOptions({
+      queryKey: ['projects', projectId, 'audit-logs', filter],
+      queryFn: ({ pageParam }) => {
+        const params = new URLSearchParams({ limit: String(AUDIT_PAGE_SIZE) })
+        if (filter.category) params.set('category', filter.category)
+        if (filter.q) params.set('q', filter.q)
+        if (pageParam) params.set('before_id', pageParam)
+        return request<AuditLog[]>(`/projects/${projectId}/audit-logs?${params}`)
+      },
+      initialPageParam: null as string | null,
+      getNextPageParam: (last) => (last.length < AUDIT_PAGE_SIZE ? null : last[last.length - 1].id),
     }),
 }

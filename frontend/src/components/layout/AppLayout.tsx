@@ -85,7 +85,7 @@ function AppLayout() {
   const closeMenu = () => setMobileMenuOpen(false)
 
   return (
-    <div className="min-h-screen text-foreground-100">
+    <div className="app-bg min-h-screen text-foreground-100">
       <aside
         className={`fixed left-0 top-0 z-30 hidden h-screen border-r border-background-700/70 bg-background-950/80 backdrop-blur-xl transition-[width] duration-200 motion-reduce:transition-none lg:block ${sidebarCollapsed ? 'w-[72px]' : 'w-[252px]'}`}
       >

@@ -29,7 +29,9 @@ function SubmitterPanel({ review, onNotify }: SubmitterPanelProps) {
   const [error, setError] = useState('')
 
   const refresh = () =>
-    queryClient.invalidateQueries({ queryKey: documentQueries.review(review.id).queryKey })
+    queryClient.invalidateQueries({
+      queryKey: documentQueries.review(review.id).queryKey,
+    })
 
   const changeMutation = useMutation({
     mutationFn: () => changeApprover(review.approvalId, Number(approverId)),
@@ -56,7 +58,7 @@ function SubmitterPanel({ review, onNotify }: SubmitterPanelProps) {
   if (review.status !== 'PENDING') {
     return (
       <section className="panel p-5 md:p-6">
-        <h2 className="text-title font-medium text-foreground-50">내 제출</h2>
+        <h2 className="text-subtitle font-semibold text-foreground-50">내 제출</h2>
         <p className="mt-2 text-body text-foreground-400">
           {review.status === 'CANCELED'
             ? '제출을 취소했습니다. 다시 올리려면 변경 제출에서 새로 제출하세요.'
@@ -72,18 +74,16 @@ function SubmitterPanel({ review, onNotify }: SubmitterPanelProps) {
     <section className="panel p-5 md:p-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-title font-medium text-foreground-50">내 제출</h2>
-          <p className="mt-1 text-small text-foreground-500">
-            승인 대기 중입니다. 승인권자가 자리를 비웠으면 바꾸고, 내용을 고쳐야 하면 제출을 취소하고 다시 올리세요.
-          </p>
+          <h2 className="text-subtitle font-semibold text-foreground-50">내 제출</h2>
+          <p className="mt-1 text-small text-foreground-500">승인 대기 중입니다.</p>
         </div>
         <Badge tone="warning" icon="ri-time-line">
           {review.candidateVersion} 승인 대기
         </Badge>
       </div>
 
-      <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-3">
-        <div className="rounded-md border border-background-700/70 bg-background-900/40 p-3.5 lg:col-span-2">
+      <div className="mt-4 grid grid-cols-1 gap-4 border-t border-background-700/60 pt-4 lg:grid-cols-3">
+        <div className="lg:col-span-2">
           <p className="text-small text-foreground-400">
             승인권자 <span className="text-foreground-100">{review.approver}</span>
           </p>
@@ -112,11 +112,13 @@ function SubmitterPanel({ review, onNotify }: SubmitterPanelProps) {
               </button>
             </div>
           ) : (
-            <p className="mt-2 text-caption text-foreground-500">바꿀 수 있는 승인권자가 없습니다.</p>
+            <p className="mt-2 text-caption text-foreground-500">
+              바꿀 수 있는 승인권자가 없습니다.
+            </p>
           )}
         </div>
 
-        <div className="flex flex-col gap-2 rounded-md border border-background-700/70 bg-background-900/40 p-3.5">
+        <div className="flex flex-col justify-end gap-2">
           <button
             type="button"
             onClick={() => setCancelOpen(true)}

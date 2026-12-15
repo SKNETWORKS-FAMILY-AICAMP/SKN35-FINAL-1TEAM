@@ -125,4 +125,4 @@ MCP_ATTACHMENT_DOWNLOAD_TIMEOUT_SECONDS=90
 
 테스트는 실제 MCP SDK·FastAPI·SQLite·가짜 Redis·HTTP 수신 모의 객체·임시 local/S3 모의 저장소로 검증한다.
 OAuth 승인부터 직접 업로드, 파일 입력 스키마, 수신 전/후 권한 검사, 원본 보존, 크기·시간·URL 제한, 실패 정리와 다운로드 회귀를 검사한다.
-외부 AI 계정의 실제 첨부파일 전달은 배포 후 확인해야 한다. OAuth 설정과 `03_mcp_oauth.sql` 적용 방법은 [OAuth 가이드](README.md)를 참고한다.
+외부 AI 계정의 실제 첨부파일 전달은 배포 후 확인해야 한다. OAuth 설정과 DB 전환(`00_sync_schema.sql`) 방법은 [OAuth 가이드](README.md)를 참고한다.

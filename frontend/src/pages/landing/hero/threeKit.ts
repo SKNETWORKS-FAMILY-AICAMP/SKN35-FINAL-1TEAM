@@ -15,8 +15,6 @@ export function mulberry32(seed: number) {
 }
 
 export const clamp01 = (v: number) => Math.min(1, Math.max(0, v))
-export const easeInOutCubic = (t: number) =>
-  t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2
 export const easeOutCubic = (t: number) => 1 - (1 - t) ** 3
 
 export const isSmallScreen = () => window.matchMedia('(max-width: 767px)').matches
@@ -175,64 +173,5 @@ export function createBrushedTexture(seed = 11) {
   const texture = new THREE.CanvasTexture(canvas)
   texture.wrapS = THREE.RepeatWrapping
   texture.wrapT = THREE.RepeatWrapping
-  return texture
-}
-
-// 가는 빛 고리 (dashes > 0 이면 끊어진 고리)
-export function createRingTexture(dashes = 0) {
-  const size = 512
-  const canvas = document.createElement('canvas')
-  canvas.width = size
-  canvas.height = size
-  const ctx = canvas.getContext('2d')!
-  const c = size / 2
-  const r = size * 0.42
-  ctx.strokeStyle = 'rgba(150, 215, 255, 1)'
-  ctx.shadowColor = 'rgba(80, 170, 255, 1)'
-  ctx.shadowBlur = 18
-  ctx.lineWidth = dashes ? 3 : 2
-  if (dashes) {
-    const seg = (Math.PI * 2) / dashes
-    for (let i = 0; i < dashes; i++) {
-      ctx.beginPath()
-      ctx.arc(c, c, r, i * seg, i * seg + seg * 0.55)
-      ctx.stroke()
-    }
-  } else {
-    ctx.beginPath()
-    ctx.arc(c, c, r, 0, Math.PI * 2)
-    ctx.stroke()
-  }
-  const texture = new THREE.CanvasTexture(canvas)
-  texture.colorSpace = THREE.SRGBColorSpace
-  return texture
-}
-
-// 가운데에서 퍼지는 빛줄기
-export function createRaysTexture(count = 28, seed = 5) {
-  const size = 512
-  const canvas = document.createElement('canvas')
-  canvas.width = size
-  canvas.height = size
-  const ctx = canvas.getContext('2d')!
-  const c = size / 2
-  const rand = mulberry32(seed)
-  ctx.globalCompositeOperation = 'lighter'
-  for (let i = 0; i < count; i++) {
-    const angle = rand() * Math.PI * 2
-    const width = 0.01 + rand() * 0.035
-    const g = ctx.createRadialGradient(c, c, 0, c, c, c)
-    const a = 0.12 + rand() * 0.25
-    g.addColorStop(0, `rgba(120, 190, 255, ${a})`)
-    g.addColorStop(1, 'rgba(120, 190, 255, 0)')
-    ctx.fillStyle = g
-    ctx.beginPath()
-    ctx.moveTo(c, c)
-    ctx.arc(c, c, c, angle - width, angle + width)
-    ctx.closePath()
-    ctx.fill()
-  }
-  const texture = new THREE.CanvasTexture(canvas)
-  texture.colorSpace = THREE.SRGBColorSpace
   return texture
 }

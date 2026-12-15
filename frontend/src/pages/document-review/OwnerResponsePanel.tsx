@@ -26,7 +26,9 @@ function OwnerResponsePanel({ review, team, onNotify }: OwnerResponsePanelProps)
   const respond = useMutation({
     mutationFn: (response: TeamResponse) => respondToChange(review.id, team, response),
     onSuccess: (_, response) => {
-      queryClient.invalidateQueries({ queryKey: documentQueries.review(review.id).queryKey })
+      queryClient.invalidateQueries({
+        queryKey: documentQueries.review(review.id).queryKey,
+      })
       onNotify(`'${response}'로 응답했습니다. 제출자 화면의 읽음 카운트에 반영됩니다.`)
     },
   })
@@ -35,10 +37,8 @@ function OwnerResponsePanel({ review, team, onNotify }: OwnerResponsePanelProps)
     <section className="panel border-primary-500/25 p-5 md:p-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-title font-medium text-foreground-50">변경 확인</h2>
-          <p className="mt-1 text-small text-foreground-500">
-            {team} 팀원으로 응답합니다. 응답은 확인 표시이며 영향 팀 판정에는 쓰지 않습니다.
-          </p>
+          <h2 className="text-subtitle font-semibold text-foreground-50">변경 확인</h2>
+          <p className="mt-1 text-small text-foreground-500">{team} 팀원으로 응답합니다.</p>
         </div>
         <Badge tone="primary" icon="ri-team-line">
           {team} 읽음 {myTeam?.read ?? 0}/{myTeam?.total ?? 0}

@@ -78,17 +78,19 @@ def test_minor_check_uses_pipeline_rule_on_documents(tmp_path):
     data = SimpleNamespace(heads={"설계서": SimpleNamespace(path=head)})
     parsed = eval_judge.Parsed(cache_dir=None)
 
-    def check(text, *, gold_diff=False):
+    def check(text):
         new = tmp_path / f"new{len(list(tmp_path.iterdir()))}.md"
         new.write_text(f"# 설계\n\n{text}\n", encoding="utf-8")
-        scenario = SimpleNamespace(file=new, docs=None, document="설계서")
-        return eval_judge.minor_check(data, parsed, scenario, gold_diff=gold_diff)
+        scenario = SimpleNamespace(file=new, docs=None, document="설계서", set="기존")
+        return eval_judge.minor_check(data, parsed, scenario)
 
     assert check("결재 후 배송하지 안는다.").is_minor          # 받침 오타
     assert check("결재 후  배송하지 않는다").is_minor           # 공백·문장 부호
     assert not check("결제 후 배송하지 않는다.").is_minor       # 모음 오타는 뜻이 바뀔 수 있다
     assert not check("결재 후 배송하지 안는다. 5만원").is_minor  # 오타에 값이 섞이면 제출 전체가 판정 대상
-    assert check("결재 후 배송하지 안는다.", gold_diff=True) is None   # 정답 행만 있으면 판단하지 않는다
+    # 제출본 파일이 없으면(대조셋) 판단하지 않는다. --gold-diff여도 파일이 있으면 판단한다 (판정 diff와 무관)
+    no_file = SimpleNamespace(file=None, docs=None, document="설계서", set="대조")
+    assert eval_judge.minor_check(data, parsed, no_file) is None
 
 
 def test_parse_cache_reuses_file_and_reparses_on_new_content(tmp_path, monkeypatch):

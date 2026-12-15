@@ -16,6 +16,7 @@ import { useCurrentUser } from '../../hooks/useAuth'
 import AnalyzingStep from './AnalyzingStep'
 import ReviewStep from './ReviewStep'
 import UploadStep from './UploadStep'
+import Page from '../../components/Page'
 
 const STEPS = ['업로드', '변경 분석', '영향 팀 확인', '승인 요청']
 
@@ -54,7 +55,7 @@ function Stepper({ current }: { current: number }) {
 }
 
 function SubmitPage() {
-  const { user, project, can } = useCurrentUser()
+  const { user, project, can, isPM } = useCurrentUser()
   const [file, setFile] = useState<File | null>(null)
   // 파일을 고르자마자 올려 받은 ID. 서버는 이때부터 파싱·마스킹·인젝션 검사를 미리 한다
   const [uploadId, setUploadId] = useState<string | null>(null)
@@ -120,7 +121,8 @@ function SubmitPage() {
 
   const create = useMutation({
     mutationFn: async (target: string) => {
-      if (!project.my_project_team_id) throw new Error('소속 팀이 없어 제출할 수 없습니다.')
+      // 팀 없이 제출할 수 있는 건 PM 뿐이다 (PM 문서로 저장된다)
+      if (!project.my_project_team_id && !isPM) throw new Error('소속 팀이 없어 제출할 수 없습니다.')
       if (!approverMemberId) throw new Error('승인자를 선택해 주세요.')
       return startDocumentAnalysis({
         uploadId: target,
@@ -200,19 +202,7 @@ function SubmitPage() {
   const currentStep = approvalSent ? 3 : analysisDone ? 2 : versionId != null ? 1 : 0
 
   return (
-    <div className="space-y-6 pb-16">
-      <section>
-        <p className="overline">{project.name} · 변경 제출</p>
-        <h1 className="mt-3 text-[28px] leading-tight text-foreground-50 md:text-[34px]">
-          <span className="font-semibold">변경</span>{' '}
-          <span className="font-light text-foreground-200">제출</span>
-        </h1>
-        <p className="mt-2 max-w-2xl text-body leading-relaxed text-foreground-400">
-          팀 안 작업은 원래 쓰던 도구에서 그대로 하고, 확정하려는 산출물만 여기에 한 번 올립니다.
-          승인 전 제출본은 제출자·승인자·같은 팀만 볼 수 있습니다.
-        </p>
-      </section>
-
+    <Page title="변경 제출">
       <Stepper current={currentStep} />
 
       {currentStep === 0 && (
@@ -259,8 +249,11 @@ function SubmitPage() {
           approvalMode={reviewMode}
           approverName={selectedApprover?.name ?? ''}
           submitting={approval.isPending}
-          submitError={approval.error ? errorMessage(approval.error, '승인 요청을 보내지 못했습니다.') : ''}
+          submitError={
+            approval.error ? errorMessage(approval.error, '승인 요청을 보내지 못했습니다.') : ''
+          }
           onBack={restart}
+          onRetryImpact={() => void impact.refetch()}
           onRequestApproval={(body) => approval.mutate(body)}
         />
       )}
@@ -270,7 +263,7 @@ function SubmitPage() {
           <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-accent-500/40 text-accent-300">
             <i className="ri-checkbox-circle-line text-xl" />
           </span>
-          <h2 className="mt-4 text-heading text-foreground-50">
+          <h2 className="mt-4 text-subtitle font-semibold text-foreground-50">
             {approvalSent?.minor
               ? '경미한 변경으로 HEAD에 반영했습니다'
               : approvalMode === 'approver'
@@ -303,7 +296,7 @@ function SubmitPage() {
           </div>
         </section>
       )}
-    </div>
+    </Page>
   )
 }
 

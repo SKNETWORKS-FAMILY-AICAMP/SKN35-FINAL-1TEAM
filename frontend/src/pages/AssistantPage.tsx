@@ -2,8 +2,8 @@ import { useMutation } from '@tanstack/react-query'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 
 import { askAssistant, type AnswerSource } from '../api/assistant'
-import Badge from '../components/Badge'
 import { useCurrentUser } from '../hooks/useAuth'
+import Page from '../components/Page'
 
 interface Message {
   id: string
@@ -13,20 +13,13 @@ interface Message {
 }
 
 const SAMPLE_QUESTIONS = [
-  '현재 무료배송 기준은?',
-  '지난주에 쇼핑몰 기획 뭐 바뀌었어?',
+  '지난주에 바뀐 문서 알려 줘',
   '이 변경이 우리 팀에 영향 있어?',
   '내가 아직 확인 안 한 거 있어?',
-  '장바구니 화면설계서 최신본 줘',
+  '최근 승인된 문서 보여 줘',
+  '우리 팀 담당 문서 최신본은?',
 ]
 const QUICK_QUESTION_COUNT = 3
-
-const ANSWER_RULES = [
-  '승인된 HEAD 문서만 검색합니다.',
-  '팀 내부 문서는 해당 팀에만 답합니다.',
-  '출처를 댈 수 없으면 답하지 않습니다.',
-  '열람 권한은 DB 규칙으로 판정합니다.',
-]
 
 function BotAvatar({ className = '' }: { className?: string }) {
   return (
@@ -55,7 +48,12 @@ function AssistantPage() {
     onSuccess: (answer) =>
       setMessages((prev) => [
         ...prev,
-        { id: `a-${Date.now()}`, role: 'assistant', text: answer.text, sources: answer.sources },
+        {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          text: answer.text,
+          sources: answer.sources,
+        },
       ]),
   })
 
@@ -77,29 +75,7 @@ function AssistantPage() {
   }
 
   return (
-    <div className="space-y-4 pb-12">
-      <section className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-        <div>
-          <p className="overline">SHOP · 쇼핑몰 구축 · 어시스턴트</p>
-          <h1 className="mt-3 text-[28px] leading-tight text-foreground-50 md:text-[34px]">
-            <span className="font-semibold">기준 문서</span>{' '}
-            <span className="font-light text-foreground-200">어시스턴트</span>
-          </h1>
-          <p className="mt-2 max-w-2xl text-lead leading-relaxed text-foreground-400">
-            “어떤 게 최신이야?”를 묻지 않아도 됩니다. 승인 대기 제출본은 검색하지 않고, 열람 권한
-            범위 안에서만 답합니다.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Badge tone="accent" icon="ri-shield-check-line">
-            권한 필터 적용
-          </Badge>
-          <Badge tone="primary" icon="ri-links-line">
-            MCP 연동 가능
-          </Badge>
-        </div>
-      </section>
-
+    <Page title="AI 어시스턴트">
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_300px]">
         <section className="panel flex h-[calc(100vh-290px)] min-h-[520px] flex-col overflow-hidden">
           <div className="flex items-center justify-between border-b border-background-700/60 px-4 py-2.5">
@@ -107,11 +83,8 @@ function AssistantPage() {
               <span className="flex h-6 w-6 items-center justify-center rounded-sm text-primary-300">
                 <i className="ri-sparkling-2-line text-lead" />
               </span>
-              <p className="text-body text-foreground-200">LangGraph 질의 응답 에이전트</p>
+              <p className="text-body text-foreground-200">AI 어시스턴트</p>
             </div>
-            <span className="flex items-center gap-1.5 text-caption uppercase tracking-[0.14em] text-foreground-600">
-              <span className="h-1.5 w-1.5 rounded-full bg-accent-400" /> head only
-            </span>
           </div>
 
           <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
@@ -210,19 +183,7 @@ function AssistantPage() {
 
         <aside className="space-y-3">
           <div className="panel p-4">
-            <h2 className="text-subtitle text-foreground-50">답변 규칙</h2>
-            <ul className="mt-3 space-y-2 text-small leading-relaxed text-foreground-400">
-              {ANSWER_RULES.map((rule) => (
-                <li key={rule} className="flex gap-1.5">
-                  <i className="ri-check-line mt-0.5 text-primary-400" />
-                  {rule}
-                </li>
-              ))}
-            </ul>
-          </div>
-
-          <div className="panel p-4">
-            <h2 className="text-subtitle text-foreground-50">질문 예시</h2>
+            <h2 className="text-subtitle font-semibold text-foreground-50">질문 예시</h2>
             <div className="mt-2.5 space-y-1.5">
               {SAMPLE_QUESTIONS.map((q) => (
                 <button
@@ -243,12 +204,8 @@ function AssistantPage() {
               <span className="flex h-6 w-6 items-center justify-center rounded-sm border border-background-600 text-foreground-400">
                 <i className="ri-plug-2-line text-body" />
               </span>
-              <h2 className="text-subtitle text-foreground-50">MCP로 쓰기</h2>
+              <h2 className="text-subtitle font-semibold text-foreground-50">MCP로 쓰기</h2>
             </div>
-            <p className="mt-2 text-caption leading-relaxed text-foreground-500">
-              Cursor·Claude Code에서 개인 토큰으로 HEAD 문서를 조회합니다. 게스트는 사용할 수 없고,
-              모든 조회는 감사 로그에 남습니다.
-            </p>
             {/* TODO: MCP 개인 토큰 발급 API 연결 */}
             <button
               type="button"
@@ -259,7 +216,7 @@ function AssistantPage() {
           </div>
         </aside>
       </div>
-    </div>
+    </Page>
   )
 }
 

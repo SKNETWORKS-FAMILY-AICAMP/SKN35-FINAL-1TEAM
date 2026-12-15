@@ -59,7 +59,6 @@ function DocumentReviewPage() {
   const toast = useToast()
 
   const [mode, setMode] = useState<DiffMode>('split')
-  const [showOverwrite, setShowOverwrite] = useState(false)
   // 승인·반려 직후 화면에 바로 보이도록 서버 상태 위에 덮어쓴다 ("되돌리기"는 데모용)
   const [statusOverride, setStatusOverride] = useState<ApprovalStatus | null>(null)
 
@@ -80,7 +79,9 @@ function DocumentReviewPage() {
   })
   // isPending 은 꺼진 조회에서도 true 라 isLoading(실제로 불러오는 중)으로 기다린다
   const review = versionId
-    ? detail && !mockLoading ? reviewFromVersion(detail, mockReview) : undefined
+    ? detail && !mockLoading
+      ? reviewFromVersion(detail, mockReview)
+      : undefined
     : mockReview
 
   const policyMutation = useMutation({
@@ -145,13 +146,15 @@ function DocumentReviewPage() {
   }
 
   const approvalStatus = statusOverride ?? STATUS_TO_APPROVAL[review.status]
+  // HEAD 를 덮어쓰는 부분이 실제로 있을 때만 경고한다 (백엔드가 없으면 count 0)
+  const showOverwrite = review.overwrite.count > 0
   const isSubmitter = review.submitter === user.name
   // 승인 요청은 제출자가 고른 승인권자 1명에게 간다. PM·PL 본인 제출은 자기 승인
   const isMyApproval =
     can.approve && review.approver === user.name && (!isSubmitter || can.selfApprove)
 
   return (
-    <div className="space-y-5 pb-16">
+    <div className="space-y-6 pb-12">
       <div className="flex items-center gap-2 text-small text-foreground-500">
         <Link to="/documents" className="cursor-pointer transition hover:text-primary-300">
           기준 문서
@@ -167,7 +170,7 @@ function DocumentReviewPage() {
       <section className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-[26px] leading-tight text-foreground-50 md:text-[32px]">
+            <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.02em] text-foreground-50">
               {review.name}
             </h1>
             <span className="flex items-center gap-1 text-small">
@@ -200,7 +203,7 @@ function DocumentReviewPage() {
             <div
               role="group"
               aria-label="문서 승인 설정"
-              className="flex h-9 items-center rounded-md border border-background-600/70 bg-background-900/60 p-1"
+              className="flex h-10 items-center gap-0.5 rounded-md border border-background-700/70 bg-background-900/60 p-1"
             >
               {POLICIES.map((policy) => (
                 <button
@@ -209,20 +212,20 @@ function DocumentReviewPage() {
                   aria-pressed={review.approvalPolicy === policy}
                   disabled={policyMutation.isPending}
                   onClick={() => review.approvalPolicy !== policy && policyMutation.mutate(policy)}
-                  className={`h-7 cursor-pointer whitespace-nowrap rounded-full px-3 text-small transition ${review.approvalPolicy === policy ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
+                  className={`h-[30px] cursor-pointer whitespace-nowrap rounded-sm px-3 text-small transition ${review.approvalPolicy === policy ? 'bg-background-700 font-medium text-foreground-50 shadow-[0_1px_2px_rgb(0_0_0/0.25)]' : 'text-foreground-400 hover:text-foreground-100'}`}
                 >
                   {APPROVAL_POLICY_LABEL[policy]}
                 </button>
               ))}
             </div>
           )}
-          <div className="flex h-9 items-center rounded-md border border-background-600/70 bg-background-900/60 p-1">
+          <div className="flex h-10 items-center gap-0.5 rounded-md border border-background-700/70 bg-background-900/60 p-1">
             {DIFF_MODES.map((item) => (
               <button
                 key={item.key}
                 type="button"
                 onClick={() => setMode(item.key)}
-                className={`h-7 cursor-pointer whitespace-nowrap rounded-full px-3 text-small transition ${mode === item.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
+                className={`h-[30px] cursor-pointer whitespace-nowrap rounded-sm px-3 text-small transition ${mode === item.key ? 'bg-background-700 font-medium text-foreground-50 shadow-[0_1px_2px_rgb(0_0_0/0.25)]' : 'text-foreground-400 hover:text-foreground-100'}`}
               >
                 {item.label}
               </button>
@@ -232,37 +235,11 @@ function DocumentReviewPage() {
           <button
             type="button"
             onClick={() => toast.show('원본 파일 다운로드를 시작했습니다. 기준 버전이 기록됩니다.')}
-            className="flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-600/80 px-3 text-body text-foreground-200 transition hover:border-background-500 hover:bg-background-800/60"
+            className="flex h-10 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-600/80 px-3 text-body text-foreground-200 transition hover:border-background-500 hover:bg-background-800/60"
           >
             <i className="ri-download-2-line text-subtitle" /> 원본 다운로드
           </button>
         </div>
-      </section>
-
-      <section className="panel flex flex-wrap items-center justify-between gap-3 p-3.5">
-        <div className="flex items-center gap-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-sm border border-background-600/70 bg-background-800/60 text-subtitle text-foreground-400">
-            <i className="ri-flask-line" />
-          </span>
-          <div>
-            <p className="text-body text-foreground-100">덮어쓰기 예시 보기</p>
-            <p className="mt-0.5 text-caption text-foreground-500">
-              켜면 HEAD 덮어쓰기 경고가 표시되고, 끄면 경고 없는 정상 승인 화면으로 돌아갑니다.
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={showOverwrite}
-          aria-label="덮어쓰기 예시 보기"
-          onClick={() => setShowOverwrite((v) => !v)}
-          className={`relative flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border px-0.5 transition ${showOverwrite ? 'border-amber-400/60 bg-amber-400/25' : 'border-background-600/80 bg-background-800/70'}`}
-        >
-          <span
-            className={`h-[18px] w-[18px] rounded-full transition-all ${showOverwrite ? 'ml-auto bg-amber-300' : 'bg-foreground-500'}`}
-          />
-        </button>
       </section>
 
       {showOverwrite && (

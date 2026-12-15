@@ -100,6 +100,8 @@
 
   --animate-fade-up: fade-up 0.45s ease-out both;
   --animate-pulse-dot: pulse-dot 1.8s ease-in-out infinite;
+  --animate-drawer-in: drawer-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-overlay-in: overlay-in 0.18s ease-out both;
 
   @keyframes fade-up {
     0% {
@@ -109,6 +111,26 @@
     to {
       opacity: 1;
       transform: translateY(0);
+    }
+  }
+
+  @keyframes drawer-in {
+    0% {
+      transform: translateX(24px);
+      opacity: 0;
+    }
+    to {
+      transform: translateX(0);
+      opacity: 1;
+    }
+  }
+
+  @keyframes overlay-in {
+    0% {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
     }
   }
 
@@ -312,6 +334,24 @@
     border-radius: 16px;
   }
 
+  /* 로그인 뒤 작업 화면 배경: 랜딩의 격자무늬는 빼고 위쪽 은은한 빛만 남긴다 (카드 뒤 선이 글자와 겹치지 않게) */
+  .app-bg {
+    background-color: var(--color-background-950);
+    background-image: radial-gradient(
+      ellipse 80% 40% at 50% 0%,
+      color-mix(in oklab, var(--bg-deep-teal) 70%, transparent) 0%,
+      transparent 70%
+    );
+    background-attachment: fixed;
+  }
+
+  /* 떠 있는 레이어(드롭다운·사이드 패널·모달) 공통 면: 반투명 대신 불투명 배경 */
+  .layer {
+    background-color: var(--color-background-900);
+    border: 1px solid var(--border-default);
+    box-shadow: var(--shadow-panel);
+  }
+
   .panel-flat {
     background-color: color-mix(in oklab, var(--color-background-900) 62%, transparent);
     border: 1px solid var(--border-subtle);
@@ -427,8 +467,15 @@
   /* 옅은 격자 배경 (가운데에서 가장자리로 사라진다) */
   .hero-stage {
     background-image:
-      linear-gradient(color-mix(in oklab, var(--color-foreground-50) 4%, transparent) 1px, transparent 1px),
-      linear-gradient(90deg, color-mix(in oklab, var(--color-foreground-50) 4%, transparent) 1px, transparent 1px);
+      linear-gradient(
+        color-mix(in oklab, var(--color-foreground-50) 4%, transparent) 1px,
+        transparent 1px
+      ),
+      linear-gradient(
+        90deg,
+        color-mix(in oklab, var(--color-foreground-50) 4%, transparent) 1px,
+        transparent 1px
+      );
     background-size: 64px 64px;
     background-position: center;
   }
@@ -453,21 +500,41 @@
     width: 72%;
     height: 92%;
     background:
-      radial-gradient(38% 30% at 62% 38%, color-mix(in oklab, #2563eb 34%, transparent), transparent 70%),
-      radial-gradient(30% 26% at 78% 62%, color-mix(in oklab, #1d4ed8 30%, transparent), transparent 70%),
-      radial-gradient(46% 40% at 70% 50%, color-mix(in oklab, #0ea5e9 12%, transparent), transparent 75%);
+      radial-gradient(
+        38% 30% at 62% 38%,
+        color-mix(in oklab, #2563eb 34%, transparent),
+        transparent 70%
+      ),
+      radial-gradient(
+        30% 26% at 78% 62%,
+        color-mix(in oklab, #1d4ed8 30%, transparent),
+        transparent 70%
+      ),
+      radial-gradient(
+        46% 40% at 70% 50%,
+        color-mix(in oklab, #0ea5e9 12%, transparent),
+        transparent 75%
+      );
     filter: blur(28px);
   }
 
   /* 큐브가 글자 앞을 지나가는 동안 글자는 흐려지며 사라진다 */
+  /* 첫 문구: 큐브가 한창 모이는 동안(진행률 0.32 ~ 0.66) 위로 살짝 뜨며 흐려진다 */
   .hero-intro {
-    opacity: clamp(0, calc(1 - (var(--p, 0) - 0.12) * 4), 1);
-    filter: blur(clamp(0px, calc((var(--p, 0) - 0.12) * 40px), 10px));
-    transform: scale(calc(1 - var(--p, 0) * 0.08));
+    --k: clamp(0, calc((var(--p, 0) - 0.32) * 2.94), 1);
+    opacity: calc(1 - var(--k));
+    filter: blur(calc(var(--k) * 6px));
+    transform: translate3d(0, calc(var(--k) * -28px), 0) scale(calc(1 - var(--k) * 0.05));
+  }
+
+  .hero-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
   }
 
   .hero-outro {
-    opacity: clamp(0, calc((var(--p, 0) - 0.7) * 4), 1);
+    opacity: clamp(0, calc((var(--p, 0) - 0.8) * 12), 1);
     transform: translateY(calc((1 - var(--p, 0)) * 24px));
   }
 
