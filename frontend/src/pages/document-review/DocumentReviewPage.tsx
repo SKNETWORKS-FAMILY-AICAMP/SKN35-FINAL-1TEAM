@@ -59,7 +59,6 @@ function DocumentReviewPage() {
   const toast = useToast()
 
   const [mode, setMode] = useState<DiffMode>('split')
-  const [showOverwrite, setShowOverwrite] = useState(false)
   // 승인·반려 직후 화면에 바로 보이도록 서버 상태 위에 덮어쓴다 ("되돌리기"는 데모용)
   const [statusOverride, setStatusOverride] = useState<ApprovalStatus | null>(null)
 
@@ -147,13 +146,15 @@ function DocumentReviewPage() {
   }
 
   const approvalStatus = statusOverride ?? STATUS_TO_APPROVAL[review.status]
+  // HEAD 를 덮어쓰는 부분이 실제로 있을 때만 경고한다 (백엔드가 없으면 count 0)
+  const showOverwrite = review.overwrite.count > 0
   const isSubmitter = review.submitter === user.name
   // 승인 요청은 제출자가 고른 승인권자 1명에게 간다. PM·PL 본인 제출은 자기 승인
   const isMyApproval =
     can.approve && review.approver === user.name && (!isSubmitter || can.selfApprove)
 
   return (
-    <div className="space-y-5 pb-16">
+    <div className="space-y-6 pb-12">
       <div className="flex items-center gap-2 text-small text-foreground-500">
         <Link to="/documents" className="cursor-pointer transition hover:text-primary-300">
           기준 문서
@@ -239,32 +240,6 @@ function DocumentReviewPage() {
             <i className="ri-download-2-line text-subtitle" /> 원본 다운로드
           </button>
         </div>
-      </section>
-
-      <section className="panel flex flex-wrap items-center justify-between gap-3 p-3.5">
-        <div className="flex items-center gap-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-sm border border-background-600/70 bg-background-800/60 text-subtitle text-foreground-400">
-            <i className="ri-flask-line" />
-          </span>
-          <div>
-            <p className="text-body text-foreground-100">덮어쓰기 예시 보기</p>
-            <p className="mt-0.5 text-caption text-foreground-500">
-              켜면 HEAD 덮어쓰기 경고가 표시되고, 끄면 경고 없는 정상 승인 화면으로 돌아갑니다.
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={showOverwrite}
-          aria-label="덮어쓰기 예시 보기"
-          onClick={() => setShowOverwrite((v) => !v)}
-          className={`relative flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border px-0.5 transition ${showOverwrite ? 'border-amber-400/60 bg-amber-400/25' : 'border-background-600/80 bg-background-800/70'}`}
-        >
-          <span
-            className={`h-[18px] w-[18px] rounded-full transition-all ${showOverwrite ? 'ml-auto bg-amber-300' : 'bg-foreground-500'}`}
-          />
-        </button>
       </section>
 
       {showOverwrite && (

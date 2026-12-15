@@ -99,7 +99,7 @@ function DashboardPage() {
                 내가 보낸 변경
               </h2>
               <Link
-                to="/notifications"
+                to="/notifications?tab=sent"
                 className="flex cursor-pointer items-center gap-0.5 whitespace-nowrap text-small text-foreground-400 transition hover:text-primary-300"
               >
                 전체 보기 <i className="ri-arrow-right-s-line" />
