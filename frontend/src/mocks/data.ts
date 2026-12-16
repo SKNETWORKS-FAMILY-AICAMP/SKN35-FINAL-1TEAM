@@ -783,14 +783,14 @@ export const assistantKnowledge: { keywords: string[]; answer: AssistantAnswer }
   {
     keywords: ['최신본', '화면설계서', '장바구니', '최신'],
     answer: {
-      text: '장바구니 화면설계서의 최신 기준 문서는 UI 가이드 HEAD v4입니다. 승인 2026.11.23 16:40, 공개 범위는 사내 공개이며, 무료배송 배지는 결제 버튼 위에 배치됩니다. 승인 대기 중인 v5 초안은 검색 대상이 아닙니다.',
+      text: '장바구니 화면설계서의 최신 HEAD 문서는 UI 가이드 v4입니다. 승인 2026.11.23 16:40, 공개 범위는 사내 공개이며, 무료배송 배지는 결제 버튼 위에 배치됩니다. 승인 대기 중인 v5 초안은 검색 대상이 아닙니다.',
       sources: [{ doc: 'UI 가이드', version: 'HEAD v4', section: '장바구니 · 무료배송 배지' }],
     },
   },
 ]
 
 export const assistantFallback: AssistantAnswer = {
-  text: '기준 문서(HEAD)에서 근거를 찾지 못했습니다. 승인된 문서에 없는 내용은 답하지 않습니다. 질문을 문서명이나 요구사항 ID와 함께 다시 적어주세요.',
+  text: 'HEAD 문서에서 근거를 찾지 못했습니다. 승인된 문서에 없는 내용은 답하지 않습니다. 질문을 문서명이나 요구사항 ID와 함께 다시 적어주세요.',
   sources: [],
 }
 

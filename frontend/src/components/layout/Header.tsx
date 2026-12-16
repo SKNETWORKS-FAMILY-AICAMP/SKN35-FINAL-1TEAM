@@ -9,7 +9,7 @@ import NotificationDrawer from '../NotificationDrawer'
 
 const PAGE_TITLES: Record<string, string> = {
   '/dashboard': '대시보드',
-  '/documents': '기준 문서',
+  '/documents': 'HEAD 문서',
   '/notifications': '변경 알림',
   '/submit': '문서 업로드',
   '/assistant': 'AI 어시스턴트',

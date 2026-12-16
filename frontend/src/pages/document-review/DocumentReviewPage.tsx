@@ -112,7 +112,7 @@ function DocumentReviewPage() {
             to="/documents"
             className="mt-4 inline-flex text-body text-primary-300 transition hover:text-primary-200"
           >
-            기준 문서 목록으로
+            HEAD 문서 목록으로
           </Link>
         </div>
       )
@@ -153,7 +153,7 @@ function DocumentReviewPage() {
     <div className="space-y-6 pb-12">
       <div className="flex items-center gap-2 text-small text-foreground-500">
         <Link to="/documents" className="cursor-pointer transition hover:text-primary-300">
-          기준 문서
+          HEAD 문서
         </Link>
         <i className="ri-arrow-right-s-line text-body" />
         <span className="text-foreground-300">{review.name}</span>

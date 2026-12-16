@@ -166,7 +166,7 @@ function AssistantPage() {
               <input
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="기준 문서에 대해 물어보세요 (예: 현재 무료배송 기준은?)"
+                placeholder="HEAD 문서에 대해 물어보세요 (예: 현재 무료배송 기준은?)"
                 className="h-10 flex-1 rounded-md border border-background-600/70 bg-background-800/50 px-3 text-body text-foreground-100 outline-none transition placeholder:text-foreground-600 focus:border-primary-500/60"
               />
               <button

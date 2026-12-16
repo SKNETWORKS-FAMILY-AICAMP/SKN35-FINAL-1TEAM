@@ -65,7 +65,10 @@ function DocumentsPage() {
   }
 
   return (
-    <Page title="기준 문서">
+    <Page
+      title="HEAD 문서"
+      meta="팀이 지금 따르는 승인된 최신본입니다. 승인되면 새 버전이 HEAD가 됩니다."
+    >
       {/* 팀은 늘어날 수 있어 탭 대신 선택 상자로 거른다. 한 줄: 검색 · 팀 · 승인 대기 · 건수 */}
       <section className="flex flex-col gap-3 md:flex-row md:items-center">
         <div className="relative md:w-[320px]">
@@ -114,7 +117,7 @@ function DocumentsPage() {
 
       {isLoading && <SkeletonRows rows={5} />}
       {isError && (
-        <QueryError message="기준 문서를 불러오지 못했습니다." onRetry={() => refetch()} />
+        <QueryError message="HEAD 문서를 불러오지 못했습니다." onRetry={() => refetch()} />
       )}
 
       {!isLoading && !isError && (

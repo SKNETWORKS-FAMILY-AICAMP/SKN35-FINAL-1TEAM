@@ -308,7 +308,7 @@ function UploadStep({
           ) : (
             <p className="mt-3 flex items-center gap-1.5 text-caption leading-relaxed text-foreground-500">
               <i className="ri-information-line text-body text-primary-400" />새 문서는 파일명으로
-              등록됩니다. 문서명과 기준 문서는 따로 입력하지 않습니다.
+              등록됩니다. 문서명을 따로 입력하지 않아도 됩니다.
             </p>
           )}
         </div>
