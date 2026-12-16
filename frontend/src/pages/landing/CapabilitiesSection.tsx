@@ -59,10 +59,7 @@ function CapabilitiesSection() {
             >
               <Reveal className="flex flex-col md:col-span-6 lg:col-span-5">
                 <span className="landing-meta tabular-nums tracking-[0.16em]">{item.num} / 03</span>
-                <h3 className="landing-h3-lg mt-5">
-                  <span className="text-primary-400">{item.title.slice(0, 1)}</span>
-                  {item.title.slice(1)}
-                </h3>
+                <h3 className="landing-h3-lg mt-5">{item.title}</h3>
                 <p className="landing-body mt-5 max-w-md">{item.description}</p>
                 <ul className="mt-7 flex flex-wrap gap-x-5 gap-y-2">
                   {item.points.map((point) => (
