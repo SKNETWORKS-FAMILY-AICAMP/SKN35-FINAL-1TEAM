@@ -2,13 +2,14 @@
 
 import http.client
 import ipaddress
+import logging
+import re
 import socket
 import ssl
 import threading
 import time
 from contextlib import asynccontextmanager
 from email.message import Message
-from pathlib import Path
 from tempfile import SpooledTemporaryFile
 from urllib.parse import urlsplit
 
@@ -20,6 +21,29 @@ from starlette.datastructures import Headers
 from app.core.config import settings
 from app.core.exceptions import AppError, ContentTooLargeError, ServiceUnavailableError
 from app.documents import service
+from app.safety.guardrails.doc_guard.file_guard import check_filename
+
+logger = logging.getLogger(__name__)
+
+
+class AttachmentURLRejected(AppError):
+    """서명 URL을 노출하지 않고 입력 형식 오류와 서버 호스트 설정 오류를 구분한다."""
+
+    def __init__(self, reason: str, host: str | None = None):
+        self.error_code = f"attachment_{reason}"
+        # URL의 경로·쿼리·사용자 정보는 진단 응답이나 로그에 넣지 않는다.
+        self.received_host = host if host and re.fullmatch(r"[a-z0-9.-]{1,253}", host) else None
+        messages = {
+            "invalid_url": "첨부파일 다운로드 URL 형식이 올바르지 않습니다. 클라이언트의 파일 전송 연동을 확인해주세요.",
+            "https_required": "AI 클라이언트가 HTTPS 다운로드 링크를 전달하지 않았습니다. 첨부파일 전송 연동을 확인해주세요.",
+            "host_not_allowed": "첨부파일 다운로드 호스트가 서버 허용 목록에 없습니다. 관리자가 MCP_ATTACHMENT_DOWNLOAD_HOSTS 설정을 확인해야 합니다.",
+            "unsafe_url": "첨부파일 링크는 IP 주소·사용자 정보·프래그먼트 없이 HTTPS/443을 사용해야 합니다.",
+        }
+        super().__init__(messages[reason])
+        logger.warning(
+            "MCP 첨부파일 URL 거절: error_code=%s host=%s",
+            self.error_code, self.received_host,
+        )
 
 
 class AttachedFile(BaseModel):
@@ -33,46 +57,50 @@ class AttachedFile(BaseModel):
     file_name: str = Field(default="", max_length=255)
 
 
-def checked_filename(name: str) -> str:
-    if (
-        not name
-        or len(name) > 255
-        or name in {".", ".."}
-        or Path(name).name != name
-        or any(char in name for char in ("\\", "/", ":"))
-        or any(ord(char) < 32 for char in name)
-    ):
-        raise AppError("첨부파일의 올바른 원본 파일명을 전달해주세요.")
-    return name
+def _allowed_attachment_host(host: str) -> bool:
+    """정확한 DNS 이름 또는 *.domain의 하위 도메인만 허용한다. 루트 도메인은 별도 지정한다."""
+    def valid_dns_name(name: str) -> bool:
+        return len(name) <= 253 and all(
+            re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+            for label in name.split(".")
+        )
+
+    if not valid_dns_name(host):
+        return False
+    for entry in settings.MCP_ATTACHMENT_DOWNLOAD_HOSTS:
+        pattern = entry.strip().lower()
+        if pattern.startswith("*."):
+            domain = pattern[2:]
+            if "." in domain and valid_dns_name(domain) and host.endswith("." + domain):
+                return True
+        elif host == pattern:
+            return True
+    return False
 
 
 def attachment_target(url: str) -> tuple[str, str]:
+    if not url.isascii() or any(ord(char) <= 32 for char in url):
+        raise AttachmentURLRejected("invalid_url")
     try:
         parts = urlsplit(url)
         host = parts.hostname
-        allowed = {
-            item.strip().lower() for item in settings.MCP_ATTACHMENT_DOWNLOAD_HOSTS
-        }
-        valid = (
-            url.isascii()
-            and not any(ord(char) <= 32 for char in url)
-            and parts.scheme == "https"
-            and host in allowed
-            and parts.port in {None, 443}
-            and not parts.username
-            and not parts.password
-            and not parts.fragment
-        )
-        if host:
-            try:
-                ipaddress.ip_address(host)
-                valid = False
-            except ValueError:
-                pass
+        port = parts.port
     except ValueError:
-        valid = False
-    if not valid:
-        raise AppError("허용된 AI 첨부파일의 HTTPS 다운로드 링크가 필요합니다.")
+        raise AttachmentURLRejected("invalid_url") from None
+    if parts.scheme != "https":
+        raise AttachmentURLRejected("https_required", host)
+    if not host:
+        raise AttachmentURLRejected("invalid_url")
+    if port not in {None, 443} or parts.username or parts.password or parts.fragment:
+        raise AttachmentURLRejected("unsafe_url", host)
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        raise AttachmentURLRejected("unsafe_url", host)
+    if not _allowed_attachment_host(host):
+        raise AttachmentURLRejected("host_not_allowed", host)
     target = parts.path or "/"
     if parts.query:
         target += "?" + parts.query
@@ -187,7 +215,7 @@ def _fetch(file: AttachedFile, filename: str, output) -> tuple[str, str]:
             header["Content-Disposition"] = response.getheader(
                 "Content-Disposition", ""
             )
-            filename = checked_filename(header.get_filename() or "")
+            filename = check_filename(header.get_filename() or "")
         size = 0
         while True:
             remaining = deadline - time.monotonic()
@@ -227,7 +255,7 @@ def _fetch(file: AttachedFile, filename: str, output) -> tuple[str, str]:
 async def attached_upload(file: AttachedFile, filename: str = ""):
     name = file.file_name or filename
     if name:
-        name = checked_filename(name)
+        name = check_filename(name)
     # 메모리 사용을 제한하고 큰 첨부파일은 OS 임시 파일로 넘긴다.
     with SpooledTemporaryFile(max_size=2 * 1024 * 1024, mode="w+b") as stream:
         try:

@@ -104,6 +104,11 @@ def expire_stuck_analyses(stuck_minutes: int = STUCK_MINUTES, running_stuck_minu
                 summary=None if summary_ready else [],
                 teams=None if teams_ready else fallback_teams(record.get("impact_input") or {}, STUCK_IMPACT_REASON),
             )
+            log = record.setdefault("impact_log", {})
+            if not summary_ready:
+                log["summary_error"] = "worker_timeout"
+            if not teams_ready:
+                log["judge_error"] = "worker_timeout"
             outcome.append("impact_filled")
             return record
         return None

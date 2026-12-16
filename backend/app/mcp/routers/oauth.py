@@ -185,6 +185,9 @@ async def authorize_page(request: Request, db: SessionDep):
     if service.RANDOM_PATTERN.fullmatch(browser) is None:
         browser = secrets.token_urlsafe(32)
     flow, csrf, record = await service.prepare_authorization(db, params, browser)
+    service.validate_redirect(record["redirect_uri"])
+    redirect = urlsplit(record["redirect_uri"])
+    callback_origin = f"{redirect.scheme}://{redirect.netloc}"
     scopes = "".join(f"<li>{escape(scope)}</li>" for scope in record["scopes"])
     html = (
         '<!doctype html><html lang="ko"><meta charset="utf-8">'
@@ -204,7 +207,11 @@ async def authorize_page(request: Request, db: SessionDep):
     response = HTMLResponse(
         html,
         headers={
-            "Content-Security-Policy": "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+            # Chromium checks form-action on the 303 redirect to the OAuth client too.
+            "Content-Security-Policy": (
+                f"default-src 'none'; form-action 'self' {callback_origin}; "
+                "frame-ancestors 'none'; base-uri 'none'"
+            ),
             "X-Content-Type-Options": "nosniff",
         },
     )

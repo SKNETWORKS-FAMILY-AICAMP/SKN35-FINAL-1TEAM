@@ -28,12 +28,16 @@ class Settings(BaseSettings):
 
     # MCP OAuth. 웹 로그인 JWT와 별도로 관리한다. 배포 시 공개 HTTPS origin을 지정한다.
     MCP_PUBLIC_BASE_URL: str = "http://127.0.0.1:8000"
+    # 쉼표로 구분한다. 미설정 시 MCP 서버의 로컬 개발용 허용 목록을 사용한다.
+    MCP_ALLOWED_HOSTS: str | None = None
+    MCP_ALLOWED_ORIGINS: str | None = None
     MCP_OAUTH_ACCESS_SECONDS: int = Field(default=3600, ge=60, le=86400)
     MCP_OAUTH_REFRESH_DAYS: int = Field(default=30, ge=1, le=365)
     MCP_OAUTH_REDIRECT_HOSTS: list[str] = ["chatgpt.com", "chat.openai.com", "claude.ai", "localhost", "127.0.0.1", "::1"]
     
-    # AI 호스트가 제공한 임시 파일 URL만 허용한다. 임의 URL/사설망은 허용하지 않는다.
-    MCP_ATTACHMENT_DOWNLOAD_HOSTS: list[str] = ["files.oaiusercontent.com"]
+    # 정확한 DNS 이름 또는 *.domain의 하위 도메인. 지역별 OpenAI 파일 호스트를 함께 허용한다.
+    # HTTPS/443·공개 IP·TLS 검사와 리다이렉트 거절은 첨부 어댑터에서 별도로 수행한다.
+    MCP_ATTACHMENT_DOWNLOAD_HOSTS: list[str] = ["*.oaiusercontent.com"]
     MCP_ATTACHMENT_DOWNLOAD_TIMEOUT_SECONDS: int = Field(default=90, ge=5, le=300)
 
     # 쿠키 및 CORS 관련

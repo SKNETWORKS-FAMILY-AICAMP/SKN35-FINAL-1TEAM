@@ -49,6 +49,8 @@ from app.documents.schemas import (
     DocumentApproveResponse,
     DocumentImpactResult,
     DocumentRejectResponse,
+    DocumentReviewIssue,
+    DocumentReviewResult,
     DocumentSummary,
     DocumentUploadResponse,
     DocumentVersionAnalysisResult,
@@ -59,14 +61,17 @@ from app.notifications.schemas import ImpactNotificationTargets
 from app.organizations.models import User
 from app.projects import repository as project_repo
 from app.projects.service import can_approve, can_upload, get_my_project
-from app.safety.guardrails.doc_guard.file_guard import check_file
+from app.safety.guardrails.doc_guard.file_guard import (
+    MAX_FILE_SIZE,
+    check_file,
+    check_filename,
+)
 from app.safety.guardrails.virus import make_scanner
 from app.storage import InvalidStorageKey, get_storage
 from app.storage.keys import company_key, document_key
 from app.worker.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
-MAX_FILE_SIZE = 50 * 1024 * 1024
 CHUNK_SIZE = 1024 * 1024
 UPLOAD_TTL = 24 * 60 * 60
 # 승인 요청 전 분석 기록. 승인 요청하면 DB(document_version)에 옮겨지므로 업로드와 같은 수명
@@ -237,7 +242,7 @@ async def _save_uploaded_file(
             scanner = make_scanner(
                 settings.CLAMAV_ENABLED, settings.CLAMAV_HOST, settings.CLAMAV_PORT
             )
-            check_file(path, filename, scanner)
+            check_file(path, filename, scanner, max_size=MAX_FILE_SIZE)
             with path.open("rb") as stream:
                 get_storage().save(key, stream)
             return size, digest.hexdigest()
@@ -400,23 +405,24 @@ async def upload_document_file(
     *,
     upload_id: str | None = None,
 ) -> DocumentUploadResponse:
-    """파일 검증 후 회사별 temp에 최초 저장하고 upload_id를 발급한다."""
+    """웹·MCP 공통 업로드. temp 저장을 확인한 뒤에만 업로드 ID와 파싱 작업을 등록한다."""
     saved_key = None
     try:
         await validate_document_upload(db, project_id, current_user)
-        filename = _nfc(file.filename or "")
-        if (
-            not filename
-            or filename in {".", ".."}
-            or Path(filename).name != filename
-            or any(char in filename for char in ("\\", "/", ":", "\x00"))
-        ):
-            raise AppError("올바르지 않은 파일명입니다.")
+        filename = check_filename(_nfc(file.filename or ""))
         upload_id = upload_id or uuid4().hex
         stored_filename = f"{upload_id}{Path(filename).suffix.lower()}"
         key = company_key(current_user.company_id, "temp", stored_filename)
         size, file_hash = await _save_uploaded_file(file, key, filename)
         saved_key = key
+        # attached_upload의 임시 스트림이 닫힌 뒤에도 워커가 같은 저장 키로 원본을 읽어야 한다.
+        # S3 모드에서는 put_object 완료 후 head_object로 확인하며, 저장 실패 시 작업을 보내지 않는다.
+        if not await _storage_call("exists", key):
+            raise ServiceUnavailableError("업로드 원본의 저장을 확인하지 못했습니다. 다시 업로드해주세요.")
+        logger.info(
+            "문서 업로드 저장 완료: backend=%s upload_id=%s storage_key=%s bytes=%s",
+            get_storage().name, upload_id, key, size,
+        )
         record = {
             "user_id": current_user.user_id,
             "company_id": current_user.company_id,
@@ -475,7 +481,7 @@ async def start_document_analysis(
     body: DocumentAnalysisRequest,
     current_user: User,
 ):
-    """원본을 temp에 저장한 뒤 분석 정보를 등록한다. 파이프라인 연결은 TODO다."""
+    """업로드 원본으로 분석 기록을 만들고 기존 분석·요약·영향 팀 워커를 시작한다."""
     try:
         if body.name is not None and not body.name.strip():
             raise AppError("문서명은 1자 이상 255자 이하여야 합니다.")
@@ -731,6 +737,52 @@ async def get_document_impact_result(db: AsyncSession, version_id: int, current_
     if record["result"]["status"] != AnalysisStatus.COMPLETED:
         raise ConflictError("문서 분석이 완료된 후 영향 팀 결과를 조회해주세요.")
     return DocumentImpactResult.model_validate(record["impact"])
+
+
+async def get_uploaded_document_info(
+    db: AsyncSession, upload_id: str, project_id: int, current_user: User
+) -> DocumentUploadResponse:
+    """분석 재개 시 현재 프로젝트 권한과 업로드 소유권 및 원본 존재 여부를 검사한다."""
+    await validate_document_upload(db, project_id, current_user)
+    record = await _load_uploaded_file(upload_id, project_id, current_user)
+    if not await _storage_call("exists", record["storage_key"]):
+        raise NotFoundError("분석할 업로드 파일을 찾을 수 없습니다. 다시 업로드해주세요.")
+    return DocumentUploadResponse(
+        upload_id=upload_id,
+        original_filename=record["filename"],
+        file_size=record["file_size"],
+    )
+
+
+async def get_document_review_result(
+    db: AsyncSession, version_id: int, current_user: User
+) -> DocumentReviewResult:
+    """웹 워커의 진행 상태와 사용자용 실패 정보를 승인 요청 없이 조회한다."""
+    record = await _load_owned_analysis(version_id, current_user)
+    await get_my_project(db, current_user, record["project_id"])
+    result = DocumentReviewResult(
+        analysis=DocumentAnalysisResult.model_validate(record["result"]),
+        approval_requested="approval_response" in record,
+        requires_document_read=record.get("document_id") is not None,
+    )
+    if result.analysis.status != AnalysisStatus.COMPLETED:
+        return result
+    result.impact = DocumentImpactResult.model_validate(record["impact"])
+    log = record.get("impact_log") or {}
+    for key, stage, label in (
+        ("summary_error", "summary", "3줄 요약"),
+        ("judge_error", "impact", "영향 팀 판정"),
+    ):
+        if not log.get(key):
+            continue
+        code = "not_configured" if log[key] == "no_api_key" else "generation_failed"
+        message = (
+            f"{label} 서비스가 설정되지 않았습니다. 관리자에게 설정을 확인해주세요."
+            if code == "not_configured"
+            else f"{label}을 완료하지 못했습니다. 대체 결과가 있으면 직접 확인해주세요."
+        )
+        result.issues.append(DocumentReviewIssue(stage=stage, code=code, message=message))
+    return result
 
 
 async def request_document_approval(
