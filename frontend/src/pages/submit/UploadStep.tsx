@@ -246,10 +246,13 @@ function UploadStep({
               selected={mode === 'existing'}
               disabled={teamDocuments.length === 0}
               title="기존 문서의 새 버전"
+              // 새 문서 모드에서는 selectedDoc 이 비어 있다. '문서 없음'은 팀 문서 개수로만 판단한다
               desc={
-                selectedDoc
-                  ? `${selectedDoc.name} · HEAD v${selectedDoc.version} → v${selectedDoc.version + 1}`
-                  : '우리 팀 문서가 아직 없습니다'
+                teamDocuments.length === 0
+                  ? '우리 팀 문서가 아직 없습니다'
+                  : selectedDoc
+                    ? `${selectedDoc.name} · HEAD v${selectedDoc.version} → v${selectedDoc.version + 1}`
+                    : `우리 팀 문서 ${teamDocuments.length}개 중 선택`
               }
               onClick={() => onModeChange('existing')}
             />
