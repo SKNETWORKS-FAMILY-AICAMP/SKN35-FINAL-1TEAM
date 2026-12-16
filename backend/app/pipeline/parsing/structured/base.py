@@ -80,7 +80,17 @@ class FormatParser:
             raise ParseError("문서를 읽지 못했습니다. 파일이 손상되지 않았는지 확인해 주세요.") from exc
         if not blocks:
             warnings.append("추출된 텍스트가 없음 (스캔본 또는 빈 문서 의심)")
-        return ParsedDocument(blocks=tuple(blocks), source_format=suffix, warnings=tuple(warnings))
+        try:
+            hidden = self._read_hidden(path, blocks, warnings) if blocks else []
+        except Exception:   # 비교 보조 정보라 실패해도 문서는 그대로 쓴다
+            logger.warning("숨긴 행 읽기 실패: %s", path, exc_info=True)
+            hidden = []
+        return ParsedDocument(blocks=tuple(blocks), source_format=suffix, warnings=tuple(warnings),
+                              hidden_blocks=tuple(hidden))
+
+    # 화면에 안 보이는 부분(엑셀 숨긴 행)에만 있는 블록. 비교 전용이며 기본은 없음.
+    def _read_hidden(self, path: str, blocks: list[Block], warnings: list[str]) -> list[Block]:
+        return []
 
     # 형식별 하위 클래스가 파일을 읽어 블록 목록을 만드는 자리다.
     def _read(self, path: str, warnings: list[str]) -> list[Block]:

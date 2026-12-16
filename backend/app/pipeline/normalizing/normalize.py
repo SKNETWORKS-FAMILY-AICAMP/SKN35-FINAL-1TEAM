@@ -81,11 +81,20 @@ def expression_key(norm: str) -> str:
     parts = []
     pos = 0
     for m in _NUMBER.finditer(norm):
-        parts.append(_EXPRESSION_IGNORABLE.sub("", norm[pos:m.start()]))
+        parts.append(_EXPRESSION_IGNORABLE.sub("", _keep_marks(norm[pos:m.start()])))
         parts.append("\x00" + _THOUSANDS.sub("", m[0]) + "\x00")   # 숫자 경계 표시: '1 2' ≠ '12'
         pos = m.end()
-    parts.append(_EXPRESSION_IGNORABLE.sub("", norm[pos:]))
+    parts.append(_EXPRESSION_IGNORABLE.sub("", _keep_marks(norm[pos:])))
     return "".join(parts)
+
+
+# 취소선 표시(~~…~~)는 문장 부호가 아니라 '삭제 표시'다 (26.11 합의: 취소선은 변경, diff 경계 X-06·X-08).
+# '~'를 지우는 규칙에 같이 지워지면 취소선만 그은 제출이 경미한 변경이 되어 승인 없이 반영됐다
+_STRIKE_MARK = "\x04"
+
+
+def _keep_marks(text: str) -> str:
+    return text.replace("~~", _STRIKE_MARK)
 
 
 def text_hash(norm: str) -> str:

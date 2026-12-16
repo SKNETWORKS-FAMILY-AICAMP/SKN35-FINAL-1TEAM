@@ -75,6 +75,8 @@ class ParsedDocument:
     blocks: tuple[Block, ...]       #list 대신 tuple
     source_format: str      #pdf | docx | pptx | xlsx
     warnings: tuple[str, ...] = ()      #파싱 중 경고(스캔본 의심, 병합셀 등)
+    # 숨긴 행에만 있는 블록. 검색·화면에는 쓰지 않고, 행을 숨기거나 숨긴 행을 넣은 것을 변경으로 보지 않는 데만 쓴다 (diff 경계 X-02·X-03)
+    hidden_blocks: tuple[Block, ...] = ()
 
     def __post_init__(self) -> None:
         tables = {}
@@ -122,7 +124,7 @@ class Entity:
 
 
 # 변경 행(diff.to_rows) 열 이름. 정답 시트와 같은 한국어 키이고, 분석 기록·API 응답·판정·요약 입력이 모두 이 키로 읽는다
-ROW_TYPE = "유형"        # 추가 | 삭제 | 수정 | 이동, 표현만 바뀌면 "수정 (표현 수정)"
+ROW_TYPE = "유형"        # 추가 | 삭제 | 수정 | 이동, 표현만 바뀌면 "수정 (표현 수정)", 글은 그대로 두고 표시만 그으면 "삭제 표시(취소선)" | "변경 표시(빨간 글씨)"
 ROW_LOCATION = "위치"
 ROW_ITEM = "항목"        # 표의 열 이름 (문단이면 "")
 ROW_BEFORE = "이전 값"

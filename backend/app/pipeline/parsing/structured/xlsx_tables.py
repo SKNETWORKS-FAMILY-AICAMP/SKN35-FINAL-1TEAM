@@ -231,6 +231,9 @@ def _marked(cell, text: str, palette: dict[str, str], extra=(False, False)) -> s
     ).strip()
 
 
+HIDDEN_WARNING = "숨긴 행·열의 값은 읽지 않음"
+
+
 # 시트에서 숨겨진 행 번호와 열 번호를 모은다.
 def _hidden(sheet) -> tuple[set[int], set[int]]:
     rows = {number for number, d in sheet.row_dimensions.items() if d.hidden}
@@ -353,7 +356,7 @@ def _check_ranges(path: str) -> None:
 
 
 # 보이는 시트를 읽어 제목·문장·표 영역 목록과 경고를 반환한다.
-def read_workbook(path: str) -> tuple[list[SheetPart], list[str]]:
+def read_workbook(path: str, *, include_hidden_rows: bool = False) -> tuple[list[SheetPart], list[str]]:
     _check_ranges(path)
     values = load_workbook(path, data_only=True, rich_text=True)
     palette = theme_colors(values.loaded_theme)
@@ -364,13 +367,15 @@ def read_workbook(path: str) -> tuple[list[SheetPart], list[str]]:
         if sheet.sheet_state != "visible":
             continue
         hidden_rows, hidden_columns = _hidden(sheet)
+        if include_hidden_rows:
+            hidden_rows = set()
         merges = []
         for area in sheet.merged_cells.ranges:
             merges.append((area.min_row, area.min_col, area.max_row, area.max_col))
         # iter_rows()는 마지막 칸까지의 빈 칸을 모두 만들므로 저장된 칸만 읽는다.
         stored = dict(sorted(sheet._cells.items()))
         if any(r in hidden_rows or c in hidden_columns for (r, c), cell in stored.items() if cell.value is not None):
-            warnings.append(f"시트 '{sheet.title}': 숨긴 행·열의 값은 읽지 않음")
+            warnings.append(f"시트 '{sheet.title}': {HIDDEN_WARNING}")
         # 저장된 계산값이 없는 수식은 수식 문자열을 대신 쓴다.
         if formulas is None:
             formulas = load_workbook(path, data_only=False)
