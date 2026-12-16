@@ -46,7 +46,8 @@ def score(items: list[tuple[bool, bool]]) -> dict:
     r = tp / (tp + fn) if tp + fn else None
     pr = tp / (tp + fp) if tp + fp else None
     f2 = 5 * pr * r / (4 * pr + r) if r and pr else None
-    return {"n": len(items), "tp": tp, "fp": fp, "fn": fn, "tn": tn, "recall": r, "precision": pr, "f2": f2}
+    f1 = 2 * pr * r / (pr + r) if r and pr else None
+    return {"n": len(items), "tp": tp, "fp": fp, "fn": fn, "tn": tn, "recall": r, "precision": pr, "f2": f2, "f1": f1}
 
 
 def majority(p: dict) -> bool:
@@ -58,8 +59,8 @@ def fmt(x) -> str:
 
 
 def report(pairs: dict, n_rep: int) -> None:
-    print("| 구분 | 쌍 (있음) | 재현율 평균 (범위) | 정밀도 평균 (범위) | F2 평균 | 다수결 재현율 / 정밀도 / F2 | 다수결 TP/FP/FN/TN | 뒤집힌 쌍 |")
-    print("|---|---|---|---|---|---|---|---|")
+    print("| 구분 | 쌍 (있음) | 재현율 평균 (범위) | 정밀도 평균 (범위) | F2 평균 | F1 평균 | 다수결 재현율 / 정밀도 / F2 | 다수결 TP/FP/FN/TN | 뒤집힌 쌍 | 매번 놓침 / 매번 과잉 |")
+    print("|---|---|---|---|---|---|---|---|---|---|")
     for name, keep in SUBSETS.items():
         sel = [p for p in pairs.values() if keep(p)]
         if not sel:
@@ -69,12 +70,15 @@ def report(pairs: dict, n_rep: int) -> None:
             v = [s[key] for s in per if s[key] is not None]
             return f"{sum(v)/len(v):.3f} ({min(v):.3f}~{max(v):.3f})" if v else "—"
         f2s = [s["f2"] for s in per if s["f2"] is not None]
+        f1s = [s["f1"] for s in per if s["f1"] is not None]
+        always_fn = sum(p["label"] and not any(p["preds"].values()) for p in sel)
+        always_fp = sum(not p["label"] and all(p["preds"].values()) for p in sel)
         m = score([(p["label"], majority(p)) for p in sel])
         flips = sum(len(set(p["preds"].values())) > 1 for p in sel)
         pos = sum(p["label"] for p in sel)
         print(f"| {name} | {len(sel)} ({pos}) | {agg('recall')} | {agg('precision')} | "
-              f"{(sum(f2s)/len(f2s)) if f2s else 0:.3f} | {fmt(m['recall'])} / {fmt(m['precision'])} / {fmt(m['f2'])} | "
-              f"{m['tp']}/{m['fp']}/{m['fn']}/{m['tn']} | {flips} ({flips/len(sel):.1%}) |")
+              f"{(sum(f2s)/len(f2s)) if f2s else 0:.3f} | {(sum(f1s)/len(f1s)) if f1s else 0:.3f} | {fmt(m['recall'])} / {fmt(m['precision'])} / {fmt(m['f2'])} | "
+              f"{m['tp']}/{m['fp']}/{m['fn']}/{m['tn']} | {flips} ({flips/len(sel):.1%}) | {always_fn} / {always_fp} |")
     by_team = defaultdict(list)
     for p in pairs.values():
         by_team[p["team"]].append((p["label"], majority(p)))
