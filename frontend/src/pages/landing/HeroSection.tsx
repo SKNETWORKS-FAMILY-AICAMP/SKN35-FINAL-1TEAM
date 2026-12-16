@@ -61,7 +61,7 @@ function HeroSection() {
     //  - 위로 올리는 스크롤은 막지 않는다
     //  - 스크롤 입력과 상관없이 시간으로만 푼다 (트랙패드 관성이 이어져도 1초 뒤엔 풀린다)
     const HOLD_MS = 1000
-    //  - 메뉴 링크(#capabilities 등)·뒤로 가기·End 키처럼 한 번에 크게 이동하면 걸지 않는다
+    //  - 메뉴 링크(#flow 등)·뒤로 가기·End 키처럼 한 번에 크게 이동하면 걸지 않는다
     let gateArmed = readTarget() < GATE_AT
     let lastY = window.scrollY
     let navUntil = 0 // 메뉴 링크로 이동하는 동안(부드러운 스크롤)은 걸지도, 다시 걸지도 않는다

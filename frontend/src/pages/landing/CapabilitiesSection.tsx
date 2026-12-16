@@ -32,7 +32,7 @@ const CAPABILITIES = [
 
 function CapabilitiesSection() {
   return (
-    <section id="capabilities" className="relative py-20 md:py-28">
+    <section id="screens" className="relative py-20 md:py-28">
       <div className="mx-auto w-full max-w-[1280px] px-5 md:px-10">
         <div className="grid gap-6 lg:grid-cols-12 lg:gap-8">
           <span className="landing-kicker lg:col-span-4">Capabilities</span>
@@ -41,8 +41,8 @@ function CapabilitiesSection() {
               조용하지만 빠짐없는 <span className="text-foreground-400">세 가지</span>
             </h2>
             <p className="mt-5 max-w-lg text-[15px] leading-[1.85] text-foreground-400">
-              기준을 세우고, 변경을 요약하고, 확인을 남깁니다. 이 세 단계만 지켜도 회의는 절반으로
-              줄어듭니다.
+              기준을 세우고, 변경을 요약하고, 확인을 남깁니다. 각 단계를 실제 화면으로 보여
+              드립니다.
             </p>
           </Reveal>
         </div>

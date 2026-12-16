@@ -5,15 +5,16 @@ import { hasSession } from '../../hooks/useAuth'
 import CapabilitiesSection from './CapabilitiesSection'
 import ClosingSection from './ClosingSection'
 import FaqSection from './FaqSection'
+import FlowSection from './FlowSection'
 import HeroSection from './HeroSection'
-import ImpactSection from './ImpactSection'
 import LandingHeader from './LandingHeader'
-import PlatformSection from './PlatformSection'
 import PrinciplesSection from './PrinciplesSection'
+import ProblemSection from './ProblemSection'
 
 const FOOTER_LINKS = [
-  { href: '#platform', label: '제품' },
-  { href: '#capabilities', label: '작동 방식' },
+  { href: '#flow', label: '작동 방식' },
+  { href: '#screens', label: '화면' },
+  { href: '#principles', label: '원칙' },
   { href: '#faq', label: 'FAQ' },
 ]
 
@@ -57,8 +58,8 @@ function LandingPage() {
       <LandingHeader />
       <main>
         <HeroSection />
-        <PlatformSection />
-        <ImpactSection />
+        <ProblemSection />
+        <FlowSection />
         <CapabilitiesSection />
         <PrinciplesSection />
         <FaqSection />
