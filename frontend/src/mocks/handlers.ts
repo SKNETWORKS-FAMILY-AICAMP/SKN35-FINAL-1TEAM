@@ -892,7 +892,7 @@ export const implementedHandlers = [
       if (!doc) return notFound()
       doc.approvalPolicy = policy
       if (documentReview.id === params.docId) documentReview.approvalPolicy = policy
-      const row = projectOverview.documents.find((d) => d.id === params.docId)
+      const row = projectOverview.documents.find((d) => String(d.document_id) === params.docId)
       if (row) row.approval_policy = policy
       return noContent()
     },

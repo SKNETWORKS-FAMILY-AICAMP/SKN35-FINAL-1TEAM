@@ -1,7 +1,7 @@
 from app.auth.dependencies import CurrentUser
 from app.core.types import IdPath
 from app.db.session import SessionDep
-from app.projects import service
+from app.projects import overview, service
 from app.projects.schemas import (
     ApproverListResponse,
     InvitationResponse,
@@ -15,6 +15,7 @@ from app.projects.schemas import (
     ProjectMembersCreateRequest,
     ProjectMembersCreateResponse,
     ProjectMemberUpdateRequest,
+    ProjectOverviewResponse,
     ProjectPMUpdateRequest,
     ProjectTeamCreateRequest,
     ProjectTeamListResponse,
@@ -171,6 +172,12 @@ async def delete_project_team(
     current_user: CurrentUser,
 ):
     await service.delete_project_team(db, current_user, project_id, project_team_id)
+
+
+# 전체 현황: PM·PMO만 가능 (문서 상태·승인 대기·변경 알림 응답·팀별 미응답)
+@router.get("/{project_id}/overview", response_model=ProjectOverviewResponse)
+async def get_project_overview(project_id: IdPath, db: SessionDep, current_user: CurrentUser):
+    return await overview.get_project_overview(db, current_user, project_id)
 
 
 # 프로젝트 팀 목록 조회: 프로젝트 멤버만 가능 (팀별 PL 목록 포함)
