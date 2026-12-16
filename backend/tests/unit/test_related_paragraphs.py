@@ -1,6 +1,6 @@
 """판정 재료 6: 바뀐 행 → 팀 문서 관련 문단 (worker/related_paragraphs.py). DB·모델은 가짜로 바꾼다."""
 
-from app.intelligence.embedding.search import ChunkHit
+from app.intelligence.retrieval.hybrid_search import ChunkHit
 from app.worker import related_paragraphs as related
 
 

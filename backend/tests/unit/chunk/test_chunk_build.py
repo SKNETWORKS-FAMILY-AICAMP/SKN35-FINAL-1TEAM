@@ -11,11 +11,41 @@ from app.pipeline.chunking.chunk import (
     document_input,
 )
 from app.pipeline.chunking.hashing import embedding_input_hash
-from app.pipeline.models import Block, BlockKind, Location, ParsedDocument
+from app.pipeline.models import Block, BlockKind, Location, ParsedDocument, TableCell
 from app.pipeline.normalizing.mask import mask_document
 
 DOC = Path(__file__).parents[4] / "data/docset/1_문서세트/26.11.19쇼핑몰A/00_프로젝트개요_팀구성.md"
 KEY = "test-only-fixed-key"
+
+
+@pytest.mark.parametrize("source_format", ["pdf", "docx", "xlsx"])
+@pytest.mark.parametrize("has_anchor_cell", [True, False])
+def test_nested_table_chunk_keeps_its_merged_parent_row_context(source_format, has_anchor_cell):
+    parent = Block(
+        BlockKind.TABLE_ROW_GROUP,
+        Location(index=0, table_row=5),
+        "ITEM-04 | 처리 단계",
+        table_columns=("항목 ID", "이름", "담당"),
+        table_rows=(("ITEM-04", "처리 단계", None),),
+        table_cells=(
+            TableCell(5, 5, "A5", (0,), "ITEM-04"),
+            *((TableCell(5, 5, "B5:C5", (1, 2), "처리 단계"),) if has_anchor_cell else ()),
+        ),
+    )
+    nested = Block(
+        BlockKind.TABLE_ROW,
+        Location(index=1, table_row=2, parent_table_index=0,
+                 parent_table_cell="B5", parent_table_cell_end="C5"),
+        "입력 확인",
+        table_columns=("조건",),
+        table_rows=(("입력 확인",),),
+    )
+
+    chunks = build_chunks(ParsedDocument((parent, nested), source_format), len, mask_key=KEY)
+
+    assert len(chunks) == 2
+    assert chunks[1].heading == "ITEM-04 처리 단계"
+    assert "조건: 입력 확인" in chunks[1].text
 
 
 @pytest.fixture(scope="module")

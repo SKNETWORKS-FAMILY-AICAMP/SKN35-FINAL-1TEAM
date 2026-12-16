@@ -124,6 +124,34 @@ def _rows(
             yield cells
 
 
+def _parent_row_label(
+    parent: ParagraphRef, document: ParsedDocument, address: str, row_number: int,
+    mask_text: Callable[[str, str], str],
+) -> str:
+    block = document.blocks[parent.order]
+    if block.table_cells:
+        # 셀 주소는 원본 격자 기준이고, 행 번호는 파서가 투영한 번호일 수 있다.
+        anchor = next((cell for cell in block.table_cells if cell.range.split(":")[0] == address), None)
+        if anchor is not None:
+            values = (
+                mask_text(cell.value, " ".join(
+                    block.table_columns[i] for i in cell.column_indexes if i < len(block.table_columns)
+                ))
+                for cell in block.table_cells if cell.row <= anchor.row <= cell.end_row
+            )
+            return " ".join(value for value in values if value)
+
+    first = parent.location.table_row or parent.location.row
+    if first is None or not 0 <= row_number - first < len(parent.table_rows):
+        return ""
+    row = parent.table_rows[row_number - first]
+    values = (
+        mask_text(value or "", parent.table_columns[i] if i < len(parent.table_columns) else "")
+        for i, value in enumerate(row)
+    )
+    return " ".join(value for value in values if value)
+
+
 def _name_pattern(document: ParsedDocument) -> re.Pattern[str] | None:
     # 본문과 제목 경로에서 이름 라벨이 붙은 값을 모은다.
     names = {
@@ -273,6 +301,30 @@ def build_chunks(
     document, _ = mask_document(document, mask_key)
     all_refs = paragraph_refs(document)
     refs = [ref for ref in all_refs if not ref.meta]
+    table_rows = {}
+    for ref in refs:
+        if document.blocks[ref.order].kind in (BlockKind.TABLE_ROW, BlockKind.TABLE_ROW_GROUP):
+            table_rows.setdefault(ref.location.table_key, []).append(ref)
+
+    def parent_context(location: Location) -> list[str]:
+        parts = []
+        visited = {location.table_key}
+        while location.parent_table_index is not None:
+            address = (location.parent_table_cell or "").upper()
+            match = re.fullmatch(r"[A-Z]+([1-9][0-9]*)", address)
+            key = (*location.table_key[:3], location.parent_table_index)
+            if match is None or key in visited:
+                break
+            visited.add(key)
+            for parent in table_rows.get(key, ()):
+                label = _parent_row_label(parent, document, address, int(match[1]), mask_text)
+                if label:
+                    parts.append(label)
+                    location = parent.location
+                    break
+            else:
+                break
+        return parts[::-1]
     # 항목 정의 블록을 미리 찾아 청크를 끊는 데 사용한다.
     item_starts = {
         entity.block_order for entity in extract_entities(document)
@@ -368,6 +420,7 @@ def build_chunks(
             # 시트부터 표 제목까지 제목 접두어 후보를 순서대로 모은다.
             parts = [mask_text(ref.location.sheet or ""),
                      *(mask_text(title) for title in path),
+                     *parent_context(ref.location),
                      titles.get(block.table_number, "")]
             # 빈 제목과 앞서 나온 중복 제목을 제거한다.
             parts = [part for index, part in enumerate(parts) if part and part not in parts[:index]]

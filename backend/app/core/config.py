@@ -85,6 +85,8 @@ class Settings(BaseSettings):
     # LLM (영향 팀 판정·요약, app/intelligence). 이름은 .env.example의 LLM 구간과 같다.
     # 키가 없으면 판정은 "모든 팀 영향 있음·확신도 낮음", 요약은 빈칸으로 둔다 (app/worker/tasks/impact.py)
     OPENAI_API_KEY: str = ""
+    LLM_PROVIDER: str = "openai"
+    LLM_API_KEY: str = ""
     # 모델·추론 정도의 기본값은 여기 한 곳에만 둔다. .env 값이 비어 있어도 이 값을 쓴다 (impact.llm_setting)
     # 12/13 A 평가셋 6개 모델 비교(재현율 우선)로 정함. 바꾸면 tools/eval_judge.py로 다시 잰다
     LLM_FLAGSHIP_MODEL: str = "gpt-6.1-terra"   # 영향 팀 판정
