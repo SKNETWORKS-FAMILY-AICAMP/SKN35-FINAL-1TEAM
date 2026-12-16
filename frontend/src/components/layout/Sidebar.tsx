@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 
 import { formatUnreadCount, notificationQueries } from '../../api/notifications'
@@ -48,30 +48,150 @@ interface SidebarProps {
   // 데스크톱에서만 넘긴다. 접힌 사이드바는 아이콘만 보이고 메뉴 이름은 툴팁으로 보인다
   collapsed?: boolean
   onToggleCollapse?: () => void
+  // 모바일 서랍에서만 넘긴다. 로고 줄 오른쪽에 닫기 버튼이 생긴다
+  onClose?: () => void
 }
 
 function navItemClass(isActive: boolean, collapsed: boolean) {
-  return `group relative flex cursor-pointer items-center gap-2.5 rounded-md py-2.5 text-lead transition ${collapsed ? 'justify-center px-0' : 'px-2.5'} ${isActive ? 'bg-primary-500/10 text-primary-200' : 'text-foreground-300 hover:bg-background-800/70 hover:text-foreground-100'}`
+  return `group relative flex cursor-pointer items-center gap-2.5 rounded-md py-2.5 text-lead transition lg:py-2 ${collapsed ? 'justify-center px-0' : 'px-2.5'} ${isActive ? 'bg-primary-500/10 text-primary-200' : 'text-foreground-300 hover:bg-background-800/70 hover:text-foreground-100'}`
 }
 
 function SectionLabel({ children, collapsed }: { children: string; collapsed: boolean }) {
   if (collapsed) return <div className="mx-3 mb-2 mt-4 border-t border-background-700/70" />
   return (
-    <p className="px-2 pb-2 pt-6 text-caption uppercase tracking-[0.2em] text-foreground-600 first:pt-0">
-      {children}
-    </p>
+    <p className="px-2 pb-2 pt-5 text-caption tracking-[0.08em] text-foreground-500">{children}</p>
   )
 }
 
-function Sidebar({ onNavigate, collapsed = false, onToggleCollapse }: SidebarProps) {
-  const navigate = useNavigate()
-  const { user, project, projects, teamName, roleLabel, can } = useCurrentUser()
+interface AccountMenuProps {
+  collapsed: boolean
+  onNavigate: () => void
+  active: boolean
+}
+
+// 계정 줄: 이름을 누르면 위로 작은 메뉴가 열린다 (AI 도구 연결 · 화면 테마 · 로그아웃)
+function AccountMenu({ collapsed, onNavigate, active }: AccountMenuProps) {
+  const { user, memberLabel } = useCurrentUser()
   const logout = useLogout()
+  const { theme, toggle: toggleTheme } = useTheme()
+  const isLight = theme === 'light'
+  const [open, setOpen] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (e: PointerEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) setOpen(false)
+    }
+    // 캡처 단계에서 먼저 받아 멈춘다: 모바일 서랍의 Esc 닫기(window)까지 번지지 않는다
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.stopPropagation()
+      setOpen(false)
+      triggerRef.current?.focus()
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [open])
+
+  const itemClass =
+    'flex w-full cursor-pointer items-center gap-2.5 rounded-sm px-2.5 py-2.5 text-left text-body transition hover:bg-background-700/70 hover:text-foreground-50'
+
+  return (
+    <div ref={rootRef} className="relative">
+      {open && (
+        <div
+          id="account-menu"
+          className={`absolute z-40 rounded-md border border-background-600/70 bg-background-900/95 p-1 shadow-panel backdrop-blur-xl ${collapsed ? 'bottom-0 left-full ml-3 w-60' : 'bottom-full left-0 right-0 mb-2'}`}
+        >
+          {collapsed && (
+            <div className="border-b border-background-700/70 px-2.5 pb-2 pt-1.5">
+              <p className="truncate text-body text-foreground-100">{user.name}</p>
+              <p className="truncate text-caption text-foreground-500">{memberLabel}</p>
+            </div>
+          )}
+          <Link
+            to="/connections"
+            onClick={() => {
+              setOpen(false)
+              onNavigate()
+            }}
+            aria-current={active ? 'page' : undefined}
+            className={`${itemClass} ${active ? 'text-primary-200' : 'text-foreground-200'}`}
+          >
+            <i aria-hidden className="ri-plug-2-line text-subtitle text-foreground-400" />
+            <span className="flex-1">AI 도구 연결</span>
+          </Link>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={isLight}
+            onClick={toggleTheme}
+            className={`${itemClass} text-foreground-200`}
+          >
+            <i
+              aria-hidden
+              className={`${isLight ? 'ri-sun-line' : 'ri-moon-line'} text-subtitle text-foreground-400`}
+            />
+            <span className="flex-1">{isLight ? '라이트 모드' : '다크 모드'}</span>
+            <span
+              aria-hidden
+              className={`relative h-5 w-9 shrink-0 rounded-full border transition ${isLight ? 'border-primary-500 bg-primary-500' : 'border-background-500 bg-background-700'}`}
+            >
+              <span
+                className={`absolute top-0.5 h-3.5 w-3.5 rounded-full transition-all ${isLight ? 'left-[18px] bg-background-950' : 'left-0.5 bg-foreground-50'}`}
+              />
+            </span>
+          </button>
+          <div className="my-1 border-t border-background-700/70" />
+          <button type="button" onClick={logout} className={`${itemClass} text-foreground-300`}>
+            <i aria-hidden className="ri-logout-box-r-line text-subtitle text-foreground-400" />
+            <span className="flex-1">로그아웃</span>
+          </button>
+        </div>
+      )}
+
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        aria-controls={open ? 'account-menu' : undefined}
+        aria-label={collapsed ? `${user.name} 계정 메뉴` : undefined}
+        title={collapsed ? `${user.name} · ${memberLabel}` : undefined}
+        className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md py-2 text-left transition hover:bg-background-800/70 ${collapsed ? 'justify-center px-0' : 'px-2'} ${open || active ? 'bg-background-800/70' : ''}`}
+      >
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-primary-500/25 bg-primary-500/10 text-body font-medium text-primary-200">
+          {user.name.slice(0, 1)}
+        </span>
+        {!collapsed && (
+          <>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-body text-foreground-100">{user.name}</span>
+              <span className="block truncate text-caption text-foreground-500">{memberLabel}</span>
+            </span>
+            <i
+              aria-hidden
+              className={`ri-arrow-up-s-line text-subtitle text-foreground-500 transition ${open ? '' : 'rotate-180'}`}
+            />
+          </>
+        )}
+      </button>
+    </div>
+  )
+}
+
+function Sidebar({ onNavigate, collapsed = false, onToggleCollapse, onClose }: SidebarProps) {
+  const navigate = useNavigate()
+  const { user, project, projects, can } = useCurrentUser()
   const selectProject = useSelectProject()
   const [projectMenuOpen, setProjectMenuOpen] = useState(false)
   const canCreateProject = PROJECT_CREATOR_LEVELS.includes(user.user_type)
-  const { theme, toggle: toggleTheme } = useTheme()
-  const isLight = theme === 'light'
 
   const { data: unread = [] } = useQuery(notificationQueries.unread())
 
@@ -121,19 +241,14 @@ function Sidebar({ onNavigate, collapsed = false, onToggleCollapse }: SidebarPro
           </button>
         </div>
       ) : (
-        <div className="flex items-center gap-2 pb-5 pl-5 pr-3 pt-6">
+        <div className="flex items-center gap-2 pb-4 pl-5 pr-3 pt-5">
           <Link to="/dashboard" className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-primary-500/30 bg-primary-500/10 text-subtitle font-semibold text-primary-300 shadow-glow">
               H
             </span>
-            <div className="min-w-0">
-              <p className="truncate text-subtitle font-semibold tracking-[0.04em] text-foreground-50">
-                HEADY
-              </p>
-              <p className="text-caption uppercase tracking-[0.18em] text-foreground-500">
-                workspace
-              </p>
-            </div>
+            <p className="truncate text-subtitle font-semibold tracking-[0.04em] text-foreground-50">
+              HEADY
+            </p>
           </Link>
           {onToggleCollapse && (
             <button
@@ -144,6 +259,16 @@ function Sidebar({ onNavigate, collapsed = false, onToggleCollapse }: SidebarPro
               className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-500 transition hover:bg-background-800/70 hover:text-foreground-100"
             >
               <i aria-hidden className="ri-sidebar-fold-line text-subtitle" />
+            </button>
+          )}
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="메뉴 닫기"
+              className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-400 transition hover:bg-background-800/70 hover:text-foreground-100"
+            >
+              <i aria-hidden className="ri-close-line text-title" />
             </button>
           )}
         </div>
@@ -221,8 +346,7 @@ function Sidebar({ onNavigate, collapsed = false, onToggleCollapse }: SidebarPro
         </div>
       )}
 
-      <nav className="mt-6 flex-1 overflow-y-auto px-3" aria-label="주 메뉴">
-        <SectionLabel collapsed={collapsed}>Workspace</SectionLabel>
+      <nav className="mt-4 flex-1 overflow-y-auto px-3" aria-label="주 메뉴">
         <ul className="space-y-0.5">
           {WORKSPACE_MENU.filter((item) => !item.pmOnly || can.viewOverview).map((item) => {
             const badge = item.to === '/notifications' && unreadCount > 0
@@ -262,7 +386,7 @@ function Sidebar({ onNavigate, collapsed = false, onToggleCollapse }: SidebarPro
           })}
         </ul>
 
-        <SectionLabel collapsed={collapsed}>Govern</SectionLabel>
+        <SectionLabel collapsed={collapsed}>관리</SectionLabel>
         <ul className="space-y-0.5">
           {govLinks.map((item) => (
             <li key={item.to}>
@@ -285,72 +409,11 @@ function Sidebar({ onNavigate, collapsed = false, onToggleCollapse }: SidebarPro
       </nav>
 
       <div className="border-t border-background-700/70 px-3 py-3">
-        <button
-          type="button"
-          role="switch"
-          aria-checked={isLight}
-          aria-label={collapsed ? (isLight ? '라이트 모드' : '다크 모드') : undefined}
-          title={collapsed ? (isLight ? '라이트 모드' : '다크 모드') : undefined}
-          onClick={toggleTheme}
-          className={`mb-2 flex w-full cursor-pointer items-center gap-2.5 rounded-md py-2 text-lead text-foreground-300 transition hover:bg-background-800/70 hover:text-foreground-100 ${collapsed ? 'justify-center px-0' : 'px-2.5'}`}
-        >
-          <span className="flex h-5 w-5 items-center justify-center">
-            <i
-              className={`${isLight ? 'ri-sun-line' : 'ri-moon-line'} text-subtitle`}
-              aria-hidden
-            />
-          </span>
-          {!collapsed && (
-            <>
-              <span className="flex-1 text-left">{isLight ? '라이트 모드' : '다크 모드'}</span>
-              <span
-                className={`relative h-5 w-9 shrink-0 rounded-full border transition ${isLight ? 'border-primary-500 bg-primary-500' : 'border-background-500 bg-background-700'}`}
-                aria-hidden
-              >
-                <span
-                  className={`absolute top-0.5 h-3.5 w-3.5 rounded-full transition-all ${isLight ? 'left-[18px] bg-background-950' : 'left-0.5 bg-foreground-50'}`}
-                />
-              </span>
-            </>
-          )}
-        </button>
-        <div
-          className={`flex items-center gap-2.5 rounded-md py-1.5 ${collapsed ? 'flex-col px-0' : 'px-2'}`}
-        >
-          <span
-            title={collapsed ? `${user.name} · ${teamName} · ${roleLabel}` : undefined}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-primary-500/25 bg-primary-500/10 text-body font-medium text-primary-200"
-          >
-            {user.name.slice(0, 1)}
-          </span>
-          {!collapsed && (
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-body text-foreground-100">{user.name}</p>
-              <p className="truncate text-caption text-foreground-500">
-                {teamName} · {roleLabel}
-              </p>
-            </div>
-          )}
-          <Link
-            to="/connections"
-            onClick={onNavigate}
-            aria-label="AI 도구 연결"
-            title="AI 도구 연결"
-            aria-current={activeMenu === '/connections' ? 'page' : undefined}
-            className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm transition hover:bg-background-700/70 hover:text-foreground-100 ${activeMenu === '/connections' ? 'bg-background-700/70 text-primary-300' : 'text-foreground-500'}`}
-          >
-            <i className="ri-plug-2-line text-subtitle" />
-          </Link>
-          <button
-            type="button"
-            onClick={logout}
-            aria-label="로그아웃"
-            title={collapsed ? '로그아웃' : undefined}
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm text-foreground-500 transition hover:bg-background-700/70 hover:text-foreground-100"
-          >
-            <i className="ri-logout-box-r-line text-subtitle" />
-          </button>
-        </div>
+        <AccountMenu
+          collapsed={collapsed}
+          onNavigate={onNavigate}
+          active={activeMenu === '/connections'}
+        />
       </div>
     </div>
   )

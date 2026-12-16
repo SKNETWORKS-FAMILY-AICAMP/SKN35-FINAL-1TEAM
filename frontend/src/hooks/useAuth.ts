@@ -66,6 +66,10 @@ export function useCurrentUser() {
     teams,
     teamName: team?.name ?? '소속 팀 없음',
     roleLabel: PROJECT_ROLE_LABEL[project.my_role],
+    // 계정 줄 표시용: 팀이 있으면 "팀 · 역할", 없으면(PM 등) 역할만
+    memberLabel: team
+      ? `${team.name} · ${PROJECT_ROLE_LABEL[project.my_role]}`
+      : PROJECT_ROLE_LABEL[project.my_role],
     isPM,
     isPL,
     // 화면 노출 기준. 실제 권한 판정은 백엔드가 한다

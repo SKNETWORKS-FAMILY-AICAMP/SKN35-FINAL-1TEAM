@@ -71,6 +71,21 @@ function AppLayout() {
     ),
   )
 
+  // 모바일 메뉴가 열려 있는 동안 Esc 로 닫고, 뒤 페이지는 스크롤되지 않게 막는다
+  useEffect(() => {
+    if (!mobileMenuOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false)
+    }
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.body.style.overflow = prevOverflow
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [mobileMenuOpen])
+
   if (session.unauthenticated) {
     return <Navigate to="/login" replace state={{ from: location.pathname }} />
   }
@@ -102,13 +117,18 @@ function AppLayout() {
       </aside>
 
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden">
+        <div
+          className="fixed inset-0 z-50 lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="메뉴"
+        >
           <div
             className="absolute inset-0 bg-background-950/75 backdrop-blur-xs"
             onClick={closeMenu}
           />
           <aside className="absolute left-0 top-0 h-full w-[272px] border-r border-background-700 bg-background-950">
-            <Sidebar onNavigate={closeMenu} />
+            <Sidebar onNavigate={closeMenu} onClose={closeMenu} />
           </aside>
         </div>
       )}
