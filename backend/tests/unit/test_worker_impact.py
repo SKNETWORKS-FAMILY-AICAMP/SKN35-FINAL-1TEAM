@@ -264,14 +264,44 @@ def test_without_api_key_all_teams_are_flagged_and_summary_is_empty(env):
     assert {t.reason for t in impact.impactTeams} == {tasks.NO_KEY_REASON}
 
 
+def no_team_document_loading(env):
+    def fail(info):
+        raise AssertionError("후보 팀이 없으면 팀 문서를 읽지 않는다")
+
+    env.monkeypatch.setattr(tasks, "_load_team_documents", fail)
+
+
 def test_team_private_document_has_no_candidate_teams(env):
     client = FakeLLM(judge=JudgeOutput(teams=[]), summary=SummaryOutput(lines=["요약"]))
     use_llm(env, client)
     analyzed(env, 7, team_private=True)
+    no_team_document_loading(env)
 
     assert run(7) == "COMPLETED"
-    impact, _ = impact_of(env, 7)
+    impact, record = impact_of(env, 7)
     assert impact.impactTeams == []
+    assert "JudgeOutput" not in client.calls
+    assert record["impact_log"]["judge"] == {"calls": 0, "skipped": "no_candidates"}
+
+
+def test_all_other_teams_excluded_skips_parsing_and_llm(env):
+    client = FakeLLM(judge=JudgeOutput(teams=[]), summary=SummaryOutput(lines=["요약"]))
+    use_llm(env, client)
+    analyzed(env, 17)
+    key = doc_tasks.analysis_key(17)
+    record = json.loads(env.redis.get(key))
+    for team in record["impact_input"]["teams"]:
+        if team["team_id"] != record["impact_input"]["owner_team_id"]:
+            team["judge_excluded"] = True
+    env.redis.set(key, json.dumps(record), ex=3600)
+    no_team_document_loading(env)
+
+    assert run(17) == "COMPLETED"
+    impact, record = impact_of(env, 17)
+    assert impact.impactTeams == []
+    assert "JudgeOutput" not in client.calls
+    # 판정 안의 예외는 fallback으로 삼켜지므로 로그로 '읽지 않고 건너뜀'을 확인한다
+    assert record["impact_log"]["judge"] == {"calls": 0, "skipped": "no_candidates"}
 
 
 def test_unreadable_team_document_is_skipped(env):
