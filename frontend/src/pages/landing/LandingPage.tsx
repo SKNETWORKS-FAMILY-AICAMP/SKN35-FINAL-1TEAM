@@ -54,7 +54,7 @@ function LandingFooter() {
 
 function LandingPage() {
   return (
-    <div className="min-h-screen w-full bg-background-950 text-foreground-100">
+    <div className="landing-root min-h-screen w-full bg-background-950 text-foreground-100">
       <LandingHeader />
       <main>
         <HeroSection />

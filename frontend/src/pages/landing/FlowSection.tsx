@@ -45,12 +45,12 @@ function FlowSection() {
     <section id="flow" className="border-t border-foreground-50/[0.06] py-20 md:py-28">
       <div className="mx-auto w-full max-w-[1280px] px-5 md:px-10">
         <div className="grid gap-6 lg:grid-cols-12 lg:gap-8">
-          <span className="landing-kicker lg:col-span-4">How it works</span>
+          <span className="landing-label lg:col-span-4">작동 방식</span>
           <Reveal className="lg:col-span-8">
-            <h2 className="break-keep text-[clamp(1.9rem,3.8vw,3.1rem)] font-light leading-[1.14] tracking-[-0.04em] text-foreground-50">
+            <h2 className="text-[clamp(1.9rem,3.8vw,3.1rem)] font-light leading-[1.14] tracking-[-0.04em] text-foreground-50">
               제출부터 확인까지, <span className="text-foreground-400">여섯 단계</span>
             </h2>
-            <p className="mt-5 max-w-lg break-keep text-[15px] leading-[1.85] text-foreground-400">
+            <p className="mt-5 max-w-lg text-[15px] leading-[1.85] text-foreground-400">
               사람이 하는 일은 제출, 승인, 응답 세 가지입니다. 나머지는 HEADY가 처리합니다.
             </p>
           </Reveal>
@@ -68,12 +68,10 @@ function FlowSection() {
                     {step.actor}
                   </span>
                 </div>
-                <h3 className="mt-4 break-keep text-[18px] font-normal tracking-[-0.02em] text-foreground-50">
+                <h3 className="mt-4 text-[18px] font-normal tracking-[-0.02em] text-foreground-50">
                   {step.title}
                 </h3>
-                <p className="mt-3 break-keep text-[14px] leading-[1.8] text-foreground-400">
-                  {step.body}
-                </p>
+                <p className="mt-3 text-[14px] leading-[1.8] text-foreground-400">{step.body}</p>
               </div>
             </Reveal>
           ))}

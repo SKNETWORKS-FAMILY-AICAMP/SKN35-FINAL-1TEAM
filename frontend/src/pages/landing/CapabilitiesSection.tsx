@@ -36,10 +36,10 @@ const CAPABILITIES = [
 
 function CapabilitiesSection() {
   return (
-    <section id="screens" className="relative py-20 md:py-28">
+    <section id="screens" className="relative border-t border-foreground-50/[0.06] py-20 md:py-28">
       <div className="mx-auto w-full max-w-[1280px] px-5 md:px-10">
         <div className="grid gap-6 lg:grid-cols-12 lg:gap-8">
-          <span className="landing-kicker lg:col-span-4">Capabilities</span>
+          <span className="landing-label lg:col-span-4">실제 화면</span>
           <Reveal className="lg:col-span-8">
             <h2 className="text-[clamp(1.9rem,3.8vw,3.1rem)] font-light leading-[1.14] tracking-[-0.04em] text-foreground-50">
               조용하지만 빠짐없는 <span className="text-foreground-400">세 가지</span>

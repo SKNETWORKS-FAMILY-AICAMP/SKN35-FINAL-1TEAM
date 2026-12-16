@@ -21,31 +21,31 @@ function FaqSection() {
   return (
     <section id="faq" className="border-t border-foreground-50/[0.06] py-20 md:py-28">
       <div className="mx-auto grid w-full max-w-[1280px] gap-10 px-5 md:px-10 lg:grid-cols-12 lg:gap-8">
-        <div className="flex flex-col gap-5 lg:col-span-4">
-          <span className="landing-kicker">FAQ</span>
-          <h2 className="max-w-xs text-[clamp(1.6rem,2.6vw,2.2rem)] font-light leading-[1.2] tracking-[-0.03em] text-foreground-50">
+        <span className="landing-label lg:col-span-4">자주 묻는 질문</span>
+
+        <div className="lg:col-span-8">
+          <h2 className="text-[clamp(1.6rem,2.6vw,2.2rem)] font-light leading-[1.2] tracking-[-0.03em] text-foreground-50">
             궁금한 것만 짧게
           </h2>
-        </div>
-
-        <div className="border-t border-foreground-50/10 lg:col-span-8">
-          {FAQS.map((item) => (
-            <details key={item.q} className="group border-b border-foreground-50/10">
-              <summary className="flex cursor-pointer list-none items-center gap-6 py-6 md:py-7">
-                <span className="flex-1 text-[16px] leading-snug text-foreground-200 transition-colors group-hover:text-foreground-50 md:text-[17px]">
-                  {item.q}
-                </span>
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center text-foreground-500 transition-transform duration-300 group-open:rotate-45">
-                  <i className="ri-add-line text-lg" />
-                </span>
-              </summary>
-              <div className="overflow-hidden">
-                <p className="max-w-2xl pb-7 pr-10 text-[14.5px] leading-[1.9] text-foreground-400">
-                  {item.a}
-                </p>
-              </div>
-            </details>
-          ))}
+          <div className="mt-10 border-t border-foreground-50/10 md:mt-14">
+            {FAQS.map((item) => (
+              <details key={item.q} className="group border-b border-foreground-50/10">
+                <summary className="flex cursor-pointer list-none items-center gap-6 py-6 md:py-7">
+                  <span className="flex-1 text-[16px] leading-snug text-foreground-200 transition-colors group-hover:text-foreground-50 md:text-[17px]">
+                    {item.q}
+                  </span>
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center text-foreground-500 transition-transform duration-300 group-open:rotate-45">
+                    <i className="ri-add-line text-lg" />
+                  </span>
+                </summary>
+                <div className="overflow-hidden">
+                  <p className="max-w-2xl pb-7 pr-10 text-[14.5px] leading-[1.9] text-foreground-400">
+                    {item.a}
+                  </p>
+                </div>
+              </details>
+            ))}
+          </div>
         </div>
       </div>
     </section>
