@@ -363,24 +363,20 @@ async def start_named(env, user_id, approver_id, team_id, filename):
 
 
 @pytest.mark.asyncio
-async def test_new_document_name_must_be_unique_per_owner_team(env):
+async def test_new_document_with_same_name_is_allowed(env):
+    # 같은 이름 문서가 있어도 새 문서로 받는다. 화면이 경고하고 새 버전으로 올릴지는 사용자가 고른다
     name = "요구사항정의서.txt"
     nfd = unicodedata.normalize("NFD", name)
     assert nfd != name
     first = await start_named(env, 3, 102, 10, name)
-    # 둘 다 제출 전이면 분석은 시작된다. 먼저 제출한 쪽만 새 문서가 된다
     second = await start_named(env, 3, 102, 10, nfd)
     await service.request_document_approval(env.db, first.version_id, BODY, env.user(3))
-    with pytest.raises(ConflictError, match="같은 이름"):
-        await service.request_document_approval(env.db, second.version_id, BODY, env.user(3))
-    # 승인 대기 중인 새 문서와도, 대소문자만 다른 이름과도 겹치면 받지 않는다
-    for filename in (nfd, name.replace(".txt", ".TXT")):
-        with pytest.raises(ConflictError, match="같은 이름"):
-            await start_named(env, 3, 102, 10, filename)
-    # 다른 팀은 같은 이름을 쓸 수 있다
-    await start_named(env, 4, 101, 20, nfd)
+    await service.request_document_approval(env.db, second.version_id, BODY, env.user(3))
+    await start_named(env, 3, 102, 10, name.replace(".txt", ".TXT"))
     names = env.session.scalars(select(DocumentVersion.name)).all()
-    assert names and all(saved == unicodedata.normalize("NFC", saved) for saved in names)
+    assert len(names) == 2
+    # macOS 파일명(NFD)도 NFC로 저장한다
+    assert all(saved == unicodedata.normalize("NFC", saved) for saved in names)
 
 
 @pytest.mark.asyncio

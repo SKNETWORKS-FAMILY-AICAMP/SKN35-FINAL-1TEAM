@@ -130,7 +130,8 @@ export interface DocumentSummary {
   documentId: number
   headVersionId: number // 목록에는 승인된 HEAD 가 있는 문서만 온다
   name: string
-  team: string // 소유 팀 이름 (새 버전은 내 팀 문서에만 올릴 수 있다)
+  team: string // 소유 팀 이름. 팀 없는 문서는 "PM 문서"
+  projectTeamId: number | null // 소유 팀 id. 팀 없는 PM 문서는 null (새 버전 제출 때 이 값을 보낸다)
   owner: string
   version: number
   scope: Scope

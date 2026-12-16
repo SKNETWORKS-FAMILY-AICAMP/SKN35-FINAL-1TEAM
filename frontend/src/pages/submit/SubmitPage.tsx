@@ -79,15 +79,18 @@ function SubmitPage() {
   const [approverId, setApproverId] = useState<number | null>(null)
 
   const { data: documents = [] } = useQuery(documentQueries.list(project.project_id))
-  // 새 버전은 내 팀 문서에만 올릴 수 있다. 목록 응답에 팀 id 가 없어 팀 이름으로 맞춘다
-  const { data: teams = [] } = useQuery(projectQueries.teams(project.project_id))
-  const myTeamName = teams.find((t) => t.project_team_id === project.my_project_team_id)?.name
-  const teamDocuments = myTeamName ? documents.filter((d) => d.team === myTeamName) : []
-  const selectedMode = teamDocuments.length === 0 ? 'new' : mode
+  // 새 버전을 올릴 수 있는 문서: PM 은 프로젝트의 모든 문서, 그 외는 내 팀 문서 (팀은 id 로 맞춘다)
+  const baseDocuments = isPM
+    ? documents
+    : documents.filter(
+        (d) => d.projectTeamId != null && d.projectTeamId === project.my_project_team_id,
+      )
+  const selectedMode = baseDocuments.length === 0 ? 'new' : mode
+  // 기준 문서는 사용자가 직접 고른다. 첫 문서를 자동으로 잡으면 엉뚱한 문서와 비교하게 된다
   const selectedDoc =
-    selectedMode === 'existing'
-      ? (teamDocuments.find((d) => d.id === documentId) ?? teamDocuments[0])
-      : undefined
+    selectedMode === 'existing' ? baseDocuments.find((d) => d.id === documentId) : undefined
+  // 새 버전은 문서 소유 팀으로, 새 문서는 내 팀으로 제출한다 (팀 없는 PM 은 null)
+  const ownerTeamId = selectedDoc ? selectedDoc.projectTeamId : project.my_project_team_id
 
   // 승인권자 후보: PM + 우리 팀 PL (본인 제외)
   const { data: approverList } = useQuery(projectQueries.approvers(project.project_id))
@@ -110,7 +113,7 @@ function SubmitPage() {
   const scope: Scope =
     scopeChoice?.docKey === docKey ? scopeChoice.scope : (previousScope ?? '프로젝트 내부')
   // 팀 없는 PM 문서는 서버가 팀 내부를 거절한다
-  const teamScopeAllowed = project.my_project_team_id != null
+  const teamScopeAllowed = ownerTeamId != null
 
   const approverMemberId =
     approvalMode === 'approver' ? selectedApprover?.project_member_id : myMemberId
@@ -143,7 +146,7 @@ function SubmitPage() {
       return startDocumentAnalysis({
         uploadId: target,
         projectId: project.project_id,
-        projectTeamId: project.my_project_team_id,
+        projectTeamId: ownerTeamId,
         approverMemberId,
         scope,
         documentId: selectedDoc?.documentId,
@@ -227,7 +230,8 @@ function SubmitPage() {
           file={file}
           mode={selectedMode}
           projectDocuments={documents}
-          teamDocuments={teamDocuments}
+          baseDocuments={baseDocuments}
+          ownTeamOnly={!isPM}
           selectedDoc={selectedDoc}
           approvers={approvers}
           approverId={selectedApprover?.project_member_id ?? null}

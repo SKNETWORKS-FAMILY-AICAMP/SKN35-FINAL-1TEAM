@@ -285,6 +285,7 @@ export const documents: DocumentSummaryResponse[] = mockDocuments
     headVersionId: d.head_version_id!,
     name: d.name,
     team: d.team_name,
+    projectTeamId: d.project_team_id,
     owner: d.owner_name,
     version: d.head_version_number ?? 0,
     scope: GRADE_LABEL[d.document_grade],
