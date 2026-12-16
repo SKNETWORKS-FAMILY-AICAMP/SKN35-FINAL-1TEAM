@@ -17,7 +17,7 @@ const CAPABILITIES = [
     title: '변경은 3줄로',
     description:
       '긴 회의록도, 스무 장짜리 설계서도 그대로 전달하지 않습니다. 영향받는 팀이 알아야 할 것만 세 줄로 정리합니다.',
-    points: ['AI 요약 + 근거 구간 표시', 'HEAD 덮어쓰기·개인정보 자동 감지'],
+    points: ['AI 3줄 요약 + 원문 변경 비교', 'HEAD 덮어쓰기·개인정보 자동 감지'],
     image: summaryImage,
   },
   {

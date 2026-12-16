@@ -10,7 +10,6 @@ import ImpactSection from './ImpactSection'
 import LandingHeader from './LandingHeader'
 import PlatformSection from './PlatformSection'
 import PrinciplesSection from './PrinciplesSection'
-import TestimonialsSection from './TestimonialsSection'
 
 const FOOTER_LINKS = [
   { href: '#platform', label: '제품' },
@@ -62,7 +61,6 @@ function LandingPage() {
         <ImpactSection />
         <CapabilitiesSection />
         <PrinciplesSection />
-        <TestimonialsSection />
         <FaqSection />
         <ClosingSection />
       </main>

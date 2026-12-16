@@ -5,7 +5,7 @@ import { hasSession } from '../../hooks/useAuth'
 
 const SECTION_LINKS = [
   { href: '#platform', label: '제품' },
-  { href: '#impact', label: '도입 효과' },
+  { href: '#impact', label: '핵심 규칙' },
   { href: '#capabilities', label: '작동 방식' },
   { href: '#faq', label: 'FAQ' },
 ]

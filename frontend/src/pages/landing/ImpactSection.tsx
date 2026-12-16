@@ -2,9 +2,17 @@ import impactImage from '../../assets/images/impact.jpg'
 import Reveal from './Reveal'
 
 const STATS = [
-  { value: '-61%', label: '다시 설명하는 시간', note: '확정된 변경이 3줄 요약으로 도착합니다.' },
-  { value: '3.4x', label: '기준 반영 속도', note: '승인과 동시에 HEAD가 갱신됩니다.' },
-  { value: '+68%', label: '확인 응답률', note: '아직 확인하지 않은 팀이 바로 보입니다.' },
+  { value: '3줄', label: '변경 요약', note: '영향받는 팀에는 알아야 할 것만 세 줄로 도착합니다.' },
+  {
+    value: '2일',
+    label: '응답 없으면 리마인드',
+    note: '알림을 받고 이틀이 지나도 응답이 없으면 한 번 더 알립니다.',
+  },
+  {
+    value: '4단계',
+    label: '제출 · 검토 · 승인 · 반영',
+    note: '네 단계를 거친 변경만 HEAD가 됩니다.',
+  },
 ]
 
 function ImpactSection() {
@@ -27,10 +35,10 @@ function ImpactSection() {
           <span className="landing-kicker">Impact</span>
           <Reveal>
             <h2 className="mt-6 max-w-xl text-[clamp(1.9rem,3.6vw,3rem)] font-light leading-[1.14] tracking-[-0.04em] text-foreground-50">
-              숫자로 남는 변화
+              숫자로 보는 규칙
             </h2>
             <p className="mt-5 max-w-md text-[15px] leading-[1.85] text-foreground-400">
-              파일럿에 참여한 세 개 프로젝트의 8주 기록입니다.
+              HEADY가 모든 문서에 똑같이 적용하는 기준입니다.
             </p>
           </Reveal>
 
