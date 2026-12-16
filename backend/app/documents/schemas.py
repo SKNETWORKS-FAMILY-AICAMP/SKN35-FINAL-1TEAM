@@ -11,6 +11,7 @@ from app.core.enums import (
     ApprovalStatus,
     DocumentGrade,
 )
+from app.notifications.schemas import MyChangeNotification, SentTeamStatus
 from app.pipeline.models import ROW_AFTER, ROW_BEFORE, ROW_ITEM, ROW_LOCATION, ROW_TYPE
 
 
@@ -195,6 +196,13 @@ class DocumentVersionAnalysisResult(DocumentAnalysisResult):
     is_self_approval: YN | None
     approval_mode: ApprovalMode | None
     reject_reason: str | None
+    impact_teams: list[SentTeamStatus] = Field(
+        default_factory=list,
+        description="승인 후 영향 팀별 응답 현황 (GET /notifications/sent와 같은 집계). 승인 전·대상 팀 없음이면 빈 목록",
+    )
+    my_change_notification: MyChangeNotification | None = Field(
+        default=None, description="조회자가 받은 이 버전의 변경 알림. 받지 않았으면 null"
+    )
 
 
 class ImpactCandidate(BaseModel):

@@ -646,6 +646,9 @@ async def get_version_analysis(
     original_filename = metadata.get("original_filename")
     if original_filename is None and version.s3_path:
         original_filename = PurePosixPath(version.s3_path).name
+    impact_teams, my_change_notification = await notification_service.get_version_impact(
+        db, approval, version, document.project_id, current_user
+    )
 
     return DocumentVersionAnalysisResult.model_validate(
         {
@@ -682,6 +685,8 @@ async def get_version_analysis(
             "pii": metadata.get("pii"),
             "minor": metadata.get("minor"),
             "placeholder": metadata.get("placeholder", False),
+            "impact_teams": impact_teams,
+            "my_change_notification": my_change_notification,
         }
     )
 

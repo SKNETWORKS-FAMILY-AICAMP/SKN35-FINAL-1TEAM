@@ -272,9 +272,12 @@ function DocumentReviewPage() {
         />
       </div>
 
-      {can.respond && review.teams.some((t) => t.name === teamName) && (
-        <OwnerResponsePanel review={review} team={teamName} onNotify={toast.show} />
-      )}
+      {/* 실서버에서는 이 버전의 변경 알림을 받은 사람만 응답할 수 있다 */}
+      {can.respond &&
+        review.teams.some((t) => t.name === teamName) &&
+        (REVIEW_MOCKED || review.changeNotification) && (
+          <OwnerResponsePanel review={review} team={teamName} onNotify={toast.show} />
+        )}
 
       {isSubmitter && <SubmitterPanel review={review} onNotify={toast.show} />}
 

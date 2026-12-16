@@ -19,7 +19,7 @@ function CtaButtons({ className = '', showTour = true }: CtaButtonsProps) {
       </Link>
       {showTour && (
         <a
-          href="#capabilities"
+          href="#flow"
           className="inline-flex h-11 cursor-pointer items-center whitespace-nowrap rounded-[3px] border border-foreground-50/20 px-6 text-[14px] text-foreground-100 transition hover:border-foreground-50/40 hover:bg-foreground-50/5"
         >
           작동 방식 보기

@@ -4,9 +4,9 @@ import { Link } from 'react-router'
 import { hasSession } from '../../hooks/useAuth'
 
 const SECTION_LINKS = [
-  { href: '#platform', label: '제품' },
-  { href: '#impact', label: '도입 효과' },
-  { href: '#capabilities', label: '작동 방식' },
+  { href: '#flow', label: '작동 방식' },
+  { href: '#screens', label: '화면' },
+  { href: '#principles', label: '원칙' },
   { href: '#faq', label: 'FAQ' },
 ]
 

@@ -304,6 +304,24 @@ async def list_change_responses(db: AsyncSession, approval_ids: list[int]):
     ).all()
 
 
+async def get_my_change_notification(
+    db: AsyncSession, *, approval_id: int, user_id: int, company_id: int
+):
+    """이 승인 건에서 조회자가 받은 변경 알림 (notification_id, response). 없으면 None."""
+    return (
+        await db.execute(
+            select(Notification.notification_id, Notification.response)
+            .where(
+                Notification.approval_id == approval_id,
+                Notification.type == NotificationType.DOCUMENT_CHANGE,
+                Notification.to_user_id.in_(_recipient_member_ids(user_id, company_id)),
+            )
+            .order_by(Notification.notification_id.desc())
+            .limit(1)
+        )
+    ).first()
+
+
 async def get_team_names(db: AsyncSession, team_ids: set[int]) -> dict[int, str]:
     if not team_ids:
         return {}

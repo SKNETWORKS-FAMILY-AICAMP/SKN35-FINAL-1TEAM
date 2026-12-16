@@ -6,8 +6,8 @@ const PRINCIPLES = [
     body: '제출, 검토, 승인, 반영. 네 단계를 건너뛴 변경은 기준이 되지 않습니다.',
   },
   {
-    title: '요약은 검증을 통과해야 한다',
-    body: 'AI가 만든 3줄 요약은 원문 구간과 대조를 통과한 뒤에만 발송됩니다.',
+    title: '개인정보는 가린 채로만 AI에 전달된다',
+    body: 'AI 요약과 영향 팀 판정에는 개인정보를 가린 글만 들어갑니다.',
   },
   {
     title: '권한 밖은 보이지 않는다',
@@ -21,7 +21,7 @@ const PRINCIPLES = [
 
 function PrinciplesSection() {
   return (
-    <section className="relative overflow-hidden border-t border-foreground-50/[0.06] py-20 md:py-28">
+    <section id="principles" className="relative overflow-hidden border-t border-foreground-50/[0.06] py-20 md:py-28">
       <div className="landing-glow pointer-events-none absolute inset-0" aria-hidden />
       <div className="relative mx-auto w-full max-w-[1280px] px-5 md:px-10">
         <div className="flex max-w-xl flex-col gap-5">

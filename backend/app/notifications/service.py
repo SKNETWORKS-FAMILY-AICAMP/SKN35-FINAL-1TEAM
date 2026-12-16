@@ -14,6 +14,7 @@ from app.notifications import repository
 from app.notifications.manager import manager
 from app.notifications.schemas import (
     ImpactNotificationTargets,
+    MyChangeNotification,
     NotificationCreate,
     NotificationEvent,
     NotificationReminderEvent,
@@ -271,33 +272,10 @@ async def list_sent_changes(
         if targets.team_ids:
             changes.append((approval, version, targets))
 
-    responses = await repository.list_change_responses(
-        db, [approval.approval_id for approval, _, _ in changes]
-    )
-    team_names = await repository.get_team_names(
-        db, {team_id for _, _, targets in changes for team_id in targets.team_ids}
-    )
-
-    # 응답 목록을 (승인, 팀) 기준으로 한 번만 묶는다.
-    by_team: dict[tuple[int, int | None], list[tuple[str, str | None]]] = defaultdict(list)
-    for approval_id, team_id, name, response in responses:
-        by_team[(approval_id, team_id)].append((name, response))
-
+    team_statuses = await _team_statuses(db, changes)
     result = []
     for approval, version, targets in changes:
-        teams = []
-        for team_id in dict.fromkeys(targets.team_ids):
-            members = by_team.get((approval.approval_id, team_id), [])
-            teams.append(
-                SentTeamStatus(
-                    team_id=team_id,
-                    team_name=team_names.get(team_id, f"팀 {team_id}"),
-                    recipient_count=len(members),
-                    responded_count=sum(1 for _, r in members if r is not None),
-                    need_work_count=sum(1 for _, r in members if r == "NEED_WORK"),
-                    responders=[name for name, r in members if r is not None],
-                )
-            )
+        teams = team_statuses[approval.approval_id]
         result.append(
             SentChangeResponse(
                 approval_id=approval.approval_id,
@@ -312,6 +290,74 @@ async def list_sent_changes(
         )
     return result
 
+
+
+async def _team_statuses(
+    db: AsyncSession,
+    changes: list[tuple[DocumentApproval, DocumentVersion, ImpactNotificationTargets]],
+) -> dict[int, list[SentTeamStatus]]:
+    """승인 건별 영향 팀 응답 현황. 분모는 notification_targets의 팀이고 수신자 0명인 팀도 넣는다."""
+    responses = await repository.list_change_responses(
+        db, [approval.approval_id for approval, _, _ in changes]
+    )
+    team_names = await repository.get_team_names(
+        db, {team_id for _, _, targets in changes for team_id in targets.team_ids}
+    )
+
+    # 응답 목록을 (승인, 팀) 기준으로 한 번만 묶는다.
+    by_team: dict[tuple[int, int | None], list[tuple[str, str | None]]] = defaultdict(list)
+    for approval_id, team_id, name, response in responses:
+        by_team[(approval_id, team_id)].append((name, response))
+
+    result: dict[int, list[SentTeamStatus]] = {}
+    for approval, _, targets in changes:
+        teams = []
+        for team_id in dict.fromkeys(targets.team_ids):
+            members = by_team.get((approval.approval_id, team_id), [])
+            teams.append(
+                SentTeamStatus(
+                    team_id=team_id,
+                    team_name=team_names.get(team_id, f"팀 {team_id}"),
+                    recipient_count=len(members),
+                    responded_count=sum(1 for _, r in members if r is not None),
+                    need_work_count=sum(1 for _, r in members if r == "NEED_WORK"),
+                    responders=[name for name, r in members if r is not None],
+                )
+            )
+        result[approval.approval_id] = teams
+    return result
+
+
+async def get_version_impact(
+    db: AsyncSession,
+    approval: DocumentApproval | None,
+    version: DocumentVersion,
+    project_id: int,
+    current_user: User,
+) -> tuple[list[SentTeamStatus], MyChangeNotification | None]:
+    """버전 상세의 영향 팀별 응답 현황(보낸 변경과 같은 집계)과 조회자가 받은 변경 알림.
+
+    변경 알림은 승인 시점에 나가므로 승인 전·반려·취소 버전은 빈 값이다.
+    """
+    if approval is None or approval.status != ApprovalStatus.APPROVED:
+        return [], None
+    try:
+        targets = load_impact_targets(version, project_id)
+    except ConflictError:
+        logger.warning("영향 팀 대상이 잘못된 승인: approval_id=%s", approval.approval_id)
+        return [], None
+    if not targets.team_ids:
+        return [], None
+    teams = (await _team_statuses(db, [(approval, version, targets)]))[approval.approval_id]
+    mine = await repository.get_my_change_notification(
+        db,
+        approval_id=approval.approval_id,
+        user_id=current_user.user_id,
+        company_id=current_user.company_id,
+    )
+    return teams, (
+        MyChangeNotification(notification_id=mine[0], response=mine[1]) if mine else None
+    )
 
 
 # 변경 알림을 받고 이 시간이 지나도 응답이 없으면 한 번 리마인드한다 (기획: 2일 리마인드)
