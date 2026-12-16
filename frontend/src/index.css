@@ -411,6 +411,27 @@
     color: var(--diff-modified-text);
   }
 
+  /* 변경 제출 목록: 줄 단위 diff (줄 전체 옅은 바탕 + 왼쪽 −/+ 기호) */
+  .diff-line-add {
+    background: var(--diff-added-bg);
+  }
+
+  .diff-line-del {
+    background: var(--diff-removed-bg);
+  }
+
+  .diff-sign-add {
+    color: var(--diff-added);
+  }
+
+  .diff-sign-del {
+    color: var(--diff-removed);
+  }
+
+  .diff-sign-mod {
+    color: var(--diff-modified);
+  }
+
   /* 문단 안 바뀐 구간 (변경 보기 CHG-06) */
   .diff-mark-del {
     border-radius: 3px;

@@ -1,14 +1,15 @@
 import { useState } from 'react'
 
-import type { ChangeRow, VersionAnalysis } from '../../api/documents'
+import type { VersionAnalysis } from '../../api/documents'
 import type {
   ApprovalMode,
   ApprovalRequestBody,
   ImpactCandidate,
   ImpactSuggestion,
 } from '../../api/submissions'
-import AnalysisNotices, { MaskedText } from '../../components/AnalysisNotices'
+import AnalysisNotices from '../../components/AnalysisNotices'
 import Badge from '../../components/Badge'
+import ChangeList, { ChangeStats } from '../../components/ChangeList'
 
 const CONFIDENCE_CLASS: Record<ImpactCandidate['confidence'], string> = {
   높음: 'text-accent-300',
@@ -17,83 +18,6 @@ const CONFIDENCE_CLASS: Record<ImpactCandidate['confidence'], string> = {
 }
 
 const SUMMARY_MAX = 500
-
-// "수정 (표현 수정)" 처럼 뒤에 붙는 말을 떼고 앞 낱말만 본다
-const changeKind = (row: ChangeRow) => row.유형.split(' ')[0]
-
-const squash = (text: string) => text.normalize('NFC').replace(/\s+/g, ' ').trim()
-
-// 표의 행 이름(첫 열)이 바뀌면 그 행의 칸을 모두 내려 준다. 그중 값이 그대로인 칸
-// (예: '구매팀장 전결 → 구매팀장 전결')은 바뀐 줄로 세지 않고 흐리게 보여 준다.
-const isSameValue = (row: ChangeRow) =>
-  Boolean(row.항목) &&
-  (changeKind(row) === '수정' || changeKind(row) === '이동') &&
-  squash(row['이전 값']) === squash(row['이후 값'])
-
-function diffRowClass(row: ChangeRow) {
-  if (isSameValue(row)) return 'diff-row diff-same'
-  const kind = changeKind(row)
-  if (kind === '추가') return 'diff-row diff-added'
-  if (kind === '삭제') return 'diff-row diff-removed'
-  return 'diff-row diff-modified'
-}
-
-function ChangeRows({ rows, compact }: { rows: ChangeRow[]; compact?: boolean }) {
-  const oldText = compact ? 'text-small' : 'text-body'
-  const newText = compact ? 'text-small' : 'text-lead'
-
-  return (
-    <ul className="mt-3 space-y-2">
-      {rows.map((row, i) => {
-        const kind = changeKind(row)
-        if (isSameValue(row)) {
-          return (
-            <li key={`${row.위치}-${row.항목}-${i}`} className={diffRowClass(row)}>
-              <p className="flex flex-wrap items-center gap-x-1.5 text-caption text-foreground-500">
-                <span className="font-medium text-foreground-400">값 그대로</span>
-                <span aria-hidden>·</span>
-                <span>{row.위치}</span>
-                <span aria-hidden>·</span>
-                <span>{row.항목} 칸</span>
-              </p>
-              <p className={`mt-1 ${oldText} leading-relaxed text-foreground-400`}>
-                <MaskedText text={row['이후 값']} />
-              </p>
-              <p className="mt-1 text-caption text-foreground-500">
-                행 이름이 바뀌어 같은 행의 칸을 함께 보여 줍니다.
-              </p>
-            </li>
-          )
-        }
-        return (
-          <li key={`${row.위치}-${row.항목}-${i}`} className={diffRowClass(row)}>
-            <p className="flex flex-wrap items-center gap-x-1.5 text-caption text-foreground-500">
-              <span className="font-medium text-foreground-300">{row.유형}</span>
-              <span aria-hidden>·</span>
-              <span>{row.위치}</span>
-              {row.항목 && (
-                <>
-                  <span aria-hidden>·</span>
-                  <span>{row.항목} 칸</span>
-                </>
-              )}
-            </p>
-            {kind !== '추가' && row['이전 값'] && (
-              <p className={`mt-1 ${oldText} leading-relaxed text-red-200/80 line-through`}>
-                <MaskedText text={row['이전 값']} />
-              </p>
-            )}
-            {kind !== '삭제' && row['이후 값'] && (
-              <p className={`mt-1 ${newText} leading-relaxed text-foreground-50`}>
-                <MaskedText text={row['이후 값']} />
-              </p>
-            )}
-          </li>
-        )
-      })}
-    </ul>
-  )
-}
 
 interface ReviewStepProps {
   analysis: VersionAnalysis
@@ -134,8 +58,6 @@ function ReviewStep({
   const teamsPending = impact != null && !impact.teamsReady
   const teams = editedTeams ?? impact?.impactTeams ?? []
   const rows = analysis.changes
-  const countOf = (kind: string) =>
-    rows.filter((r) => changeKind(r) === kind && !isSameValue(r)).length
 
   const included = teams.filter((t) => t.checked)
   const excluded = teams.filter((t) => !t.checked)
@@ -176,30 +98,24 @@ function ReviewStep({
 
           <AnalysisNotices pii={analysis.pii} warnings={analysis.warnings} audience="submitter" />
 
-          <div className="panel p-4 md:p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="panel overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-4">
               <h2 className="text-subtitle font-semibold text-foreground-50">변경 내용 확인</h2>
-              {!isNewDocument && (
-                <div className="flex items-center gap-1.5">
-                  <Badge tone="accent">추가 {countOf('추가')}</Badge>
-                  <Badge tone="warning">수정 {countOf('수정')}</Badge>
-                  <Badge>삭제 {countOf('삭제')}</Badge>
-                </div>
-              )}
+              {!isNewDocument && rows.length > 0 && <ChangeStats rows={rows} />}
             </div>
             {isNewDocument ? (
-              <p className="mt-3 rounded-md border border-background-700/70 bg-background-800/30 px-3 py-2.5 text-small text-foreground-400">
+              <p className="border-t border-background-700/60 px-5 py-4 text-small text-foreground-400">
                 새 문서라 HEAD와 비교하지 않습니다. 승인되면 이 파일이 HEAD v1이 됩니다.
               </p>
             ) : rows.length === 0 ? (
-              <p className="mt-3 rounded-md border border-background-700/70 bg-background-800/30 px-3 py-2.5 text-small text-foreground-400">
+              <p className="border-t border-background-700/60 px-5 py-4 text-small text-foreground-400">
                 HEAD와 내용이 같습니다. 바뀐 곳이 없습니다.
               </p>
             ) : (
-              <ChangeRows rows={rows} />
+              <ChangeList rows={rows} />
             )}
             {analysis.parser && (
-              <p className="mt-3 text-caption text-foreground-600">
+              <p className="px-5 py-2.5 text-caption text-foreground-600">
                 문서 읽기: {analysis.parser.name} {analysis.parser.version}
               </p>
             )}
@@ -374,10 +290,10 @@ function ReviewStep({
                   요약 없음
                 </Badge>
               </div>
-              <p className="mt-3 rounded-md border border-amber-400/25 bg-amber-400/[0.07] px-3 py-2.5 text-small leading-relaxed text-amber-100">
-                AI 요약을 만들지 못해 바뀐 문단을 그대로 보여드립니다
+              <p className="mt-3 text-small leading-relaxed text-foreground-400">
+                AI 요약을 만들지 못했습니다. 직접 작성하지 않으면 바뀐 문단 원문이 알림에 그대로
+                전달됩니다.
               </p>
-              <ChangeRows rows={rows} compact />
               <label className="mt-3 block">
                 <span className="mb-1 block text-caption text-foreground-500">요약 직접 작성</span>
                 <textarea
@@ -401,14 +317,7 @@ function ReviewStep({
                 <i className="ri-information-line mt-px text-body text-primary-400" />
                 요약을 만드는 중입니다. 기다리거나 직접 작성하면 보낼 수 있어요.
               </p>
-            ) : (
-              summaryMissing && (
-                <p className="mb-2 flex items-start gap-1.5 rounded-md border border-background-700/70 bg-background-800/40 px-2.5 py-2 text-caption leading-relaxed text-foreground-500">
-                  <i className="ri-information-line mt-px text-body text-primary-400" />
-                  요약을 직접 작성하지 않으면 바뀐 문단 원문이 그대로 알림에 전달됩니다.
-                </p>
-              )
-            )}
+            ) : null}
             <button
               type="button"
               disabled={submitting || !impact || waitReason !== ''}
