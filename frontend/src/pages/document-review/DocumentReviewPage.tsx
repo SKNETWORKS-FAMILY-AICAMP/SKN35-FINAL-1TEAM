@@ -249,8 +249,7 @@ function DocumentReviewPage() {
             {review.overwrite.message}
           </p>
           <p className="mt-2 text-caption leading-relaxed text-foreground-500">
-            이 파일을 그대로 반영하면 먼저 반영된 FR-015 변경이 사라집니다. 제출자에게 병합을
-            요청하세요.
+            그대로 반영하면 먼저 반영된 변경이 사라집니다. 제출자에게 최신 HEAD와 병합을 요청하세요.
           </p>
         </div>
       )}
@@ -258,14 +257,14 @@ function DocumentReviewPage() {
       <AnalysisNotices pii={review.pii} audience="approver" />
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
-        <section className="panel p-3 md:p-4">
+        <section className="panel overflow-clip">
           <DiffView
             mode={mode}
             oldLabel={`이전 ${review.headVersion}`}
             newLabel={`${review.candidateVersion} · ${CANDIDATE_LABEL[approvalStatus]}`}
             view={review.view}
           />
-          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-background-700/60 pt-3 text-small text-foreground-500">
+          <div className="flex flex-wrap items-center gap-2 px-5 py-3 text-small text-foreground-500">
             <i className="ri-information-line text-body" />
             텍스트 문단만 비교합니다. 서식과 문서 안 이미지 변경은 추적하지 않습니다.
             <span className="ml-auto uppercase tracking-[0.14em] text-foreground-600">

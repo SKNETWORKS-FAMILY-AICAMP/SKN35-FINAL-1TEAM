@@ -371,47 +371,7 @@
     letter-spacing: -0.03em;
   }
 
-  .diff-row {
-    position: relative;
-    padding: 12px 14px 12px 16px;
-    border-left: 3px solid transparent;
-    border-radius: 10px;
-  }
-
-  .diff-added {
-    background: var(--diff-added-bg);
-    border-left-color: var(--diff-added);
-  }
-
-  .diff-added .diff-text {
-    color: var(--diff-added);
-  }
-
-  .diff-removed {
-    background: var(--diff-removed-bg);
-    border-left-color: var(--diff-removed);
-  }
-
-  .diff-removed .diff-text {
-    color: var(--diff-removed);
-    text-decoration: line-through color-mix(in oklab, var(--diff-removed) 50%, transparent);
-  }
-
-  .diff-same {
-    background: color-mix(in oklab, var(--color-background-800) 30%, transparent);
-    border-left-color: var(--color-background-600);
-  }
-
-  .diff-modified {
-    background: var(--diff-modified-bg);
-    border-left-color: var(--diff-modified);
-  }
-
-  .diff-modified .diff-text {
-    color: var(--diff-modified-text);
-  }
-
-  /* 변경 제출 목록: 줄 단위 diff (줄 전체 옅은 바탕 + 왼쪽 −/+ 기호) */
+  /* 줄 단위 diff (변경 제출 목록·변경 보기) (줄 전체 옅은 바탕 + 왼쪽 −/+ 기호) */
   .diff-line-add {
     background: var(--diff-added-bg);
   }
