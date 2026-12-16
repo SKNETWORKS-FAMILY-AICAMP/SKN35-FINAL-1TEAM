@@ -21,11 +21,6 @@ const WORKSPACE_MENU = [
   { to: '/assistant', label: 'AI 어시스턴트', icon: 'ri-sparkling-2-line' },
 ]
 
-const GOVERN_MENU = [
-  { label: '기준선', icon: 'ri-anchor-line' },
-  { label: 'MCP 연동', icon: 'ri-plug-2-line' },
-]
-
 const MENU_PATHS = [...WORKSPACE_MENU.map((item) => item.to), '/settings', '/admin', '/audit']
 const LAST_MENU_KEY = 'heady.lastMenu'
 
@@ -279,26 +274,6 @@ function Sidebar({ onNavigate, collapsed = false, onToggleCollapse }: SidebarPro
               </Link>
             </li>
           ))}
-          {!collapsed &&
-            GOVERN_MENU.map((item) => (
-              <li key={item.label}>
-                <button
-                  type="button"
-                  disabled
-                  aria-disabled="true"
-                  title="준비 중인 기능입니다"
-                  className="flex w-full cursor-not-allowed items-center gap-2.5 rounded-md px-2.5 py-2.5 text-lead text-foreground-600"
-                >
-                  <span className="flex h-5 w-5 items-center justify-center">
-                    <i className={`${item.icon} text-subtitle`} />
-                  </span>
-                  <span className="flex-1 whitespace-nowrap text-left">{item.label}</span>
-                  <span className="text-caption uppercase tracking-wider text-foreground-600">
-                    soon
-                  </span>
-                </button>
-              </li>
-            ))}
         </ul>
       </nav>
 
