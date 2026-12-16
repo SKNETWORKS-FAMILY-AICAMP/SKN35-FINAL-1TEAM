@@ -17,7 +17,7 @@ import StandaloneShell from './StandaloneShell'
 const NO_PROJECT_PATHS = ['/admin']
 
 // 데스크톱 사이드바 접힘 상태는 브라우저에 남겨 다음 방문에도 유지한다
-const SIDEBAR_KEY = 'hedy.sidebarCollapsed'
+const SIDEBAR_KEY = 'heady.sidebarCollapsed'
 
 function useSidebarCollapsed() {
   const [collapsed, setCollapsed] = useState(() => {

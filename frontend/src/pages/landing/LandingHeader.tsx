@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 
+import { hasSession } from '../../hooks/useAuth'
+
 const SECTION_LINKS = [
   { href: '#platform', label: '제품' },
   { href: '#impact', label: '도입 효과' },
@@ -13,6 +15,7 @@ const SCROLLED_OFFSET = 24
 function LandingHeader() {
   const [scrolled, setScrolled] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  const signedIn = hasSession()
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > SCROLLED_OFFSET)
@@ -31,7 +34,7 @@ function LandingHeader() {
             <i className="ri-brain-line text-[15px]" />
           </span>
           <span className="whitespace-nowrap text-[16px] font-medium tracking-[-0.02em] text-foreground-50">
-            헤디
+            HEADY
           </span>
         </Link>
 
@@ -49,10 +52,10 @@ function LandingHeader() {
 
         <div className="flex items-center gap-2">
           <Link
-            to="/login"
+            to={signedIn ? '/dashboard' : '/login'}
             className="hidden h-9 cursor-pointer items-center whitespace-nowrap rounded-[3px] bg-foreground-50 px-4 text-[13px] font-medium text-background-950 transition hover:bg-foreground-100 sm:inline-flex"
           >
-            로그인
+            {signedIn ? '대시보드로 이동' : '로그인'}
           </Link>
           <button
             type="button"
@@ -81,10 +84,10 @@ function LandingHeader() {
             ))}
           </nav>
           <Link
-            to="/login"
+            to={signedIn ? '/dashboard' : '/login'}
             className="mt-5 flex h-11 w-full cursor-pointer items-center justify-center rounded-[3px] bg-foreground-50 text-[14px] font-medium text-background-950"
           >
-            로그인
+            {signedIn ? '대시보드로 이동' : '로그인'}
           </Link>
         </div>
       )}

@@ -2,17 +2,14 @@ import { Fragment } from 'react'
 
 import type { CellChange, ChangeView, DiffSegment, ParagraphDiff } from '../api/documents'
 import { MaskedText } from './AnalysisNotices'
-import DiffLine, { DiffHeader, Marked } from './DiffLine'
+import DiffLine, { DiffHeader, Marked, SplitLegend, SplitRow } from './DiffLine'
 import { wordDiff } from './wordDiff'
 
 // 변경 보기 (CHG-06): 바뀐 문단과 앞뒤 1문단(문맥)만 그린다. 문서 전체는 원본 다운로드로 본다.
 // 문서 업로드 화면(ChangeList)과 같은 줄 단위 diff: 위치 머리줄 + −/+ 줄, 문단 안에서는 바뀐 글자만 강조.
 // 개인정보 토큰은 "전화번호 가림" 칩으로 바꿔 보여 준다.
 
-export type DiffMode = 'split' | 'unified'
-
 interface DiffViewProps {
-  mode: DiffMode
   oldLabel: string
   newLabel: string
   view: ChangeView
@@ -71,43 +68,16 @@ function HeaderExtra({ p }: { p: ParagraphDiff }) {
   )
 }
 
-// 한 변경의 이전/이후 줄. 나란히 보기면 이전·이후가 모두 있을 때만 두 칸으로 나눈다
-function Pair({
-  mode,
-  before,
-  after,
-}: {
-  mode: DiffMode
-  before: React.ReactNode
-  after: React.ReactNode
-}) {
-  if (mode === 'split' && before && after) {
-    return (
-      <div className="grid grid-cols-1 lg:grid-cols-2">
-        <div className="min-w-0">{before}</div>
-        <div className="min-w-0 lg:border-l lg:border-background-700/60">{after}</div>
-      </div>
-    )
-  }
-  return (
-    <>
-      {before}
-      {after}
-    </>
-  )
-}
-
 // 표 행이면 바뀐 칸만 칸 이름을 붙여 한 줄씩
-function CellLines({ cells, mode }: { cells: CellChange[]; mode: DiffMode }) {
+function CellLines({ cells }: { cells: CellChange[] }) {
   const changed = cells.filter((c) => c.old !== c.new)
   return (
     <>
       {changed.map((c) => {
         const diff = c.old && c.new ? wordDiff(c.old, c.new) : null
         return (
-          <Pair
+          <SplitRow
             key={c.column}
-            mode={mode}
             before={
               c.old && (
                 <DiffLine tone="del" field={c.column}>
@@ -130,7 +100,7 @@ function CellLines({ cells, mode }: { cells: CellChange[]; mode: DiffMode }) {
 }
 
 // 바뀐 문단 하나. 이동만 하고 글이 같으면 이후 쪽만 보여 준다
-function ChangedParagraph({ p, mode }: { p: ParagraphDiff; mode: DiffMode }) {
+function ChangedParagraph({ p }: { p: ParagraphDiff }) {
   const showBefore =
     p.before != null && p.type !== 'added' && !(p.type === 'moved' && p.segments.length === 0)
   const showAfter = p.after != null && p.type !== 'removed'
@@ -141,8 +111,7 @@ function ChangedParagraph({ p, mode }: { p: ParagraphDiff; mode: DiffMode }) {
     <section aria-label={`${TYPE_LABEL[p.type as keyof typeof TYPE_LABEL] ?? ''} ${p.location}`}>
       <DiffHeader location={p.location} extra={<HeaderExtra p={p} />} />
       <div className="border-b border-background-700/60">
-        <Pair
-          mode={mode}
+        <SplitRow
           before={
             showBefore && (
               <DiffLine tone="del">
@@ -158,7 +127,7 @@ function ChangedParagraph({ p, mode }: { p: ParagraphDiff; mode: DiffMode }) {
             )
           }
         />
-        <CellLines cells={p.cells} mode={mode} />
+        <CellLines cells={p.cells} />
       </div>
     </section>
   )
@@ -176,28 +145,19 @@ function Gap({ count }: { count: number }) {
 
 function Legend({ oldLabel, newLabel }: Pick<DiffViewProps, 'oldLabel' | 'newLabel'>) {
   return (
-    <div className="sticky top-[68px] z-10 flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-background-700/60 bg-background-950/90 px-5 py-2.5 text-small backdrop-blur-md">
-      <span className="flex items-center gap-1.5 text-foreground-400">
-        <span className="diff-sign-del font-semibold" aria-hidden>
-          −
-        </span>
-        {oldLabel}
-      </span>
-      <span className="flex items-center gap-1.5 text-foreground-200">
-        <span className="diff-sign-add font-semibold" aria-hidden>
-          +
-        </span>
-        {newLabel}
-      </span>
-      <span className="ml-auto text-caption text-foreground-600">바뀐 글자만 색으로 표시</span>
-    </div>
+    <SplitLegend
+      oldLabel={oldLabel}
+      newLabel={newLabel}
+      hint="바뀐 글자만 색으로 표시"
+      className="sticky top-[68px] z-10 bg-background-950/90 backdrop-blur-md"
+    />
   )
 }
 
-function DiffView({ mode, oldLabel, newLabel, view }: DiffViewProps) {
+function DiffView({ oldLabel, newLabel, view }: DiffViewProps) {
   if (view.hunks.length === 0) {
     return (
-      <div>
+      <div className="@container">
         <Legend oldLabel={oldLabel} newLabel={newLabel} />
         <p className="px-5 py-10 text-center text-body text-foreground-500">
           바뀐 문단이 없습니다. 서식·이미지만 바뀌었을 수 있으니 원본을 확인해 주세요.
@@ -207,7 +167,7 @@ function DiffView({ mode, oldLabel, newLabel, view }: DiffViewProps) {
   }
 
   return (
-    <div>
+    <div className="@container">
       <Legend oldLabel={oldLabel} newLabel={newLabel} />
       {view.hunks.map((hunk) => (
         <Fragment key={hunk.paragraphs[0].id}>
@@ -226,7 +186,7 @@ function DiffView({ mode, oldLabel, newLabel, view }: DiffViewProps) {
               </div>
             ) : (
               <div key={p.id} id={`anchor-${p.id}`} className="scroll-mt-32">
-                <ChangedParagraph p={p} mode={mode} />
+                <ChangedParagraph p={p} />
               </div>
             ),
           )}

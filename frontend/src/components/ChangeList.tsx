@@ -2,10 +2,10 @@ import { useState } from 'react'
 
 import type { ChangeRow } from '../api/documents'
 import { MaskedText } from './AnalysisNotices'
-import Line, { DiffHeader, Marked } from './DiffLine'
+import Line, { DiffHeader, Marked, SplitLegend, SplitRow } from './DiffLine'
 import { wordDiff } from './wordDiff'
 
-// 문서 업로드 화면의 변경 목록. 코드 리뷰 diff 처럼 위치별 머리줄 + 한 줄씩 −/+ 로 보여 준다.
+// 문서 업로드 화면의 변경 목록. 코드 리뷰 diff 처럼 위치별 머리줄 + 왼쪽 이전 / 오른쪽 이후로 나란히 보여 준다.
 // 줄마다 상자를 씌우지 않고, 바뀐 낱말만 강조해 무엇이 달라졌는지 바로 읽히게 한다.
 
 // "수정 (표현 수정)" 처럼 뒤에 붙는 말을 떼고 앞 낱말만 본다
@@ -34,32 +34,44 @@ function ChangeLines({ row }: { row: ChangeRow }) {
   }
   if (kind === '추가') {
     return (
-      <Line tone="add" field={field}>
-        <MaskedText text={after} />
-      </Line>
+      <SplitRow
+        after={
+          <Line tone="add" field={field}>
+            <MaskedText text={after} />
+          </Line>
+        }
+      />
     )
   }
   if (kind === '삭제') {
     return (
-      <Line tone="del" field={field}>
-        <MaskedText text={before} />
-      </Line>
+      <SplitRow
+        before={
+          <Line tone="del" field={field}>
+            <MaskedText text={before} />
+          </Line>
+        }
+      />
     )
   }
   const diff = before && after ? wordDiff(before, after) : null
   return (
-    <>
-      {before && (
-        <Line tone="del" field={field}>
-          {diff ? <Marked parts={diff[0]} side="old" /> : <MaskedText text={before} />}
-        </Line>
-      )}
-      {after && (
-        <Line tone="add" field={field}>
-          {diff ? <Marked parts={diff[1]} side="new" /> : <MaskedText text={after} />}
-        </Line>
-      )}
-    </>
+    <SplitRow
+      before={
+        before && (
+          <Line tone="del" field={field}>
+            {diff ? <Marked parts={diff[0]} side="old" /> : <MaskedText text={before} />}
+          </Line>
+        )
+      }
+      after={
+        after && (
+          <Line tone="add" field={field}>
+            {diff ? <Marked parts={diff[1]} side="new" /> : <MaskedText text={after} />}
+          </Line>
+        )
+      }
+    />
   )
 }
 
@@ -122,7 +134,8 @@ function ChangeList({ rows }: { rows: ChangeRow[] }) {
   const hidden = groups.length - visible.length
 
   return (
-    <div className="border-t border-background-700/60">
+    <div className="@container border-t border-background-700/60">
+      <SplitLegend oldLabel="이전" newLabel="올린 파일" hint="바뀐 글자만 색으로 표시" />
       {visible.map((group, i) => (
         <section key={`${group.location}-${i}`} aria-label={group.location}>
           <DiffHeader location={group.location} extra={groupLabel(group.rows)} />

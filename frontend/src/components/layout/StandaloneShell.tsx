@@ -10,15 +10,22 @@ interface StandaloneShellProps {
 }
 
 // 사이드바 없이 로고·로그아웃만 있는 화면 틀 (참여 중인 프로젝트가 없을 때)
-function StandaloneShell({ userName, onLogout, width = 'max-w-[760px]', children }: StandaloneShellProps) {
+function StandaloneShell({
+  userName,
+  onLogout,
+  width = 'max-w-[760px]',
+  children,
+}: StandaloneShellProps) {
   return (
     <div className="min-h-screen text-foreground-100">
       <header className="flex h-16 items-center justify-between border-b border-background-700/60 px-4 md:px-8">
         <Link to="/dashboard" className="flex items-center gap-2.5">
           <span className="flex h-8 w-8 items-center justify-center rounded-md border border-primary-500/30 bg-primary-500/10 text-body font-semibold text-primary-300">
-            헤
+            H
           </span>
-          <span className="text-subtitle font-semibold text-foreground-50">헤디</span>
+          <span className="text-subtitle font-semibold tracking-[0.04em] text-foreground-50">
+            HEADY
+          </span>
         </Link>
         <div className="flex items-center gap-3">
           <span className="text-small text-foreground-400">{userName}</span>

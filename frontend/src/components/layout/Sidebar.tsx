@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
-import { Link, NavLink, useNavigate } from 'react-router'
+import { useEffect, useState } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router'
 
 import { formatUnreadCount, notificationQueries } from '../../api/notifications'
 import { PROJECT_CREATOR_LEVELS } from '../../api/organizations'
@@ -13,7 +13,7 @@ const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(naviga
 const TOGGLE_SHORTCUT = IS_MAC ? '⌘\\' : 'Ctrl+\\'
 
 const WORKSPACE_MENU = [
-  { to: '/dashboard', label: '대시보드', icon: 'ri-dashboard-line', end: true },
+  { to: '/dashboard', label: '대시보드', icon: 'ri-dashboard-line' },
   { to: '/overview', label: '전체 현황', icon: 'ri-bar-chart-box-line', pmOnly: true },
   { to: '/documents', label: '기준 문서', icon: 'ri-file-shield-2-line' },
   { to: '/notifications', label: '변경 알림', icon: 'ri-notification-3-line' },
@@ -25,6 +25,21 @@ const GOVERN_MENU = [
   { label: '기준선', icon: 'ri-anchor-line' },
   { label: 'MCP 연동', icon: 'ri-plug-2-line' },
 ]
+
+const MENU_PATHS = [...WORKSPACE_MENU.map((item) => item.to), '/settings', '/admin', '/audit']
+const LAST_MENU_KEY = 'heady.lastMenu'
+
+// 지금 주소가 속한 메뉴. 메뉴에 없는 상세 화면(/versions/:id 등)은 들어오기 직전 메뉴를 그대로 켜 둔다
+function useActiveMenu() {
+  const { pathname } = useLocation()
+  const direct = MENU_PATHS.find((to) => pathname === to || pathname.startsWith(`${to}/`))
+  const [last, setLast] = useState(() => sessionStorage.getItem(LAST_MENU_KEY) ?? '/documents')
+  if (direct && direct !== last) setLast(direct)
+  useEffect(() => {
+    sessionStorage.setItem(LAST_MENU_KEY, last)
+  }, [last])
+  return direct ?? last
+}
 
 interface SidebarProps {
   onNavigate: () => void
@@ -59,10 +74,16 @@ function Sidebar({ onNavigate, collapsed = false, onToggleCollapse }: SidebarPro
   const { data: unread = [] } = useQuery(notificationQueries.unread())
 
   const unreadCount = unread.length
+  const activeMenu = useActiveMenu()
 
   const govLinks = [
     { to: '/settings', label: '조직 관리', icon: 'ri-team-line', show: true },
-    { to: '/admin', label: '회사 관리', icon: 'ri-building-line', show: user.user_type === 'ADMIN' },
+    {
+      to: '/admin',
+      label: '회사 관리',
+      icon: 'ri-building-line',
+      show: user.user_type === 'ADMIN',
+    },
     { to: '/audit', label: '감사 · 추론 로그', icon: 'ri-file-search-line', show: can.viewAudit },
   ].filter((item) => item.show)
 
@@ -89,7 +110,7 @@ function Sidebar({ onNavigate, collapsed = false, onToggleCollapse }: SidebarPro
             className="group relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-md border border-primary-500/30 bg-primary-500/10 text-subtitle font-semibold text-primary-300 shadow-glow"
           >
             <span className="transition-opacity group-hover:opacity-0 group-focus-visible:opacity-0">
-              헤
+              H
             </span>
             <i
               aria-hidden
@@ -99,14 +120,16 @@ function Sidebar({ onNavigate, collapsed = false, onToggleCollapse }: SidebarPro
         </div>
       ) : (
         <div className="flex items-center gap-2 pb-5 pl-5 pr-3 pt-6">
-          <Link to="/" className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
+          <Link to="/dashboard" className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-primary-500/30 bg-primary-500/10 text-subtitle font-semibold text-primary-300 shadow-glow">
-              헤
+              H
             </span>
             <div className="min-w-0">
-              <p className="truncate text-subtitle font-semibold text-foreground-50">헤디</p>
+              <p className="truncate text-subtitle font-semibold tracking-[0.04em] text-foreground-50">
+                HEADY
+              </p>
               <p className="text-caption uppercase tracking-[0.18em] text-foreground-500">
-                hedy workspace
+                workspace
               </p>
             </div>
           </Link>
@@ -201,38 +224,37 @@ function Sidebar({ onNavigate, collapsed = false, onToggleCollapse }: SidebarPro
         <ul className="space-y-0.5">
           {WORKSPACE_MENU.filter((item) => !item.pmOnly || can.viewOverview).map((item) => {
             const badge = item.to === '/notifications' && unreadCount > 0
+            const isActive = activeMenu === item.to
             return (
               <li key={item.to}>
-                <NavLink
+                <Link
                   to={item.to}
-                  end={item.end}
                   onClick={onNavigate}
                   title={collapsed ? item.label : undefined}
                   aria-label={collapsed ? item.label : undefined}
-                  className={({ isActive }) => navItemClass(isActive, collapsed)}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={navItemClass(isActive, collapsed)}
                 >
-                  {({ isActive }) => (
-                    <>
-                      <span
-                        className={`flex h-5 w-5 items-center justify-center rounded-sm ${isActive ? 'text-primary-400' : 'text-foreground-500 group-hover:text-foreground-200'}`}
-                      >
-                        <i className={`${item.icon} text-subtitle`} />
+                  <>
+                    <span
+                      className={`flex h-5 w-5 items-center justify-center rounded-sm ${isActive ? 'text-primary-400' : 'text-foreground-500 group-hover:text-foreground-200'}`}
+                    >
+                      <i className={`${item.icon} text-subtitle`} />
+                    </span>
+                    {!collapsed && <span className="flex-1 whitespace-nowrap">{item.label}</span>}
+                    {badge && !collapsed && (
+                      <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-primary-500 px-1 text-caption font-semibold text-background-950">
+                        {formatUnreadCount(unreadCount)}
                       </span>
-                      {!collapsed && <span className="flex-1 whitespace-nowrap">{item.label}</span>}
-                      {badge && !collapsed && (
-                        <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-primary-500 px-1 text-caption font-semibold text-background-950">
-                          {formatUnreadCount(unreadCount)}
-                        </span>
-                      )}
-                      {badge && collapsed && (
-                        <span
-                          aria-hidden
-                          className="absolute right-3 top-2 h-2 w-2 rounded-full bg-primary-500"
-                        />
-                      )}
-                    </>
-                  )}
-                </NavLink>
+                    )}
+                    {badge && collapsed && (
+                      <span
+                        aria-hidden
+                        className="absolute right-3 top-2 h-2 w-2 rounded-full bg-primary-500"
+                      />
+                    )}
+                  </>
+                </Link>
               </li>
             )
           })}
@@ -242,18 +264,19 @@ function Sidebar({ onNavigate, collapsed = false, onToggleCollapse }: SidebarPro
         <ul className="space-y-0.5">
           {govLinks.map((item) => (
             <li key={item.to}>
-              <NavLink
+              <Link
                 to={item.to}
                 onClick={onNavigate}
                 title={collapsed ? item.label : undefined}
                 aria-label={collapsed ? item.label : undefined}
-                className={({ isActive }) => navItemClass(isActive, collapsed)}
+                aria-current={activeMenu === item.to ? 'page' : undefined}
+                className={navItemClass(activeMenu === item.to, collapsed)}
               >
                 <span className="flex h-5 w-5 items-center justify-center">
                   <i className={`${item.icon} text-subtitle`} />
                 </span>
                 {!collapsed && <span className="flex-1 whitespace-nowrap">{item.label}</span>}
-              </NavLink>
+              </Link>
             </li>
           ))}
           {!collapsed &&
@@ -290,7 +313,10 @@ function Sidebar({ onNavigate, collapsed = false, onToggleCollapse }: SidebarPro
           className={`mb-2 flex w-full cursor-pointer items-center gap-2.5 rounded-md py-2 text-lead text-foreground-300 transition hover:bg-background-800/70 hover:text-foreground-100 ${collapsed ? 'justify-center px-0' : 'px-2.5'}`}
         >
           <span className="flex h-5 w-5 items-center justify-center">
-            <i className={`${isLight ? 'ri-sun-line' : 'ri-moon-line'} text-subtitle`} aria-hidden />
+            <i
+              className={`${isLight ? 'ri-sun-line' : 'ri-moon-line'} text-subtitle`}
+              aria-hidden
+            />
           </span>
           {!collapsed && (
             <>

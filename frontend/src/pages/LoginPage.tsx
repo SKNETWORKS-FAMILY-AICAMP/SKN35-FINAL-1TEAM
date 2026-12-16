@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { useLocation, useNavigate } from 'react-router'
+import { Link, useLocation, useNavigate } from 'react-router'
 
 import { MIN_PASSWORD_LENGTH } from '../api/auth'
 import { ApiError } from '../api/client'
@@ -70,7 +70,6 @@ const DB_ACCOUNTS = [
 ]
 const DEMO_ACCOUNTS = IS_FULL_MOCK ? MOCK_ACCOUNTS : DB_ACCOUNTS
 
-
 const inputClass =
   'h-10 w-full rounded-md border border-background-600/70 bg-background-800/50 px-3 text-small text-foreground-100 outline-none transition focus:border-primary-500/60'
 
@@ -132,19 +131,14 @@ function LoginPage() {
   return (
     <div className="relative flex min-h-screen flex-col">
       <header className="flex h-16 items-center justify-between px-4 md:px-10">
-        <div className="flex items-center gap-2.5">
+        <Link to="/" className="flex cursor-pointer items-center gap-2.5">
           <span className="flex h-8 w-8 items-center justify-center rounded-md border border-primary-500/30 bg-primary-500/10 text-primary-400">
             <i className="ri-brain-line text-base" />
           </span>
-          <div>
-            <p className="text-lead font-semibold leading-none text-foreground-50">
-              헤디
-            </p>
-            <p className="mt-1 text-caption uppercase tracking-[0.2em] text-foreground-500">
-              hedy
-            </p>
-          </div>
-        </div>
+          <span className="text-lead font-semibold tracking-[0.04em] text-foreground-50">
+            HEADY
+          </span>
+        </Link>
         <p className="text-caption uppercase tracking-[0.18em] text-foreground-600">
           mockup · 2026.11
         </p>
@@ -197,9 +191,7 @@ function LoginPage() {
             ))}
           </div>
 
-          <h2 className="mt-5 text-heading text-foreground-50">
-            {MODE_COPY[mode].title}
-          </h2>
+          <h2 className="mt-5 text-heading text-foreground-50">{MODE_COPY[mode].title}</h2>
           <p className="mt-1 text-caption leading-relaxed text-foreground-500">
             {MODE_COPY[mode].desc}
           </p>

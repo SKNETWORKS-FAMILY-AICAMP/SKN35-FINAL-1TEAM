@@ -267,13 +267,13 @@ function UploadStep({
                   ))}
                 </SelectBox>
               </label>
-              <label className="block">
-                <span className="mb-1 block text-caption text-foreground-500">기준 버전 선택</span>
-                <SelectBox>
-                  <option>HEAD v{selectedDoc.version} (자동 기록)</option>
-                  <option>메신저로 받음 · 직접 선택</option>
-                </SelectBox>
-              </label>
+              <div>
+                <span className="mb-1 block text-caption text-foreground-500">기준 버전</span>
+                <p className="flex h-10 items-center rounded-md border border-background-700/70 bg-background-900/40 px-3 text-body text-foreground-300">
+                  HEAD v{selectedDoc.version}
+                  <span className="ml-1.5 text-caption text-foreground-500">자동 기록</span>
+                </p>
+              </div>
             </div>
           ) : (
             <p className="mt-3 flex items-center gap-1.5 text-caption leading-relaxed text-foreground-500">

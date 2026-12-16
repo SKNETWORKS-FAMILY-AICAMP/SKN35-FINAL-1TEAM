@@ -16,6 +16,9 @@ function pickProject(projects: Project[]) {
   )
 }
 
+// 랜딩처럼 로그인 전 화면에서 "이미 로그인했는지"만 본다 (토큰이 만료됐으면 대시보드가 로그인으로 보낸다)
+export const hasSession = () => !!tokenStorage.get()
+
 // 로그인 사용자 · 현재 프로젝트 · 내 팀을 한 번에 불러온다. AppLayout 이 이 결과로 화면을 막는다
 export function useSession() {
   const hasToken = !!tokenStorage.get()

@@ -35,7 +35,10 @@ function DiffLine({
 }) {
   const style = LINE_STYLE[tone]
   return (
-    <div className={`grid grid-cols-[36px_minmax(0,1fr)] ${style.row} ${className}`} title={title}>
+    <div
+      className={`grid h-full grid-cols-[36px_minmax(0,1fr)] ${style.row} ${className}`}
+      title={title}
+    >
       <span
         aria-hidden
         className={`select-none pt-2 text-center text-body font-medium tabular-nums ${style.sign}`}
@@ -51,6 +54,56 @@ function DiffLine({
         )}
         {children}
       </p>
+    </div>
+  )
+}
+
+// 나란히 보기 한 줄: 왼쪽 이전, 오른쪽 이후. 한쪽만 있으면 빈 칸을 남겨 열 위치를 지킨다.
+// 바깥에 @container 가 있어야 하고, 그 폭이 36rem(576px) 보다 좁으면 위아래로 쌓는다
+export function SplitRow({ before, after }: { before?: ReactNode; after?: ReactNode }) {
+  return (
+    <div className="grid grid-cols-1 @xl:grid-cols-2">
+      <div className={`min-w-0 ${before ? '' : 'hidden bg-background-900/40 @xl:block'}`}>
+        {before}
+      </div>
+      <div
+        className={`min-w-0 @xl:border-l @xl:border-background-700/60 ${after ? '' : 'hidden bg-background-900/40 @xl:block'}`}
+      >
+        {after}
+      </div>
+    </div>
+  )
+}
+
+// 나란히 보기 열 이름. 좁은 자리에서는 한 줄로 이어 붙인다
+export function SplitLegend({
+  oldLabel,
+  newLabel,
+  hint,
+  className = '',
+}: {
+  oldLabel: ReactNode
+  newLabel: ReactNode
+  hint?: ReactNode
+  className?: string
+}) {
+  return (
+    <div
+      className={`flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-background-700/60 text-small @xl:grid @xl:grid-cols-2 ${className}`}
+    >
+      <span className="flex items-center gap-1.5 py-2.5 pl-5 text-foreground-400">
+        <span className="diff-sign-del font-semibold" aria-hidden>
+          −
+        </span>
+        {oldLabel}
+      </span>
+      <span className="flex items-center gap-1.5 py-2.5 pl-5 pr-5 text-foreground-200 @xl:border-l @xl:border-background-700/60">
+        <span className="diff-sign-add font-semibold" aria-hidden>
+          +
+        </span>
+        {newLabel}
+        {hint && <span className="ml-auto text-caption text-foreground-600">{hint}</span>}
+      </span>
     </div>
   )
 }
