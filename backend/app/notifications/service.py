@@ -79,14 +79,19 @@ async def create_approval_notification(
 # 승인자의 문서 승인/반려 결과 알림 전송
 async def create_decision_notification(
     db: AsyncSession, approval: DocumentApproval, project_id: int, document_name: str
-) -> Delivery:
-    """승인/반려 결과는 제출자에게, 발신자는 승인자로 기록한다."""
+) -> Delivery | None:
+    """승인/반려 결과는 제출자에게, 발신자는 승인자로 기록한다.
+    제출자가 프로젝트에서 빠졌으면(멤버·팀 삭제, 퇴사) 알림만 건너뛴다 (None). 결정은 그대로 커밋된다 (N1)."""
     if approval.status not in (ApprovalStatus.APPROVED, ApprovalStatus.REJECTED):
         raise ConflictError("승인 또는 반려된 요청만 결과 알림을 생성할 수 있습니다.")
 
     recipient = await repository.get_recipient_user_id(db, approval.from_user_id)
     if recipient is None:
-        raise NotFoundError("알림을 받을 제출자를 찾을 수 없습니다.")
+        logger.info(
+            "제출자가 프로젝트에 없어 결과 알림을 건너뜁니다: approval_id=%s",
+            approval.approval_id,
+        )
+        return None
 
     approved = approval.status == ApprovalStatus.APPROVED
     content = f"'{document_name}' 문서가 {'승인' if approved else '반려'}되었습니다."

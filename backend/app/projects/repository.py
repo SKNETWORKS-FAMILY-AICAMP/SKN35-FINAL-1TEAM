@@ -77,6 +77,19 @@ async def get_project_member_by_id(
     )
 
 
+# 해당 프로젝트에 속한 멤버를 project_member_id로 조회 (삭제된 멤버 포함)
+# 이미 제출된 승인 요청의 제출자 확인용. 제출자가 빠져도 승인권자가 승인·반려할 수 있어야 한다 (N1)
+async def get_project_member_by_id_including_deleted(
+    db: AsyncSession, project_id: int, project_member_id: int
+) -> ProjectMember | None:
+    return await db.scalar(
+        select(ProjectMember).where(
+            ProjectMember.project_id == project_id,
+            ProjectMember.project_member_id == project_member_id,
+        )
+    )
+
+
 # 프로젝트의 PM 멤버 조회
 async def get_pm_member(db: AsyncSession, project_id: int) -> ProjectMember | None:
     return await db.scalar(

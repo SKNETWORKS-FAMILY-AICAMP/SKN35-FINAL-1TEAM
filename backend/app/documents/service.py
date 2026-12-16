@@ -1327,7 +1327,9 @@ async def _get_pending_approval(db: AsyncSession, approval_id: int, current_user
     approver = await project_repo.get_project_member(
         db, document.project_id, current_user.user_id
     )
-    submitter = await project_repo.get_project_member_by_id(
+    # 제출자가 프로젝트에서 빠졌어도(멤버·팀 삭제, 퇴사) 대기 중인 요청은 승인권자가 처리한다.
+    # 삭제된 제출자를 거르면 아무도 승인·반려·취소하지 못해 문서가 승인 대기로 잠긴다 (N1)
+    submitter = await project_repo.get_project_member_by_id_including_deleted(
         db, document.project_id, version.upload_user
     )
     approval = await doc_repo.get_approval_for_version(db, version.version_id)
@@ -1389,11 +1391,11 @@ async def approve_document(
             db, approval.approval_id
         )
 
-        deliveries = [
-            await notification_service.create_decision_notification(
-                db, approval, document.project_id, version.name
-            )
-        ]
+        # 제출자가 빠졌으면 결과 알림은 None → 영향 팀 알림만 보낸다
+        decision = await notification_service.create_decision_notification(
+            db, approval, document.project_id, version.name
+        )
+        deliveries = [decision] if decision else []
         deliveries.extend(
             await notification_service.create_impact_notifications(
                 db,
@@ -1493,7 +1495,8 @@ async def reject_document(
         raise
 
     # DB에서 반려가 확정된 뒤 실제 파일을 삭제한다.
-    await notification_service.send_notifications([delivery])
+    # 제출자가 빠졌으면 delivery가 None이다 (알림 없이 반려만 확정)
+    await notification_service.send_notifications([delivery] if delivery else [])
     await notification_service.send_updates(refresh_user_ids)
     # 삭제 실패를 승인 상태 rollback으로 취급하지 않고, 잔여 경로를 로그로 남긴다.
     if staged_path is not None:

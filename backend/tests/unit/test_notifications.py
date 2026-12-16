@@ -46,6 +46,9 @@ class AsyncSessionAdapter:
     async def refresh(self, item):
         self.session.refresh(item)
 
+    async def get(self, model, ident, **kwargs):
+        return self.session.get(model, ident, **kwargs)
+
     async def scalar(self, statement):
         return self.session.scalar(statement)
 
@@ -480,6 +483,82 @@ async def test_decision_notification_goes_back_to_submitter(database, status):
     assert notification.type == NotificationType.APPROVAL_RESULT
     if status == ApprovalStatus.REJECTED:
         assert "수정 필요" in notification.content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [ApprovalStatus.APPROVED, ApprovalStatus.REJECTED])
+async def test_decision_notification_is_skipped_when_submitter_left(database, status):
+    # 제출 뒤 제출자가 프로젝트에서 빠졌다 → 알림만 건너뛰고 오류로 결정을 되돌리지 않는다 (N1)
+    database.session.get(ProjectMember, 10).is_deleted = YN.Y
+    approval = database.session.get(DocumentApproval, 1)
+    approval.status = status
+    approval.decided_at = datetime.now(UTC)
+    approval.reject_reason = "수정 필요" if status == ApprovalStatus.REJECTED else None
+
+    assert (
+        await service.create_decision_notification(database, approval, 1, "설계서")
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_approver_can_still_decide_after_submitter_left(database):
+    # 같은 팀 PL(member 20)에게 요청한 뒤 제출자(member 10)가 빠졌다
+    database.session.get(ProjectMember, 20).role = ProjectMemberRole.PL
+    database.session.get(ProjectMember, 10).is_deleted = YN.Y
+    database.session.flush()
+    approver = SimpleNamespace(user_id=22, company_id=1)
+
+    document, version, approval = await document_service._get_pending_approval(
+        database, 1, approver
+    )
+    assert (document.document_id, version.version_id, approval.approval_id) == (1, 1, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+async def test_decision_commits_without_result_notification_when_submitter_left(
+    tmp_path, monkeypatch, decision
+):
+    from app.storage.local import LocalStorage
+
+    storage = LocalStorage(tmp_path)
+    source = tmp_path / "company_1/temp/document.txt"
+    source.parent.mkdir(parents=True)
+    source.write_text("content", encoding="utf-8")
+    monkeypatch.setattr(document_service, "get_storage", lambda: storage)
+    document = SimpleNamespace(document_id=1, project_id=1, head_version_id=None)
+    version = SimpleNamespace(
+        version_id=1, base_version_id=None, name="설계서",
+        s3_path="company_1/temp/document.txt", version_number=None,
+        analysis_metadata={"notification_targets": {"project_id": 1, "team_ids": [], "summary": ""}},
+    )
+    approval = SimpleNamespace(approval_id=8, status=ApprovalStatus.PENDING)
+    monkeypatch.setattr(
+        document_service, "_get_pending_approval",
+        AsyncMock(return_value=(document, version, approval)),
+    )
+    monkeypatch.setattr(document_service.doc_repo, "next_version_number", AsyncMock(return_value=1))
+    monkeypatch.setattr(service, "create_decision_notification", AsyncMock(return_value=None))
+    monkeypatch.setattr(service, "create_impact_notifications", AsyncMock(return_value=[]))
+    monkeypatch.setattr(service, "close_approval_request", AsyncMock(return_value=[]))
+    monkeypatch.setattr(document_service, "_send_task", AsyncMock())
+    sent = AsyncMock()
+    monkeypatch.setattr(service.manager, "send_to_user", sent)
+    db = SimpleNamespace(flush=AsyncMock(), commit=AsyncMock(), rollback=AsyncMock())
+
+    response = await (
+        document_service.approve_document(db, 8, SimpleNamespace(company_id=1))
+        if decision == "approve"
+        else document_service.reject_document(db, 8, "수정 필요", SimpleNamespace(company_id=1))
+    )
+
+    assert response.status == (
+        ApprovalStatus.APPROVED if decision == "approve" else ApprovalStatus.REJECTED
+    )
+    db.commit.assert_awaited_once()
+    db.rollback.assert_not_awaited()
+    sent.assert_not_awaited()
 
 
 @pytest.mark.asyncio
