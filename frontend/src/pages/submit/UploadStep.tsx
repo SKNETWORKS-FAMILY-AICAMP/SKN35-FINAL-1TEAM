@@ -9,6 +9,10 @@ import SelectBox from '../../components/SelectBox'
 const ACCEPTED_EXTENSIONS = ['pdf', 'docx', 'pptx', 'hwp', 'hwpx', 'xlsx', 'md', 'txt']
 const PROJECT_DOC_PREVIEW = 4
 
+// 서버와 같은 기준으로 비교한다: macOS 파일명(NFD)과 대소문자 차이는 같은 이름으로 본다
+const sameDocumentName = (a: string, b: string) =>
+  a.normalize('NFC').toLowerCase() === b.normalize('NFC').toLowerCase()
+
 const EXT_ICON: Record<string, string> = {
   docx: 'ri-file-word-2-line',
   pptx: 'ri-slideshow-line',
@@ -120,6 +124,11 @@ function UploadStep({
 }: UploadStepProps) {
   const [dragging, setDragging] = useState(false)
   const [fileError, setFileError] = useState('')
+  // 새 문서로 올리려는 파일이 우리 팀 문서와 이름이 같으면 서버가 거절한다. 미리 알리고 새 버전으로 돌린다
+  const duplicateDoc =
+    mode === 'new' && file
+      ? teamDocuments.find((doc) => sameDocumentName(doc.name, file.name))
+      : undefined
 
   const selectFile = (next: File | undefined) => {
     if (!next) return
@@ -275,6 +284,24 @@ function UploadStep({
                 </p>
               </div>
             </div>
+          ) : duplicateDoc ? (
+            <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-amber-400/30 bg-amber-400/10 px-3 py-2.5 text-caption leading-relaxed text-amber-200">
+              <span className="flex flex-1 items-center gap-1.5">
+                <i className="ri-error-warning-line text-body text-amber-400" />
+                우리 팀에 같은 이름의 문서가 있습니다 (HEAD v{duplicateDoc.version}). 새 문서로는
+                등록할 수 없습니다.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  onDocumentChange(duplicateDoc.id)
+                  onModeChange('existing')
+                }}
+                className="cursor-pointer whitespace-nowrap rounded-md border border-amber-400/40 px-2.5 py-1 font-medium text-amber-100 transition hover:bg-amber-400/15"
+              >
+                기존 문서의 새 버전으로 올리기
+              </button>
+            </div>
           ) : (
             <p className="mt-3 flex items-center gap-1.5 text-caption leading-relaxed text-foreground-500">
               <i className="ri-information-line text-body text-primary-400" />새 문서는 파일명으로
@@ -370,7 +397,12 @@ function UploadStep({
           )}
           <button
             type="button"
-            disabled={!uploaded || (approvalMode === 'approver' && !approverId) || submitting}
+            disabled={
+              !uploaded ||
+              (approvalMode === 'approver' && !approverId) ||
+              submitting ||
+              duplicateDoc != null
+            }
             onClick={onStart}
             className="ml-auto flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-foreground-50 px-4 text-body font-medium text-background-950 transition hover:bg-foreground-100 disabled:cursor-not-allowed disabled:opacity-40"
           >

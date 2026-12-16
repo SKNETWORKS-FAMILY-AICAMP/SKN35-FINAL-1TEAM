@@ -2,6 +2,7 @@ import hashlib
 import json
 import logging
 import secrets
+import unicodedata
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -163,6 +164,23 @@ async def _validate_submission(
         raise ForbiddenError("선택한 멤버에게 이 제출의 승인 권한이 없습니다.")
 
     return document, member, approver
+
+
+def _nfc(name: str) -> str:
+    # macOS는 파일명을 자모가 풀린 NFD로 보내 같은 이름도 다른 문자열이 된다. 저장·비교는 NFC로 맞춘다
+    return unicodedata.normalize("NFC", name)
+
+
+async def _ensure_new_document_name(
+    db: AsyncSession, project_id: int, team_id: int | None, name: str
+) -> None:
+    """새 문서는 같은 프로젝트·같은 소유 팀의 기존 문서와 이름이 겹치면 받지 않는다."""
+    target = _nfc(name).casefold()
+    names = await doc_repo.list_live_document_names(db, project_id, team_id)
+    if any(_nfc(existing).casefold() == target for existing in names):
+        raise ConflictError(
+            "같은 이름의 문서가 이미 있습니다. '기존 문서의 새 버전'으로 올려주세요."
+        )
 
 
 def _document_key(key: str, company_id: int, *, area: str | None = None) -> str:
@@ -398,7 +416,7 @@ async def upload_document_file(
     saved_key = None
     try:
         await validate_document_upload(db, project_id, current_user)
-        filename = file.filename
+        filename = _nfc(file.filename or "")
         if (
             not filename
             or filename in {".", ".."}
@@ -499,9 +517,13 @@ async def start_document_analysis(
                 "이미 승인 요청에 사용한 파일입니다. 새 파일을 업로드해주세요."
             )
         original_filename = upload["filename"]
-        name = body.name.strip() if body.name is not None else original_filename
+        name = _nfc(body.name.strip() if body.name is not None else original_filename)
         if not name or len(name) > 255:
             raise AppError("문서명은 1자 이상 255자 이하여야 합니다.")
+        if body.document_id is None:
+            await _ensure_new_document_name(
+                db, body.project_id, body.project_team_id, name
+            )
         stored_filename = upload["stored_filename"]
         key = upload["storage_key"]
         record = {
@@ -796,6 +818,11 @@ async def request_document_approval(
                 record["base_version_id"],
                 current_user,
             )
+            # 분석 중에 같은 이름의 새 문서가 먼저 제출됐을 수 있어 확정 직전에 다시 확인한다
+            if record["document_id"] is None:
+                await _ensure_new_document_name(
+                    db, record["project_id"], record["project_team_id"], record["name"]
+                )
             teams = await project_repo.get_project_teams(db, record["project_id"])
             allowed_names = {team.name for team in teams}
             if len(set(body.teams)) != len(body.teams) or any(
