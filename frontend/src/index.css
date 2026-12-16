@@ -371,7 +371,7 @@
     letter-spacing: -0.03em;
   }
 
-  /* 줄 단위 diff (변경 제출 목록·변경 보기) (줄 전체 옅은 바탕 + 왼쪽 −/+ 기호) */
+  /* 줄 단위 diff (문서 업로드 변경 목록·변경 보기) (줄 전체 옅은 바탕 + 왼쪽 −/+ 기호) */
   .diff-line-add {
     background: var(--diff-added-bg);
   }

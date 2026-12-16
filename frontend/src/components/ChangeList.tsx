@@ -5,7 +5,7 @@ import { MaskedText } from './AnalysisNotices'
 import Line, { DiffHeader, Marked } from './DiffLine'
 import { wordDiff } from './wordDiff'
 
-// 변경 제출 화면의 변경 목록. 코드 리뷰 diff 처럼 위치별 머리줄 + 한 줄씩 −/+ 로 보여 준다.
+// 문서 업로드 화면의 변경 목록. 코드 리뷰 diff 처럼 위치별 머리줄 + 한 줄씩 −/+ 로 보여 준다.
 // 줄마다 상자를 씌우지 않고, 바뀐 낱말만 강조해 무엇이 달라졌는지 바로 읽히게 한다.
 
 // "수정 (표현 수정)" 처럼 뒤에 붙는 말을 떼고 앞 낱말만 본다

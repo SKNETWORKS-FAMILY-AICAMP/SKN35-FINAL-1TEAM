@@ -17,7 +17,7 @@ const WORKSPACE_MENU = [
   { to: '/overview', label: '전체 현황', icon: 'ri-bar-chart-box-line', pmOnly: true },
   { to: '/documents', label: '기준 문서', icon: 'ri-file-shield-2-line' },
   { to: '/notifications', label: '변경 알림', icon: 'ri-notification-3-line' },
-  { to: '/submit', label: '변경 제출', icon: 'ri-upload-cloud-2-line' },
+  { to: '/submit', label: '문서 업로드', icon: 'ri-upload-cloud-2-line' },
   { to: '/assistant', label: 'AI 어시스턴트', icon: 'ri-sparkling-2-line' },
 ]
 

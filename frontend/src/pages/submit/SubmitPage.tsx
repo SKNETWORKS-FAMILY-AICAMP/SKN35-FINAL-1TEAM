@@ -3,7 +3,12 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
 import { errorMessage } from '../../api/client'
-import { documentQueries, startDocumentAnalysis, uploadDocumentFile } from '../../api/documents'
+import {
+  documentQueries,
+  startDocumentAnalysis,
+  uploadDocumentFile,
+  type Scope,
+} from '../../api/documents'
 import { projectQueries } from '../../api/project'
 import {
   requestApproval,
@@ -97,6 +102,16 @@ function SubmitPage() {
       : can.selfApprove || approverList?.self_approval
         ? 'self'
         : 'approver'
+  // 공개 범위: 고르기 전에는 기존 문서면 지금 범위, 새 문서면 프로젝트 내부.
+  // 문서를 바꾸면 그 문서의 범위로 다시 맞춘다 (docKey 로 어느 문서에서 고른 값인지 기억)
+  const [scopeChoice, setScopeChoice] = useState<{ docKey: string; scope: Scope } | null>(null)
+  const docKey = selectedMode === 'existing' ? (selectedDoc?.id ?? '') : 'new'
+  const previousScope = selectedMode === 'existing' ? selectedDoc?.scope : undefined
+  const scope: Scope =
+    scopeChoice?.docKey === docKey ? scopeChoice.scope : (previousScope ?? '프로젝트 내부')
+  // 팀 없는 PM 문서는 서버가 팀 내부를 거절한다
+  const teamScopeAllowed = project.my_project_team_id != null
+
   const approverMemberId =
     approvalMode === 'approver' ? selectedApprover?.project_member_id : myMemberId
 
@@ -122,13 +137,15 @@ function SubmitPage() {
   const create = useMutation({
     mutationFn: async (target: string) => {
       // 팀 없이 제출할 수 있는 건 PM 뿐이다 (PM 문서로 저장된다)
-      if (!project.my_project_team_id && !isPM) throw new Error('소속 팀이 없어 제출할 수 없습니다.')
+      if (!project.my_project_team_id && !isPM)
+        throw new Error('소속 팀이 없어 제출할 수 없습니다.')
       if (!approverMemberId) throw new Error('승인자를 선택해 주세요.')
       return startDocumentAnalysis({
         uploadId: target,
         projectId: project.project_id,
         projectTeamId: project.my_project_team_id,
         approverMemberId,
+        scope,
         documentId: selectedDoc?.documentId,
         baseVersionId: selectedDoc?.headVersionId,
       })
@@ -202,7 +219,7 @@ function SubmitPage() {
   const currentStep = approvalSent ? 3 : analysisDone ? 2 : versionId != null ? 1 : 0
 
   return (
-    <Page title="변경 제출">
+    <Page title="문서 업로드">
       <Stepper current={currentStep} />
 
       {currentStep === 0 && (
@@ -225,6 +242,10 @@ function SubmitPage() {
           onModeChange={setMode}
           onDocumentChange={setDocumentId}
           onApproverChange={setApproverId}
+          scope={scope}
+          previousScope={previousScope}
+          teamScopeAllowed={teamScopeAllowed}
+          onScopeChange={(next) => setScopeChoice({ docKey, scope: next })}
           onStart={() => uploadId && create.mutate(uploadId)}
         />
       )}

@@ -6,7 +6,7 @@ import DiffLine, { DiffHeader, Marked } from './DiffLine'
 import { wordDiff } from './wordDiff'
 
 // 변경 보기 (CHG-06): 바뀐 문단과 앞뒤 1문단(문맥)만 그린다. 문서 전체는 원본 다운로드로 본다.
-// 변경 제출 화면(ChangeList)과 같은 줄 단위 diff: 위치 머리줄 + −/+ 줄, 문단 안에서는 바뀐 글자만 강조.
+// 문서 업로드 화면(ChangeList)과 같은 줄 단위 diff: 위치 머리줄 + −/+ 줄, 문단 안에서는 바뀐 글자만 강조.
 // 개인정보 토큰은 "전화번호 가림" 칩으로 바꿔 보여 준다.
 
 export type DiffMode = 'split' | 'unified'

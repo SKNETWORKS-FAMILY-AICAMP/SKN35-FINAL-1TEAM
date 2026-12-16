@@ -12,6 +12,7 @@ import {
   type SubmissionStatus,
 } from '../../api/documents'
 import DiffView, { type DiffMode } from '../../components/DiffView'
+import DocumentHistoryDrawer from '../../components/DocumentHistoryDrawer'
 import { QueryError, Skeleton } from '../../components/QueryState'
 import Toast from '../../components/Toast'
 import { useCurrentUser } from '../../hooks/useAuth'
@@ -60,6 +61,7 @@ function DocumentReviewPage() {
 
   const [mode, setMode] = useState<DiffMode>('split')
   // 승인·반려 직후 화면에 바로 보이도록 서버 상태 위에 덮어쓴다 ("되돌리기"는 데모용)
+  const [historyOpen, setHistoryOpen] = useState(false)
   const [statusOverride, setStatusOverride] = useState<ApprovalStatus | null>(null)
 
   const {
@@ -231,6 +233,15 @@ function DocumentReviewPage() {
               </button>
             ))}
           </div>
+          {docId && (
+            <button
+              type="button"
+              onClick={() => setHistoryOpen(true)}
+              className="flex h-10 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-600/80 px-3 text-body text-foreground-200 transition hover:border-background-500 hover:bg-background-800/60"
+            >
+              <i className="ri-history-line text-subtitle" /> 이력
+            </button>
+          )}
           {/* TODO: 원본 다운로드 API 연결 (기준 버전 기록) */}
           <button
             type="button"
@@ -301,6 +312,14 @@ function DocumentReviewPage() {
         docId={review.id}
         canClose={isSubmitter || isPM || (isPL && review.team === teamName)}
       />
+
+      {historyOpen && docId && (
+        <DocumentHistoryDrawer
+          documentId={Number(docId)}
+          documentName={review.name}
+          onClose={() => setHistoryOpen(false)}
+        />
+      )}
 
       <Toast message={toast.message} />
     </div>

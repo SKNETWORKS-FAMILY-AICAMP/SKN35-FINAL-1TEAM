@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { MaskedText } from './AnalysisNotices'
 import type { Part } from './wordDiff'
 
-// 줄 단위 diff 한 줄. 변경 제출 목록(ChangeList)과 승인 화면 변경 보기(DiffView)가 같이 쓴다.
+// 줄 단위 diff 한 줄. 문서 업로드 변경 목록(ChangeList)과 승인 화면 변경 보기(DiffView)가 같이 쓴다.
 // 상자 없이 줄 전체 옅은 바탕 + 왼쪽 −/+ 기호로 구분한다
 
 export type LineTone = 'add' | 'del' | 'context'
