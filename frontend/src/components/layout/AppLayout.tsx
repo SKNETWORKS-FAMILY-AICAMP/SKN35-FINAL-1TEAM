@@ -1,13 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Navigate, Outlet, useLocation } from 'react-router'
 
 import { authQueries } from '../../api/auth'
 import { useLogout, useSession } from '../../hooks/useAuth'
 import { useNotificationSocket } from '../../hooks/useNotificationSocket'
 import { useApplyTheme } from '../../hooks/useTheme'
-import { useToast } from '../../hooks/useToast'
-import Toast from '../Toast'
+import { useLiveToasts } from '../../hooks/useLiveToasts'
+import LiveToasts from '../LiveToasts'
 import Header from './Header'
 import NoProjectScreen from './NoProjectScreen'
 import Sidebar from './Sidebar'
@@ -17,7 +17,7 @@ import StandaloneShell from './StandaloneShell'
 const NO_PROJECT_PATHS = ['/admin']
 
 // 데스크톱 사이드바 접힘 상태는 브라우저에 남겨 다음 방문에도 유지한다
-const SIDEBAR_KEY = 'hedy.sidebarCollapsed'
+const SIDEBAR_KEY = 'heady.sidebarCollapsed'
 
 function useSidebarCollapsed() {
   const [collapsed, setCollapsed] = useState(() => {
@@ -57,14 +57,34 @@ function AppLayout() {
   const logout = useLogout()
   const { data: me } = useQuery(authQueries.me())
   useApplyTheme()
-  const toast = useToast()
-  const showReminder = toast.show
+  // 실시간 알림은 오른쪽 위 토스트로. 알림 페이지를 보고 있을 때는 목록이 바로 갱신되니 띄우지 않는다
+  const live = useLiveToasts()
+  const onNotificationsPage = location.pathname.startsWith('/notifications')
+  const { push: pushLive, pushReminder } = live
   useNotificationSocket(
-    useCallback(
-      (count: number) => showReminder(`응답하지 않은 변경 알림 ${count}건이 2일 지났습니다`),
-      [showReminder],
+    useMemo(
+      () => ({
+        onReminder: onNotificationsPage ? undefined : pushReminder,
+        onNotification: onNotificationsPage ? undefined : pushLive,
+      }),
+      [onNotificationsPage, pushLive, pushReminder],
     ),
   )
+
+  // 모바일 메뉴가 열려 있는 동안 Esc 로 닫고, 뒤 페이지는 스크롤되지 않게 막는다
+  useEffect(() => {
+    if (!mobileMenuOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false)
+    }
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.body.style.overflow = prevOverflow
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [mobileMenuOpen])
 
   if (session.unauthenticated) {
     return <Navigate to="/login" replace state={{ from: location.pathname }} />
@@ -97,13 +117,18 @@ function AppLayout() {
       </aside>
 
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden">
+        <div
+          className="fixed inset-0 z-50 lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="메뉴"
+        >
           <div
             className="absolute inset-0 bg-background-950/75 backdrop-blur-xs"
             onClick={closeMenu}
           />
           <aside className="absolute left-0 top-0 h-full w-[272px] border-r border-background-700 bg-background-950">
-            <Sidebar onNavigate={closeMenu} />
+            <Sidebar onNavigate={closeMenu} onClose={closeMenu} />
           </aside>
         </div>
       )}
@@ -116,7 +141,7 @@ function AppLayout() {
           <Outlet />
         </main>
       </div>
-      <Toast message={toast.message} textSize="text-small" />
+      <LiveToasts items={live.items} onDismiss={live.dismiss} onPause={live.setPaused} />
     </div>
   )
 }

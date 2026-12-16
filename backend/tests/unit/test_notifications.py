@@ -46,6 +46,9 @@ class AsyncSessionAdapter:
     async def refresh(self, item):
         self.session.refresh(item)
 
+    async def get(self, model, ident, **kwargs):
+        return self.session.get(model, ident, **kwargs)
+
     async def scalar(self, statement):
         return self.session.scalar(statement)
 
@@ -483,6 +486,82 @@ async def test_decision_notification_goes_back_to_submitter(database, status):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", [ApprovalStatus.APPROVED, ApprovalStatus.REJECTED])
+async def test_decision_notification_is_skipped_when_submitter_left(database, status):
+    # 제출 뒤 제출자가 프로젝트에서 빠졌다 → 알림만 건너뛰고 오류로 결정을 되돌리지 않는다 (N1)
+    database.session.get(ProjectMember, 10).is_deleted = YN.Y
+    approval = database.session.get(DocumentApproval, 1)
+    approval.status = status
+    approval.decided_at = datetime.now(UTC)
+    approval.reject_reason = "수정 필요" if status == ApprovalStatus.REJECTED else None
+
+    assert (
+        await service.create_decision_notification(database, approval, 1, "설계서")
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_approver_can_still_decide_after_submitter_left(database):
+    # 같은 팀 PL(member 20)에게 요청한 뒤 제출자(member 10)가 빠졌다
+    database.session.get(ProjectMember, 20).role = ProjectMemberRole.PL
+    database.session.get(ProjectMember, 10).is_deleted = YN.Y
+    database.session.flush()
+    approver = SimpleNamespace(user_id=22, company_id=1)
+
+    document, version, approval = await document_service._get_pending_approval(
+        database, 1, approver
+    )
+    assert (document.document_id, version.version_id, approval.approval_id) == (1, 1, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+async def test_decision_commits_without_result_notification_when_submitter_left(
+    tmp_path, monkeypatch, decision
+):
+    from app.storage.local import LocalStorage
+
+    storage = LocalStorage(tmp_path)
+    source = tmp_path / "company_1/temp/document.txt"
+    source.parent.mkdir(parents=True)
+    source.write_text("content", encoding="utf-8")
+    monkeypatch.setattr(document_service, "get_storage", lambda: storage)
+    document = SimpleNamespace(document_id=1, project_id=1, head_version_id=None)
+    version = SimpleNamespace(
+        version_id=1, base_version_id=None, name="설계서",
+        s3_path="company_1/temp/document.txt", version_number=None,
+        analysis_metadata={"notification_targets": {"project_id": 1, "team_ids": [], "summary": ""}},
+    )
+    approval = SimpleNamespace(approval_id=8, status=ApprovalStatus.PENDING)
+    monkeypatch.setattr(
+        document_service, "_get_pending_approval",
+        AsyncMock(return_value=(document, version, approval)),
+    )
+    monkeypatch.setattr(document_service.doc_repo, "next_version_number", AsyncMock(return_value=1))
+    monkeypatch.setattr(service, "create_decision_notification", AsyncMock(return_value=None))
+    monkeypatch.setattr(service, "create_impact_notifications", AsyncMock(return_value=[]))
+    monkeypatch.setattr(service, "close_approval_request", AsyncMock(return_value=[]))
+    monkeypatch.setattr(document_service, "_send_task", AsyncMock())
+    sent = AsyncMock()
+    monkeypatch.setattr(service.manager, "send_to_user", sent)
+    db = SimpleNamespace(flush=AsyncMock(), commit=AsyncMock(), rollback=AsyncMock())
+
+    response = await (
+        document_service.approve_document(db, 8, SimpleNamespace(company_id=1))
+        if decision == "approve"
+        else document_service.reject_document(db, 8, "수정 필요", SimpleNamespace(company_id=1))
+    )
+
+    assert response.status == (
+        ApprovalStatus.APPROVED if decision == "approve" else ApprovalStatus.REJECTED
+    )
+    db.commit.assert_awaited_once()
+    db.rollback.assert_not_awaited()
+    sent.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("decision", ["approve", "reject"])
 @pytest.mark.parametrize("failure", [None, "save", "commit", "send"])
 async def test_decision_transaction_order_and_file_recovery(
@@ -647,6 +726,7 @@ async def test_approval_request_notification_is_atomic_and_retry_does_not_duplic
         "create_document": document,
         "create_document_version": version,
         "create_document_approval": approval,
+        "list_live_document_names": [],
     }.items():
         monkeypatch.setattr(repo, name, AsyncMock(return_value=value))
     events = []
@@ -745,6 +825,34 @@ async def test_processed_approval_closes_only_its_request_notifications(database
 
 
 @pytest.mark.asyncio
+async def test_hidden_document_notifications_are_not_listed_read_or_answered(database):
+    result = await _notify(database, 10, NotificationType.APPROVAL_RESULT)
+    change = await _notify(database, 10, NotificationType.DOCUMENT_CHANGE)
+    options = {"user_id": 11, "company_id": 1, "unread_only": False, "limit": 20, "offset": 0}
+    assert len(await repository.list_notifications(database, **options)) == 2
+    database.session.get(Document, 1).is_deleted = YN.Y
+    database.session.flush()
+    # 숨긴 문서의 알림은 목록에 안 나오고, 읽음·응답 처리도 되지 않는다 (행은 지우지 않는다)
+    assert await repository.list_notifications(database, **options) == []
+    member = SimpleNamespace(user_id=11, company_id=1)
+    with pytest.raises(NotFoundError):
+        await service.mark_notification_read(database, result.notification_id, member)
+    assert (
+        await repository.respond_to_notification(
+            database,
+            notification_id=change.notification_id,
+            user_id=11,
+            company_id=1,
+            response="NOT_NEED",
+        )
+        is None
+    )
+    database.session.get(Document, 1).is_deleted = YN.N
+    database.session.flush()
+    assert len(await repository.list_notifications(database, **options)) == 2
+
+
+@pytest.mark.asyncio
 async def test_mark_read_only_for_own_approval_result(database):
     result = await _notify(database, 10, NotificationType.APPROVAL_RESULT)
     change = await _notify(database, 10, NotificationType.DOCUMENT_CHANGE)
@@ -791,6 +899,43 @@ async def test_sent_changes_count_team_responses_and_empty_teams(database):
         database, SimpleNamespace(user_id=22, company_id=1), limit=20, offset=0
     ) == []
     assert await service.get_submitter_user_ids(database, 1) == [11]
+
+
+@pytest.mark.asyncio
+async def test_version_impact_matches_sent_counts_and_returns_my_notification(database):
+    approval = database.session.get(DocumentApproval, 1)
+    version = database.session.get(DocumentVersion, 1)
+    version.analysis_metadata = {
+        "notification_targets": {"project_id": 1, "team_ids": [1], "summary": "요약"}
+    }
+    database.session.flush()
+    responder = SimpleNamespace(user_id=22, company_id=1)
+    submitter = SimpleNamespace(user_id=11, company_id=1)
+    # 변경 알림은 승인 시점에 나가므로 승인 전에는 빈 값이다.
+    assert await service.get_version_impact(database, approval, version, 1, responder) == ([], None)
+
+    approval.status = ApprovalStatus.APPROVED
+    approval.decided_at = datetime.now(UTC)
+    database.session.flush()
+    first = await _notify(database, 20, NotificationType.DOCUMENT_CHANGE)
+    await _notify(database, 30, NotificationType.DOCUMENT_CHANGE)
+    await repository.respond_to_notification(
+        database,
+        notification_id=first.notification_id,
+        user_id=22,
+        company_id=1,
+        response="NOT_NEED",
+    )
+    teams, mine = await service.get_version_impact(database, approval, version, 1, responder)
+    [team] = teams
+    assert (team.team_name, team.recipient_count, team.responded_count) == ("team", 2, 1)
+    assert (team.need_work_count, team.responders) == (0, ["user 22"])
+    assert (mine.notification_id, mine.response) == (first.notification_id, "NOT_NEED")
+    # 버전 화면과 보낸 변경 목록은 같은 숫자를 보여 줘야 한다.
+    [sent] = await service.list_sent_changes(database, submitter, limit=20, offset=0)
+    assert sent.teams == teams
+    # 알림을 받지 않은 사람(제출자)은 응답할 알림이 없다.
+    assert (await service.get_version_impact(database, approval, version, 1, submitter))[1] is None
 
 
 @pytest.mark.asyncio
@@ -934,6 +1079,16 @@ async def test_relay_delivers_valid_messages_and_ignores_broken_ones(monkeypatch
     await relay.deliver("not json")
     await relay.deliver('{"event": {}}')
     sent.assert_awaited_once_with(22, {"type": "notification_reminder", "count": 1})
+
+
+@pytest.mark.asyncio
+async def test_reminders_skip_notifications_of_hidden_documents(reminder_db):
+    database, publish, published, Notification = reminder_db
+    database.session.get(Document, 1).is_deleted = YN.Y
+    database.session.flush()
+    await service.send_due_reminders(database, publish, REMINDER_NOW)
+    assert published == []
+    assert database.session.get(Notification, 101).reminded_at is None
 
 
 @pytest.mark.asyncio

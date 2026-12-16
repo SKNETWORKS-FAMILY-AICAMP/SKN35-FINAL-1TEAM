@@ -2,6 +2,7 @@ import hashlib
 import json
 import logging
 import secrets
+import unicodedata
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -163,6 +164,23 @@ async def _validate_submission(
         raise ForbiddenError("선택한 멤버에게 이 제출의 승인 권한이 없습니다.")
 
     return document, member, approver
+
+
+def _nfc(name: str) -> str:
+    # macOS는 파일명을 자모가 풀린 NFD로 보내 같은 이름도 다른 문자열이 된다. 저장·비교는 NFC로 맞춘다
+    return unicodedata.normalize("NFC", name)
+
+
+async def _ensure_new_document_name(
+    db: AsyncSession, project_id: int, team_id: int | None, name: str
+) -> None:
+    """새 문서는 같은 프로젝트·같은 소유 팀의 기존 문서와 이름이 겹치면 받지 않는다."""
+    target = _nfc(name).casefold()
+    names = await doc_repo.list_live_document_names(db, project_id, team_id)
+    if any(_nfc(existing).casefold() == target for existing in names):
+        raise ConflictError(
+            "같은 이름의 문서가 이미 있습니다. '기존 문서의 새 버전'으로 올려주세요."
+        )
 
 
 def _document_key(key: str, company_id: int, *, area: str | None = None) -> str:
@@ -398,7 +416,7 @@ async def upload_document_file(
     saved_key = None
     try:
         await validate_document_upload(db, project_id, current_user)
-        filename = file.filename
+        filename = _nfc(file.filename or "")
         if (
             not filename
             or filename in {".", ".."}
@@ -499,9 +517,13 @@ async def start_document_analysis(
                 "이미 승인 요청에 사용한 파일입니다. 새 파일을 업로드해주세요."
             )
         original_filename = upload["filename"]
-        name = body.name.strip() if body.name is not None else original_filename
+        name = _nfc(body.name.strip() if body.name is not None else original_filename)
         if not name or len(name) > 255:
             raise AppError("문서명은 1자 이상 255자 이하여야 합니다.")
+        if body.document_id is None:
+            await _ensure_new_document_name(
+                db, body.project_id, body.project_team_id, name
+            )
         stored_filename = upload["stored_filename"]
         key = upload["storage_key"]
         record = {
@@ -646,6 +668,9 @@ async def get_version_analysis(
     original_filename = metadata.get("original_filename")
     if original_filename is None and version.s3_path:
         original_filename = PurePosixPath(version.s3_path).name
+    impact_teams, my_change_notification = await notification_service.get_version_impact(
+        db, approval, version, document.project_id, current_user
+    )
 
     return DocumentVersionAnalysisResult.model_validate(
         {
@@ -682,6 +707,8 @@ async def get_version_analysis(
             "pii": metadata.get("pii"),
             "minor": metadata.get("minor"),
             "placeholder": metadata.get("placeholder", False),
+            "impact_teams": impact_teams,
+            "my_change_notification": my_change_notification,
         }
     )
 
@@ -791,6 +818,11 @@ async def request_document_approval(
                 record["base_version_id"],
                 current_user,
             )
+            # 분석 중에 같은 이름의 새 문서가 먼저 제출됐을 수 있어 확정 직전에 다시 확인한다
+            if record["document_id"] is None:
+                await _ensure_new_document_name(
+                    db, record["project_id"], record["project_team_id"], record["name"]
+                )
             teams = await project_repo.get_project_teams(db, record["project_id"])
             allowed_names = {team.name for team in teams}
             if len(set(body.teams)) != len(body.teams) or any(
@@ -1322,7 +1354,9 @@ async def _get_pending_approval(db: AsyncSession, approval_id: int, current_user
     approver = await project_repo.get_project_member(
         db, document.project_id, current_user.user_id
     )
-    submitter = await project_repo.get_project_member_by_id(
+    # 제출자가 프로젝트에서 빠졌어도(멤버·팀 삭제, 퇴사) 대기 중인 요청은 승인권자가 처리한다.
+    # 삭제된 제출자를 거르면 아무도 승인·반려·취소하지 못해 문서가 승인 대기로 잠긴다 (N1)
+    submitter = await project_repo.get_project_member_by_id_including_deleted(
         db, document.project_id, version.upload_user
     )
     approval = await doc_repo.get_approval_for_version(db, version.version_id)
@@ -1384,11 +1418,11 @@ async def approve_document(
             db, approval.approval_id
         )
 
-        deliveries = [
-            await notification_service.create_decision_notification(
-                db, approval, document.project_id, version.name
-            )
-        ]
+        # 제출자가 빠졌으면 결과 알림은 None → 영향 팀 알림만 보낸다
+        decision = await notification_service.create_decision_notification(
+            db, approval, document.project_id, version.name
+        )
+        deliveries = [decision] if decision else []
         deliveries.extend(
             await notification_service.create_impact_notifications(
                 db,
@@ -1488,7 +1522,8 @@ async def reject_document(
         raise
 
     # DB에서 반려가 확정된 뒤 실제 파일을 삭제한다.
-    await notification_service.send_notifications([delivery])
+    # 제출자가 빠졌으면 delivery가 None이다 (알림 없이 반려만 확정)
+    await notification_service.send_notifications([delivery] if delivery else [])
     await notification_service.send_updates(refresh_user_ids)
     # 삭제 실패를 승인 상태 rollback으로 취급하지 않고, 잔여 경로를 로그로 남긴다.
     if staged_path is not None:

@@ -1,8 +1,20 @@
-import { queryOptions } from '@tanstack/react-query'
+import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 
+import { markKind, parseMarks } from '../components/markedText'
 import { request } from './client'
+import type { NotificationResponseValue, SentTeamStatusResponse } from './notifications'
 
 export type Scope = '사내 공개' | '프로젝트 내부' | '팀 내부' | '외부 공유'
+// 공개 범위 뜻 (목록 배지 툴팁·업로드 선택지 설명). 좁은 범위부터 넓은 범위 순서
+export const SCOPE_OPTIONS: Scope[] = ['팀 내부', '프로젝트 내부', '사내 공개', '외부 공유']
+
+export const SCOPE_DESC: Record<Scope, string> = {
+  '팀 내부': '소유 팀만 열람 · 영향 알림도 팀 내부',
+  '프로젝트 내부': '프로젝트 멤버와 소유 팀 (기본값)',
+  '사내 공개': '프로젝트 밖 사내 구성원도 열람·검색',
+  '외부 공유': '초대된 게스트까지 열람·검색',
+}
+
 export type FileExt = 'DOCX' | 'PPTX' | 'XLSX' | 'MD' | 'PDF' | 'HWP' | 'HWPX' | 'TXT'
 
 // 변경 보기 (CHG-06) = backend/app/pipeline/diff/view.py 의 ChangeView.
@@ -96,10 +108,16 @@ export function changeItemsOf(view: ChangeView): ChangeItem[] {
     hunk.paragraphs.flatMap((p) => {
       if (p.type === 'unchanged') return []
       const cell = p.cells.find((c) => c.old !== c.new)
-      const detail = cell
-        ? `${cell.column} ${cell.old || '(없음)'} → ${cell.new || '(없음)'}`
-        : clip((p.type === 'removed' ? p.before : p.after) ?? '')
-      const label = p.type === 'moved' ? `(이동) ${detail}` : detail
+      // 취소선·빨간 글씨 기호(~~, <red>)는 떼고, 표시만 그은 변경이면 그 이름을 앞에 붙인다
+      const plain = (text: string) => parseMarks(text).plain
+      const marked = cell ? markKind(cell.old, cell.new) : markKind(p.before ?? '', p.after ?? '')
+      const detail = marked
+        ? plain(cell ? cell.new : (p.after ?? ''))
+        : cell
+          ? `${cell.column} ${plain(cell.old) || '(없음)'} → ${plain(cell.new) || '(없음)'}`
+          : plain((p.type === 'removed' ? p.before : p.after) ?? '')
+      const label =
+        p.type === 'moved' ? `(이동) ${detail}` : marked ? `${marked} · ${detail}` : detail
       return [{ paragraphId: p.id, type: CHANGE_ITEM_TYPE[p.type], label: clip(label) }]
     }),
   )
@@ -165,7 +183,7 @@ export type AnalysisStatus = 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED'
 
 // backend/app/pipeline/diff/diff.py to_rows(diff, include_meta=False) 한 줄 그대로
 export interface ChangeRow {
-  유형: string // 추가 · 삭제 · 수정 · 이동, 뒤에 " (표현 수정)"이 붙을 수 있다
+  유형: string // 추가 · 삭제 · 수정 · 이동, 뒤에 " (표현 수정)"이 붙을 수 있다. 표시만 그은 변경은 "삭제 표시(취소선)" · "변경 표시(빨간 글씨)"
   위치: string
   항목: string // 표 칸이 바뀌었을 때 열 이름, 문단이면 빈 값
   '이전 값': string
@@ -237,17 +255,27 @@ export interface DocumentReview {
   parser: { engine: string; paragraphCount: number }
   view: ChangeView // 변경 보기 (CHG-06). 사이드바 변경 목록은 changeItemsOf(view)로 만든다
   teams: ImpactTeamStatus[]
+  // 실서버: 내가 받은 이 버전의 변경 알림. 응답은 POST /notifications/response/{id} 로 보낸다
+  changeNotification?: { id: number; response: TeamResponse | null }
 }
 
 // GET /documents/document-version/{version_id} = backend DocumentVersionAnalysisResult
 // DB 버전 하나의 문서·파일·승인 정보와 승인 요청 때 저장한 분석 결과 (Redis·원본 파일 없이 읽는다)
-export type DocumentGrade = 'COMPANY_PUBLIC' | 'PROJECT_PRIVATE' | 'TEAM_PRIVATE' | 'EXTERNAL_SHARED'
+export type DocumentGrade =
+  'COMPANY_PUBLIC' | 'PROJECT_PRIVATE' | 'TEAM_PRIVATE' | 'EXTERNAL_SHARED'
 
 export const GRADE_TO_SCOPE: Record<DocumentGrade, Scope> = {
   COMPANY_PUBLIC: '사내 공개',
   PROJECT_PRIVATE: '프로젝트 내부',
   TEAM_PRIVATE: '팀 내부',
   EXTERNAL_SHARED: '외부 공유',
+}
+
+export const SCOPE_TO_GRADE: Record<Scope, DocumentGrade> = {
+  '사내 공개': 'COMPANY_PUBLIC',
+  '프로젝트 내부': 'PROJECT_PRIVATE',
+  '팀 내부': 'TEAM_PRIVATE',
+  '외부 공유': 'EXTERNAL_SHARED',
 }
 
 export interface VersionDetail {
@@ -283,17 +311,49 @@ export interface VersionDetail {
   pii: PiiSummary | null
   minor?: MinorInfo | null
   placeholder: boolean
+  impact_teams?: SentTeamStatusResponse[] // 승인 후 영향 팀별 응답 현황 (보낸 변경 목록과 같은 집계)
+  my_change_notification?: {
+    notification_id: number
+    response: NotificationResponseValue | null
+  } | null
 }
 
 const versionLabel = (n: number | null | undefined) => (n != null ? `v${n}` : '')
 
 const EMPTY_VIEW: ChangeView = { hunks: [], skipped_after: 0 }
 
-// 승인 화면 모양으로 바꾼다. 버전 API에 없는 값(팀별 확인, 요약 검증, 줄 수 등)은 extra(목업 검토 데이터)에서 가져오고,
-// 그것도 없으면 빈 값으로 둔다
-export function reviewFromVersion(detail: VersionDetail, extra?: DocumentReview): DocumentReview {
+const TEAM_RESPONSE: Record<NotificationResponseValue, TeamResponse> = {
+  NEED_WORK: '작업 필요',
+  NOT_NEED: '작업 불필요',
+}
+
+// 팀원 1명 이상이 응답하면 확인 완료로 본다 (보낸 변경 목록과 같은 기준)
+function teamFromSent(team: SentTeamStatusResponse): ImpactTeamStatus {
+  const responded = team.responded_count > 0
   return {
-    teams: [],
+    name: team.team_name,
+    reason: '',
+    confidence: '보통',
+    state: responded ? 'done' : 'pending',
+    by: team.responders.join(', '),
+    response: !responded ? null : team.need_work_count > 0 ? '작업 필요' : '작업 불필요',
+    read: team.responded_count,
+    total: team.recipient_count,
+  }
+}
+
+// 승인 화면 모양으로 바꾼다. 팀별 확인은 버전 API의 impact_teams 에서 만든다.
+// 버전 API에 없는 값(요약 검증, 줄 수 등)은 extra(목업 검토 데이터)에서 가져오고, 그것도 없으면 빈 값으로 둔다
+export function reviewFromVersion(detail: VersionDetail, extra?: DocumentReview): DocumentReview {
+  const mine = detail.my_change_notification
+  return {
+    teams: (detail.impact_teams ?? []).map(teamFromSent),
+    changeNotification: mine
+      ? {
+          id: mine.notification_id,
+          response: mine.response ? TEAM_RESPONSE[mine.response] : null,
+        }
+      : undefined,
     verification: { passed: false, rewrites: 0, checkedAt: '', agent: '' },
     lines: 0,
     owner: detail.team,
@@ -320,7 +380,9 @@ export function reviewFromVersion(detail: VersionDetail, extra?: DocumentReview)
     overwrite: detail.overwrite ?? { count: 0, message: '' },
     pii: detail.pii ?? undefined,
     parser: {
-      engine: detail.parser ? `${detail.parser.name} ${detail.parser.version}` : (extra?.parser.engine ?? ''),
+      engine: detail.parser
+        ? `${detail.parser.name} ${detail.parser.version}`
+        : (extra?.parser.engine ?? ''),
       paragraphCount: extra?.parser.paragraphCount ?? 0,
     },
     view: detail.view ?? extra?.view ?? EMPTY_VIEW,
@@ -335,6 +397,40 @@ export const REVIEW_MOCKED = import.meta.env.DEV && import.meta.env.VITE_API_MOC
 // 문서를 여는 주소. 실서버는 HEAD 버전 상세(/versions/:id), 목업은 문서 기준 검토 화면
 export function documentPath(doc: Pick<DocumentSummary, 'id' | 'headVersionId'>): string {
   return REVIEW_MOCKED ? `/documents/${doc.id}` : `/versions/${doc.headVersionId}`
+}
+
+// 문서 이력 (사이드 패널). GET /documents/{document_id}/history
+// 그 문서의 열람·다운로드 기록 최신순 (감사 로그와 같은 기록). 문서를 볼 수 있는 멤버면 본다
+export type DocumentAccessAction = 'VIEW' | 'DOWNLOAD'
+
+export interface DocumentAccessLog {
+  id: string
+  at: string // ISO
+  actor: string
+  action: DocumentAccessAction
+  version_id: number | null
+  version_number: number | null
+  file: string | null // 다운로드일 때만 "파일명 (크기 B)"
+  channel: 'WEB' | 'MCP'
+}
+
+export const HISTORY_PAGE_SIZE = 50
+
+export const historyQueries = {
+  // 더 보기는 마지막 id를 before_id로 넘긴다 (한 번에 HISTORY_PAGE_SIZE건)
+  ofDocument: (documentId: number, action: DocumentAccessAction | null) =>
+    infiniteQueryOptions({
+      queryKey: ['documents', documentId, 'history', { action }],
+      queryFn: ({ pageParam }) => {
+        const params = new URLSearchParams({ limit: String(HISTORY_PAGE_SIZE) })
+        if (action) params.set('action', action)
+        if (pageParam) params.set('before_id', pageParam)
+        return request<DocumentAccessLog[]>(`/documents/${documentId}/history?${params}`)
+      },
+      initialPageParam: null as string | null,
+      getNextPageParam: (last) =>
+        last.length < HISTORY_PAGE_SIZE ? null : last[last.length - 1].id,
+    }),
 }
 
 export const documentQueries = {
@@ -414,6 +510,7 @@ export interface StartAnalysisBody {
   projectId: number
   projectTeamId: number | null // 팀 없는 PM 이 올리는 새 문서는 null (보내지 않는다)
   approverMemberId: number // 승인자의 project_member_id
+  scope: Scope // 공개 범위. 백엔드 document_grade 로 보낸다 (안 보내면 프로젝트 내부)
   // 기존 문서의 새 버전일 때만 둘 다 보낸다 (없으면 새 문서)
   documentId?: number
   baseVersionId?: number
@@ -427,6 +524,7 @@ export function startDocumentAnalysis(body: StartAnalysisBody) {
   form.append('project_id', String(body.projectId))
   if (body.projectTeamId != null) form.append('project_team_id', String(body.projectTeamId))
   form.append('to_user_id', String(body.approverMemberId))
+  form.append('document_grade', SCOPE_TO_GRADE[body.scope])
   if (body.documentId != null && body.baseVersionId != null) {
     form.append('document_id', String(body.documentId))
     form.append('base_version_id', String(body.baseVersionId))

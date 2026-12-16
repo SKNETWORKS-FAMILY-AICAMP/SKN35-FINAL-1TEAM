@@ -134,6 +134,42 @@ async def list_head_documents(db: AsyncSession, user: User, project_id: int):
     ).all()
 
 
+async def list_live_document_names(
+    db: AsyncSession, project_id: int, project_team_id: int | None
+) -> list[str]:
+    """같은 프로젝트·같은 소유 팀에서 HEAD이거나, HEAD 없이 승인 대기 중인 새 문서의 이름."""
+    team = (
+        DocumentVersion.project_team_id.is_(None)
+        if project_team_id is None
+        else DocumentVersion.project_team_id == project_team_id
+    )
+    pending = (
+        select(DocumentApproval.approval_id)
+        .where(
+            DocumentApproval.version_id == DocumentVersion.version_id,
+            DocumentApproval.status == ApprovalStatus.PENDING,
+        )
+        .exists()
+    )
+    return list(
+        (
+            await db.scalars(
+                select(DocumentVersion.name)
+                .join(Document, DocumentVersion.document_id == Document.document_id)
+                .where(
+                    Document.project_id == project_id,
+                    Document.is_deleted == YN.N,
+                    team,
+                    or_(
+                        Document.head_version_id == DocumentVersion.version_id,
+                        and_(Document.head_version_id.is_(None), pending),
+                    ),
+                )
+            )
+        ).all()
+    )
+
+
 async def get_document_for_update(db: AsyncSession, document_id: int):
     # 같은 문서의 동시 업로드를 직렬화한다.
     return await db.scalar(

@@ -138,6 +138,16 @@ def _recipient_member_ids(user_id: int, company_id: int):
     )
 
 
+def _live_approval_ids():
+    """숨긴(삭제한) 문서의 승인 ID는 뺀다. 그 문서의 버전 화면은 404라 알림을 열어도 갈 곳이 없다."""
+    return (
+        select(DocumentApproval.approval_id)
+        .join(DocumentVersion, DocumentVersion.version_id == DocumentApproval.version_id)
+        .join(Document, Document.document_id == DocumentVersion.document_id)
+        .where(Document.is_deleted == YN.N)
+    )
+
+
 async def list_notifications(
     db: AsyncSession,
     *,
@@ -148,7 +158,8 @@ async def list_notifications(
     offset: int,
 ) -> list[Notification]:
     statement = select(Notification).where(
-        Notification.to_user_id.in_(_recipient_member_ids(user_id, company_id))
+        Notification.to_user_id.in_(_recipient_member_ids(user_id, company_id)),
+        Notification.approval_id.in_(_live_approval_ids()),
     )
     if unread_only:
         statement = statement.where(Notification.is_read == YN.N)
@@ -180,6 +191,7 @@ async def _update_own_notification(
             Notification.notification_id == notification_id,
             Notification.to_user_id.in_(_recipient_member_ids(user_id, company_id)),
             Notification.type == kind,
+            Notification.approval_id.in_(_live_approval_ids()),
         )
         .values(**values)
         .returning(Notification.notification_id)
@@ -304,6 +316,24 @@ async def list_change_responses(db: AsyncSession, approval_ids: list[int]):
     ).all()
 
 
+async def get_my_change_notification(
+    db: AsyncSession, *, approval_id: int, user_id: int, company_id: int
+):
+    """이 승인 건에서 조회자가 받은 변경 알림 (notification_id, response). 없으면 None."""
+    return (
+        await db.execute(
+            select(Notification.notification_id, Notification.response)
+            .where(
+                Notification.approval_id == approval_id,
+                Notification.type == NotificationType.DOCUMENT_CHANGE,
+                Notification.to_user_id.in_(_recipient_member_ids(user_id, company_id)),
+            )
+            .order_by(Notification.notification_id.desc())
+            .limit(1)
+        )
+    ).first()
+
+
 async def get_team_names(db: AsyncSession, team_ids: set[int]) -> dict[int, str]:
     if not team_ids:
         return {}
@@ -344,6 +374,7 @@ async def claim_due_reminders(
             User.is_deleted == YN.N,
             User.status == UserStatus.ACTIVE,
             Project.status == ProjectStatus.START,
+            Document.is_deleted == YN.N,
         )
         .order_by(Notification.notification_id)
         .limit(limit)

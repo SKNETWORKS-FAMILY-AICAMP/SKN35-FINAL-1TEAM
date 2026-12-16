@@ -10,11 +10,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit import repository as audit_repo
 from app.audit.models import AuditLog
-from app.audit.schemas import AuditCategory, AuditLogItem
+from app.audit.schemas import (
+    AuditCategory,
+    AuditLogItem,
+    DocumentAccessAction,
+    DocumentAccessItem,
+)
 from app.core.enums import ApprovalMode, AuditAction, AuditChannel
-from app.core.exceptions import ForbiddenError
+from app.core.exceptions import ForbiddenError, NotFoundError
 from app.core.redis_keys import audit_view_key
 from app.db.redis import redis_client
+from app.documents import repository as doc_repo
+from app.documents import service as doc_service
 from app.organizations.models import User
 from app.projects import repository as project_repo
 from app.projects.models import ProjectMemberRole
@@ -133,6 +140,43 @@ async def list_audit_logs(
         limit=limit,
     )
     return [to_item(log) for log in logs]
+
+
+async def list_document_access(
+    db: AsyncSession,
+    current_user: User,
+    document_id: int,
+    *,
+    action: DocumentAccessAction | None = None,
+    before_id: int | None = None,
+    limit: int = 50,
+) -> list[DocumentAccessItem]:
+    """문서 이력: 그 문서의 열람·다운로드 기록. HEAD 버전을 볼 수 있는 사람이면 본다."""
+    document = await doc_repo.get_document(db, document_id)
+    if document is None or document.head_version_id is None:
+        raise NotFoundError("문서를 찾을 수 없습니다.")
+    # 문서 열람과 같은 기준 (회사·프로젝트 멤버·공개 범위·삭제 여부)
+    await doc_service._readable_version(db, document.head_version_id, current_user)
+    logs = await audit_repo.list_document_logs(
+        db,
+        document_id,
+        actions=[AuditAction(action)] if action else CATEGORY_ACTIONS["ACCESS"],
+        before_id=before_id,
+        limit=limit,
+    )
+    return [
+        DocumentAccessItem(
+            id=str(log.audit_log_id),
+            at=log.created_at,
+            actor=log.actor_name,
+            action=log.action.value,
+            version_id=log.version_id,
+            version_number=(log.detail or {}).get("version_number"),
+            file=_file_text(log.detail or {}) if log.action == AuditAction.DOWNLOAD else None,
+            channel=log.channel.value,
+        )
+        for log in logs
+    ]
 
 
 def _with_version(name: str, number: int | None) -> str:

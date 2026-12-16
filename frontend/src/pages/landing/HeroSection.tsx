@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
 import heroImage from '../../assets/images/hero.jpg'
+import { hasSession } from '../../hooks/useAuth'
 import CtaButtons from './CtaButtons'
 import { usePrefersReducedMotion } from './hero/usePrefersReducedMotion'
 
@@ -26,6 +27,7 @@ function HeroSection() {
   const stageRef = useRef<HTMLDivElement>(null)
   const progress = useRef(0)
   const [sceneReady, setSceneReady] = useState(false)
+  const signedIn = hasSession()
   const [sceneFailed, setSceneFailed] = useState(false)
   const onReady = useCallback(() => setSceneReady(true), [])
   const onFail = useCallback(() => setSceneFailed(true), [])
@@ -59,7 +61,7 @@ function HeroSection() {
     //  - 위로 올리는 스크롤은 막지 않는다
     //  - 스크롤 입력과 상관없이 시간으로만 푼다 (트랙패드 관성이 이어져도 1초 뒤엔 풀린다)
     const HOLD_MS = 1000
-    //  - 메뉴 링크(#capabilities 등)·뒤로 가기·End 키처럼 한 번에 크게 이동하면 걸지 않는다
+    //  - 메뉴 링크(#flow 등)·뒤로 가기·End 키처럼 한 번에 크게 이동하면 걸지 않는다
     let gateArmed = readTarget() < GATE_AT
     let lastY = window.scrollY
     let navUntil = 0 // 메뉴 링크로 이동하는 동안(부드러운 스크롤)은 걸지도, 다시 걸지도 않는다
@@ -245,10 +247,10 @@ function HeroSection() {
               <span className="text-foreground-400"> 하나의 기준으로.</span>
             </p>
             <Link
-              to="/login"
+              to={signedIn ? '/dashboard' : '/login'}
               className="hero-outro-cta mt-7 inline-flex h-11 cursor-pointer items-center whitespace-nowrap rounded-[3px] bg-foreground-50 px-6 text-[14px] font-medium text-background-950 transition hover:bg-foreground-100"
             >
-              로그인하고 시작하기
+              {signedIn ? '대시보드로 이동' : '로그인하고 시작하기'}
             </Link>
           </div>
         )}

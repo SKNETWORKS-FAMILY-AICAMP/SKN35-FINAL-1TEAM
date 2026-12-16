@@ -414,6 +414,10 @@ def judge_impact(self, analysis_id: int) -> str:
     if is_minor(record):
         teams = minor_teams(info)
         return "COMPLETED" if _store(analysis_id, TEAMS_PART, teams, {"judge": {"calls": 0, "skipped": "minor"}}) else "SKIPPED"
+    if not _candidates(info):
+        # 알릴 팀이 없으면(팀 내부 문서, 다른 팀 없음, 모두 판정 제외) 변경 행·팀 문서 파싱·LLM 없이 끝낸다
+        teams_log = {"judge": {"calls": 0, "skipped": "no_candidates"}}
+        return "COMPLETED" if _store(analysis_id, TEAMS_PART, [], teams_log) else "SKIPPED"
     rows = _changed_rows(record, analysis_id)
     client = get_llm_client()
     log: dict = {}

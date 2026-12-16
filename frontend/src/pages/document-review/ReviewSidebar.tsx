@@ -59,7 +59,9 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
   const counts = Object.fromEntries(
     CHANGE_TYPES.map((type) => [type, changeItems.filter((c) => c.type === type).length]),
   ) as Record<ChangeItem['type'], number>
-  const doneCount = review.teams.filter((t) => t.state === 'done').length
+  // 보낸 변경 목록과 같은 기준: 수신자 없는 팀은 응답할 사람이 없으니 분모에서 뺀다
+  const answerable = review.teams.filter((t) => t.total > 0)
+  const doneCount = answerable.filter((t) => t.state === 'done').length
   const status = APPROVAL_STATUS[approvalStatus]
 
   return (
@@ -121,18 +123,21 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
             </li>
           ))}
         </ol>
-        <p className="mt-3 flex items-center gap-1 border-t border-background-700/60 pt-2.5 text-caption text-foreground-600">
-          <i className="ri-robot-2-line text-body text-primary-400" />
-          {review.verification.agent} · 재작성 {review.verification.rewrites}회 ·{' '}
-          {review.verification.checkedAt}
-        </p>
+        {/* 요약 검증 기록은 버전 API에 없어 실서버에서는 비어 있다. 검증한 에이전트가 있을 때만 보인다 */}
+        {review.verification.agent && (
+          <p className="mt-3 flex items-center gap-1 border-t border-background-700/60 pt-2.5 text-caption text-foreground-600">
+            <i className="ri-robot-2-line text-body text-primary-400" />
+            {review.verification.agent} · 재작성 {review.verification.rewrites}회 ·{' '}
+            {review.verification.checkedAt}
+          </p>
+        )}
       </div>
 
       <div className="panel p-4">
         <div className="flex items-center justify-between">
           <h2 className="text-subtitle font-semibold text-foreground-50">팀별 읽음</h2>
           <span className="text-caption text-foreground-500">
-            {doneCount}/{review.teams.length}팀 응답
+            {doneCount}/{answerable.length}팀 응답
           </span>
         </div>
         <ul className="mt-2 divide-y divide-background-700/60">
@@ -140,14 +145,14 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
             <li key={team.name} className="flex items-center justify-between gap-2 py-2.5">
               <span className="flex items-center gap-1.5 text-body text-foreground-100">
                 <span
-                  className={`h-1.5 w-1.5 rounded-full ${team.state === 'done' ? 'bg-accent-400' : 'bg-amber-400'}`}
+                  className={`h-1.5 w-1.5 rounded-full ${team.total === 0 ? 'bg-foreground-600' : team.state === 'done' ? 'bg-accent-400' : 'bg-amber-400'}`}
                 />
                 {team.name}
               </span>
               <span
                 className={`text-caption ${team.read === team.total && team.total > 0 ? 'text-accent-400' : 'text-foreground-400'}`}
               >
-                읽음 {team.read}/{team.total}
+                {team.total === 0 ? '수신자 없음' : `읽음 ${team.read}/${team.total}`}
               </span>
             </li>
           ))}

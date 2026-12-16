@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from 'react'
-import { useLocation, useNavigate } from 'react-router'
+import { Link, useLocation, useNavigate } from 'react-router'
 
 import { MIN_PASSWORD_LENGTH } from '../api/auth'
 import { ApiError } from '../api/client'
 import { useLogin } from '../hooks/useAuth'
+import SegmentedTabs from '../components/SegmentedTabs'
 import SignupForm, { type SignupKind } from './SignupForm'
 
 type AuthMode = 'login' | SignupKind
@@ -33,7 +34,7 @@ const FEATURES = [
   {
     icon: 'ri-file-shield-2-line',
     title: '승인된 문서만 HEAD',
-    desc: '버전은 문서마다 따로, 롤백과 기준선까지',
+    desc: '버전은 문서마다 따로, 이전 버전과 나란히 비교',
   },
   {
     icon: 'ri-user-shared-line',
@@ -69,7 +70,6 @@ const DB_ACCOUNTS = [
   { email: 'guest@hedy.co.kr', name: '게스트', team: '프로젝트 없음', role: '게스트' },
 ]
 const DEMO_ACCOUNTS = IS_FULL_MOCK ? MOCK_ACCOUNTS : DB_ACCOUNTS
-
 
 const inputClass =
   'h-10 w-full rounded-md border border-background-600/70 bg-background-800/50 px-3 text-small text-foreground-100 outline-none transition focus:border-primary-500/60'
@@ -131,23 +131,15 @@ function LoginPage() {
 
   return (
     <div className="relative flex min-h-screen flex-col">
-      <header className="flex h-16 items-center justify-between px-4 md:px-10">
-        <div className="flex items-center gap-2.5">
+      <header className="flex h-16 items-center px-4 md:px-10">
+        <Link to="/" className="flex cursor-pointer items-center gap-2.5">
           <span className="flex h-8 w-8 items-center justify-center rounded-md border border-primary-500/30 bg-primary-500/10 text-primary-400">
             <i className="ri-brain-line text-base" />
           </span>
-          <div>
-            <p className="text-lead font-semibold leading-none text-foreground-50">
-              헤디
-            </p>
-            <p className="mt-1 text-caption uppercase tracking-[0.2em] text-foreground-500">
-              hedy
-            </p>
-          </div>
-        </div>
-        <p className="text-caption uppercase tracking-[0.18em] text-foreground-600">
-          mockup · 2026.11
-        </p>
+          <span className="text-lead font-semibold tracking-[0.04em] text-foreground-50">
+            HEADY
+          </span>
+        </Link>
       </header>
 
       <main className="mx-auto grid w-full max-w-[1120px] flex-1 grid-cols-1 items-center gap-10 px-4 py-8 md:px-10 lg:grid-cols-2 lg:gap-16">
@@ -180,39 +172,35 @@ function LoginPage() {
           </p>
         </section>
 
-        <section className="panel mx-auto w-full max-w-[400px] p-6 shadow-panel md:p-7">
-          <div className="flex h-9 items-center rounded-md border border-background-600/70 bg-background-800/40 p-1">
-            {AUTH_TABS.map((tab) => (
-              <button
-                key={tab.key}
-                type="button"
-                onClick={() => {
-                  setMode(tab.key)
-                  setError('')
-                }}
-                className={`h-full flex-1 cursor-pointer whitespace-nowrap rounded-full text-caption transition ${mode === tab.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+        {/* 데스크톱에서는 높이를 화면에 맞춰 고정한다. 탭이 바뀌어도 왼쪽이 움직이지 않고, 넘치는 내용은 패널 안에서 스크롤된다 */}
+        <section className="panel mx-auto flex w-full max-w-[400px] flex-col p-6 shadow-panel md:p-7 lg:h-[min(780px,calc(100dvh-8rem))]">
+          <SegmentedTabs
+            fill
+            label="로그인 방식"
+            items={AUTH_TABS.map((tab) => ({ id: tab.key, label: tab.label }))}
+            value={mode}
+            onChange={(next) => {
+              setMode(next)
+              setError('')
+            }}
+          />
 
-          <h2 className="mt-5 text-heading text-foreground-50">
-            {MODE_COPY[mode].title}
-          </h2>
+          <h2 className="mt-5 text-heading text-foreground-50">{MODE_COPY[mode].title}</h2>
           <p className="mt-1 text-caption leading-relaxed text-foreground-500">
             {MODE_COPY[mode].desc}
           </p>
 
           {mode !== 'login' ? (
-            <SignupForm
-              key={mode}
-              kind={mode}
-              loggingIn={loginMutation.isPending}
-              onComplete={handleSignupComplete}
-            />
+            <div className="-mx-1 mb-5 min-h-0 flex-1 overflow-y-auto px-1">
+              <SignupForm
+                key={mode}
+                kind={mode}
+                loggingIn={loginMutation.isPending}
+                onComplete={handleSignupComplete}
+              />
+            </div>
           ) : (
-            <form onSubmit={handleSubmit} className="mt-5 space-y-3" noValidate>
+            <form onSubmit={handleSubmit} className="mt-5 shrink-0 space-y-3" noValidate>
               <label className="block">
                 <span className="mb-1.5 block text-caption text-foreground-500">회사 이메일</span>
                 <input
@@ -248,12 +236,12 @@ function LoginPage() {
             </form>
           )}
 
-          {DEMO_ACCOUNTS.length > 0 && (
-            <div className="mt-5">
-              <p className="text-caption uppercase tracking-[0.18em] text-foreground-600">
+          {mode === 'login' && DEMO_ACCOUNTS.length > 0 && (
+            <div className="mb-5 mt-5 flex min-h-0 flex-1 flex-col">
+              <p className="shrink-0 text-caption uppercase tracking-[0.18em] text-foreground-600">
                 데모 계정
               </p>
-              <div className="mt-2 space-y-1.5">
+              <div className="-mx-1 mt-2 min-h-0 flex-1 space-y-1.5 overflow-y-auto px-1 pb-1">
                 {DEMO_ACCOUNTS.map((account) => (
                   <button
                     key={account.email}
@@ -278,7 +266,7 @@ function LoginPage() {
             </div>
           )}
 
-          <div className="mt-5 border-t border-background-700/60 pt-4">
+          <div className="mt-auto shrink-0 border-t border-background-700/60 pt-4">
             <p className="flex items-center gap-1.5 text-caption leading-relaxed text-foreground-500">
               <i className="ri-information-line text-small text-primary-400" />
               게스트(고객사)는 초대받은 프로젝트의 ‘외부 공유’ 문서만 열람합니다.

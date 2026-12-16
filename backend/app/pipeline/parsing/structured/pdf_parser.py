@@ -10,6 +10,7 @@ import logging
 import re
 from collections import Counter, defaultdict, deque
 from contextlib import closing
+from dataclasses import replace
 from functools import lru_cache
 from itertools import count, pairwise
 from pathlib import Path
@@ -58,6 +59,7 @@ from .pdf_tables import (
     read_camelot_tables,
     read_pdf_tables,
     remove_hidden_text,
+    reorder_by_position,
     repair_pdf_grid,
     restore_cell_text,
 )
@@ -173,6 +175,52 @@ def _item_box(item, doc) -> tuple[int, tuple[float, float, float, float]] | None
     page = item.prov[0].page_no
     box = item.prov[0].bbox.to_top_left_origin(doc.pages[page].size.height)
     return page, (box.l, box.t, box.r, box.b)
+
+
+# 쪽 나눔·줄바꿈 위치만 달라진 같은 PDF를 같게 읽도록, Docling이 둘로 나눈 제목·문단을 다시 잇는다.
+# (쪽 나눔이 바뀌면 같은 문장이 한 문단 또는 두 문단으로 읽혀 diff에 가짜 삭제·수정이 생겼다)
+_SENTENCE_END = re.compile(r"(다|[.!?。:;])$")
+_NUMBERED = re.compile(r"^\d+[.)]")
+_PAGE_EDGE = 0.25       # 쪽 넘김으로 보는 위치: 앞 조각은 아래쪽 25%, 뒤 조각은 위쪽 25% 안
+_SAME_LEFT = 8          # 같은 줄 시작으로 보는 왼쪽 끝 차이 (pt)
+_FULL_LINE = 0.7        # 줄이 꽉 차서 넘어간 것으로 보는 마지막 줄 길이 (본문 폭 대비). 도식 속 짧은 라벨은 잇지 않는다
+_MIN_LINE_CHARS = 25    # 본문 줄로 보는 최소 길이 (글자 크기 × 이 값). 도식 맨 오른쪽 열의 라벨처럼 쪽 끝에 닿은 짧은 줄을 거른다
+
+
+def _continues_title(previous: tuple[float, ...], box: tuple[float, ...], previous_text: str, text: str) -> bool:
+    """첫 쪽 문서 제목 바로 아래 줄이 같은 제목의 둘째 줄인지 (왼쪽 또는 가운데가 같고 한 줄 간격 이내)."""
+    if _NUMBERED.match(previous_text.strip()) or _NUMBERED.match(text.strip()):
+        return False
+    line = box[3] - box[1]
+    aligned = abs(box[0] - previous[0]) <= 4 or abs((box[0] + box[2]) - (previous[0] + previous[2])) / 2 <= 4
+    return aligned and 0 <= box[1] - previous[3] <= 0.9 * line
+
+
+def _continues_paragraph(
+    previous_text: str,
+    previous: tuple[int, tuple[float, ...]],
+    current: tuple[int, tuple[float, ...]],
+    *,
+    line: float,
+    last_line_right: float,
+    text_right: dict[int, float],
+    page_heights: dict[int, float],
+) -> bool:
+    """앞 문단이 문장 중간에서 끊기고(마지막 줄이 꽉 참), 이 조각이 바로 다음 줄이나 다음 쪽 첫머리에서 이어지는지.
+    text_right: 쪽 → 그 쪽 글자의 가장 오른쪽 끝. 앞 문단 왼쪽 끝부터 여기까지를 줄 폭으로 본다."""
+    if not previous_text or _SENTENCE_END.search(previous_text.rstrip()):
+        return False
+    (page_a, a), (page_b, b) = previous, current
+    if page_a not in page_heights or page_b not in page_heights or page_a not in text_right:
+        return False
+    width = last_line_right - a[0]
+    if abs(a[0] - b[0]) > _SAME_LEFT or width < _FULL_LINE * (text_right[page_a] - a[0]) or width < _MIN_LINE_CHARS * line:
+        return False
+    if page_b == page_a:
+        return 0 <= b[1] - a[3] <= line
+    if page_b == page_a + 1:
+        return a[3] >= (1 - _PAGE_EDGE) * page_heights[page_a] and b[1] <= _PAGE_EDGE * page_heights[page_b]
+    return False
 
 
 def _unclaimed_alignment(chars, claimed):
@@ -477,6 +525,12 @@ class PdfParser(FormatParser):
             known[page].extend(table.box for table in tables)
         pdf_headings = _pdf_visual_headings(items, placed_items, pdf_chars, known)
         pending = deque((page, table) for page, tables in recovered.items() for table in tables)
+        page_heights = {number: page.size.height for number, page in doc.pages.items()}
+        text_right = {
+            number: max(c["x1"] for c in chars if not c["text"].isspace())
+            for number, chars in enumerate(pdf_chars, start=1) if any(not c["text"].isspace() for c in chars)
+        }
+        last_text: tuple[int, int, tuple[float, float, float, float]] | None = None  # (낸 직후 블록 수, 쪽, 상자)
 
         # PDF 표를 블록으로 추가하고 다음 표가 이어지는지 판단할 정보를 저장한다.
         def emit_pdf_grid(grid: Grid, page: int, box, heading: tuple[str, ...]) -> None:
@@ -548,10 +602,59 @@ class PdfParser(FormatParser):
 
             text = item.text
             if placed:
-                text = mark_text(text, chars_in(placed[1], pdf_chars[placed[0] - 1]))
+                inside = chars_in(placed[1], pdf_chars[placed[0] - 1])
+                # 글자 그리는 순서가 화면과 다른 PDF: 같은 글자면 화면 위치 순서로 다시 쓴다
+                text = mark_text(reorder_by_position(text, inside, placed[1]), inside)
+
+            inferred_heading = item.self_ref in pdf_headings
+            is_heading = (
+                isinstance(item, (TitleItem, SectionHeaderItem)) or item.label == DocItemLabel.TITLE or inferred_heading
+            )
+            # 바로 앞에 낸 글 블록과 사이에 다른 블록(표 등)이 없을 때만 잇는다
+            adjacent = placed is not None and last_text is not None and last_text[0] == len(blocks)
+
+            # ── 두 줄 문서 제목 잇기 ── 문서 첫 블록(첫 쪽 제목) 바로 아래 붙은 제목 줄.
+            # Docling은 첫 제목을 문서 제목이 아닌 섹션 제목으로 줄 때도 있어 title_depth는 보지 않는다
+            if (
+                adjacent and is_heading and len(blocks) == 1
+                and blocks[0].kind == BlockKind.HEADING and last_text[1] == placed[0] == 1
+                and _continues_title(last_text[2], placed[1], plain(blocks[0].text), plain(text))
+            ):
+                merged = f"{blocks[0].text} {text}"
+                heading_stack = [merged]
+                blocks[0] = replace(blocks[0], text=merged, heading_path=(merged,))
+                a, b = last_text[2], placed[1]
+                last_text = (len(blocks), 1, (min(a[0], b[0]), a[1], max(a[2], b[2]), b[3]))
+                continue
+
+            # ── 끊긴 문단 잇기 ── 문장 중간에서 줄·쪽이 바뀌어 둘로 나뉜 문단.
+            # 글머리 기호가 없는데 '·'로 시작해 목록으로 읽힌 줄도 앞 문장의 이어지는 줄이다.
+            fake_list = (
+                isinstance(item, ListItem) and not (item.marker or "").strip() and plain(text).lstrip().startswith("·")
+            )
+            plain_paragraph = not is_heading and not isinstance(item, ListItem) and item.label not in _SKIP_LABELS
+            if (
+                adjacent and (plain_paragraph or fake_list)
+                and blocks[-1].kind == BlockKind.PARAGRAPH and blocks[-1].heading_path == path_now
+            ):
+                sizes = [c["size"] for c in chars_in(placed[1], pdf_chars[placed[0] - 1]) if c.get("size")]
+                line = median(sizes) if sizes else 10.0
+                # 앞 문단 마지막 줄(상자 아래 끝 한 줄 높이 안 글자)의 오른쪽 끝
+                previous_box = last_text[2]
+                last_line = [
+                    c for c in chars_in(previous_box, pdf_chars[last_text[1] - 1])
+                    if not c["text"].isspace() and c["top"] >= previous_box[3] - line
+                ]
+                if last_line and _continues_paragraph(
+                    plain(blocks[-1].text), (last_text[1], previous_box), placed,
+                    line=line, last_line_right=max(c["x1"] for c in last_line),
+                    text_right=text_right, page_heights=page_heights,
+                ):
+                    blocks[-1] = replace(blocks[-1], text=f"{blocks[-1].text} {text}")
+                    last_text = (len(blocks), *placed)
+                    continue
 
             # ── 문서 제목 ── (TitleItem은 TextItem의 하위 클래스이므로 먼저 검사)
-            inferred_heading = item.self_ref in pdf_headings
             if isinstance(item, TitleItem) or item.label == DocItemLabel.TITLE or (inferred_heading and not blocks):
                 heading_stack, title_depth = [text], 1
                 blocks.append(Block(BlockKind.HEADING, location, text, heading_path=tuple(heading_stack)))
@@ -569,6 +672,7 @@ class PdfParser(FormatParser):
             # ── 일반 텍스트 ──
             elif item.label not in _SKIP_LABELS:
                 blocks.append(Block(BlockKind.PARAGRAPH, location, text, heading_path=path_now))
+            last_text = (len(blocks), *placed) if placed else None
 
         for page, table in pending:
             emit_pdf_grid(table.grid, page, table.box, tuple(heading_stack))

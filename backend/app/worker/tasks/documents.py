@@ -61,6 +61,9 @@ SUMMARY_TASK = "impact.summarize"
 IMPACT_TASK = "impact.judge"
 # 업로드 원본 정리 목록 (sorted set: 저장 키 → 업로드 시각). Beat가 오래된 것 중 제출되지 않은 원본을 지운다
 UPLOAD_REGISTRY = "documents:temp_uploads"
+# 미리 파싱 시작 횟수 (저장 키별). 워커를 죽이는 파일이 끝없이 재전달되지 않게 센다
+PREPARE_STARTS = "documents:prepare_starts:{}"
+PREPARE_STARTS_TTL = 24 * 60 * 60
 
 
 
@@ -70,20 +73,54 @@ def get_sync_redis() -> Redis:
     return Redis.from_url(settings.REDIS_URL, decode_responses=True)
 
 
+def _prepare_redelivered(storage_key: str, retries: int) -> bool:
+    """이번 시작이 워커가 죽어 돌아온 재전달 한도를 넘었는지. Redis를 못 쓰면 막지 않는다 (선택 작업)."""
+    key = PREPARE_STARTS.format(storage_key)
+    try:
+        redis = get_sync_redis()
+        starts = redis.incr(key)
+        redis.expire(key, PREPARE_STARTS_TTL)
+    except RedisError:
+        logger.warning("미리 파싱 시작 횟수를 세지 못했습니다: %s", storage_key)
+        return False
+    # 우리가 부른 재시도(저장소 오류)는 retries만큼 정상적으로 다시 시작한다. 그보다 많으면 워커가 죽어 돌아온 것이다
+    if starts > retries + 1 + MAX_REDELIVERIES:
+        logger.error("미리 파싱이 반복해서 중단되어 건너뜁니다 (분석 때 다시 파싱): %s starts=%s", storage_key, starts)
+        return True
+    return False
+
+
+def _clear_prepare_starts(storage_key: str) -> None:
+    try:
+        get_sync_redis().delete(PREPARE_STARTS.format(storage_key))
+    except RedisError:
+        pass  # TTL이 지나면 사라진다
+
+
 @celery_app.task(
+    bind=True,
     name="documents.prepare_upload",
     autoretry_for=(StorageError,),
     retry_backoff=True,
     max_retries=STORAGE_RETRIES,
 )
-def prepare_upload(storage_key: str, file_hash: str | None = None) -> str:
+def prepare_upload(self, storage_key: str, file_hash: str | None = None) -> str:
     """미리 파싱해 캐시에 둔다. 이미 있으면 바로 끝난다. 실패해도 분석 작업이 다시 해서 사용자에게 알린다.
-    업로드 원본은 버려진 업로드 정리 목록(UPLOAD_REGISTRY)에 올린다 (app/worker/tasks/maintenance.py)."""
+    업로드 원본은 버려진 업로드 정리 목록(UPLOAD_REGISTRY)에 올린다 (app/worker/tasks/maintenance.py).
+    acks_late라 워커가 죽으면 메시지가 돌아온다. 한 번만 더 해 보고 그다음엔 건너뛴다 (F1)."""
     try:
         # 처음 올린 시각만 남긴다 (재시도해도 시각이 늦춰지지 않게 nx)
         get_sync_redis().zadd(UPLOAD_REGISTRY, {storage_key: time.time()}, nx=True)
     except RedisError:
         logger.warning("업로드 정리 목록에 올리지 못했습니다: %s", storage_key)
+    if _prepare_redelivered(storage_key, self.request.retries):
+        return "FAILED"
+    result = _prepare(storage_key, file_hash)
+    _clear_prepare_starts(storage_key)  # 끝까지 왔다 (저장소 오류로 다시 시도할 때는 여기 오지 않는다)
+    return result
+
+
+def _prepare(storage_key: str, file_hash: str | None) -> str:
     try:
         get_prepared(get_storage(), SourceFile(storage_key, file_hash), submitted=True, redis=get_sync_redis())
         return "COMPLETED"

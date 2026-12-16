@@ -11,7 +11,8 @@ import {
   type ApprovalPolicy,
   type SubmissionStatus,
 } from '../../api/documents'
-import DiffView, { type DiffMode } from '../../components/DiffView'
+import DiffView from '../../components/DiffView'
+import DocumentHistoryDrawer from '../../components/DocumentHistoryDrawer'
 import { QueryError, Skeleton } from '../../components/QueryState'
 import Toast from '../../components/Toast'
 import { useCurrentUser } from '../../hooks/useAuth'
@@ -41,11 +42,6 @@ const CANDIDATE_LABEL: Record<ApprovalStatus, string> = {
   canceled: '제출 취소됨',
 }
 
-const DIFF_MODES: { key: DiffMode; label: string }[] = [
-  { key: 'split', label: '나란히' },
-  { key: 'unified', label: '통합' },
-]
-
 function Divider({ height = 'h-2.5' }: { height?: string }) {
   return <span className={`${height} w-px bg-background-600`} />
 }
@@ -58,8 +54,8 @@ function DocumentReviewPage() {
   const { user, teamName, isPM, isPL, can, project } = useCurrentUser()
   const toast = useToast()
 
-  const [mode, setMode] = useState<DiffMode>('split')
   // 승인·반려 직후 화면에 바로 보이도록 서버 상태 위에 덮어쓴다 ("되돌리기"는 데모용)
+  const [historyOpen, setHistoryOpen] = useState(false)
   const [statusOverride, setStatusOverride] = useState<ApprovalStatus | null>(null)
 
   const {
@@ -116,7 +112,7 @@ function DocumentReviewPage() {
             to="/documents"
             className="mt-4 inline-flex text-body text-primary-300 transition hover:text-primary-200"
           >
-            기준 문서 목록으로
+            HEAD 문서 목록으로
           </Link>
         </div>
       )
@@ -157,7 +153,7 @@ function DocumentReviewPage() {
     <div className="space-y-6 pb-12">
       <div className="flex items-center gap-2 text-small text-foreground-500">
         <Link to="/documents" className="cursor-pointer transition hover:text-primary-300">
-          기준 문서
+          HEAD 문서
         </Link>
         <i className="ri-arrow-right-s-line text-body" />
         <span className="text-foreground-300">{review.name}</span>
@@ -193,7 +189,9 @@ function DocumentReviewPage() {
             <span>기준 버전 {review.baseVersion}</span>
             <Divider />
             <span>
-              {review.ext} · {review.size} · {review.lines}줄
+              {review.ext} · {review.size}
+              {/* 줄 수는 버전 API에 없어 실서버에서는 0이다. 값이 있을 때만 보인다 */}
+              {review.lines > 0 && ` · ${review.lines}줄`}
             </span>
           </p>
         </div>
@@ -219,18 +217,15 @@ function DocumentReviewPage() {
               ))}
             </div>
           )}
-          <div className="flex h-10 items-center gap-0.5 rounded-md border border-background-700/70 bg-background-900/60 p-1">
-            {DIFF_MODES.map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => setMode(item.key)}
-                className={`h-[30px] cursor-pointer whitespace-nowrap rounded-sm px-3 text-small transition ${mode === item.key ? 'bg-background-700 font-medium text-foreground-50 shadow-[0_1px_2px_rgb(0_0_0/0.25)]' : 'text-foreground-400 hover:text-foreground-100'}`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
+          {docId && (
+            <button
+              type="button"
+              onClick={() => setHistoryOpen(true)}
+              className="flex h-10 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-600/80 px-3 text-body text-foreground-200 transition hover:border-background-500 hover:bg-background-800/60"
+            >
+              <i className="ri-history-line text-subtitle" /> 이력
+            </button>
+          )}
           {/* TODO: 원본 다운로드 API 연결 (기준 버전 기록) */}
           <button
             type="button"
@@ -249,8 +244,7 @@ function DocumentReviewPage() {
             {review.overwrite.message}
           </p>
           <p className="mt-2 text-caption leading-relaxed text-foreground-500">
-            이 파일을 그대로 반영하면 먼저 반영된 FR-015 변경이 사라집니다. 제출자에게 병합을
-            요청하세요.
+            그대로 반영하면 먼저 반영된 변경이 사라집니다. 제출자에게 최신 HEAD와 병합을 요청하세요.
           </p>
         </div>
       )}
@@ -258,14 +252,13 @@ function DocumentReviewPage() {
       <AnalysisNotices pii={review.pii} audience="approver" />
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
-        <section className="panel p-3 md:p-4">
+        <section className="panel overflow-clip">
           <DiffView
-            mode={mode}
             oldLabel={`이전 ${review.headVersion}`}
             newLabel={`${review.candidateVersion} · ${CANDIDATE_LABEL[approvalStatus]}`}
             view={review.view}
           />
-          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-background-700/60 pt-3 text-small text-foreground-500">
+          <div className="flex flex-wrap items-center gap-2 px-5 py-3 text-small text-foreground-500">
             <i className="ri-information-line text-body" />
             텍스트 문단만 비교합니다. 서식과 문서 안 이미지 변경은 추적하지 않습니다.
             <span className="ml-auto uppercase tracking-[0.14em] text-foreground-600">
@@ -281,9 +274,12 @@ function DocumentReviewPage() {
         />
       </div>
 
-      {can.respond && review.teams.some((t) => t.name === teamName) && (
-        <OwnerResponsePanel review={review} team={teamName} onNotify={toast.show} />
-      )}
+      {/* 실서버에서는 이 버전의 변경 알림을 받은 사람만 응답할 수 있다 */}
+      {can.respond &&
+        review.teams.some((t) => t.name === teamName) &&
+        (REVIEW_MOCKED || review.changeNotification) && (
+          <OwnerResponsePanel review={review} team={teamName} onNotify={toast.show} />
+        )}
 
       {isSubmitter && <SubmitterPanel review={review} onNotify={toast.show} />}
 
@@ -302,6 +298,14 @@ function DocumentReviewPage() {
         docId={review.id}
         canClose={isSubmitter || isPM || (isPL && review.team === teamName)}
       />
+
+      {historyOpen && docId && (
+        <DocumentHistoryDrawer
+          documentId={Number(docId)}
+          documentName={review.name}
+          onClose={() => setHistoryOpen(false)}
+        />
+      )}
 
       <Toast message={toast.message} />
     </div>

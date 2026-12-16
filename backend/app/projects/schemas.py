@@ -325,3 +325,56 @@ class InvitationResponse(BaseModel):
     invitee_name: str
     created_at: datetime
     excluded_user_ids: list[int] = []
+
+
+# ---------- PM·PMO 전체 현황 (GET /projects/{project_id}/overview) ----------
+
+
+class OverviewStats(BaseModel):
+    head_documents: int
+    pending_approvals: int
+    avg_approval_days: float | None = Field(
+        description="승인권자가 따로 처리한 승인·반려의 평균 소요 일수. 처리한 건이 없으면 null"
+    )
+    unread_alerts: int = Field(description="아직 응답하지 않은 변경 알림 수")
+    overdue_alerts: int = Field(description="그중 2일이 지나 리마인드가 나간 알림 수")
+
+
+class OverviewTeam(BaseModel):
+    project_team_id: int
+    name: str
+    leader_names: list[str]
+    member_count: int
+    document_count: int
+    unread_alerts: int
+
+
+class OverviewTeamResponse(BaseModel):
+    """마지막 변경 알림을 받은 팀 하나의 응답 현황 (작업 필요/불필요를 누른 사람 수)."""
+
+    team: str
+    responded: int
+    total: int
+
+
+class OverviewDocument(BaseModel):
+    document_id: int
+    name: str
+    team: str
+    head_version: int | None = Field(default=None, description="HEAD가 없는 첫 제출이면 null")
+    head_version_id: int | None = None
+    approval_policy: Literal["REQUIRED", "SKIP"]
+    state: Literal["HEAD", "PENDING_APPROVAL"]
+    pending_version_id: int | None = None
+    approver: str | None = None
+    requested_at: datetime | None = None
+    updated_at: datetime
+    read_counts: list[OverviewTeamResponse] = Field(
+        description="마지막 변경 알림의 수신 팀별 응답. 알림이 나간 적 없으면 빈 배열"
+    )
+
+
+class ProjectOverviewResponse(BaseModel):
+    stats: OverviewStats
+    teams: list[OverviewTeam]
+    documents: list[OverviewDocument]

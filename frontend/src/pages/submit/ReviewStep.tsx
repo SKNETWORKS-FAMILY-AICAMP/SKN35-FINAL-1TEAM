@@ -1,14 +1,16 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
-import type { ChangeRow, VersionAnalysis } from '../../api/documents'
+import type { VersionAnalysis } from '../../api/documents'
 import type {
   ApprovalMode,
   ApprovalRequestBody,
   ImpactCandidate,
   ImpactSuggestion,
 } from '../../api/submissions'
-import AnalysisNotices, { MaskedText } from '../../components/AnalysisNotices'
+import AnalysisNotices from '../../components/AnalysisNotices'
 import Badge from '../../components/Badge'
+import { Skeleton } from '../../components/QueryState'
+import ChangeList, { ChangeStats } from '../../components/ChangeList'
 
 const CONFIDENCE_CLASS: Record<ImpactCandidate['confidence'], string> = {
   높음: 'text-accent-300',
@@ -18,80 +20,46 @@ const CONFIDENCE_CLASS: Record<ImpactCandidate['confidence'], string> = {
 
 const SUMMARY_MAX = 500
 
-// "수정 (표현 수정)" 처럼 뒤에 붙는 말을 떼고 앞 낱말만 본다
-const changeKind = (row: ChangeRow) => row.유형.split(' ')[0]
-
-const squash = (text: string) => text.normalize('NFC').replace(/\s+/g, ' ').trim()
-
-// 표의 행 이름(첫 열)이 바뀌면 그 행의 칸을 모두 내려 준다. 그중 값이 그대로인 칸
-// (예: '구매팀장 전결 → 구매팀장 전결')은 바뀐 줄로 세지 않고 흐리게 보여 준다.
-const isSameValue = (row: ChangeRow) =>
-  Boolean(row.항목) &&
-  (changeKind(row) === '수정' || changeKind(row) === '이동') &&
-  squash(row['이전 값']) === squash(row['이후 값'])
-
-function diffRowClass(row: ChangeRow) {
-  if (isSameValue(row)) return 'diff-row diff-same'
-  const kind = changeKind(row)
-  if (kind === '추가') return 'diff-row diff-added'
-  if (kind === '삭제') return 'diff-row diff-removed'
-  return 'diff-row diff-modified'
-}
-
-function ChangeRows({ rows, compact }: { rows: ChangeRow[]; compact?: boolean }) {
-  const oldText = compact ? 'text-small' : 'text-body'
-  const newText = compact ? 'text-small' : 'text-lead'
-
+// 영향 팀 판정(LLM, 보통 ~30초) 대기 화면. 실제 진행률이 없어 퍼센트 막대 대신 경과 시간과 팀 줄 자리 표시를 보여 준다
+function TeamsLoading() {
+  const [elapsed, setElapsed] = useState(0)
+  useEffect(() => {
+    const timer = setInterval(() => setElapsed((s) => s + 1), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  const slow = elapsed >= 60
   return (
-    <ul className="mt-3 space-y-2">
-      {rows.map((row, i) => {
-        const kind = changeKind(row)
-        if (isSameValue(row)) {
-          return (
-            <li key={`${row.위치}-${row.항목}-${i}`} className={diffRowClass(row)}>
-              <p className="flex flex-wrap items-center gap-x-1.5 text-caption text-foreground-500">
-                <span className="font-medium text-foreground-400">값 그대로</span>
-                <span aria-hidden>·</span>
-                <span>{row.위치}</span>
-                <span aria-hidden>·</span>
-                <span>{row.항목} 칸</span>
-              </p>
-              <p className={`mt-1 ${oldText} leading-relaxed text-foreground-400`}>
-                <MaskedText text={row['이후 값']} />
-              </p>
-              <p className="mt-1 text-caption text-foreground-500">
-                행 이름이 바뀌어 같은 행의 칸을 함께 보여 줍니다.
-              </p>
-            </li>
-          )
-        }
-        return (
-          <li key={`${row.위치}-${row.항목}-${i}`} className={diffRowClass(row)}>
-            <p className="flex flex-wrap items-center gap-x-1.5 text-caption text-foreground-500">
-              <span className="font-medium text-foreground-300">{row.유형}</span>
-              <span aria-hidden>·</span>
-              <span>{row.위치}</span>
-              {row.항목 && (
-                <>
-                  <span aria-hidden>·</span>
-                  <span>{row.항목} 칸</span>
-                </>
-              )}
-            </p>
-            {kind !== '추가' && row['이전 값'] && (
-              <p className={`mt-1 ${oldText} leading-relaxed text-red-200/80 line-through`}>
-                <MaskedText text={row['이전 값']} />
-              </p>
-            )}
-            {kind !== '삭제' && row['이후 값'] && (
-              <p className={`mt-1 ${newText} leading-relaxed text-foreground-50`}>
-                <MaskedText text={row['이후 값']} />
-              </p>
-            )}
+    <div
+      role="status"
+      aria-live="polite"
+      className="mt-4 overflow-hidden rounded-md border border-primary-500/25 bg-primary-500/[0.05]"
+    >
+      <div className="flex items-center gap-3 px-4 py-3.5">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary-500/15 text-primary-300">
+          <i className="ri-loader-4-line animate-spin text-lead" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="text-body font-medium text-foreground-50">AI가 영향 팀을 판정하고 있어요</p>
+          <p className="mt-0.5 text-small text-foreground-400">
+            {slow
+              ? '평소보다 오래 걸리고 있어요. 이 화면을 닫지 말고 잠시만 기다려 주세요.'
+              : '보통 30초 안팎 걸립니다. 그동안 변경 내용을 확인하세요.'}
+          </p>
+        </div>
+        <span className="shrink-0 text-small tabular-nums text-foreground-400">{elapsed}초</span>
+      </div>
+      <ul aria-hidden className="divide-y divide-background-700/50 border-t border-primary-500/15">
+        {['w-1/2', 'w-2/5', 'w-[45%]'].map((w) => (
+          <li key={w} className="flex items-start gap-3 px-4 py-3">
+            <Skeleton className="mt-0.5 h-4 w-4 rounded-sm" />
+            <div className="flex-1 space-y-2">
+              <Skeleton className={`h-3.5 ${w}`} />
+              <Skeleton className="h-3 w-4/5" />
+            </div>
           </li>
-        )
-      })}
-    </ul>
+        ))}
+      </ul>
+    </div>
   )
 }
 
@@ -125,7 +93,6 @@ function ReviewStep({
   // 사용자가 체크를 바꾸기 전까지는 AI 판정 결과를 그대로 쓴다
   const [editedTeams, setEditedTeams] = useState<ImpactCandidate[] | null>(null)
   const [addOpen, setAddOpen] = useState(false)
-  const [excludeReason, setExcludeReason] = useState('')
   const [summaryOverride, setSummaryOverride] = useState('')
 
   const summaryPending = impact != null && !impact.summaryReady
@@ -134,8 +101,6 @@ function ReviewStep({
   const teamsPending = impact != null && !impact.teamsReady
   const teams = editedTeams ?? impact?.impactTeams ?? []
   const rows = analysis.changes
-  const countOf = (kind: string) =>
-    rows.filter((r) => changeKind(r) === kind && !isSameValue(r)).length
 
   const included = teams.filter((t) => t.checked)
   const excluded = teams.filter((t) => !t.checked)
@@ -150,6 +115,21 @@ function ReviewStep({
         : summaryPending && !summaryOverride.trim()
           ? '요약이 만들어지면 보낼 수 있어요'
           : ''
+
+  // 기다리던 판정이 막 끝났으면 팀 목록을 2초간 강조해 시선을 옮긴다
+  const [justJudged, setJustJudged] = useState(false)
+  const [wasWaiting, setWasWaiting] = useState(false)
+  const waitingTeams = !impact || teamsPending
+  if (waitingTeams && !wasWaiting) setWasWaiting(true)
+  if (!waitingTeams && wasWaiting) {
+    setWasWaiting(false)
+    if (teams.length > 0) setJustJudged(true)
+  }
+  useEffect(() => {
+    if (!justJudged) return
+    const timer = setTimeout(() => setJustJudged(false), 2000)
+    return () => clearTimeout(timer)
+  }, [justJudged])
 
   const setChecked = (name: string, checked: boolean) =>
     setEditedTeams(teams.map((t) => (t.name === name ? { ...t, checked } : t)))
@@ -176,30 +156,24 @@ function ReviewStep({
 
           <AnalysisNotices pii={analysis.pii} warnings={analysis.warnings} audience="submitter" />
 
-          <div className="panel p-4 md:p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="panel overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-4">
               <h2 className="text-subtitle font-semibold text-foreground-50">변경 내용 확인</h2>
-              {!isNewDocument && (
-                <div className="flex items-center gap-1.5">
-                  <Badge tone="accent">추가 {countOf('추가')}</Badge>
-                  <Badge tone="warning">수정 {countOf('수정')}</Badge>
-                  <Badge>삭제 {countOf('삭제')}</Badge>
-                </div>
-              )}
+              {!isNewDocument && rows.length > 0 && <ChangeStats rows={rows} />}
             </div>
             {isNewDocument ? (
-              <p className="mt-3 rounded-md border border-background-700/70 bg-background-800/30 px-3 py-2.5 text-small text-foreground-400">
+              <p className="border-t border-background-700/60 px-5 py-4 text-small text-foreground-400">
                 새 문서라 HEAD와 비교하지 않습니다. 승인되면 이 파일이 HEAD v1이 됩니다.
               </p>
             ) : rows.length === 0 ? (
-              <p className="mt-3 rounded-md border border-background-700/70 bg-background-800/30 px-3 py-2.5 text-small text-foreground-400">
+              <p className="border-t border-background-700/60 px-5 py-4 text-small text-foreground-400">
                 HEAD와 내용이 같습니다. 바뀐 곳이 없습니다.
               </p>
             ) : (
-              <ChangeRows rows={rows} />
+              <ChangeList rows={rows} />
             )}
             {analysis.parser && (
-              <p className="mt-3 text-caption text-foreground-600">
+              <p className="px-5 py-2.5 text-caption text-foreground-600">
                 문서 읽기: {analysis.parser.name} {analysis.parser.version}
               </p>
             )}
@@ -210,33 +184,24 @@ function ReviewStep({
             <p className="mt-1 text-small leading-relaxed text-foreground-500">
               불필요한 팀은 제외하세요.
             </p>
-            {teamsPending && teams.length === 0 && (
-              <p className="mt-3 flex items-center gap-1.5 text-small text-foreground-500">
-                <i className="ri-loader-4-line animate-spin text-body" /> 영향 팀을 판정하고 있어요
+            {impactError && !impact ? (
+              <p className="mt-3 flex items-center gap-1.5 text-small text-red-300">
+                <i className="ri-error-warning-line text-body" />
+                영향 팀 판정 결과를 불러오지 못했습니다.
+                <button
+                  type="button"
+                  onClick={onRetryImpact}
+                  className="cursor-pointer text-primary-300 underline-offset-2 transition hover:text-primary-200 hover:underline"
+                >
+                  다시 불러오기
+                </button>
               </p>
+            ) : (
+              (!impact || (teamsPending && teams.length === 0)) && <TeamsLoading />
             )}
-            {!impact && (
-              <p className="mt-3 flex items-center gap-1.5 text-small text-foreground-500">
-                {impactError ? (
-                  <>
-                    영향 팀 판정 결과를 불러오지 못했습니다.
-                    <button
-                      type="button"
-                      onClick={onRetryImpact}
-                      className="cursor-pointer text-primary-300 underline-offset-2 transition hover:text-primary-200 hover:underline"
-                    >
-                      다시 불러오기
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <i className="ri-loader-4-line animate-spin text-body" /> 영향 팀을 판정하고
-                    있어요
-                  </>
-                )}
-              </p>
-            )}
-            <ul className="mt-3 space-y-2">
+            <ul
+              className={`mt-3 space-y-2 rounded-md transition-shadow duration-700 ${justJudged ? 'shadow-[0_0_0_1px_var(--color-primary-400),0_0_24px_-6px_var(--color-primary-500)]' : ''}`}
+            >
               {teams.map((team) => (
                 <li
                   key={team.name}
@@ -306,12 +271,6 @@ function ReviewStep({
                   </div>
                 )}
               </div>
-              <input
-                value={excludeReason}
-                onChange={(e) => setExcludeReason(e.target.value)}
-                placeholder="제외 사유 (선택 · 판정 개선에 사용)"
-                className="h-8 min-w-[180px] flex-1 rounded-md border border-background-600/70 bg-background-800/50 px-2.5 text-small text-foreground-100 outline-none focus:border-primary-500/60"
-              />
               <span className="ml-auto text-caption text-foreground-500">
                 알림 대상 {included.length}팀
               </span>
@@ -374,10 +333,10 @@ function ReviewStep({
                   요약 없음
                 </Badge>
               </div>
-              <p className="mt-3 rounded-md border border-amber-400/25 bg-amber-400/[0.07] px-3 py-2.5 text-small leading-relaxed text-amber-100">
-                AI 요약을 만들지 못해 바뀐 문단을 그대로 보여드립니다
+              <p className="mt-3 text-small leading-relaxed text-foreground-400">
+                AI 요약을 만들지 못했습니다. 직접 작성하지 않으면 바뀐 문단 원문이 알림에 그대로
+                전달됩니다.
               </p>
-              <ChangeRows rows={rows} compact />
               <label className="mt-3 block">
                 <span className="mb-1 block text-caption text-foreground-500">요약 직접 작성</span>
                 <textarea
@@ -401,35 +360,33 @@ function ReviewStep({
                 <i className="ri-information-line mt-px text-body text-primary-400" />
                 요약을 만드는 중입니다. 기다리거나 직접 작성하면 보낼 수 있어요.
               </p>
-            ) : (
-              summaryMissing && (
-                <p className="mb-2 flex items-start gap-1.5 rounded-md border border-background-700/70 bg-background-800/40 px-2.5 py-2 text-caption leading-relaxed text-foreground-500">
-                  <i className="ri-information-line mt-px text-body text-primary-400" />
-                  요약을 직접 작성하지 않으면 바뀐 문단 원문이 그대로 알림에 전달됩니다.
-                </p>
-              )
-            )}
+            ) : null}
             <button
               type="button"
               disabled={submitting || !impact || waitReason !== ''}
               onClick={() =>
                 onRequestApproval({
                   teams: included.map((t) => t.name),
-                  excludeReason,
+                  // 서버 필수 필드라 빈 값으로 보낸다 (제외 사유는 저장되지 않아 입력란을 없앰)
+                  excludeReason: '',
                   summaryOverride,
                 })
               }
               className="h-9 w-full cursor-pointer whitespace-nowrap rounded-md bg-primary-500 text-body font-semibold text-background-950 shadow-glow transition hover:bg-primary-400 disabled:cursor-default disabled:opacity-60"
             >
-              {waitReason
-                ? waitReason
-                : approvalMode === 'minor'
-                  ? '경미한 변경으로 바로 반영'
-                  : approvalMode === 'self'
-                    ? '본인 승인으로 반영'
-                    : approvalMode === 'skip'
-                      ? 'HEAD에 바로 반영'
-                      : '승인 요청 보내기'}
+              {waitReason ? (
+                <span className="flex items-center justify-center gap-1.5">
+                  <i className="ri-loader-4-line animate-spin" /> {waitReason}
+                </span>
+              ) : approvalMode === 'minor' ? (
+                '경미한 변경으로 바로 반영'
+              ) : approvalMode === 'self' ? (
+                '본인 승인으로 반영'
+              ) : approvalMode === 'skip' ? (
+                'HEAD에 바로 반영'
+              ) : (
+                '승인 요청 보내기'
+              )}
             </button>
             {submitError && (
               <p role="alert" className="mt-2 text-caption text-red-300">
