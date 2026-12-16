@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from enum import Enum
@@ -282,6 +282,15 @@ def diff_documents(old: ParsedDocument, new: ParsedDocument) -> DocumentDiff:
         else:
             regions.append((a[i1:i2], b[j1:j2]))
 
+    # 숨긴 행 (26.11 파이프라인 팀 합의: 숨김 열·행은 diff 아님). 보이던 행을 숨겼거나(X-03) 숨긴 행을 다시
+    # 보이게 한 것은 다른 쪽 문서의 숨긴 행에 같은 글이 있으므로 변경이 아니다. 숨긴 채 넣은 행(X-02)은 처음부터 안 보인다
+    hidden_old, hidden_new = _hidden_norms(old), _hidden_norms(new)
+    if hidden_old or hidden_new:
+        before = sum(len(olds) + len(news) for olds, news in regions)
+        regions = [([o for o in olds if not _take(hidden_new, o.norm)], [n for n in news if not _take(hidden_old, n.norm)])
+                   for olds, news in regions]
+        unchanged += before - sum(len(olds) + len(news) for olds, news in regions)
+
     # ② 다른 구간에 같은 글자가 있으면 이동
     pool_new: dict[str, list[ParagraphRef]] = defaultdict(list)
     for _, news in regions:
@@ -334,6 +343,21 @@ def diff_documents(old: ParsedDocument, new: ParsedDocument) -> DocumentDiff:
     changes.sort(key=lambda c: (c.new.order if c.new else c.old.order + 0.5,
                                 c.old.order if c.old else -1))
     return DocumentDiff(tuple(changes), unchanged, tuple(sorted(pairs)), ignored, tuple(warnings))
+
+
+def _hidden_norms(doc: ParsedDocument) -> Counter:
+    if not doc.hidden_blocks:
+        return Counter()
+    hidden = ParsedDocument(blocks=doc.hidden_blocks, source_format=doc.source_format)
+    return Counter(ref.norm for ref in paragraph_refs(hidden))
+
+
+def _take(pool: Counter, norm: str) -> bool:
+    """pool에 norm이 남아 있으면 하나 쓰고 True"""
+    if pool[norm] > 0:
+        pool[norm] -= 1
+        return True
+    return False
 
 
 _GENERIC_COLUMN = re.compile(r"^열\s*(\d+)$")
@@ -415,10 +439,25 @@ def _mark_moved_modifications(changes: list[Change], pairs: list[tuple[int, int]
     """수정 짝이 다른 짝과 순서가 엇갈리면 '이동'(글자도 일부 바뀜)으로 바꾼다.
     예: 표 행 두 개의 내용을 맞바꾸고 번호 열은 그대로 둔 경우 (흐름 변경)."""
     keep = _in_order(pairs)
+    kept_old = sorted(i for i, _ in keep)
+    kept_new = sorted(j for _, j in keep)
+    # 순서가 엇갈린 짝 (이동). 바로 붙은 두 행을 맞바꾸면 최장 증가 부분열은 둘 중 하나만 남기므로
+    # 남은 쪽도 이 짝과 맞바뀐 것이면 이동이다 (X-13: 남은 쪽이 '수정'으로 나와 번호만 바뀐 칸까지 다 나왔다)
+    crossing = [(c.old.order, c.new.order) for c in changes
+                if c.type in (ChangeType.MODIFIED, ChangeType.MOVED) and (c.old.order, c.new.order) not in keep]
+
+    def between(orders: list[int], a: int, b: int) -> bool:
+        lo, hi = sorted((a, b))
+        return bisect_right(orders, lo) < bisect_left(orders, hi)
+
+    def swapped(i: int, j: int) -> bool:
+        return any((i2 - i) * (j2 - j) < 0 and not between(kept_old, i, i2) and not between(kept_new, j, j2)
+                   for i2, j2 in crossing)
+
     out = []
     for c in changes:
-        if (c.type == ChangeType.MODIFIED and (c.old.order, c.new.order) not in keep
-                and not (unstable and _same_page(c.old, c.new))):
+        if (c.type == ChangeType.MODIFIED and not (unstable and _same_page(c.old, c.new))
+                and ((c.old.order, c.new.order) not in keep or swapped(c.old.order, c.new.order))):
             c = Change(ChangeType.MOVED, c.old, c.new, c.similarity, c.trivial, c.segments)
         out.append(c)
     return out
@@ -469,7 +508,30 @@ def to_rows(result: DocumentDiff, *, include_meta: bool = True) -> list[dict[str
         kind = labels[c.type] + (" (표현 수정)" if c.trivial else "")
         common = {ROW_TYPE: kind, ROW_LOCATION: location_label(ref)}
         if c.cells and c.type != ChangeType.MOVED:
-            rows.extend({**common, ROW_ITEM: cell.column, ROW_BEFORE: cell.old, ROW_AFTER: cell.new} for cell in c.cells)
+            rows.extend({**common, ROW_TYPE: _marked_kind(c, cell.old, cell.new) or kind,
+                         ROW_ITEM: cell.column, ROW_BEFORE: cell.old, ROW_AFTER: cell.new} for cell in c.cells)
         else:
-            rows.append({**common, ROW_ITEM: "", ROW_BEFORE: c.old.text if c.old else "", ROW_AFTER: c.new.text if c.new else ""})
+            before, after = c.old.text if c.old else "", c.new.text if c.new else ""
+            rows.append({**common, ROW_TYPE: _marked_kind(c, before, after) or kind,
+                         ROW_ITEM: "", ROW_BEFORE: before, ROW_AFTER: after})
     return rows
+
+
+# 파서가 남기는 변경 표시: 취소선 ~~…~~, 빨간 글씨 <red>…</red>
+STRIKE_KIND = "삭제 표시(취소선)"
+RED_KIND = "변경 표시(빨간 글씨)"
+_MARKUP = re.compile(r"~~|</?red>")
+
+
+def _marked_kind(c: Change, before: str, after: str) -> str | None:
+    """글은 그대로이고 취소선·빨간 글씨만 새로 그었으면 정답 시트의 유형 이름 (26.11 합의: 둘 다 변경, X-06·X-07·X-08)."""
+    if c.type != ChangeType.MODIFIED or before == after:
+        return None
+    plain = [content_key(normalize_text(_MARKUP.sub("", text))) for text in (before, after)]
+    if plain[0] != plain[1]:
+        return None
+    if after.count("~~") > before.count("~~"):
+        return STRIKE_KIND
+    if after.count("<red>") > before.count("<red>"):
+        return RED_KIND
+    return None

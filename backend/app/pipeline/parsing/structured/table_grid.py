@@ -892,8 +892,16 @@ def _continuation_header_rows(previous: _Previous | None, page: int, box, grid: 
     if (
         previous is None or page != previous.page + 1 or end != previous.end
         or grid.columns != previous.grid_width or grid.title
-        or not _same_width(box, previous.box, not slide and grid.rows == 1 and grid.header_hint == 0)
     ):
+        return None
+    # PDF: 왼쪽 끝과 안쪽 열 경계가 맞으면 오른쪽 끝은 달라도 된다.
+    # 앞 쪽 표 상자가 삐져나온 글자만큼 오른쪽으로 넓게 잡히는 경우가 있다 (쪽 나눔 위치만 바뀐 PDF가 다른 표로 읽히던 문제)
+    lined_up = (
+        not slide and box is not None and previous.box is not None
+        and abs(box[0] - previous.box[0]) <= 8
+        and _columns_line_up(previous.column_ranges, column_ranges(grid))
+    )
+    if not lined_up and not _same_width(box, previous.box, not slide and grid.rows == 1 and grid.header_hint == 0):
         return None
     first = sorted((c for c in grid.cells if c.row == 0 and c.text), key=lambda c: c.column)
     labels = tuple(" ".join(plain(c.text).split()).casefold() for c in first)
@@ -903,9 +911,9 @@ def _continuation_header_rows(previous: _Previous | None, page: int, box, grid: 
         return None
     if not first or _styled_first_row(grid) or title_rows(grid):
         return None
-    # PDF: 바로 다음 쪽 맨 앞에서 열 수·좌우 끝뿐 아니라 안쪽 열 경계까지 같으면 같은 표가 넘어온 것이다.
+    # PDF: 바로 다음 쪽 맨 앞에서 열 수·왼쪽 끝·안쪽 열 경계가 같으면 같은 표가 넘어온 것이다.
     # (머리글 서식이나 첫 칸 값 패턴 같은 단서가 없는 표도 이어 붙인다)
-    if not slide and _columns_line_up(previous.column_ranges, column_ranges(grid)):
+    if lined_up:
         return 0
     same_kind = (
         previous.first_value_pattern is not None

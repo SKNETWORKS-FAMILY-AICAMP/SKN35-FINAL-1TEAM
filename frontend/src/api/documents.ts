@@ -1,5 +1,6 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 
+import { markKind, parseMarks } from '../components/markedText'
 import { request } from './client'
 import type { NotificationResponseValue, SentTeamStatusResponse } from './notifications'
 
@@ -107,10 +108,16 @@ export function changeItemsOf(view: ChangeView): ChangeItem[] {
     hunk.paragraphs.flatMap((p) => {
       if (p.type === 'unchanged') return []
       const cell = p.cells.find((c) => c.old !== c.new)
-      const detail = cell
-        ? `${cell.column} ${cell.old || '(없음)'} → ${cell.new || '(없음)'}`
-        : clip((p.type === 'removed' ? p.before : p.after) ?? '')
-      const label = p.type === 'moved' ? `(이동) ${detail}` : detail
+      // 취소선·빨간 글씨 기호(~~, <red>)는 떼고, 표시만 그은 변경이면 그 이름을 앞에 붙인다
+      const plain = (text: string) => parseMarks(text).plain
+      const marked = cell ? markKind(cell.old, cell.new) : markKind(p.before ?? '', p.after ?? '')
+      const detail = marked
+        ? plain(cell ? cell.new : (p.after ?? ''))
+        : cell
+          ? `${cell.column} ${plain(cell.old) || '(없음)'} → ${plain(cell.new) || '(없음)'}`
+          : plain((p.type === 'removed' ? p.before : p.after) ?? '')
+      const label =
+        p.type === 'moved' ? `(이동) ${detail}` : marked ? `${marked} · ${detail}` : detail
       return [{ paragraphId: p.id, type: CHANGE_ITEM_TYPE[p.type], label: clip(label) }]
     }),
   )
@@ -176,7 +183,7 @@ export type AnalysisStatus = 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED'
 
 // backend/app/pipeline/diff/diff.py to_rows(diff, include_meta=False) 한 줄 그대로
 export interface ChangeRow {
-  유형: string // 추가 · 삭제 · 수정 · 이동, 뒤에 " (표현 수정)"이 붙을 수 있다
+  유형: string // 추가 · 삭제 · 수정 · 이동, 뒤에 " (표현 수정)"이 붙을 수 있다. 표시만 그은 변경은 "삭제 표시(취소선)" · "변경 표시(빨간 글씨)"
   위치: string
   항목: string // 표 칸이 바뀌었을 때 열 이름, 문단이면 빈 값
   '이전 값': string

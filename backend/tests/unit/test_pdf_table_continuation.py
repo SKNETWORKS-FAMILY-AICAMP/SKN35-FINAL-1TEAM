@@ -48,6 +48,20 @@ def test_unstyled_row_on_next_page_continues_the_table():
     assert last.text.startswith("단계: 인수")
 
 
+def test_wider_previous_box_still_continues_when_columns_line_up():
+    # 아키텍처설계서 v2: 2쪽 표 상자의 오른쪽 끝만 32pt 넓게 잡혀 3쪽 행이 새 표(첫 행 = 머리글)로 읽혔다
+    blocks = emit([(1, PAGE1, (47, 605, 580, 772)), (2, PAGE2, (47, 47, 548, 76))])
+    last = blocks[-1]
+    assert last.table_columns == HEADER
+    assert last.table_number == blocks[0].table_number
+    assert last.text.startswith("단계: 인수")
+
+
+def test_shifted_left_edge_starts_a_new_table_even_if_columns_line_up():
+    blocks = emit([(1, PAGE1, (47, 605, 548, 772)), (2, PAGE2, (70, 47, 548, 76))])
+    assert blocks[-1].table_columns != HEADER
+
+
 def test_columns_that_do_not_line_up_start_a_new_table():
     shifted = [(x0 + 40, x1 + 40) for x0, x1 in CELL_BOXES[:-1]] + [CELL_BOXES[-1]]
     other = grid([("인수", "현업 확인", "구매팀", "03-15 ~ 03-26", "통합·연계 종료", "인수 확인서")], shifted, 47)
