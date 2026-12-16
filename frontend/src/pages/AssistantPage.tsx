@@ -1,5 +1,6 @@
 import { useMutation } from '@tanstack/react-query'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { Link } from 'react-router'
 
 import { askAssistant, type AnswerSource } from '../api/assistant'
 import { useCurrentUser } from '../hooks/useAuth'
@@ -166,7 +167,7 @@ function AssistantPage() {
               <input
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="기준 문서에 대해 물어보세요 (예: 현재 무료배송 기준은?)"
+                placeholder="HEAD 문서에 대해 물어보세요 (예: 현재 무료배송 기준은?)"
                 className="h-10 flex-1 rounded-md border border-background-600/70 bg-background-800/50 px-3 text-body text-foreground-100 outline-none transition placeholder:text-foreground-600 focus:border-primary-500/60"
               />
               <button
@@ -199,21 +200,14 @@ function AssistantPage() {
             </div>
           </div>
 
-          <div className="panel p-4">
-            <div className="flex items-center gap-2">
-              <span className="flex h-6 w-6 items-center justify-center rounded-sm border border-background-600 text-foreground-400">
-                <i className="ri-plug-2-line text-body" />
-              </span>
-              <h2 className="text-subtitle font-semibold text-foreground-50">MCP로 쓰기</h2>
-            </div>
-            {/* TODO: MCP 개인 토큰 발급 API 연결 */}
-            <button
-              type="button"
-              className="mt-2.5 h-8 w-full cursor-pointer whitespace-nowrap rounded-md border border-background-600/80 text-small text-foreground-200 transition hover:border-primary-500/40 hover:text-primary-200"
-            >
-              토큰 발급
-            </button>
-          </div>
+          <Link
+            to="/connections"
+            className="panel flex items-center gap-2.5 p-4 text-small text-foreground-300 transition hover:text-primary-200"
+          >
+            <i className="ri-plug-2-line text-body text-foreground-400" aria-hidden />
+            <span className="flex-1">Claude·Cursor에서도 쓰기</span>
+            <i className="ri-arrow-right-line" aria-hidden />
+          </Link>
         </aside>
       </div>
     </Page>

@@ -3,21 +3,20 @@ import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 import { request } from './client'
 import type { ApprovalPolicy } from './documents'
 
-// PM·PMO 전체 현황(백엔드 미구현, MSW 목업)과 감사 로그(GET /projects/{id}/audit-logs)
+// PM·PMO 전체 현황(GET /projects/{id}/overview)과 감사 로그(GET /projects/{id}/audit-logs)
 
 export interface OverviewStats {
   head_documents: number
   pending_approvals: number
-  avg_approval_days: number
-  unread_alerts: number
-  overdue_alerts: number // 2일 지나 리마인드가 간 알림
-  open_change_requests: number
+  avg_approval_days: number | null // 승인권자가 따로 처리한 승인·반려 평균. 처리한 건이 없으면 null
+  unread_alerts: number // 아직 응답하지 않은 변경 알림
+  overdue_alerts: number // 그중 2일 지나 리마인드가 간 알림
 }
 
 export interface TeamOverview {
   project_team_id: number
   name: string
-  leader_name: string | null
+  leader_names: string[]
   member_count: number
   document_count: number
   unread_alerts: number
@@ -25,22 +24,26 @@ export interface TeamOverview {
 
 export type DocumentState = 'HEAD' | 'PENDING_APPROVAL'
 
-export interface TeamReadCount {
+// 마지막 변경 알림을 받은 팀 하나의 응답 현황 (작업 필요/불필요를 누른 사람 수)
+export interface TeamResponseCount {
   team: string
-  read: number
+  responded: number
   total: number
 }
 
 export interface DocumentOverview {
-  id: string
+  document_id: number
   name: string
   team: string
-  head_version: number
+  head_version: number | null // HEAD 없는 첫 제출이면 null
+  head_version_id: number | null
   approval_policy: ApprovalPolicy
   state: DocumentState
+  pending_version_id: number | null
   approver: string | null
+  requested_at: string | null
   updated_at: string
-  read_counts: TeamReadCount[] // 마지막 변경 알림의 팀별 읽음 (예: A팀 1/4)
+  read_counts: TeamResponseCount[] // 변경 알림이 나간 적 없으면 빈 배열
 }
 
 export interface ProjectOverview {

@@ -34,7 +34,7 @@ const FEATURES = [
   {
     icon: 'ri-file-shield-2-line',
     title: '승인된 문서만 HEAD',
-    desc: '버전은 문서마다 따로, 롤백과 기준선까지',
+    desc: '버전은 문서마다 따로, 이전 버전과 나란히 비교',
   },
   {
     icon: 'ri-user-shared-line',

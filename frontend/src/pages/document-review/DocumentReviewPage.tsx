@@ -112,7 +112,7 @@ function DocumentReviewPage() {
             to="/documents"
             className="mt-4 inline-flex text-body text-primary-300 transition hover:text-primary-200"
           >
-            기준 문서 목록으로
+            HEAD 문서 목록으로
           </Link>
         </div>
       )
@@ -153,7 +153,7 @@ function DocumentReviewPage() {
     <div className="space-y-6 pb-12">
       <div className="flex items-center gap-2 text-small text-foreground-500">
         <Link to="/documents" className="cursor-pointer transition hover:text-primary-300">
-          기준 문서
+          HEAD 문서
         </Link>
         <i className="ri-arrow-right-s-line text-body" />
         <span className="text-foreground-300">{review.name}</span>
@@ -189,7 +189,9 @@ function DocumentReviewPage() {
             <span>기준 버전 {review.baseVersion}</span>
             <Divider />
             <span>
-              {review.ext} · {review.size} · {review.lines}줄
+              {review.ext} · {review.size}
+              {/* 줄 수는 버전 API에 없어 실서버에서는 0이다. 값이 있을 때만 보인다 */}
+              {review.lines > 0 && ` · ${review.lines}줄`}
             </span>
           </p>
         </div>

@@ -11,11 +11,13 @@ from test_submission_approval import env as submission_env
 
 from app.audit import service as audit_service
 from app.audit.models import AuditLog
+from app.audit.router import document_router as audit_document_router
 from app.audit.router import router as audit_router
 from app.auth.dependencies import get_current_user
-from app.core.enums import ApprovalMode, AuditAction, AuditChannel
+from app.core.enums import ApprovalMode, AuditAction, AuditChannel, DocumentGrade
 from app.core.exceptions import AppError, app_error_handler
 from app.db.session import get_db
+from app.documents.models import DocumentVersion
 from app.documents.router import router as documents_router
 from app.projects.models import ProjectMemberRole
 
@@ -28,6 +30,7 @@ def client(env):
     app.add_exception_handler(AppError, app_error_handler)
     app.include_router(documents_router, prefix="/api/v1")
     app.include_router(audit_router, prefix="/api/v1")
+    app.include_router(audit_document_router, prefix="/api/v1")
 
     async def override_db():
         yield env.db
@@ -225,6 +228,48 @@ async def test_list_api_permission_filter_and_cursor(env, client):
         "/api/v1/projects/1/audit-logs", params={"before_id": items[0]["id"], "limit": 1}
     ).json()
     assert [i["action"] for i in page] == ["업로드"]
+
+
+@pytest.mark.asyncio
+async def test_document_history_lists_view_and_download_of_that_document(env, client):
+    document = existing_document(env)
+    submitted = submit(client, (await analyzed(env, 3, 102, 10, document)).version_id, 3)
+    client.actor["user_id"] = 2
+    client.post("/api/v1/documents/approve-document", json={"approval_id": submitted["approval_id"]})
+    head = submitted["version_id"]
+    other = make_log(AuditAction.VIEW)  # 다른 문서 기록은 빠진다
+    other.audit_log_id, other.document_id = None, document.document_id + 1
+    env.session.add(other)
+    env.session.commit()
+
+    client.actor["user_id"] = 4  # 다른 팀 PL: 승인된 프로젝트 내부 문서는 볼 수 있다
+    assert client.get(f"/api/v1/documents/document-version/{head}").status_code == 200
+    downloaded = client.get("/api/v1/documents/download-document", params={"version_id": head})
+    assert downloaded.status_code == 200
+
+    url = f"/api/v1/documents/{document.document_id}/history"
+    items = client.get(url).json()  # 업로드·승인은 빠진다
+    assert [(i["action"], i["actor"], i["version_number"]) for i in items] == [
+        ("DOWNLOAD", "user 4", 2), ("VIEW", "user 4", 2),
+    ]
+    assert items[0] == {
+        "id": items[0]["id"], "at": items[0]["at"], "actor": "user 4", "action": "DOWNLOAD",
+        "version_id": head, "version_number": 2, "file": items[0]["file"], "channel": "WEB",
+    }
+    assert items[0]["file"].startswith("plan.txt (")
+    assert items[1]["file"] is None
+    assert [i["action"] for i in client.get(url, params={"action": "VIEW"}).json()] == ["VIEW"]
+    page = client.get(url, params={"before_id": items[0]["id"], "limit": 1}).json()
+    assert [i["action"] for i in page] == ["VIEW"]
+
+    for user_id in (5, 7):  # 다른 프로젝트·다른 회사
+        client.actor["user_id"] = user_id
+        assert client.get(url).status_code == 404
+    client.actor["user_id"] = 4
+    assert client.get("/api/v1/documents/999/history").status_code == 404
+    env.session.get(DocumentVersion, head).document_grade = DocumentGrade.TEAM_PRIVATE
+    env.session.commit()
+    assert client.get(url).status_code == 403  # 팀 내부 문서는 다른 팀이 못 본다
 
 
 def make_log(action, **detail):

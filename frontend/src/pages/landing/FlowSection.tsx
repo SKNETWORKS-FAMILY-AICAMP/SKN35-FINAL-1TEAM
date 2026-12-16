@@ -45,38 +45,75 @@ function FlowSection() {
     <section id="flow" className="border-t border-foreground-50/[0.06] py-20 md:py-28">
       <div className="mx-auto w-full max-w-[1280px] px-5 md:px-10">
         <div className="grid gap-6 lg:grid-cols-12 lg:gap-8">
-          <span className="landing-kicker lg:col-span-4">How it works</span>
+          <span className="landing-label lg:col-span-4">작동 방식</span>
           <Reveal className="lg:col-span-8">
-            <h2 className="break-keep text-[clamp(1.9rem,3.8vw,3.1rem)] font-light leading-[1.14] tracking-[-0.04em] text-foreground-50">
+            <h2 className="landing-h2">
               제출부터 확인까지, <span className="text-foreground-400">여섯 단계</span>
             </h2>
-            <p className="mt-5 max-w-lg break-keep text-[15px] leading-[1.85] text-foreground-400">
+            <p className="landing-lead mt-5 max-w-lg">
               사람이 하는 일은 제출, 승인, 응답 세 가지입니다. 나머지는 HEADY가 처리합니다.
             </p>
           </Reveal>
         </div>
 
-        <div className="mt-14 grid gap-x-6 sm:grid-cols-2 md:mt-20 lg:grid-cols-6">
-          {STEPS.map((step, i) => (
-            <Reveal key={step.title} delay={i * 60}>
-              <div className="flex h-full flex-col border-t border-foreground-50/10 py-7">
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-[12px] tabular-nums text-foreground-600">0{i + 1}</span>
-                  <span
-                    className={`text-[12px] ${step.auto ? 'text-primary-400' : 'text-foreground-500'}`}
-                  >
-                    {step.actor}
-                  </span>
-                </div>
-                <h3 className="mt-4 break-keep text-[18px] font-normal tracking-[-0.02em] text-foreground-50">
-                  {step.title}
-                </h3>
-                <p className="mt-3 break-keep text-[14px] leading-[1.8] text-foreground-400">
-                  {step.body}
-                </p>
-              </div>
-            </Reveal>
-          ))}
+        {/* 문제·원칙의 열린 글 카드와 구분되도록 흐름은 패널 안의 연결된 타임라인으로 보여 준다 */}
+        <div className="mt-14 rounded-2xl border border-foreground-50/10 bg-foreground-50/[0.02] p-6 md:mt-20 md:p-10">
+          <div className="landing-meta flex flex-wrap items-center gap-x-6 gap-y-2">
+            <span className="flex items-center gap-2">
+              <span className="h-2.5 w-2.5 rounded-full bg-primary-400" aria-hidden />
+              HEADY가 처리
+            </span>
+            <span className="flex items-center gap-2">
+              <span
+                className="h-2.5 w-2.5 rounded-full border border-foreground-50/40"
+                aria-hidden
+              />
+              사람이 처리
+            </span>
+          </div>
+
+          <ol className="mt-8 grid xl:mt-10 xl:grid-cols-6 xl:gap-6">
+            {STEPS.map((step, i) => {
+              const next = STEPS[i + 1]
+              return (
+                <li key={step.title} className="relative pb-9 last:pb-0 xl:pb-0">
+                  {/* 다음 단계로 잇는 선: 모바일은 세로, 넓은 화면은 가로. 자동→자동 구간은 파란색 */}
+                  {next && (
+                    <span
+                      aria-hidden
+                      className={`absolute bottom-1 left-[13.5px] top-9 w-px xl:-right-4 xl:bottom-auto xl:left-9 xl:top-[13.5px] xl:h-px xl:w-auto ${
+                        step.auto && next.auto ? 'bg-primary-400/50' : 'bg-foreground-50/15'
+                      }`}
+                    />
+                  )}
+                  <Reveal delay={i * 60} className="flex gap-5 xl:flex-col xl:gap-0">
+                    <span
+                      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[12px] tabular-nums ${
+                        step.auto
+                          ? 'bg-primary-400 font-medium text-background-950'
+                          : 'border border-foreground-50/30 text-foreground-300'
+                      }`}
+                    >
+                      {i + 1}
+                    </span>
+                    <div className="min-w-0 flex-1 xl:mt-5">
+                      <span
+                        className={`landing-meta inline-flex rounded-full border px-2.5 ${
+                          step.auto
+                            ? 'border-primary-400/30 text-primary-400'
+                            : 'border-foreground-50/15'
+                        }`}
+                      >
+                        {step.actor}
+                      </span>
+                      <h3 className="landing-h3 mt-3">{step.title}</h3>
+                      <p className="landing-body mt-2">{step.body}</p>
+                    </div>
+                  </Reveal>
+                </li>
+              )
+            })}
+          </ol>
         </div>
       </div>
     </section>

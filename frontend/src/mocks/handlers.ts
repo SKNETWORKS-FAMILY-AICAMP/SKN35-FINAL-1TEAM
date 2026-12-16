@@ -2,7 +2,7 @@ import { delay, http, HttpResponse } from 'msw'
 
 import type { LoginRequest } from '../api/auth'
 import type {
-  DocumentHistoryEvent,
+  DocumentAccessLog,
   AnalysisStatus,
   ApprovalPolicy,
   ChangeRequest,
@@ -265,6 +265,37 @@ function toAnalysis(versionId: number): VersionAnalysis {
 }
 
 // 백엔드에 이미 구현된 API 의 목업. 백엔드를 띄우지 않고 개발할 때만 쓴다
+// 문서 이력 목업: 문서 목록 값으로 HEAD 버전의 열람·다운로드 기록을 만든다 (최신순)
+function mockAccessLogs(documentId: number): DocumentAccessLog[] {
+  // 부분 목업 모드에서는 문서 목록이 실서버 값이라 목업 목록에 없을 수 있다. 그때는 기본값으로 만든다
+  const doc = documents.find((d) => d.documentId === documentId) ?? {
+    name: '문서',
+    version: 3,
+    headVersionId: documentId * 10,
+    size: '48,213 B',
+  }
+  const base = Date.parse('2026-12-15T09:00:00+09:00')
+  const logs = ['박서연', '홍길동', '이도윤', '최유진', '김민준'].flatMap((actor, i) => {
+    const at = base + i * 47 * 60 * 1000
+    const common = {
+      actor,
+      version_id: doc.headVersionId,
+      version_number: doc.version,
+      channel: 'WEB' as const,
+    }
+    const view = { ...common, at: new Date(at).toISOString(), action: 'VIEW' as const, file: null }
+    if (i % 2) return [view]
+    const download = {
+      ...common,
+      at: new Date(at + 3 * 60 * 1000).toISOString(),
+      action: 'DOWNLOAD' as const,
+      file: `${doc.name} (${doc.size})`,
+    }
+    return [view, download]
+  })
+  return logs.map((log, i) => ({ ...log, id: String(documentId * 100 + i + 1) })).reverse()
+}
+
 export const implementedHandlers = [
   http.post<never, LoginRequest>(`${API}/auth/login`, async ({ request }) => {
     const { email, password } = await request.json()
@@ -411,6 +442,10 @@ export const implementedHandlers = [
   }),
 
   http.get(`${API}/documents`, () => HttpResponse.json(documents)),
+
+  // AI 도구(MCP) 연결: 전체 목업에서는 연결이 없는 상태로 보여 준다
+  http.get(`${API}/mcp-auth`, () => HttpResponse.json([])),
+  http.delete(`${API}/mcp-auth/:tokenId`, () => new HttpResponse(null, { status: 204 })),
 
   // 초대: PM 은 PL 만 초대하고, PL 이 수락하면서 팀을 만든다
   http.get(`${API}/invitations`, ({ request }) => {
@@ -857,7 +892,7 @@ export const implementedHandlers = [
       if (!doc) return notFound()
       doc.approvalPolicy = policy
       if (documentReview.id === params.docId) documentReview.approvalPolicy = policy
-      const row = projectOverview.documents.find((d) => d.id === params.docId)
+      const row = projectOverview.documents.find((d) => String(d.document_id) === params.docId)
       if (row) row.approval_policy = policy
       return noContent()
     },
@@ -979,91 +1014,43 @@ export const implementedHandlers = [
       return HttpResponse.json(withoutMockFields(target))
     },
   ),
+
+  // 문서 이력: 열람·다운로드 기록. 실서버처럼 action·before_id 커서로 거른다
+  http.get<{ docId: string }>(`${API}/documents/:docId/history`, async ({ params, request }) => {
+    await delay(300)
+    const search = new URL(request.url).searchParams
+    const action = search.get('action')
+    const beforeId = search.get('before_id')
+    const limit = Number(search.get('limit') ?? 50)
+    const rows = mockAccessLogs(Number(params.docId)).filter(
+      (log) =>
+        (!action || log.action === action) && (!beforeId || Number(log.id) < Number(beforeId)),
+    )
+    return HttpResponse.json(rows.slice(0, limit))
+  }),
+
+  // 감사 로그 (백엔드 구현됨)
+  http.get(`${API}/projects/:projectId/audit-logs`, ({ request }) => {
+    // 백엔드처럼 분류·검색·before_id 커서로 거른다
+    const params = new URL(request.url).searchParams
+    const category = params.get('category')
+    const q = params.get('q') ?? ''
+    const beforeId = params.get('before_id')
+    const limit = Number(params.get('limit') ?? 50)
+    const start = beforeId ? auditLogs.findIndex((log) => log.id === beforeId) + 1 : 0
+    const rows = auditLogs
+      .slice(start)
+      .filter(
+        (log) =>
+          (!category || log.category === category) &&
+          (!q || log.actor.includes(q) || log.target.includes(q) || log.detail.includes(q)),
+      )
+    return HttpResponse.json(rows.slice(0, limit))
+  }),
 ]
 
 // 백엔드에 아직 없는 API 의 목업
-// 문서 이력 목업: 문서 목록 값으로 버전마다 제출 → 승인 흐름을 만들어 준다 (최신순)
-function mockHistory(documentId: number): DocumentHistoryEvent[] {
-  // 부분 목업 모드에서는 문서 목록이 실서버 값이라 목업 목록에 없을 수 있다. 그때는 기본값으로 만든다
-  const doc = documents.find((d) => d.documentId === documentId) ?? {
-    owner: '홍길동',
-    version: 3,
-    headVersionId: documentId * 10,
-    scope: '프로젝트 내부' as const,
-  }
-  const events: DocumentHistoryEvent[] = []
-  const day = 24 * 60 * 60 * 1000
-  const base = Date.parse('2026-12-01T09:00:00+09:00')
-  for (let v = 1; v <= doc.version; v++) {
-    const at = base + (v - 1) * 3 * day
-    const versionId = doc.headVersionId - (doc.version - v)
-    events.push({
-      id: `${documentId}-s${v}`,
-      type: 'SUBMITTED',
-      at: new Date(at).toISOString(),
-      actor: doc.owner,
-      version_number: v,
-      version_id: versionId,
-      detail: v === 1 ? '새 문서로 등록' : null,
-    })
-    if (v === 2) {
-      events.push({
-        id: `${documentId}-r${v}`,
-        type: 'REJECTED',
-        at: new Date(at + 2 * 60 * 60 * 1000).toISOString(),
-        actor: '최유진',
-        version_number: v,
-        version_id: versionId,
-        detail: '적용 시점이 빠져 있습니다. 시행일을 적어 다시 올려 주세요.',
-      })
-      events.push({
-        id: `${documentId}-s${v}b`,
-        type: 'SUBMITTED',
-        at: new Date(at + day).toISOString(),
-        actor: doc.owner,
-        version_number: v,
-        version_id: versionId,
-        detail: '반려 사유 반영 후 다시 제출',
-      })
-    }
-    events.push({
-      id: `${documentId}-a${v}`,
-      type: 'APPROVED',
-      at: new Date(at + day + 3 * 60 * 60 * 1000).toISOString(),
-      actor: '최유진',
-      version_number: v,
-      version_id: versionId,
-      detail: null,
-    })
-  }
-  events.push({
-    id: `${documentId}-c1`,
-    type: 'CHANGE_REQUESTED',
-    at: new Date(base + doc.version * 3 * day).toISOString(),
-    actor: '이도윤',
-    version_number: null,
-    version_id: null,
-    detail: '결제 실패 시 재시도 횟수 기준을 추가해 주세요.',
-  })
-  if (doc.scope !== '프로젝트 내부') {
-    events.push({
-      id: `${documentId}-g1`,
-      type: 'GRADE_CHANGED',
-      at: new Date(base + day).toISOString(),
-      actor: doc.owner,
-      version_number: 1,
-      version_id: null,
-      detail: `프로젝트 내부 → ${doc.scope}`,
-    })
-  }
-  return events.sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
-}
-
 export const pendingHandlers = [
-  http.get<{ docId: string }>(`${API}/documents/:docId/history`, async ({ params }) => {
-    await delay(300)
-    return HttpResponse.json(mockHistory(Number(params.docId)))
-  }),
 
   http.get(`${API}/projects/:projectId/metrics`, () => HttpResponse.json(metrics)),
 
@@ -1092,23 +1079,6 @@ export const pendingHandlers = [
 
 
   http.get(`${API}/projects/:projectId/overview`, () => HttpResponse.json(projectOverview)),
-  http.get(`${API}/projects/:projectId/audit-logs`, ({ request }) => {
-    // 백엔드처럼 분류·검색·before_id 커서로 거른다
-    const params = new URL(request.url).searchParams
-    const category = params.get('category')
-    const q = params.get('q') ?? ''
-    const beforeId = params.get('before_id')
-    const limit = Number(params.get('limit') ?? 50)
-    const start = beforeId ? auditLogs.findIndex((log) => log.id === beforeId) + 1 : 0
-    const rows = auditLogs
-      .slice(start)
-      .filter(
-        (log) =>
-          (!category || log.category === category) &&
-          (!q || log.actor.includes(q) || log.target.includes(q) || log.detail.includes(q)),
-      )
-    return HttpResponse.json(rows.slice(0, limit))
-  }),
 
   http.put<{ docId: string }, { teams: string[]; reason: string }>(
     `${API}/documents/:docId/impact-teams`,

@@ -2,6 +2,7 @@
 
 import io
 import json
+import unicodedata
 from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock
@@ -352,6 +353,34 @@ async def test_minor_change_goes_to_head_without_approval_or_notification(env, m
     assert env.session.get(Document, response.document_id).head_version_id == response.version_id
     detail = await service.get_version_analysis(env.db, response.version_id, env.user(3))
     assert detail.approval_mode == ApprovalMode.MINOR and detail.minor.is_minor
+
+
+async def start_named(env, user_id, approver_id, team_id, filename):
+    return await service.start_document_analysis(env.db, DocumentAnalysisRequest(
+        file=UploadFile(file=io.BytesIO(b"Updated document content\n"), filename=filename),
+        project_id=1, project_team_id=team_id, to_user_id=approver_id,
+    ), env.user(user_id))
+
+
+@pytest.mark.asyncio
+async def test_new_document_name_must_be_unique_per_owner_team(env):
+    name = "요구사항정의서.txt"
+    nfd = unicodedata.normalize("NFD", name)
+    assert nfd != name
+    first = await start_named(env, 3, 102, 10, name)
+    # 둘 다 제출 전이면 분석은 시작된다. 먼저 제출한 쪽만 새 문서가 된다
+    second = await start_named(env, 3, 102, 10, nfd)
+    await service.request_document_approval(env.db, first.version_id, BODY, env.user(3))
+    with pytest.raises(ConflictError, match="같은 이름"):
+        await service.request_document_approval(env.db, second.version_id, BODY, env.user(3))
+    # 승인 대기 중인 새 문서와도, 대소문자만 다른 이름과도 겹치면 받지 않는다
+    for filename in (nfd, name.replace(".txt", ".TXT")):
+        with pytest.raises(ConflictError, match="같은 이름"):
+            await start_named(env, 3, 102, 10, filename)
+    # 다른 팀은 같은 이름을 쓸 수 있다
+    await start_named(env, 4, 101, 20, nfd)
+    names = env.session.scalars(select(DocumentVersion.name)).all()
+    assert names and all(saved == unicodedata.normalize("NFC", saved) for saved in names)
 
 
 @pytest.mark.asyncio

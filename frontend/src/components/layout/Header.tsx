@@ -9,10 +9,11 @@ import NotificationDrawer from '../NotificationDrawer'
 
 const PAGE_TITLES: Record<string, string> = {
   '/dashboard': '대시보드',
-  '/documents': '기준 문서',
+  '/documents': 'HEAD 문서',
   '/notifications': '변경 알림',
   '/submit': '문서 업로드',
   '/assistant': 'AI 어시스턴트',
+  '/connections': 'AI 도구 연결',
   '/overview': '전체 현황',
   '/settings': '조직 관리',
   '/admin': '회사 관리',
@@ -147,13 +148,6 @@ function Header({ onOpenMenu }: HeaderProps) {
 
           {alertsOpen && <NotificationDrawer onClose={closeAlerts} />}
         </div>
-
-        <Link
-          to="/submit"
-          className="hidden h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-foreground-50 px-3.5 text-body font-medium text-background-950 transition hover:bg-foreground-100 sm:flex"
-        >
-          <i className="ri-upload-cloud-2-line text-subtitle" /> 문서 업로드
-        </Link>
       </div>
     </header>
   )

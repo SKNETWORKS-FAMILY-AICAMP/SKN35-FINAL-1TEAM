@@ -13,7 +13,7 @@ import ProblemSection from './ProblemSection'
 
 const FOOTER_LINKS = [
   { href: '#flow', label: '작동 방식' },
-  { href: '#screens', label: '화면' },
+  { href: '#screens', label: '실제 화면' },
   { href: '#principles', label: '원칙' },
   { href: '#faq', label: 'FAQ' },
 ]
@@ -30,7 +30,7 @@ function LandingFooter() {
             HEADY
           </span>
           <p className="max-w-xs text-[13.5px] leading-relaxed text-foreground-500">
-            승인된 기준 문서와 변경 확인을 한 곳에서. HEADY.
+            승인된 기준 문서와 변경 확인을 한 곳에서.
           </p>
         </div>
         <nav className="flex flex-wrap gap-x-10 gap-y-3" aria-label="푸터">
@@ -46,7 +46,6 @@ function LandingFooter() {
       </div>
       <div className="mx-auto flex w-full max-w-[1280px] flex-col gap-2 border-t border-foreground-50/[0.06] px-5 py-6 text-[13.5px] text-foreground-600 sm:flex-row sm:justify-between md:px-10">
         <span>© 2026 HEADY</span>
-        <span>확정은 여기서, 전달은 자동으로.</span>
       </div>
     </footer>
   )
@@ -54,7 +53,7 @@ function LandingFooter() {
 
 function LandingPage() {
   return (
-    <div className="min-h-screen w-full bg-background-950 text-foreground-100">
+    <div className="landing-root min-h-screen w-full bg-background-950 text-foreground-100">
       <LandingHeader />
       <main>
         <HeroSection />

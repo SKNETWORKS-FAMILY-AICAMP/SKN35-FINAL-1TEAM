@@ -1,4 +1,4 @@
-import { queryOptions } from '@tanstack/react-query'
+import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 
 import { request } from './client'
 import type { NotificationResponseValue, SentTeamStatusResponse } from './notifications'
@@ -392,34 +392,37 @@ export function documentPath(doc: Pick<DocumentSummary, 'id' | 'headVersionId'>)
   return REVIEW_MOCKED ? `/documents/${doc.id}` : `/versions/${doc.headVersionId}`
 }
 
-// 문서 이력 (사이드 패널). GET /documents/{document_id}/history = 백엔드 요청 중 (지금은 목업)
-// 최신순. 버전 제출·승인·반려·취소·승인권자 변경·자동 반영·변경 요청·공개 범위 변경
-export type DocumentHistoryType =
-  | 'SUBMITTED'
-  | 'APPROVED'
-  | 'REJECTED'
-  | 'CANCELED'
-  | 'APPROVER_CHANGED'
-  | 'AUTO_APPLIED'
-  | 'CHANGE_REQUESTED'
-  | 'CHANGE_REQUEST_CLOSED'
-  | 'GRADE_CHANGED'
+// 문서 이력 (사이드 패널). GET /documents/{document_id}/history
+// 그 문서의 열람·다운로드 기록 최신순 (감사 로그와 같은 기록). 문서를 볼 수 있는 멤버면 본다
+export type DocumentAccessAction = 'VIEW' | 'DOWNLOAD'
 
-export interface DocumentHistoryEvent {
+export interface DocumentAccessLog {
   id: string
-  type: DocumentHistoryType
   at: string // ISO
-  actor: string // 한 사람 이름 (자동 반영이면 "시스템")
+  actor: string
+  action: DocumentAccessAction
+  version_id: number | null
   version_number: number | null
-  version_id: number | null // 있으면 그 버전 변경 보기로 이동
-  detail: string | null // 반려 사유·변경 요청 내용·"프로젝트 내부 → 사내 공개" 등
+  file: string | null // 다운로드일 때만 "파일명 (크기 B)"
+  channel: 'WEB' | 'MCP'
 }
 
+export const HISTORY_PAGE_SIZE = 50
+
 export const historyQueries = {
-  ofDocument: (documentId: number) =>
-    queryOptions({
-      queryKey: ['documents', documentId, 'history'],
-      queryFn: () => request<DocumentHistoryEvent[]>(`/documents/${documentId}/history`),
+  // 더 보기는 마지막 id를 before_id로 넘긴다 (한 번에 HISTORY_PAGE_SIZE건)
+  ofDocument: (documentId: number, action: DocumentAccessAction | null) =>
+    infiniteQueryOptions({
+      queryKey: ['documents', documentId, 'history', { action }],
+      queryFn: ({ pageParam }) => {
+        const params = new URLSearchParams({ limit: String(HISTORY_PAGE_SIZE) })
+        if (action) params.set('action', action)
+        if (pageParam) params.set('before_id', pageParam)
+        return request<DocumentAccessLog[]>(`/documents/${documentId}/history?${params}`)
+      },
+      initialPageParam: null as string | null,
+      getNextPageParam: (last) =>
+        last.length < HISTORY_PAGE_SIZE ? null : last[last.length - 1].id,
     }),
 }
 
