@@ -52,3 +52,21 @@ async def list_logs(
         query = query.where(AuditLog.audit_log_id < before_id)
     query = query.order_by(AuditLog.audit_log_id.desc()).limit(limit)
     return list(await db.scalars(query))
+
+
+# 한 문서의 기록 최신순 조회 (문서 이력 패널). before_id 커서로 이어서 읽는다
+async def list_document_logs(
+    db: AsyncSession,
+    document_id: int,
+    *,
+    actions: list[AuditAction],
+    before_id: int | None,
+    limit: int,
+) -> list[AuditLog]:
+    query = select(AuditLog).where(
+        AuditLog.document_id == document_id, AuditLog.action.in_(actions)
+    )
+    if before_id is not None:
+        query = query.where(AuditLog.audit_log_id < before_id)
+    query = query.order_by(AuditLog.audit_log_id.desc()).limit(limit)
+    return list(await db.scalars(query))

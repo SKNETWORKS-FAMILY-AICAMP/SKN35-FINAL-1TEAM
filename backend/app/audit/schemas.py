@@ -21,3 +21,20 @@ class AuditLogItem(BaseModel):
     channel: str
     # AI 판정 수정 기록용 자리. 지금은 항상 null
     ai: None = None
+
+
+DocumentAccessAction = Literal["VIEW", "DOWNLOAD"]
+
+
+class DocumentAccessItem(BaseModel):
+    """문서 이력 패널 한 줄: 그 문서의 열람·다운로드 기록 (frontend api/documents.ts의 DocumentAccessLog)"""
+
+    id: str
+    at: datetime
+    actor: str
+    action: DocumentAccessAction
+    version_id: int | None
+    version_number: int | None
+    # 다운로드일 때만: "파일명 (크기 B)"
+    file: str | None = None
+    channel: str
