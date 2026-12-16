@@ -863,6 +863,8 @@ def judge_once(plan: Plan, teams: dict[int, Team], client, model: str, effort: s
         "truncated_teams": [teams[i].name for i in result.truncated_team_ids],   # 못 본 부분 때문에 '있음·낮음'으로 바꾼 팀
         "verdicts": {teams[j.team_id].name: (j.affected, j.confidence) for j in result.output.teams},
         "reasons": {teams[j.team_id].name: j.reason for j in result.output.teams},
+        # LLM이 답한 그대로 (코드 검증·조각 합치기 전, 호출·조각마다 하나). 근거 칸(evidence)은 여기에만 남는다 (테스트계획 12장, 4단계부터)
+        "raw_outputs": [o.model_dump(mode="json") for o in result.raw_outputs],
     }
 
 
@@ -1139,7 +1141,7 @@ def main() -> int:
             call = {"scenario": s.id, "repeat": k, "kind": s.kind, "changes": len(problem["changes"]),
                     **{x: r.get(x) for x in
                     ("status", "error", "latency_ms", "calls", "input_tokens", "output_tokens", "fallback",
-                     "chunks", "unseen_changes", "truncated_teams", "prompt_hash")}}
+                     "chunks", "unseen_changes", "truncated_teams", "prompt_hash", "raw_outputs")}}
             calls.append(call)
             cf.write(json.dumps(call, ensure_ascii=False) + "\n")
             if r["error"]:
