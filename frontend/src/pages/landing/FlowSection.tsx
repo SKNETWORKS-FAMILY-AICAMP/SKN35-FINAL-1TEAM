@@ -72,21 +72,21 @@ function FlowSection() {
             </span>
           </div>
 
-          <ol className="mt-8 grid lg:mt-10 lg:grid-cols-6 lg:gap-6">
+          <ol className="mt-8 grid xl:mt-10 xl:grid-cols-6 xl:gap-6">
             {STEPS.map((step, i) => {
               const next = STEPS[i + 1]
               return (
-                <li key={step.title} className="relative pb-9 last:pb-0 lg:pb-0">
+                <li key={step.title} className="relative pb-9 last:pb-0 xl:pb-0">
                   {/* 다음 단계로 잇는 선: 모바일은 세로, 넓은 화면은 가로. 자동→자동 구간은 파란색 */}
                   {next && (
                     <span
                       aria-hidden
-                      className={`absolute bottom-1 left-[13.5px] top-9 w-px lg:-right-4 lg:bottom-auto lg:left-9 lg:top-[13.5px] lg:h-px lg:w-auto ${
+                      className={`absolute bottom-1 left-[13.5px] top-9 w-px xl:-right-4 xl:bottom-auto xl:left-9 xl:top-[13.5px] xl:h-px xl:w-auto ${
                         step.auto && next.auto ? 'bg-primary-400/50' : 'bg-foreground-50/15'
                       }`}
                     />
                   )}
-                  <Reveal delay={i * 60} className="flex gap-5 lg:flex-col lg:gap-0">
+                  <Reveal delay={i * 60} className="flex gap-5 xl:flex-col xl:gap-0">
                     <span
                       className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[12px] tabular-nums ${
                         step.auto
@@ -96,7 +96,7 @@ function FlowSection() {
                     >
                       {i + 1}
                     </span>
-                    <div className="min-w-0 flex-1 lg:mt-5">
+                    <div className="min-w-0 flex-1 xl:mt-5">
                       <span
                         className={`landing-meta inline-flex rounded-full border px-2.5 ${
                           step.auto
