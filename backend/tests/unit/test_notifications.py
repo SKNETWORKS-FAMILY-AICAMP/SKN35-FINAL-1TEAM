@@ -825,6 +825,34 @@ async def test_processed_approval_closes_only_its_request_notifications(database
 
 
 @pytest.mark.asyncio
+async def test_hidden_document_notifications_are_not_listed_read_or_answered(database):
+    result = await _notify(database, 10, NotificationType.APPROVAL_RESULT)
+    change = await _notify(database, 10, NotificationType.DOCUMENT_CHANGE)
+    options = {"user_id": 11, "company_id": 1, "unread_only": False, "limit": 20, "offset": 0}
+    assert len(await repository.list_notifications(database, **options)) == 2
+    database.session.get(Document, 1).is_deleted = YN.Y
+    database.session.flush()
+    # 숨긴 문서의 알림은 목록에 안 나오고, 읽음·응답 처리도 되지 않는다 (행은 지우지 않는다)
+    assert await repository.list_notifications(database, **options) == []
+    member = SimpleNamespace(user_id=11, company_id=1)
+    with pytest.raises(NotFoundError):
+        await service.mark_notification_read(database, result.notification_id, member)
+    assert (
+        await repository.respond_to_notification(
+            database,
+            notification_id=change.notification_id,
+            user_id=11,
+            company_id=1,
+            response="NOT_NEED",
+        )
+        is None
+    )
+    database.session.get(Document, 1).is_deleted = YN.N
+    database.session.flush()
+    assert len(await repository.list_notifications(database, **options)) == 2
+
+
+@pytest.mark.asyncio
 async def test_mark_read_only_for_own_approval_result(database):
     result = await _notify(database, 10, NotificationType.APPROVAL_RESULT)
     change = await _notify(database, 10, NotificationType.DOCUMENT_CHANGE)
@@ -1051,6 +1079,16 @@ async def test_relay_delivers_valid_messages_and_ignores_broken_ones(monkeypatch
     await relay.deliver("not json")
     await relay.deliver('{"event": {}}')
     sent.assert_awaited_once_with(22, {"type": "notification_reminder", "count": 1})
+
+
+@pytest.mark.asyncio
+async def test_reminders_skip_notifications_of_hidden_documents(reminder_db):
+    database, publish, published, Notification = reminder_db
+    database.session.get(Document, 1).is_deleted = YN.Y
+    database.session.flush()
+    await service.send_due_reminders(database, publish, REMINDER_NOW)
+    assert published == []
+    assert database.session.get(Notification, 101).reminded_at is None
 
 
 @pytest.mark.asyncio

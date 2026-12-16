@@ -1,6 +1,7 @@
 import Reveal from './Reveal'
 
-// 히어로 키워드(기준 문서 HEAD · 3줄 변경 요약 · 팀 확인 추적)와 한 줄씩 짝을 이룬다
+// 히어로 키워드(기준 문서 HEAD · 3줄 변경 요약 · 팀 확인 추적)와 한 줄씩 짝을 이룬다.
+// 각 해답은 실제 화면 섹션의 같은 번호 행(#screen-01~03)으로 이어진다
 const PROBLEMS = [
   {
     title: '최신본이 헷갈린다',
@@ -40,10 +41,13 @@ function ProblemSection() {
                 <span className="landing-meta tabular-nums">0{i + 1}</span>
                 <h3 className="landing-h3 mt-4">{item.title}</h3>
                 <p className="landing-body mt-3 flex-1">{item.body}</p>
-                <p className="landing-meta mt-6 flex items-center gap-2 text-primary-400">
+                <a
+                  href={`#screen-0${i + 1}`}
+                  className="landing-meta mt-6 inline-flex items-center gap-2 self-start text-primary-400 underline-offset-4 transition-colors hover:text-primary-300 hover:underline"
+                >
                   <i className="ri-arrow-right-line" aria-hidden />
                   {item.answer}
-                </p>
+                </a>
               </div>
             </Reveal>
           ))}
