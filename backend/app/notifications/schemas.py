@@ -69,6 +69,13 @@ class SentTeamStatus(BaseModel):
     responders: list[str] = Field(description="응답한 팀원 이름")
 
 
+class MyChangeNotification(BaseModel):
+    """조회자가 받은 변경 알림. 응답은 POST /notifications/response/{notification_id}."""
+
+    notification_id: int
+    response: NotificationResponseValue | None
+
+
 class SentChangeResponse(BaseModel):
     """제출자가 보낸 변경 1건과 영향 팀별 확인 현황."""
 

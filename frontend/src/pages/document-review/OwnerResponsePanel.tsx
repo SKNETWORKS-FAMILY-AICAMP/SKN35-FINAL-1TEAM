@@ -8,6 +8,7 @@ import {
   type DocumentReview,
   type TeamResponse,
 } from '../../api/documents'
+import { respondToNotification } from '../../api/notifications'
 import Badge from '../../components/Badge'
 import ChangeRequestDialog from '../../components/ChangeRequestDialog'
 
@@ -22,13 +23,20 @@ function OwnerResponsePanel({ review, team, onNotify }: OwnerResponsePanelProps)
   const queryClient = useQueryClient()
   const [requestOpen, setRequestOpen] = useState(false)
   const myTeam = review.teams.find((t) => t.name === team)
+  // 실서버에서는 내가 받은 변경 알림에 응답하고, 목업에서는 팀 단위로 응답한다
+  const mine = review.changeNotification
+  const answered = mine ? mine.response : myTeam?.state === 'done' ? myTeam.response : null
 
   const respond = useMutation({
-    mutationFn: (response: TeamResponse) => respondToChange(review.id, team, response),
+    mutationFn: async (response: TeamResponse) => {
+      if (mine) await respondToNotification(String(mine.id), response)
+      else await respondToChange(review.id, team, response)
+    },
     onSuccess: (_, response) => {
       queryClient.invalidateQueries({
-        queryKey: documentQueries.review(review.id).queryKey,
+        queryKey: mine ? ['documents', 'versions'] : documentQueries.review(review.id).queryKey,
       })
+      if (mine) queryClient.invalidateQueries({ queryKey: ['notifications'] })
       onNotify(`'${response}'로 응답했습니다. 제출자 화면의 읽음 카운트에 반영됩니다.`)
     },
   })
@@ -45,11 +53,11 @@ function OwnerResponsePanel({ review, team, onNotify }: OwnerResponsePanelProps)
         </Badge>
       </div>
 
-      {myTeam?.state === 'done' && myTeam.response ? (
+      {answered ? (
         <div className="mt-4 flex flex-wrap items-center gap-2 rounded-md border border-accent-500/30 bg-accent-500/10 px-3.5 py-3 text-body text-accent-200">
           <i className="ri-checkbox-circle-line text-subtitle" />
-          {myTeam.response}로 응답했습니다
-          {myTeam.by && <span className="text-foreground-400">· {myTeam.by}</span>}
+          {answered}로 응답했습니다
+          {!mine && myTeam?.by && <span className="text-foreground-400">· {myTeam.by}</span>}
         </div>
       ) : (
         <div className="mt-4 flex flex-wrap gap-2">

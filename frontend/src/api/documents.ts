@@ -1,6 +1,7 @@
 import { queryOptions } from '@tanstack/react-query'
 
 import { request } from './client'
+import type { NotificationResponseValue, SentTeamStatusResponse } from './notifications'
 
 export type Scope = '사내 공개' | '프로젝트 내부' | '팀 내부' | '외부 공유'
 // 공개 범위 뜻 (목록 배지 툴팁·업로드 선택지 설명). 좁은 범위부터 넓은 범위 순서
@@ -247,6 +248,8 @@ export interface DocumentReview {
   parser: { engine: string; paragraphCount: number }
   view: ChangeView // 변경 보기 (CHG-06). 사이드바 변경 목록은 changeItemsOf(view)로 만든다
   teams: ImpactTeamStatus[]
+  // 실서버: 내가 받은 이 버전의 변경 알림. 응답은 POST /notifications/response/{id} 로 보낸다
+  changeNotification?: { id: number; response: TeamResponse | null }
 }
 
 // GET /documents/document-version/{version_id} = backend DocumentVersionAnalysisResult
@@ -301,17 +304,49 @@ export interface VersionDetail {
   pii: PiiSummary | null
   minor?: MinorInfo | null
   placeholder: boolean
+  impact_teams?: SentTeamStatusResponse[] // 승인 후 영향 팀별 응답 현황 (보낸 변경 목록과 같은 집계)
+  my_change_notification?: {
+    notification_id: number
+    response: NotificationResponseValue | null
+  } | null
 }
 
 const versionLabel = (n: number | null | undefined) => (n != null ? `v${n}` : '')
 
 const EMPTY_VIEW: ChangeView = { hunks: [], skipped_after: 0 }
 
-// 승인 화면 모양으로 바꾼다. 버전 API에 없는 값(팀별 확인, 요약 검증, 줄 수 등)은 extra(목업 검토 데이터)에서 가져오고,
-// 그것도 없으면 빈 값으로 둔다
-export function reviewFromVersion(detail: VersionDetail, extra?: DocumentReview): DocumentReview {
+const TEAM_RESPONSE: Record<NotificationResponseValue, TeamResponse> = {
+  NEED_WORK: '작업 필요',
+  NOT_NEED: '작업 불필요',
+}
+
+// 팀원 1명 이상이 응답하면 확인 완료로 본다 (보낸 변경 목록과 같은 기준)
+function teamFromSent(team: SentTeamStatusResponse): ImpactTeamStatus {
+  const responded = team.responded_count > 0
   return {
-    teams: [],
+    name: team.team_name,
+    reason: '',
+    confidence: '보통',
+    state: responded ? 'done' : 'pending',
+    by: team.responders.join(', '),
+    response: !responded ? null : team.need_work_count > 0 ? '작업 필요' : '작업 불필요',
+    read: team.responded_count,
+    total: team.recipient_count,
+  }
+}
+
+// 승인 화면 모양으로 바꾼다. 팀별 확인은 버전 API의 impact_teams 에서 만든다.
+// 버전 API에 없는 값(요약 검증, 줄 수 등)은 extra(목업 검토 데이터)에서 가져오고, 그것도 없으면 빈 값으로 둔다
+export function reviewFromVersion(detail: VersionDetail, extra?: DocumentReview): DocumentReview {
+  const mine = detail.my_change_notification
+  return {
+    teams: (detail.impact_teams ?? []).map(teamFromSent),
+    changeNotification: mine
+      ? {
+          id: mine.notification_id,
+          response: mine.response ? TEAM_RESPONSE[mine.response] : null,
+        }
+      : undefined,
     verification: { passed: false, rewrites: 0, checkedAt: '', agent: '' },
     lines: 0,
     owner: detail.team,

@@ -794,6 +794,43 @@ async def test_sent_changes_count_team_responses_and_empty_teams(database):
 
 
 @pytest.mark.asyncio
+async def test_version_impact_matches_sent_counts_and_returns_my_notification(database):
+    approval = database.session.get(DocumentApproval, 1)
+    version = database.session.get(DocumentVersion, 1)
+    version.analysis_metadata = {
+        "notification_targets": {"project_id": 1, "team_ids": [1], "summary": "요약"}
+    }
+    database.session.flush()
+    responder = SimpleNamespace(user_id=22, company_id=1)
+    submitter = SimpleNamespace(user_id=11, company_id=1)
+    # 변경 알림은 승인 시점에 나가므로 승인 전에는 빈 값이다.
+    assert await service.get_version_impact(database, approval, version, 1, responder) == ([], None)
+
+    approval.status = ApprovalStatus.APPROVED
+    approval.decided_at = datetime.now(UTC)
+    database.session.flush()
+    first = await _notify(database, 20, NotificationType.DOCUMENT_CHANGE)
+    await _notify(database, 30, NotificationType.DOCUMENT_CHANGE)
+    await repository.respond_to_notification(
+        database,
+        notification_id=first.notification_id,
+        user_id=22,
+        company_id=1,
+        response="NOT_NEED",
+    )
+    teams, mine = await service.get_version_impact(database, approval, version, 1, responder)
+    [team] = teams
+    assert (team.team_name, team.recipient_count, team.responded_count) == ("team", 2, 1)
+    assert (team.need_work_count, team.responders) == (0, ["user 22"])
+    assert (mine.notification_id, mine.response) == (first.notification_id, "NOT_NEED")
+    # 버전 화면과 보낸 변경 목록은 같은 숫자를 보여 줘야 한다.
+    [sent] = await service.list_sent_changes(database, submitter, limit=20, offset=0)
+    assert sent.teams == teams
+    # 알림을 받지 않은 사람(제출자)은 응답할 알림이 없다.
+    assert (await service.get_version_impact(database, approval, version, 1, submitter))[1] is None
+
+
+@pytest.mark.asyncio
 async def test_sent_changes_page_skips_approvals_without_impact_teams(database):
     # 영향 팀 없는 승인이 더 최근이어도 limit 한 칸을 차지하지 않는다.
     now = datetime.now(UTC)
