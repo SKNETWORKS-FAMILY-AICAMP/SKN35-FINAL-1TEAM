@@ -123,11 +123,14 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
             </li>
           ))}
         </ol>
-        <p className="mt-3 flex items-center gap-1 border-t border-background-700/60 pt-2.5 text-caption text-foreground-600">
-          <i className="ri-robot-2-line text-body text-primary-400" />
-          {review.verification.agent} · 재작성 {review.verification.rewrites}회 ·{' '}
-          {review.verification.checkedAt}
-        </p>
+        {/* 요약 검증 기록은 버전 API에 없어 실서버에서는 비어 있다. 검증한 에이전트가 있을 때만 보인다 */}
+        {review.verification.agent && (
+          <p className="mt-3 flex items-center gap-1 border-t border-background-700/60 pt-2.5 text-caption text-foreground-600">
+            <i className="ri-robot-2-line text-body text-primary-400" />
+            {review.verification.agent} · 재작성 {review.verification.rewrites}회 ·{' '}
+            {review.verification.checkedAt}
+          </p>
+        )}
       </div>
 
       <div className="panel p-4">

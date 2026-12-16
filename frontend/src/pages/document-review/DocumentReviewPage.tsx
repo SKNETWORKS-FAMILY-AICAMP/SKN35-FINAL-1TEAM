@@ -189,7 +189,9 @@ function DocumentReviewPage() {
             <span>기준 버전 {review.baseVersion}</span>
             <Divider />
             <span>
-              {review.ext} · {review.size} · {review.lines}줄
+              {review.ext} · {review.size}
+              {/* 줄 수는 버전 API에 없어 실서버에서는 0이다. 값이 있을 때만 보인다 */}
+              {review.lines > 0 && ` · ${review.lines}줄`}
             </span>
           </p>
         </div>
