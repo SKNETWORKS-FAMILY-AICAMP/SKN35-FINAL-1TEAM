@@ -443,6 +443,10 @@ export const implementedHandlers = [
 
   http.get(`${API}/documents`, () => HttpResponse.json(documents)),
 
+  // AI 도구(MCP) 연결: 전체 목업에서는 연결이 없는 상태로 보여 준다
+  http.get(`${API}/mcp-auth`, () => HttpResponse.json([])),
+  http.delete(`${API}/mcp-auth/:tokenId`, () => new HttpResponse(null, { status: 204 })),
+
   // 초대: PM 은 PL 만 초대하고, PL 이 수락하면서 팀을 만든다
   http.get(`${API}/invitations`, ({ request }) => {
     const userId = getUserId(request)

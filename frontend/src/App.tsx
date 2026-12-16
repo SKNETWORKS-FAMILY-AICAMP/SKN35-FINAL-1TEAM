@@ -7,6 +7,7 @@ import AccountInvitationPage from './pages/AccountInvitationPage'
 import AdminPage from './pages/admin/AdminPage'
 import AssistantPage from './pages/AssistantPage'
 import AuditLogPage from './pages/AuditLogPage'
+import ConnectionsPage from './pages/ConnectionsPage'
 import DashboardPage from './pages/DashboardPage'
 import DocumentReviewPage from './pages/document-review/DocumentReviewPage'
 import DocumentsPage from './pages/DocumentsPage'
@@ -46,6 +47,7 @@ const router = createBrowserRouter([
           { path: '/submit', element: <SubmitPage /> },
           { path: '/notifications', element: <NotificationsPage /> },
           { path: '/assistant', element: <AssistantPage /> },
+          { path: '/connections', element: <ConnectionsPage /> },
           { path: '/settings', element: <SettingsPage /> },
           { path: '/audit', element: <AuditLogPage /> },
           // 프로젝트가 없는 ADMIN 은 AppLayout 이 사이드바 없는 틀로 보여 준다

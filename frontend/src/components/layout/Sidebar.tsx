@@ -21,7 +21,14 @@ const WORKSPACE_MENU = [
   { to: '/assistant', label: 'AI 어시스턴트', icon: 'ri-sparkling-2-line' },
 ]
 
-const MENU_PATHS = [...WORKSPACE_MENU.map((item) => item.to), '/settings', '/admin', '/audit']
+// /connections 는 메뉴 줄이 아니라 아래 계정 줄의 아이콘이지만, 다른 메뉴가 켜져 보이지 않도록 넣어 둔다
+const MENU_PATHS = [
+  ...WORKSPACE_MENU.map((item) => item.to),
+  '/settings',
+  '/admin',
+  '/audit',
+  '/connections',
+]
 const LAST_MENU_KEY = 'heady.lastMenu'
 
 // 지금 주소가 속한 메뉴. 메뉴에 없는 상세 화면(/versions/:id 등)은 들어오기 직전 메뉴를 그대로 켜 둔다
@@ -324,6 +331,16 @@ function Sidebar({ onNavigate, collapsed = false, onToggleCollapse }: SidebarPro
               </p>
             </div>
           )}
+          <Link
+            to="/connections"
+            onClick={onNavigate}
+            aria-label="AI 도구 연결"
+            title="AI 도구 연결"
+            aria-current={activeMenu === '/connections' ? 'page' : undefined}
+            className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm transition hover:bg-background-700/70 hover:text-foreground-100 ${activeMenu === '/connections' ? 'bg-background-700/70 text-primary-300' : 'text-foreground-500'}`}
+          >
+            <i className="ri-plug-2-line text-subtitle" />
+          </Link>
           <button
             type="button"
             onClick={logout}

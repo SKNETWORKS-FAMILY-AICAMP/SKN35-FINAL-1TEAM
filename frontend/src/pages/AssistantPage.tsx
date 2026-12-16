@@ -1,5 +1,6 @@
 import { useMutation } from '@tanstack/react-query'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { Link } from 'react-router'
 
 import { askAssistant, type AnswerSource } from '../api/assistant'
 import { useCurrentUser } from '../hooks/useAuth'
@@ -198,6 +199,15 @@ function AssistantPage() {
               ))}
             </div>
           </div>
+
+          <Link
+            to="/connections"
+            className="panel flex items-center gap-2.5 p-4 text-small text-foreground-300 transition hover:text-primary-200"
+          >
+            <i className="ri-plug-2-line text-body text-foreground-400" aria-hidden />
+            <span className="flex-1">Claude·Cursor에서도 쓰기</span>
+            <i className="ri-arrow-right-line" aria-hidden />
+          </Link>
         </aside>
       </div>
     </Page>

@@ -13,6 +13,7 @@ const PAGE_TITLES: Record<string, string> = {
   '/notifications': '변경 알림',
   '/submit': '문서 업로드',
   '/assistant': 'AI 어시스턴트',
+  '/connections': 'AI 도구 연결',
   '/overview': '전체 현황',
   '/settings': '조직 관리',
   '/admin': '회사 관리',
