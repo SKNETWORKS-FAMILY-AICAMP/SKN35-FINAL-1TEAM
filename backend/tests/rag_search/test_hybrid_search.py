@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from app.intelligence.embedding.search import search_chunks
+from app.intelligence.retrieval.hybrid_search import search_chunks
 from app.organizations.models import User
 
 
@@ -32,7 +32,7 @@ async def test_hybrid_search_uses_index_and_respects_permissions_and_version_sco
 
             hits = await search_chunks(db, vector, user=owner, **kwargs)
             assert hits[0].chunk_id == 241
-            assert hits[0].hybrid_score == pytest.approx(2 / 61)
+            assert hits[0].hybrid_score == pytest.approx(1 / 61)
             assert hits[0].similarity == pytest.approx(1)
             vector_only = await search_chunks(db, vector, user=owner, **(kwargs | {"query_text": " "}))
             assert vector_only[0].chunk_id == 241

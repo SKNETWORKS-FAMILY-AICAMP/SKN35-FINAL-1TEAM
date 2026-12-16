@@ -25,8 +25,8 @@ import numpy as np
 
 from app.core.config import settings
 from app.intelligence.embedding.factory import get_embedder, model_revision
-from app.intelligence.embedding.search import ChunkHit
 from app.intelligence.judge.inputs import TeamSignals
+from app.intelligence.retrieval.hybrid_search import ChunkHit
 from app.pipeline.analyze import (
     chunking_fingerprint,
     parse_stored_document,
