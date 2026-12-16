@@ -26,8 +26,8 @@ from app.core.config import settings
 from app.core.enums import DocumentGrade
 from app.documents import repository as doc_repo
 from app.intelligence.embedding.factory import get_embedder, model_revision
-from app.intelligence.embedding.search import ChunkHit, search_chunks
 from app.intelligence.judge.inputs import ChangeRow, RelatedParagraph, TeamSignals
+from app.intelligence.retrieval.hybrid_search import ChunkHit, search_chunks
 
 logger = logging.getLogger(__name__)
 
