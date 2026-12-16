@@ -27,10 +27,8 @@ function PrinciplesSection() {
         <div className="grid gap-6 lg:grid-cols-12 lg:gap-8">
           <span className="landing-label lg:col-span-4">원칙</span>
           <Reveal className="lg:col-span-8">
-            <h2 className="text-[clamp(1.9rem,3.6vw,2.9rem)] font-light leading-[1.16] tracking-[-0.04em] text-foreground-50">
-              믿고 맡길 수 있는 세 가지 원칙
-            </h2>
-            <p className="mt-5 max-w-lg text-[15px] leading-[1.85] text-foreground-400">
+            <h2 className="landing-h2">믿고 맡길 수 있는 세 가지 원칙</h2>
+            <p className="landing-lead mt-5 max-w-lg">
               기능이 아니라 규칙입니다. 어떤 문서를 올려도 똑같이 적용됩니다.
             </p>
           </Reveal>
@@ -41,14 +39,10 @@ function PrinciplesSection() {
             <Reveal key={item.title} delay={i * 80}>
               <div className="flex flex-col gap-3 border-t border-foreground-50/10 py-8 md:py-10">
                 <div className="flex items-baseline justify-between gap-4">
-                  <h3 className="text-[19px] font-normal tracking-[-0.02em] text-foreground-50">
-                    {item.title}
-                  </h3>
-                  <span className="text-[12px] tabular-nums text-foreground-600">0{i + 1}</span>
+                  <h3 className="landing-h3">{item.title}</h3>
+                  <span className="landing-meta tabular-nums">0{i + 1}</span>
                 </div>
-                <p className="max-w-md text-[14.5px] leading-[1.85] text-foreground-400">
-                  {item.body}
-                </p>
+                <p className="landing-body max-w-md">{item.body}</p>
               </div>
             </Reveal>
           ))}

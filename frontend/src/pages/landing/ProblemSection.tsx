@@ -26,10 +26,8 @@ function ProblemSection() {
         <div className="grid gap-6 lg:grid-cols-12 lg:gap-8">
           <span className="landing-label lg:col-span-4">문제</span>
           <Reveal className="lg:col-span-8">
-            <h2 className="text-[clamp(1.9rem,3.8vw,3.1rem)] font-light leading-[1.14] tracking-[-0.04em] text-foreground-50">
-              “그거 최신본 맞아?”
-            </h2>
-            <p className="mt-5 max-w-lg text-[15px] leading-[1.85] text-foreground-400">
+            <h2 className="landing-h2">“그거 최신본 맞아?”</h2>
+            <p className="landing-lead mt-5 max-w-lg">
               프로젝트 문서가 바뀔 때마다 회의에서 반복되는 질문입니다. 원인은 세 가지입니다.
             </p>
           </Reveal>
@@ -39,14 +37,10 @@ function ProblemSection() {
           {PROBLEMS.map((item, i) => (
             <Reveal key={item.title} delay={i * 80}>
               <div className="flex h-full flex-col border-t border-foreground-50/10 py-8">
-                <span className="text-[12px] tabular-nums text-foreground-600">0{i + 1}</span>
-                <h3 className="mt-4 text-[19px] font-normal tracking-[-0.02em] text-foreground-50">
-                  {item.title}
-                </h3>
-                <p className="mt-3 flex-1 text-[14.5px] leading-[1.85] text-foreground-400">
-                  {item.body}
-                </p>
-                <p className="mt-6 flex items-center gap-2 text-[13px] text-primary-400">
+                <span className="landing-meta tabular-nums">0{i + 1}</span>
+                <h3 className="landing-h3 mt-4">{item.title}</h3>
+                <p className="landing-body mt-3 flex-1">{item.body}</p>
+                <p className="landing-meta mt-6 flex items-center gap-2 text-primary-400">
                   <i className="ri-arrow-right-line" aria-hidden />
                   {item.answer}
                 </p>

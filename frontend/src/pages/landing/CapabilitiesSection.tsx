@@ -41,10 +41,10 @@ function CapabilitiesSection() {
         <div className="grid gap-6 lg:grid-cols-12 lg:gap-8">
           <span className="landing-label lg:col-span-4">실제 화면</span>
           <Reveal className="lg:col-span-8">
-            <h2 className="text-[clamp(1.9rem,3.8vw,3.1rem)] font-light leading-[1.14] tracking-[-0.04em] text-foreground-50">
+            <h2 className="landing-h2">
               조용하지만 빠짐없는 <span className="text-foreground-400">세 가지</span>
             </h2>
-            <p className="mt-5 max-w-lg text-[15px] leading-[1.85] text-foreground-400">
+            <p className="landing-lead mt-5 max-w-lg">
               기준을 세우고, 변경을 요약하고, 확인을 남깁니다. 각 단계를 실제 화면으로 보여
               드립니다.
             </p>
@@ -58,16 +58,12 @@ function CapabilitiesSection() {
               className="grid gap-8 border-t border-foreground-50/[0.08] py-12 md:grid-cols-12 md:items-center md:py-16"
             >
               <Reveal className="flex flex-col md:col-span-6 lg:col-span-5">
-                <span className="text-[13px] tabular-nums tracking-[0.16em] text-foreground-500">
-                  {item.num} / 03
-                </span>
-                <h3 className="mt-5 text-[clamp(1.6rem,2.6vw,2.2rem)] font-light leading-[1.2] tracking-[-0.03em] text-foreground-50">
+                <span className="landing-meta tabular-nums tracking-[0.16em]">{item.num} / 03</span>
+                <h3 className="landing-h3-lg mt-5">
                   <span className="text-primary-400">{item.title.slice(0, 1)}</span>
                   {item.title.slice(1)}
                 </h3>
-                <p className="mt-5 max-w-md text-[15px] leading-[1.85] text-foreground-400">
-                  {item.description}
-                </p>
+                <p className="landing-body mt-5 max-w-md">{item.description}</p>
                 <ul className="mt-7 flex flex-wrap gap-x-5 gap-y-2">
                   {item.points.map((point) => (
                     <li

@@ -17,12 +17,12 @@ function ClosingSection() {
 
       <div className="mx-auto flex w-full max-w-[1280px] flex-col items-center px-5 text-center md:px-10">
         <Reveal>
-          <h2 className="max-w-[760px] text-[clamp(2rem,4.4vw,3.4rem)] font-light leading-[1.14] tracking-[-0.04em] text-foreground-50">
+          <h2 className="landing-display max-w-[760px]">
             팀 전체가 같은 것을 보는 상태,
             <br />
             <span className="text-foreground-400">여기서 시작합니다.</span>
           </h2>
-          <p className="mx-auto mt-7 max-w-md text-[15px] leading-[1.85] text-foreground-300">
+          <p className="landing-lead mx-auto mt-7 max-w-md">
             로그인 화면의 데모 계정으로 기준 문서와 변경 비교 화면을 바로 확인해 보세요.
           </p>
           <CtaButtons className="mt-10" showTour={false} />

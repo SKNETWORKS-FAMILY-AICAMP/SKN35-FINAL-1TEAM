@@ -24,9 +24,7 @@ function FaqSection() {
         <span className="landing-label lg:col-span-4">자주 묻는 질문</span>
 
         <div className="lg:col-span-8">
-          <h2 className="text-[clamp(1.6rem,2.6vw,2.2rem)] font-light leading-[1.2] tracking-[-0.03em] text-foreground-50">
-            궁금한 것만 짧게
-          </h2>
+          <h2 className="landing-h2">궁금한 것만 짧게</h2>
           <div className="mt-10 border-t border-foreground-50/10 md:mt-14">
             {FAQS.map((item) => (
               <details key={item.q} className="group border-b border-foreground-50/10">
@@ -39,9 +37,7 @@ function FaqSection() {
                   </span>
                 </summary>
                 <div className="overflow-hidden">
-                  <p className="max-w-2xl pb-7 pr-10 text-[14.5px] leading-[1.9] text-foreground-400">
-                    {item.a}
-                  </p>
+                  <p className="landing-body max-w-2xl pb-7 pr-10">{item.a}</p>
                 </div>
               </details>
             ))}
