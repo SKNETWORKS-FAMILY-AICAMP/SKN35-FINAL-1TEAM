@@ -1,5 +1,4 @@
-// 로컬 앱을 시드 데모 계정으로 1280×800, 2배 해상도로 찍은 뒤 핵심 영역만 16:10으로 잘라 낸 실제 화면
-// (화면 전체를 넣으면 카드 폭에서 글자가 읽히지 않는다)
+// 로컬 앱을 시드 데모 계정으로 1280×800, 2배 해상도로 찍고 사이드바를 잘라 낸 실제 화면
 import headImage from '../../assets/images/screens/head.webp'
 import summaryImage from '../../assets/images/screens/summary.webp'
 import trackingImage from '../../assets/images/screens/tracking.webp'
@@ -22,7 +21,7 @@ const CAPABILITIES = [
       '긴 회의록도, 스무 장짜리 설계서도 그대로 전달하지 않습니다. 영향받는 팀이 알아야 할 것만 세 줄로 정리합니다.',
     points: ['AI 3줄 요약 + 원문 변경 비교', 'HEAD 덮어쓰기·개인정보 자동 감지'],
     image: summaryImage,
-    alt: '변경사항 비교: 승인된 버전의 바뀐 문단(8자 → 10자)과 오른쪽의 변경 요약·3줄 요약',
+    alt: '변경사항 비교: 이전 버전과 승인된 버전을 나란히 놓고 오른쪽에 3줄 요약을 보여 주는 화면',
   },
   {
     num: '03',
@@ -31,7 +30,7 @@ const CAPABILITIES = [
       '알림을 보내고 끝나지 않습니다. 누가 읽었고 누가 아직 작업 중인지, 이틀이 지난 알림이 무엇인지 계속 남습니다.',
     points: ['팀별 확인 응답 기록', '2일 경과 자동 리마인드'],
     image: trackingImage,
-    alt: '보낸 변경 목록: 변경마다 3줄 요약 첫 줄과 영향 팀 확인 진행률(1/1)이 보이는 화면',
+    alt: '보낸 변경 목록: 변경마다 영향 팀 확인 진행률과 미확인 팀이 보이는 화면',
   },
 ]
 
