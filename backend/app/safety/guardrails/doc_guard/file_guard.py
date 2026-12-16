@@ -9,8 +9,8 @@ from app.safety.guardrails.doc_guard.exceptions import (
 from app.safety.guardrails.doc_guard.ole_guard import check_hwp
 from app.safety.guardrails.doc_guard.pdf_guard import check_pdf
 from app.safety.guardrails.doc_guard.text_guard import TEXT_EXTENSIONS, check_text
-from app.safety.guardrails.virus.base import VirusScanner
 from app.safety.guardrails.doc_guard.zip_guard import ZIP_REQUIRED, check_zip
+from app.safety.guardrails.virus.base import VirusScanner
 
 # 업로드 크기 상한 (50MB)
 MAX_FILE_SIZE = 50 * 1024 * 1024
@@ -19,15 +19,30 @@ MAX_FILE_SIZE = 50 * 1024 * 1024
 ALLOWED_EXTENSIONS = {"pdf", "hwp", *ZIP_REQUIRED, *TEXT_EXTENSIONS}
 
 
+def check_filename(filename: str) -> str:
+    """웹·MCP에서 같은 원본 파일명 정책을 사용한다."""
+    if (
+        not filename
+        or len(filename) > 255
+        or filename in {".", ".."}
+        or Path(filename).name != filename
+        or any(char in filename for char in ("\\", "/", ":"))
+        or any(ord(char) < 32 for char in filename)
+    ):
+        raise FileRejectedError("올바른 원본 파일명을 전달해주세요.")
+    return filename
+
 
 # 순서: 1.확장자 검사, 2.크기 검사, 3.악성 파일 검사, 4.형식별 검사
-def check_file(path: Path, 
-               filename: str, 
-               scanner: VirusScanner,
-               max_size: int = MAX_FILE_SIZE,
-               ) -> None:
+def check_file(
+    path: Path,
+    filename: str,
+    scanner: VirusScanner,
+    max_size: int = MAX_FILE_SIZE,
+) -> None:
     """path: 임시 저장된 파일, filename: 사용자가 올린 원래 이름(확장자 판단용)."""
 
+    check_filename(filename)
     # 1. 확장자: 대소문자 구분 없이 허용 목록에 있어야 한다
     extension = Path(filename).suffix.lower().lstrip(".")
     if extension not in ALLOWED_EXTENSIONS:
@@ -40,11 +55,13 @@ def check_file(path: Path,
     if size == 0:
         raise FileRejectedError("빈 파일입니다.")
     if size > max_size:
-        raise FileTooLargeError(f"파일 크기는 {max_size // (1024 * 1024)}MB를 초과할 수 없습니다.")
+        raise FileTooLargeError(
+            f"파일 크기는 {max_size // (1024 * 1024)}MB를 초과할 수 없습니다."
+        )
 
     # 3. 악성 파일 검사: 바이러스 스캐너를 통과해야 한다.
     if scanner.scan(path) is not None:
-        raise FileRejectedError("악성코드가 발견된 파일입니다.") 
+        raise FileRejectedError("악성코드가 발견된 파일입니다.")
 
     # 4. 내용: 형식별 검사로 넘긴다
     if extension == "pdf":

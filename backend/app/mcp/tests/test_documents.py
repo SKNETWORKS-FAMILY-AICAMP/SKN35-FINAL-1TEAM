@@ -6,7 +6,8 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
+from zipfile import ZipFile
 
 import pytest
 from fakeredis.aioredis import FakeRedis
@@ -271,8 +272,70 @@ def test_direct_upload_saves_exact_original_with_oauth_without_ticket(files, sou
 
 
 @pytest.mark.parametrize(
+    "url, code, host",
+    [
+        ("https://uploads.example.test/original.txt?sig=private-signature", "attachment_host_not_allowed", "uploads.example.test"),
+        ("sandbox:/mnt/data/original.txt", "attachment_https_required", None),
+    ],
+)
+def test_attachment_rejection_reports_reason_before_download_or_storage(
+    files, source, monkeypatch, url, code, host
+):
+    save = AsyncMock()
+    monkeypatch.setattr(service, "upload_document_file", save)
+    result = call(
+        files.connection, "upload_document", project_id=10,
+        file=source_ref(download_url=url),
+    )
+    body = result["structuredContent"]
+    assert result["isError"] is True
+    assert body["stage"] == "attachment"
+    assert body["status_code"] == 400
+    assert body["error_code"] == code
+    assert body["received_host"] == host
+    assert body["approval_requested"] is False
+    assert "private-signature" not in json.dumps(result)
+    assert "original.txt" not in json.dumps(result)
+    assert source.requests == []
+    save.assert_not_awaited()
+    service._send_task.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "host, allowed",
+    [
+        ("uploads.example.test", "uploads.example.test"),
+        ("sdmntprcentralus.oaiusercontent.com", "*.oaiusercontent.com"),
+        ("sdmntprwestcentralus.oaiusercontent.com", "*.oaiusercontent.com"),
+    ],
+)
+def test_attachment_from_configured_host_reaches_common_storage(
+    files, source, monkeypatch, host, allowed
+):
+    monkeypatch.setattr(
+        attachments.settings, "MCP_ATTACHMENT_DOWNLOAD_HOSTS", [allowed]
+    )
+    result = call(
+        files.connection, "upload_document", project_id=10,
+        file=source_ref(download_url=f"https://{host}/original.txt?sig=private-signature"),
+    )
+    assert not result.get("isError"), result
+    uploaded = result["structuredContent"]
+    record = json.loads(files.portal.call(
+        files.redis.get, f"documents:upload:{uploaded['upload_id']}"
+    ))
+    with files.storage.open(record["storage_key"]) as path:
+        assert path.read_bytes() == source.body
+    service._send_task.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
     "tool,arguments",
     [
+        ("list_upload_projects", {}),
+        ("get_document_upload_options", {"project_id": 10}),
+        ("analyze_uploaded_document", {"project_id": 10, "upload_id": "a" * 32}),
+        ("get_document_analysis", {"analysis_id": 1, "wait_seconds": 0}),
         ("list_documents", {"project_id": 10}),
         ("upload_document", {"project_id": 10, "file": source_ref()}),
         ("download_document", {"version_id": 1}),
@@ -316,6 +379,171 @@ def test_foreign_project_cannot_fetch_or_store_file(files, source):
         result["isError"] is True and result["structuredContent"]["status_code"] == 404
     )
     assert source.requests == []
+
+
+def test_upload_project_discovery_only_returns_current_memberships(files):
+    db = files.connection.database
+    db.session.add(Project(project_id=30, company_id=3, name="not my project"))
+    db.session.commit()
+    result = call(files.connection, "list_upload_projects")
+    assert [item["project_id"] for item in result["structuredContent"]["projects"]] == [
+        10
+    ]
+    db.session.execute(
+        update(ProjectMember).where(ProjectMember.user_id == 7).values(is_deleted=YN.Y)
+    )
+    db.session.commit()
+    result = call(files.connection, "list_upload_projects")
+    assert result["structuredContent"]["projects"] == []
+
+
+def test_upload_options_use_web_permissions_and_real_ids(files, source):
+    db = files.connection.database
+    db.session.execute(update(DocumentVersion).values(project_team_id=11))
+    db.session.execute(
+        update(ProjectMember)
+        .where(ProjectMember.user_id == 8)
+        .values(role=ProjectMemberRole.PM, project_team_id=None)
+    )
+    db.session.commit()
+    result = call(files.connection, "get_document_upload_options", project_id=10)
+    assert not result.get("isError"), result
+    options = result["structuredContent"]
+    assert options["upload"]["required_fields"] == ["project_id", "file"]
+    assert options["upload"]["max_file_size_bytes"] == service.MAX_FILE_SIZE
+    assert "pdf" in options["upload"]["allowed_extensions"]
+    analysis = options["web_analysis"]
+    assert analysis["available_via_mcp"] is True
+    assert analysis["project_team_options"] == [
+        {"project_team_id": 11, "name": "team 1"}
+    ]
+    assert analysis["approver_options"] == [{"to_user_id": 81, "name": "user-8"}]
+    assert analysis["self_project_member_id"] == 71
+    assert (
+        analysis["existing_document_options"][0]["base_version_id"] == files.version_id
+    )
+    assert source.requests == []
+    assert files.portal.call(files.redis.keys, "documents:upload:*") == []
+
+
+def test_upload_options_do_not_disclose_other_teams_documents(files):
+    result = call(files.connection, "get_document_upload_options", project_id=10)
+    assert (
+        result["structuredContent"]["web_analysis"]["existing_document_options"] == []
+    )
+
+
+def test_discovered_project_and_options_drive_actual_attachment_upload(files, source):
+    projects = call(files.connection, "list_upload_projects")["structuredContent"][
+        "projects"
+    ]
+    options = call(
+        files.connection,
+        "get_document_upload_options",
+        project_id=projects[0]["project_id"],
+    )["structuredContent"]["upload"]
+    result = call(
+        files.connection, options["tool"], **options["arguments"], file=source_ref()
+    )
+    assert not result.get("isError"), result
+    uploaded = result["structuredContent"]
+    assert uploaded["status"] == "uploaded"
+    assert uploaded["project_id"] == projects[0]["project_id"]
+    record = json.loads(
+        files.portal.call(files.redis.get, f"documents:upload:{uploaded['upload_id']}")
+    )
+    with files.storage.open(record["storage_key"]) as path:
+        assert path.read_bytes() == source.body
+
+
+def test_upload_options_do_not_read_documents_without_read_scope(files, monkeypatch):
+    files.connection.token, _ = files.connection.database.issue_token(
+        scopes=["mcp:connect", "documents:upload"]
+    )
+    read_documents = AsyncMock(side_effect=AssertionError("read scope 없이 문서 조회"))
+    monkeypatch.setattr(service, "list_documents", read_documents)
+    result = call(files.connection, "get_document_upload_options", project_id=10)
+    assert not result.get("isError"), result
+    analysis = result["structuredContent"]["web_analysis"]
+    assert analysis["existing_document_options"] == []
+    assert analysis["existing_documents_require_scope"] == "documents:read"
+    read_documents.assert_not_awaited()
+
+
+@pytest.mark.parametrize("role", [ProjectMemberRole.PL, ProjectMemberRole.PM])
+def test_upload_options_resolve_self_approver_from_project_membership(files, role):
+    db = files.connection.database
+    db.session.execute(
+        update(ProjectMember)
+        .where(ProjectMember.user_id == 7)
+        .values(role=role, project_team_id=None if role == ProjectMemberRole.PM else 11)
+    )
+    db.session.commit()
+    result = call(files.connection, "get_document_upload_options", project_id=10)
+    assert not result.get("isError"), result
+    analysis = result["structuredContent"]["web_analysis"]
+    assert analysis["self_approval"] is True
+    assert analysis["self_project_member_id"] == 71
+    assert analysis["approver_options"] == []
+    if role == ProjectMemberRole.PM:
+        assert {
+            item["project_team_id"] for item in analysis["project_team_options"]
+        } == {None, 11, 12}
+
+
+def test_upload_options_reject_inaccessible_projects(files):
+    db = files.connection.database
+    db.session.add(Project(project_id=30, company_id=3, name="not my project"))
+    db.session.commit()
+    for project_id in (20, 30):
+        result = call(
+            files.connection, "get_document_upload_options", project_id=project_id
+        )
+        assert result["isError"] is True
+        assert result["structuredContent"]["status_code"] == 404
+
+
+@pytest.mark.parametrize("missing", ["project_id", "file"])
+def test_missing_upload_arguments_never_fetch_or_store(files, source, missing):
+    arguments = {"project_id": 10, "file": source_ref()}
+    arguments.pop(missing)
+    result = call(files.connection, "upload_document", **arguments)
+    assert result["isError"] is True
+    assert source.requests == []
+    assert files.portal.call(files.redis.keys, "documents:upload:*") == []
+
+
+@pytest.mark.parametrize("kind", ["binary_text", "macro", "virus"])
+def test_mcp_and_web_reject_files_through_the_same_guardrails(
+    files, source, monkeypatch, kind
+):
+    filename = "unsafe.txt"
+    source.body = b"binary\x00text"
+    if kind == "macro":
+        filename = "unsafe.docx"
+        stream = io.BytesIO()
+        with ZipFile(stream, "w") as archive:
+            archive.writestr("word/document.xml", "<document/>")
+            archive.writestr("word/vbaProject.bin", b"macro")
+        source.body = stream.getvalue()
+    scanner = Mock()
+    scanner.scan.return_value = "test-virus" if kind == "virus" else None
+    monkeypatch.setattr(service, "make_scanner", Mock(return_value=scanner))
+    mcp = call(
+        files.connection, "upload_document", project_id=10, file=source_ref(filename)
+    )
+    web = files.connection.client.post(
+        "/api/v1/documents/upload-document",
+        data={"project_id": 10},
+        files={"file": (filename, source.body)},
+        headers={"Authorization": f"Bearer {files.connection.web_token}"},
+    )
+    assert mcp["isError"] is True
+    assert mcp["structuredContent"]["status_code"] == web.status_code == 400
+    assert mcp["structuredContent"]["message"] == web.json()["detail"]
+    assert scanner.scan.call_count == 2  # 각 경로에서 한 번씩만 검사한다.
+    assert files.portal.call(files.redis.keys, "documents:upload:*") == []
+    service._send_task.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

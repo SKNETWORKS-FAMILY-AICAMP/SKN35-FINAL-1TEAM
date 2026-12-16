@@ -1,6 +1,7 @@
-# MCP 채팅 첨부파일 업로드와 다운로드
+# MCP 채팅 첨부파일 업로드·분석과 다운로드
 
-업로드는 OAuth로 인증한 `upload_document` 도구가 채팅 첨부파일 원본을 받아 기존 문서 서비스로 저장한다.
+업로드는 OAuth로 인증한 `upload_document` 도구가 채팅 첨부파일 원본을 받아 기존 문서 서비스로 검사·저장하고
+문서 분석·영향 팀 판정·3줄 요약 파이프라인을 시작한다. 결과는 승인 요청 전 단계까지만 제공한다.
 사용자가 별도 페이지에 방문해 파일을 다시 선택하지 않는다. 다운로드는 기존의 5분 링크 방식이다.
 
 ## 클라이언트 지원 범위
@@ -23,15 +24,91 @@
 | 도구 | 인자 | 추가 OAuth scope | 결과 |
 | --- | --- | --- | --- |
 | `whoami` | 없음 | 없음 | 현재 사용자 식별 정보 |
+| `list_my_projects` | 없음 | 없음 | 현재 사용자 소속 프로젝트 ID·이름·상태·생성일·역할 |
+| `list_upload_projects` | 없음 | `documents:upload` | 현재 사용자가 멤버인 프로젝트 ID·이름·역할 |
+| `get_document_upload_options` | `project_id` | `documents:upload` | 업로드 필수 인자·제한과 웹 후속 단계의 팀·승인자·문서 선택지 |
 | `list_documents` | `project_id` | `documents:read` | 열람 가능한 HEAD 문서 목록 |
-| `upload_document` | `project_id`, `file`, 선택 `filename` | `documents:upload` | 실제 저장 결과와 `upload_id` |
+| `upload_document` | `project_id`, `file`, 선택 `filename`, `analysis` | `documents:upload` | 검사·저장 후 분석 시작 또는 부족한 인자 안내 |
+| `analyze_uploaded_document` | `project_id`, `upload_id`, 선택 `analysis` | `documents:upload` | 재업로드 없이 분석 재개·기존 분석 재사용 |
+| `get_document_analysis` | `analysis_id`, 선택 `wait_seconds`(0~20, 기본 10) | `documents:upload` | 진행 상태·변경 분석·영향 팀·3줄 요약·실패 사유 |
 | `download_document` | `version_id` | `documents:read` | 다운로드 URL·만료 시각·resource_link |
 
 파일 HTTP 경로는 `GET /mcp/files/downloads/{ticket}`만 제공한다.
 기존 `/mcp/files/uploads/{ticket}` GET/POST와 `prepare_document_upload`, `get_document_upload_status` 도구는 제거했다.
 웹 화면의 기존 `/api/v1/documents/upload-document`와 문서 서비스 로직은 그대로다.
 
+## 업로드 값 조회와 누락 처리
+
+1. `project_id`를 모르면 `list_upload_projects()`로 실제 소속 프로젝트를 조회한다.
+2. 사용자가 지정한 프로젝트를 식별한 뒤 `get_document_upload_options(project_id)`를 호출한다.
+   `upload.arguments`의 프로젝트 ID, 클라이언트의 첨부파일 참조, 확인한 `analysis` 선택값을 `upload_document`에 전달한다.
+   허용 확장자·최대 크기는 공통 문서 가드레일의 설정을 반환한다.
+3. 프로젝트가 여러 개여서 구분할 수 없으면 사용자에게 프로젝트 이름을 묻는다.
+   파일이 없으면 첨부를 요청하고, 파일명을 모든 출처에서 찾지 못하면 원본 파일명을 묻는다.
+   사용자·회사·권한 정보는 OAuth에서 얻으므로 사용자에게 ID나 비밀번호를 요청하지 않는다.
+4. 프로젝트·첨부파일 필수 인자를 빠뜨린 호출은 MCP 입력 스키마가 거절한다. 없는 값이나 ID를 임의로 생성하지 않는다.
+   MCP 서버는 조회 결과·검증 오류를 반환하고, 대화와 추가 질문은 GPT가 수행한다.
+
+`web_analysis`는 기존 웹 분석 API에 필요한 선택지이며 `input_schema`에 MCP `analysis` 객체의 스키마를 제공한다.
+`upload_document` 또는 `analyze_uploaded_document`의 **`analysis` 객체 안에** 팀·승인 후보·문서 선택값을 넣는다.
+승인자의 `to_user_id`는 일반 사용자 ID가 아닌 `project_member_id`이다. 자기 승인 시 현재 멤버 ID를 사용한다.
+팀은 기존 `can_upload` 권한으로 필터링한다. 기존 문서는 `documents:read` scope가 있는 경우에만 조회하고,
+열람 가능하며 현재 사용자가 새 버전을 제출할 수 있고 승인 대기 중이지 않은 문서의 HEAD ID를 반환한다.
+승인 생략 문서는 `self_approval_allowed`를 반환한다. 조회 이후에도 실제 웹 분석·제출 시 권한과 HEAD를 다시 검사한다.
+`web_analysis.available_via_mcp`는 `true`다. 분석 시작·결과 조회 도구만 제공하며 승인 요청 도구는 제공하지 않는다.
+
+## 웹 API 인자와 MCP 분석 흐름
+
+`documents.service.start_document_analysis()`와 `DocumentAnalysisRequest`를 재사용한다.
+서비스의 `/documents/upload-document`와 `/documents/document-analysis` REST 경로를 네트워크로 다시 호출하지 않고,
+MCP 인증 사용자와 같은 서비스 함수를 사용한다. 웹의 처리 순서는 변경하지 않는다.
+
+| 웹 분석 인자 | MCP 입력/결정 방법 |
+| --- | --- |
+| `upload_id` | 업로드 결과를 서버가 전달하며, 질문 후 재개할 때 같은 ID를 사용 |
+| `project_id` | `list_upload_projects`로 조회 후 사용자 의도에 맞는 프로젝트 선택 |
+| `project_team_id` | `analysis.project_team_id`; 생략하면 신규는 본인 소속 팀, 기존은 선택한 HEAD 소유 팀 |
+| `to_user_id` | `analysis.to_user_id`; `project_member_id`이며 자기 승인·승인 생략 또는 단일 후보는 서버에서 결정 |
+| `document_id`, `base_version_id` | 기존 문서 선택. 기준 버전이 생략되면 조회한 현재 HEAD 사용. 서비스가 다시 HEAD 일치를 검증 |
+| `name`, `document_grade` | 선택값. 기본은 원본 파일명과 `PROJECT_PRIVATE` |
+
+`analysis.document_mode`는 MCP에서 신규(`new`)/기존 문서(`existing`) 의도를 확인하는 값이다.
+기존 문서 ID가 있으면 `existing`으로 식별하며, 둘 다 없으면 사용자의 선택을 요청한다.
+`to_user_id`를 분석 인자로 사용해도 승인 요청·알림 발송은 하지 않는다.
+기존 문서의 조회·분석 및 결과 조회에는 추가로 `documents:read` scope가 필요하다.
+
+1. 업로드와 동기 가드레일 검사가 끝나면 기존 `documents.prepare_upload` 작업이 사전 파싱·마스킹·인젝션 검사를 수행한다.
+2. 선택값이 준비되면 기존 분석 서비스를 호출한다. 부족하면 `workflow_status: needs_input`과 `missing_fields`의 질문을 사용자에게 전달한다.
+   답변 뒤 `analyze_uploaded_document`를 호출하며 파일을 다시 다운로드하지 않는다.
+3. 분석 서비스는 `documents.analyze_version`을 등록한다. 워커가 사전 파싱 캐시를 재사용하고 HEAD 변경 분석을 수행한다.
+4. 분석 성공 후 기존 워커가 `impact.summarize`, `impact.judge`를 등록한다. 요약과 영향 팀 결과는 서로 따로 준비될 수 있다.
+5. `processing` 응답의 `next_action`에 따라 `get_document_analysis`를 조회한다.
+   최대 20초까지만 기다리며, 대기 중 DB 연결을 닫고 매 조회에서 토큰·권한·소유권을 다시 검사한다.
+6. 완성된 결과 또는 실패 사유를 GPT가 사용자에게 설명한다. DB 문서 버전·승인 요청 생성 및 자동 HEAD 반영은 하지 않는다.
+
+| 상태 | 사용자에게 안내할 내용 |
+| --- | --- |
+| `uploaded` + `workflow_status: needs_input` | 파일 검사·저장은 완료. `missing_fields`를 질문하고 같은 파일로 분석 재개 |
+| `processing` | 분석 또는 영향 팀·요약 처리 중. `next_action`으로 이어서 조회 |
+| `completed` | 분석과 후속 작업 완료. `analysis`·`impact`를 설명하고 승인 요청 전에 멈춤 |
+| `completed_with_errors` | 완료된 결과와 `issues`의 실패 사유를 함께 설명. 대체 판정은 확정 결과처럼 안내하지 않음 |
+| `failed` | `stage`와 `message`의 실제 실패 사유 설명. 분석 인자 오류면 반환된 `upload_id`로 수정·재개 |
+
+같은 업로드·같은 분석 조건은 Redis의 MCP 분석 매핑과 시작 잠금으로 기존 분석을 재사용한다.
+이미 시작한 분석의 조건을 바꾸면 409를 반환한다. 결과 조회는 작업을 다시 등록하지 않는다.
+실행에는 기존 Celery 분석·파싱·기본 큐 워커와 Redis가 필요하다.
+요약·판정 LLM이 설정되지 않거나 실패한 경우 빈 요약/대체 팀 목록을 전체 성공으로 처리하지 않는다.
+
 ## 파일 입력 계약
+
+클라이언트에 노출되는 도구 스키마와 서버의 MCP 입력 스키마는 다를 수 있다.
+`openai/fileParams`를 처리하는 플러그인 전송 계층은 `file`을 절대 로컬 파일 경로를 받는
+문자열 인자로 표시할 수 있다. 이 경우 GPT는 사용자가 첨부한 실제 파일의 경로로 도구를 호출한다.
+전송 계층이 원본을 업로드하고 아래의 `download_url`/`file_id` 객체로 변환한다.
+이는 원격 Heady 서버가 GPT 실행 환경의 로컬 파일을 직접 여는 방식이 아니다.
+경로와 HTTPS 객체의 형식 차이만 보고 호출을 생략하거나 사용자에게 별도 웹 업로드를 요구하지 않는다.
+실제 호출에서 전송 계층이 변환하지 않아 오류가 발생한 경우에는 오류를 확인하고 플러그인의
+파일 전송 지원을 점검한다. 서버가 클라이언트의 로컬 경로를 읽도록 허용하지 않는다.
 
 `file`은 모델이 원본 파일을 텍스트로 재작성하는 인자가 아니라 클라이언트가 채우는 첨부파일 객체다.
 네 속성을 모두 string으로 스키마에 선언하고 `download_url`, `file_id`만 필수로 둔다.
@@ -44,14 +121,31 @@
     "file_id": "file-example",
     "mime_type": "application/pdf",
     "file_name": "요구사항.pdf"
-  }
+  },
+  "analysis": {"document_mode": "new", "project_team_id": 11, "to_user_id": 81}
 }
 ```
 
 `file_name`이 생략되면 선택 인자 `filename` 또는 원본 HTTP Content-Disposition의 파일명을 사용한다.
 어느 곳에도 올바른 파일명이 없으면 오류를 반환해 원본 파일명을 요청한다. 확장자를 임의로 바꾸지 않는다.
 `mime_type`은 힌트이며 기존 문서 서비스의 파일 내용 검증을 대신하지 않는다.
-서버 로컬 경로·채팅의 내부 경로·Base64·추출 텍스트를 파일 원본 대신 받지 않는다.
+서버는 로컬 경로 문자열·Base64·추출 텍스트를 파일 원본 대신 받지 않는다.
+클라이언트 전송 계층에 실제 첨부 경로를 넘기는 것은 위의 정상 파일 입력 과정이다.
+
+## S3 temp 저장과 워커 설정
+
+MCP와 웹은 모두 `documents.service.upload_document_file()`을 사용한다.
+`STORAGE_BACKEND=s3`이면 `S3Storage.save()`가 원본을
+`s3://<S3_BUCKET>/company_<company_id>/temp/<upload_id>.<확장자>`에 저장한다.
+저장 후 객체 존재를 확인한 다음 Redis 업로드 기록과 `documents.prepare_upload`를 등록한다.
+분석 인자가 준비되면 같은 객체 키를 Redis 분석 기록의 `file_path`에 담아
+`documents.analyze_version`을 등록한다. 워커에는 첨부 URL이나 수신용 로컬 임시 경로를 넘기지 않는다.
+워커가 `get_storage().open(file_path)`로 원본을 내려받아 파싱한다.
+
+MCP API와 파싱·LLM 워커에 같은 `STORAGE_BACKEND=s3`, `S3_BUCKET`, `AWS_REGION` 및
+해당 버킷의 읽기·쓰기 권한을 설정해야 한다. `S3_REQUIRE_VERSIONING=true`이면 버킷 버전 관리도 필요하다.
+저장소를 local로 두면 S3 업로드가 발생하지 않는다. local 개발에서는 API와 워커가 같은 저장 폴더를 공유해야 한다.
+업로드 후 분석 재개 시 원본이 없으면 오류를 반환하며 새 분석을 등록하지 않는다.
 
 ## 사용자 업로드부터 완료까지
 
@@ -71,20 +165,26 @@
    수신 중에 연결이 폐기·만료·회전되거나 scope를 잃었으면 저장을 거절한다.
 8. 기존 `documents.service.upload_document_file()`을 호출한다. 프로젝트 멤버 권한을 다시 검사하고
    파일명·50MB 제한·허용 확장자·내용·설정된 바이러스 스캐너를 검증한 뒤 원본의 SHA-256 해시를 계산한다.
+   웹과 MCP는 공통 `doc_guard.file_guard.check_filename()`과 `check_file()`을 사용한다.
+   첨부 어댑터의 URL·DNS·TLS·전송 시간·스트리밍 크기 검사는 파일을 안전하게 받기 위한 검사로 유지한다.
+   파일 본문 가드레일과 바이러스 스캔은 저장 단계에서 한 번 실행한다.
 9. 회사별 local/S3 임시 영역에 UUID 이름으로 원본을 저장하고, 기존
    `documents:upload:{upload_id}` Redis 키에 소유자·회사·프로젝트·원본명·크기·해시·저장소 키를 24시간 보관한다.
    기존 사전 파싱 작업 등록도 실행한다. 업로드 전송권이나 브라우저 완료 상태 기록은 생성하지 않는다.
-10. 같은 MCP 호출의 응답으로 `status: uploaded`, `upload_id`, 원본 파일명·크기·프로젝트 ID를 반환한다.
-    AI는 실제 성공 응답을 받은 후 완료를 안내한다. 성공·실패·취소 후 수신용 임시 파일과 소켓을 정리한다.
+10. 같은 호출에서 분석 인자를 확인해 기존 분석 파이프라인을 시작한다. `upload_id`, `analysis_id`, 진행 상태와
+    다음 조회 도구를 반환한다. 입력이 부족하면 파일 저장 결과와 질문을 반환한다. 수신용 임시 파일·소켓은 정리한다.
 
 ```json
 {
-  "status": "uploaded",
+  "status": "processing",
+  "stage": "analysis",
+  "analysis_id": 123456,
   "project_id": 10,
   "upload_id": "32자리 UUID hex",
   "original_filename": "요구사항.pdf",
   "file_size": 204800,
-  "message": "첨부파일을 임시 저장했습니다. 문서 분석·제출은 별도입니다."
+  "approval_requested": false,
+  "next_action": {"tool": "get_document_analysis", "arguments": {"analysis_id": 123456}, "retry_after_seconds": 2}
 }
 ```
 
@@ -92,17 +192,43 @@
 서명된 다운로드 URL·OAuth 토큰·내부 저장소 키는 응답에 포함하지 않는다.
 다시 호출하면 새 업로드가 생성되므로 성공한 요청을 불필요하게 재실행하지 않는다.
 
-**업로드 완료는 기존 웹과 같은 임시 원본 저장 단계다.** document_version을 생성하거나 분석·승인 요청까지 완료하지 않는다.
-후속 분석/제출은 기존 `upload_id`를 사용한다. 해당 단계의 MCP 도구는 이번 변경에 포함하지 않는다.
+파일은 기존 웹과 같은 임시 원본 영역에 보관한다. 분석 결과를 보여줄 때까지 `document_version`이나 승인 요청은 생성하지 않는다.
+파싱·개인정보 마스킹·프롬프트 인젝션 검사는 웹과 동일한 사전 파싱/분석 워커에서 처리한다.
+`uploaded`나 `processing` 응답은 전체 분석 완료가 아니다. `completed` 또는 실패 상태까지 조회한다.
 
 ## 첨부파일 수신 정책
 
+`download_url`의 호스트가 항상 특정 DNS 이름이라고 가정하지 않는다.
+`MCP_ATTACHMENT_DOWNLOAD_HOSTS`는 정확한 DNS 이름 또는 `*.domain` 형태를 지원한다.
+기본값 `*.oaiusercontent.com`은 `files.oaiusercontent.com`,
+`sdmntprcentralus.oaiusercontent.com`, `sdmntprwestcentralus.oaiusercontent.com` 등
+지역별로 바뀌는 OpenAI 파일 호스트를 함께 허용한다.
+OpenAI의 [네트워크 안내](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps)도 파일 업로드에 `*.oaiusercontent.com` 허용을 안내한다.
+
+와일드카드는 앞의 `*.`만 지원하며 DNS 이름의 점 경계를 검사한다.
+`oaiusercontent.com.evil.com`, `eviloaiusercontent.com`, `*.com`, `*`는 허용하지 않는다.
+`*.oaiusercontent.com`은 루트 `oaiusercontent.com`을 포함하지 않는다. 루트가 필요하면 별도로 지정한다.
+기존 `.env`에 정확한 호스트 목록이 있으면 새 기본값을 덮어쓰므로 아래 설정으로 변경하고
+백엔드를 재시작해야 한다. 다른 AI 클라이언트의 호스트는 신뢰할 수 있는 정확한 이름/도메인을 별도로 추가한다.
+
+수신 전 거절은 `stage=attachment`와 다음 `error_code`로 구분한다.
+
+| error_code | 확인할 내용 |
+| --- | --- |
+| `attachment_host_not_allowed` | `received_host`를 서버의 `MCP_ATTACHMENT_DOWNLOAD_HOSTS`와 대조한다. 신뢰 확인 후 설정하고 서버를 재시작한다. |
+| `attachment_https_required` | HTTPS URL 대신 로컬 경로·sandbox 경로·HTTP 링크 등이 전달되었다. 플러그인 파일 전송 계층을 확인한다. |
+| `attachment_invalid_url` | URL 파싱 실패·잘못된 포트·공백/제어 문자 등 입력 형식을 확인한다. |
+| `attachment_unsafe_url` | IP 주소·사용자 정보·443 외 포트·프래그먼트가 포함되었다. 정상 첨부파일 링크를 다시 발급한다. |
+
+진단 응답과 경고 로그에는 거절 코드와 안전한 형식의 호스트명만 기록한다.
+서명 URL의 경로·쿼리·인증 정보는 반환하거나 기록하지 않는다. 이 단계의 거절은 다운로드·S3 저장·워커 등록 전에 발생한다.
+
 ```dotenv
-MCP_ATTACHMENT_DOWNLOAD_HOSTS=["files.oaiusercontent.com"]
+MCP_ATTACHMENT_DOWNLOAD_HOSTS=["*.oaiusercontent.com"]
 MCP_ATTACHMENT_DOWNLOAD_TIMEOUT_SECONDS=90
 ```
 
-- 허용 목록은 정확한 DNS 호스트명이다. 다른 AI 호스트가 파일 참조를 제공하면 실제 다운로드 호스트를 관리자가 추가한다.
+- 허용 목록은 정확한 DNS 이름 또는 `*.domain`이다. 다른 AI 호스트가 파일 참조를 제공하면 관리자가 추가한다.
   사용자 인자로 허용 목록을 바꾸거나 임의의 웹 URL을 가져오지 않는다.
 - HTTPS 443만 허용하며 URL 자격 증명·IP 리터럴·fragment·잘못된 포트·제어 문자를 거절한다.
 - DNS에서 사설망·loopback·link-local·multicast 주소가 섞이면 거절한다. 확인한 공개 IP에 연결하고 원래 호스트명으로 TLS 인증서/SNI를 검증한다.
@@ -125,4 +251,6 @@ MCP_ATTACHMENT_DOWNLOAD_TIMEOUT_SECONDS=90
 
 테스트는 실제 MCP SDK·FastAPI·SQLite·가짜 Redis·HTTP 수신 모의 객체·임시 local/S3 모의 저장소로 검증한다.
 OAuth 승인부터 직접 업로드, 파일 입력 스키마, 수신 전/후 권한 검사, 원본 보존, 크기·시간·URL 제한, 실패 정리와 다운로드 회귀를 검사한다.
+실제 파싱·변경 분석 워커와 MCP 연결, 누락 인자 재개, 중복 분석 방지, 부분 결과, 실패 사유 및 승인 요청 미생성도 검증한다.
+LLM 응답은 테스트 대역으로 검증하며 실제 외부 LLM 호출은 테스트에서 실행하지 않는다.
 외부 AI 계정의 실제 첨부파일 전달은 배포 후 확인해야 한다. OAuth 설정과 DB 전환(`00_sync_schema.sql`) 방법은 [OAuth 가이드](README.md)를 참고한다.
