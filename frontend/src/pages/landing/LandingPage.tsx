@@ -13,7 +13,7 @@ import ProblemSection from './ProblemSection'
 
 const FOOTER_LINKS = [
   { href: '#flow', label: '작동 방식' },
-  { href: '#screens', label: '화면' },
+  { href: '#screens', label: '실제 화면' },
   { href: '#principles', label: '원칙' },
   { href: '#faq', label: 'FAQ' },
 ]

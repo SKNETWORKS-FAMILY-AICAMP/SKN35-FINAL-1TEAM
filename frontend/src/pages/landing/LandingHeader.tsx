@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
 import { hasSession } from '../../hooks/useAuth'
 
 const SECTION_LINKS = [
   { href: '#flow', label: '작동 방식' },
-  { href: '#screens', label: '화면' },
+  { href: '#screens', label: '실제 화면' },
   { href: '#principles', label: '원칙' },
   { href: '#faq', label: 'FAQ' },
 ]
@@ -16,6 +16,7 @@ function LandingHeader() {
   const [scrolled, setScrolled] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const signedIn = hasSession()
+  const headerRef = useRef<HTMLElement>(null)
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > SCROLLED_OFFSET)
@@ -24,8 +25,29 @@ function LandingHeader() {
     return () => window.removeEventListener('scroll', onScroll)
   }, [])
 
+  // 모바일 메뉴: Esc·메뉴 바깥을 누르면 닫히고, 열려 있는 동안 뒤 페이지는 스크롤되지 않는다
+  useEffect(() => {
+    if (!menuOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false)
+    }
+    const onPointer = (e: PointerEvent) => {
+      if (!headerRef.current?.contains(e.target as Node)) setMenuOpen(false)
+    }
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    document.addEventListener('keydown', onKey)
+    document.addEventListener('pointerdown', onPointer)
+    return () => {
+      document.body.style.overflow = prevOverflow
+      document.removeEventListener('keydown', onKey)
+      document.removeEventListener('pointerdown', onPointer)
+    }
+  }, [menuOpen])
+
   return (
     <header
+      ref={headerRef}
       className={`fixed inset-x-0 top-0 z-50 transition-colors duration-300 ${scrolled ? 'border-b border-foreground-50/10 bg-background-950/80 backdrop-blur-xl' : 'border-b border-transparent'}`}
     >
       <div className="mx-auto flex h-[68px] w-full max-w-[1280px] items-center justify-between px-5 md:h-[76px] md:px-10">
@@ -60,9 +82,10 @@ function LandingHeader() {
           <button
             type="button"
             onClick={() => setMenuOpen((open) => !open)}
-            aria-label="메뉴"
+            aria-label={menuOpen ? '메뉴 닫기' : '메뉴 열기'}
             aria-expanded={menuOpen}
-            className="flex h-10 w-10 cursor-pointer items-center justify-center text-foreground-200 md:hidden"
+            aria-controls="landing-mobile-menu"
+            className="flex h-11 w-11 cursor-pointer items-center justify-center text-foreground-200 md:hidden"
           >
             <i className={`${menuOpen ? 'ri-close-line' : 'ri-menu-line'} text-xl`} />
           </button>
@@ -70,7 +93,10 @@ function LandingHeader() {
       </div>
 
       {menuOpen && (
-        <div className="border-t border-foreground-50/10 bg-background-950/95 px-5 pb-6 pt-3 backdrop-blur-xl md:hidden">
+        <div
+          id="landing-mobile-menu"
+          className="border-t border-foreground-50/10 bg-background-950/95 px-5 pb-6 pt-3 backdrop-blur-xl md:hidden"
+        >
           <nav className="flex flex-col" aria-label="모바일 섹션">
             {SECTION_LINKS.map((link) => (
               <a
