@@ -6,7 +6,7 @@ name: company-brain
 
 services:
   postgres:
-    image: pgvector/pgvector:0.8.7-pg16
+    build: ./docker/postgres
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER}

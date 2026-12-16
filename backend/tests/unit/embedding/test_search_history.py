@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 
-from app.intelligence.embedding.search import _latest_per_text
+from app.intelligence.embedding.search import _fuse_rankings, _latest_per_text
 
 
 def _row(document_id, text_hash, version_number, distance):
@@ -23,3 +23,15 @@ def test_same_text_across_versions_is_kept_once_as_latest_with_version_list():
     assert versions[(4, "a")] == (1, 2, 3)
     assert versions[(4, "b-old")] == (1,)
     assert versions[(5, "a")] == (1,)
+
+
+def test_hybrid_fuses_same_text_across_rankings_and_keeps_latest_version():
+    older = SimpleNamespace(document_id=4, text_hash="a", version_number=1, chunk_id=10)
+    latest = SimpleNamespace(document_id=4, text_hash="a", version_number=3, chunk_id=11)
+    unrelated = SimpleNamespace(document_id=5, text_hash="a", version_number=2, chunk_id=12)
+
+    rows, versions, scores = _fuse_rankings([older, unrelated], [latest], scope="approved", candidates=20)
+
+    assert rows == [latest, unrelated]
+    assert versions[(4, "a")] == (1, 3)
+    assert scores == {11: 2 / 61, 12: 1 / 62}

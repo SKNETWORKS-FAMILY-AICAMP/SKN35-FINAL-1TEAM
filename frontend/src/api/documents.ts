@@ -3,6 +3,16 @@ import { queryOptions } from '@tanstack/react-query'
 import { request } from './client'
 
 export type Scope = '사내 공개' | '프로젝트 내부' | '팀 내부' | '외부 공유'
+// 공개 범위 뜻 (목록 배지 툴팁·업로드 선택지 설명). 좁은 범위부터 넓은 범위 순서
+export const SCOPE_OPTIONS: Scope[] = ['팀 내부', '프로젝트 내부', '사내 공개', '외부 공유']
+
+export const SCOPE_DESC: Record<Scope, string> = {
+  '팀 내부': '소유 팀만 열람 · 영향 알림도 팀 내부',
+  '프로젝트 내부': '프로젝트 멤버와 소유 팀 (기본값)',
+  '사내 공개': '프로젝트 밖 사내 구성원도 열람·검색',
+  '외부 공유': '초대된 게스트까지 열람·검색',
+}
+
 export type FileExt = 'DOCX' | 'PPTX' | 'XLSX' | 'MD' | 'PDF' | 'HWP' | 'HWPX' | 'TXT'
 
 // 변경 보기 (CHG-06) = backend/app/pipeline/diff/view.py 의 ChangeView.
@@ -241,13 +251,21 @@ export interface DocumentReview {
 
 // GET /documents/document-version/{version_id} = backend DocumentVersionAnalysisResult
 // DB 버전 하나의 문서·파일·승인 정보와 승인 요청 때 저장한 분석 결과 (Redis·원본 파일 없이 읽는다)
-export type DocumentGrade = 'COMPANY_PUBLIC' | 'PROJECT_PRIVATE' | 'TEAM_PRIVATE' | 'EXTERNAL_SHARED'
+export type DocumentGrade =
+  'COMPANY_PUBLIC' | 'PROJECT_PRIVATE' | 'TEAM_PRIVATE' | 'EXTERNAL_SHARED'
 
 export const GRADE_TO_SCOPE: Record<DocumentGrade, Scope> = {
   COMPANY_PUBLIC: '사내 공개',
   PROJECT_PRIVATE: '프로젝트 내부',
   TEAM_PRIVATE: '팀 내부',
   EXTERNAL_SHARED: '외부 공유',
+}
+
+export const SCOPE_TO_GRADE: Record<Scope, DocumentGrade> = {
+  '사내 공개': 'COMPANY_PUBLIC',
+  '프로젝트 내부': 'PROJECT_PRIVATE',
+  '팀 내부': 'TEAM_PRIVATE',
+  '외부 공유': 'EXTERNAL_SHARED',
 }
 
 export interface VersionDetail {
@@ -320,7 +338,9 @@ export function reviewFromVersion(detail: VersionDetail, extra?: DocumentReview)
     overwrite: detail.overwrite ?? { count: 0, message: '' },
     pii: detail.pii ?? undefined,
     parser: {
-      engine: detail.parser ? `${detail.parser.name} ${detail.parser.version}` : (extra?.parser.engine ?? ''),
+      engine: detail.parser
+        ? `${detail.parser.name} ${detail.parser.version}`
+        : (extra?.parser.engine ?? ''),
       paragraphCount: extra?.parser.paragraphCount ?? 0,
     },
     view: detail.view ?? extra?.view ?? EMPTY_VIEW,
@@ -335,6 +355,37 @@ export const REVIEW_MOCKED = import.meta.env.DEV && import.meta.env.VITE_API_MOC
 // 문서를 여는 주소. 실서버는 HEAD 버전 상세(/versions/:id), 목업은 문서 기준 검토 화면
 export function documentPath(doc: Pick<DocumentSummary, 'id' | 'headVersionId'>): string {
   return REVIEW_MOCKED ? `/documents/${doc.id}` : `/versions/${doc.headVersionId}`
+}
+
+// 문서 이력 (사이드 패널). GET /documents/{document_id}/history = 백엔드 요청 중 (지금은 목업)
+// 최신순. 버전 제출·승인·반려·취소·승인권자 변경·자동 반영·변경 요청·공개 범위 변경
+export type DocumentHistoryType =
+  | 'SUBMITTED'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'CANCELED'
+  | 'APPROVER_CHANGED'
+  | 'AUTO_APPLIED'
+  | 'CHANGE_REQUESTED'
+  | 'CHANGE_REQUEST_CLOSED'
+  | 'GRADE_CHANGED'
+
+export interface DocumentHistoryEvent {
+  id: string
+  type: DocumentHistoryType
+  at: string // ISO
+  actor: string // 한 사람 이름 (자동 반영이면 "시스템")
+  version_number: number | null
+  version_id: number | null // 있으면 그 버전 변경 보기로 이동
+  detail: string | null // 반려 사유·변경 요청 내용·"프로젝트 내부 → 사내 공개" 등
+}
+
+export const historyQueries = {
+  ofDocument: (documentId: number) =>
+    queryOptions({
+      queryKey: ['documents', documentId, 'history'],
+      queryFn: () => request<DocumentHistoryEvent[]>(`/documents/${documentId}/history`),
+    }),
 }
 
 export const documentQueries = {
@@ -414,6 +465,7 @@ export interface StartAnalysisBody {
   projectId: number
   projectTeamId: number | null // 팀 없는 PM 이 올리는 새 문서는 null (보내지 않는다)
   approverMemberId: number // 승인자의 project_member_id
+  scope: Scope // 공개 범위. 백엔드 document_grade 로 보낸다 (안 보내면 프로젝트 내부)
   // 기존 문서의 새 버전일 때만 둘 다 보낸다 (없으면 새 문서)
   documentId?: number
   baseVersionId?: number
@@ -427,6 +479,7 @@ export function startDocumentAnalysis(body: StartAnalysisBody) {
   form.append('project_id', String(body.projectId))
   if (body.projectTeamId != null) form.append('project_team_id', String(body.projectTeamId))
   form.append('to_user_id', String(body.approverMemberId))
+  form.append('document_grade', SCOPE_TO_GRADE[body.scope])
   if (body.documentId != null && body.baseVersionId != null) {
     form.append('document_id', String(body.documentId))
     form.append('base_version_id', String(body.baseVersionId))

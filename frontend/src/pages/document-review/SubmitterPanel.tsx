@@ -61,7 +61,7 @@ function SubmitterPanel({ review, onNotify }: SubmitterPanelProps) {
         <h2 className="text-subtitle font-semibold text-foreground-50">내 제출</h2>
         <p className="mt-2 text-body text-foreground-400">
           {review.status === 'CANCELED'
-            ? '제출을 취소했습니다. 다시 올리려면 변경 제출에서 새로 제출하세요.'
+            ? '제출을 취소했습니다. 다시 올리려면 문서 업로드에서 새로 올려 주세요.'
             : review.status === 'REJECTED'
               ? '반려된 제출입니다. 사유를 확인하고 처음부터 다시 제출하세요.'
               : '승인되어 HEAD에 반영되었습니다.'}

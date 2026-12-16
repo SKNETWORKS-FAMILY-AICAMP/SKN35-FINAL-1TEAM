@@ -2,8 +2,16 @@ import { useQuery } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
 
-import { documentPath, documentQueries, type FileExt, type Scope } from '../api/documents'
+import {
+  documentPath,
+  documentQueries,
+  SCOPE_DESC,
+  type DocumentSummary,
+  type FileExt,
+  type Scope,
+} from '../api/documents'
 import Badge, { type BadgeTone } from '../components/Badge'
+import DocumentHistoryDrawer from '../components/DocumentHistoryDrawer'
 import Page from '../components/Page'
 import { QueryError, SkeletonRows } from '../components/QueryState'
 import SelectBox from '../components/SelectBox'
@@ -18,14 +26,6 @@ const SCOPE_TONE: Record<Scope, BadgeTone> = {
   '외부 공유': 'accent',
 }
 
-// 공개 범위 뜻은 배지에 마우스를 올리면 보인다
-const SCOPE_DESC: Record<Scope, string> = {
-  '사내 공개': '프로젝트 밖 사내 구성원도 열람·검색',
-  '프로젝트 내부': '프로젝트 멤버와 소유 팀 (기본값)',
-  '팀 내부': '소유 팀만 열람 · 영향 알림도 팀 내부',
-  '외부 공유': '초대된 게스트까지 열람·검색',
-}
-
 const EXT_ICON: Partial<Record<FileExt, string>> = {
   PPTX: 'ri-slideshow-line',
   XLSX: 'ri-table-line',
@@ -37,6 +37,7 @@ function DocumentsPage() {
   const [team, setTeam] = useState(ALL_TEAMS)
   const [keyword, setKeyword] = useState('')
   const [pendingOnly, setPendingOnly] = useState(false)
+  const [historyDoc, setHistoryDoc] = useState<DocumentSummary | null>(null)
 
   const {
     data: documents = [],
@@ -119,7 +120,7 @@ function DocumentsPage() {
       {!isLoading && !isError && (
         // 문서는 이름·버전·공개 범위·반영일을 줄 맞춰 비교해야 해서 카드 격자 대신 목록 하나로 보여 준다
         <section className="panel overflow-hidden">
-          <div className="hidden grid-cols-[minmax(0,1fr)_96px_120px_150px_88px] gap-4 border-b border-background-700/60 px-5 py-2.5 text-caption text-foreground-500 lg:grid">
+          <div className="hidden grid-cols-[minmax(0,1fr)_96px_120px_150px_88px] gap-4 border-b border-background-700/60 py-2.5 pl-5 pr-[68px] text-caption text-foreground-500 lg:grid">
             <span>문서</span>
             <span>버전</span>
             <span>공개 범위</span>
@@ -142,10 +143,10 @@ function DocumentsPage() {
           ) : (
             <ul className="divide-y divide-background-800/80">
               {filtered.map((doc) => (
-                <li key={doc.id}>
+                <li key={doc.id} className="flex items-stretch">
                   <Link
                     to={documentPath(doc)}
-                    className="group grid cursor-pointer grid-cols-1 gap-2 px-5 py-3.5 transition hover:bg-background-800/50 lg:grid-cols-[minmax(0,1fr)_96px_120px_150px_88px] lg:items-center lg:gap-4"
+                    className="group grid min-w-0 flex-1 cursor-pointer grid-cols-1 gap-2 px-5 py-3.5 transition hover:bg-background-800/50 lg:grid-cols-[minmax(0,1fr)_96px_120px_150px_88px] lg:items-center lg:gap-4"
                   >
                     <span className="flex min-w-0 items-center gap-3">
                       <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-sm bg-background-800/80 text-lead text-foreground-400">
@@ -182,11 +183,29 @@ function DocumentsPage() {
                       </span>
                     </span>
                   </Link>
+                  <div className="flex w-12 shrink-0 items-start justify-center pt-3.5 lg:items-center lg:pt-0">
+                    <button
+                      type="button"
+                      onClick={() => setHistoryDoc(doc)}
+                      aria-label={`${doc.name} 이력 보기`}
+                      title="이력 보기"
+                      className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-sm text-foreground-500 transition hover:bg-background-800 hover:text-foreground-100"
+                    >
+                      <i className="ri-history-line text-lead" />
+                    </button>
+                  </div>
                 </li>
               ))}
             </ul>
           )}
         </section>
+      )}
+      {historyDoc && (
+        <DocumentHistoryDrawer
+          documentId={historyDoc.documentId}
+          documentName={historyDoc.name}
+          onClose={() => setHistoryDoc(null)}
+        />
       )}
     </Page>
   )

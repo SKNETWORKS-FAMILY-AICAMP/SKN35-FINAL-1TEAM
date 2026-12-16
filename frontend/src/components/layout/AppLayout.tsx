@@ -1,13 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Navigate, Outlet, useLocation } from 'react-router'
 
 import { authQueries } from '../../api/auth'
 import { useLogout, useSession } from '../../hooks/useAuth'
 import { useNotificationSocket } from '../../hooks/useNotificationSocket'
 import { useApplyTheme } from '../../hooks/useTheme'
-import { useToast } from '../../hooks/useToast'
-import Toast from '../Toast'
+import { useLiveToasts } from '../../hooks/useLiveToasts'
+import LiveToasts from '../LiveToasts'
 import Header from './Header'
 import NoProjectScreen from './NoProjectScreen'
 import Sidebar from './Sidebar'
@@ -17,7 +17,7 @@ import StandaloneShell from './StandaloneShell'
 const NO_PROJECT_PATHS = ['/admin']
 
 // 데스크톱 사이드바 접힘 상태는 브라우저에 남겨 다음 방문에도 유지한다
-const SIDEBAR_KEY = 'hedy.sidebarCollapsed'
+const SIDEBAR_KEY = 'heady.sidebarCollapsed'
 
 function useSidebarCollapsed() {
   const [collapsed, setCollapsed] = useState(() => {
@@ -57,12 +57,17 @@ function AppLayout() {
   const logout = useLogout()
   const { data: me } = useQuery(authQueries.me())
   useApplyTheme()
-  const toast = useToast()
-  const showReminder = toast.show
+  // 실시간 알림은 오른쪽 위 토스트로. 알림 페이지를 보고 있을 때는 목록이 바로 갱신되니 띄우지 않는다
+  const live = useLiveToasts()
+  const onNotificationsPage = location.pathname.startsWith('/notifications')
+  const { push: pushLive, pushReminder } = live
   useNotificationSocket(
-    useCallback(
-      (count: number) => showReminder(`응답하지 않은 변경 알림 ${count}건이 2일 지났습니다`),
-      [showReminder],
+    useMemo(
+      () => ({
+        onReminder: onNotificationsPage ? undefined : pushReminder,
+        onNotification: onNotificationsPage ? undefined : pushLive,
+      }),
+      [onNotificationsPage, pushLive, pushReminder],
     ),
   )
 
@@ -116,7 +121,7 @@ function AppLayout() {
           <Outlet />
         </main>
       </div>
-      <Toast message={toast.message} textSize="text-small" />
+      <LiveToasts items={live.items} onDismiss={live.dismiss} onPause={live.setPaused} />
     </div>
   )
 }

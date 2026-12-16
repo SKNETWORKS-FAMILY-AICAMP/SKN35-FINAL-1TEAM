@@ -1,7 +1,7 @@
 import { useState, type DragEvent } from 'react'
 import { Link } from 'react-router'
 
-import type { DocumentSummary } from '../../api/documents'
+import { SCOPE_DESC, SCOPE_OPTIONS, type DocumentSummary, type Scope } from '../../api/documents'
 import type { Approver } from '../../api/project'
 import type { ApprovalMode, SubmissionMode } from '../../api/submissions'
 import SelectBox from '../../components/SelectBox'
@@ -51,6 +51,10 @@ interface UploadStepProps {
   onModeChange: (mode: SubmissionMode) => void
   onDocumentChange: (documentId: string) => void
   onApproverChange: (projectMemberId: number) => void
+  scope: Scope
+  previousScope: Scope | undefined // 기존 문서의 지금 공개 범위 (새 문서면 없음)
+  teamScopeAllowed: boolean
+  onScopeChange: (scope: Scope) => void
   onStart: () => void
 }
 
@@ -59,9 +63,11 @@ function ModeOption({
   disabled = false,
   title,
   desc,
+  role,
   onClick,
 }: {
   selected: boolean
+  role?: 'radio'
   disabled?: boolean
   title: string
   desc: string
@@ -70,6 +76,8 @@ function ModeOption({
   return (
     <button
       type="button"
+      role={role}
+      aria-checked={role ? selected : undefined}
       onClick={onClick}
       disabled={disabled}
       className={`cursor-pointer rounded-md border px-3.5 py-3 text-left transition disabled:cursor-not-allowed disabled:opacity-40 ${selected ? 'border-primary-500/50' : 'border-background-600/70 hover:border-background-500'}`}
@@ -104,6 +112,10 @@ function UploadStep({
   onModeChange,
   onDocumentChange,
   onApproverChange,
+  scope,
+  previousScope,
+  teamScopeAllowed,
+  onScopeChange,
   onStart,
 }: UploadStepProps) {
   const [dragging, setDragging] = useState(false)
@@ -255,18 +267,52 @@ function UploadStep({
                   ))}
                 </SelectBox>
               </label>
-              <label className="block">
-                <span className="mb-1 block text-caption text-foreground-500">기준 버전 선택</span>
-                <SelectBox>
-                  <option>HEAD v{selectedDoc.version} (자동 기록)</option>
-                  <option>메신저로 받음 · 직접 선택</option>
-                </SelectBox>
-              </label>
+              <div>
+                <span className="mb-1 block text-caption text-foreground-500">기준 버전</span>
+                <p className="flex h-10 items-center rounded-md border border-background-700/70 bg-background-900/40 px-3 text-body text-foreground-300">
+                  HEAD v{selectedDoc.version}
+                  <span className="ml-1.5 text-caption text-foreground-500">자동 기록</span>
+                </p>
+              </div>
             </div>
           ) : (
             <p className="mt-3 flex items-center gap-1.5 text-caption leading-relaxed text-foreground-500">
               <i className="ri-information-line text-body text-primary-400" />새 문서는 파일명으로
               등록됩니다. 문서명과 기준 문서는 따로 입력하지 않습니다.
+            </p>
+          )}
+        </div>
+
+        <div className="mt-5">
+          <p className="text-caption uppercase tracking-[0.18em] text-foreground-600">공개 범위</p>
+          <div
+            role="radiogroup"
+            aria-label="공개 범위"
+            className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2"
+          >
+            {SCOPE_OPTIONS.map((option) => {
+              const blocked = option === '팀 내부' && !teamScopeAllowed
+              return (
+                <ModeOption
+                  key={option}
+                  role="radio"
+                  selected={scope === option}
+                  disabled={blocked}
+                  title={option === previousScope ? `${option} · 지금 범위` : option}
+                  desc={blocked ? '소속 팀이 없는 PM 문서는 쓸 수 없습니다' : SCOPE_DESC[option]}
+                  onClick={() => onScopeChange(option)}
+                />
+              )
+            })}
+          </div>
+          {((previousScope &&
+            SCOPE_OPTIONS.indexOf(scope) > SCOPE_OPTIONS.indexOf(previousScope)) ||
+            scope === '외부 공유') && (
+            <p className="mt-2 flex items-start gap-1.5 text-caption leading-relaxed text-amber-300">
+              <i className="ri-error-warning-line mt-px text-body" />
+              {previousScope && SCOPE_OPTIONS.indexOf(scope) > SCOPE_OPTIONS.indexOf(previousScope)
+                ? `공개 범위가 넓어집니다 (${previousScope} → ${scope}). 승인되면 더 많은 사람이 이 문서를 보고 검색할 수 있습니다.`
+                : '초대된 외부 게스트까지 열람·검색합니다. 개인정보는 가려지지만 내용을 한 번 더 확인하세요.'}
             </p>
           )}
         </div>

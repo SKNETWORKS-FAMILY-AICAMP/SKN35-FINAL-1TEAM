@@ -2,6 +2,7 @@ import { delay, http, HttpResponse } from 'msw'
 
 import type { LoginRequest } from '../api/auth'
 import type {
+  DocumentHistoryEvent,
   AnalysisStatus,
   ApprovalPolicy,
   ChangeRequest,
@@ -981,7 +982,89 @@ export const implementedHandlers = [
 ]
 
 // 백엔드에 아직 없는 API 의 목업
+// 문서 이력 목업: 문서 목록 값으로 버전마다 제출 → 승인 흐름을 만들어 준다 (최신순)
+function mockHistory(documentId: number): DocumentHistoryEvent[] {
+  // 부분 목업 모드에서는 문서 목록이 실서버 값이라 목업 목록에 없을 수 있다. 그때는 기본값으로 만든다
+  const doc = documents.find((d) => d.documentId === documentId) ?? {
+    owner: '홍길동',
+    version: 3,
+    headVersionId: documentId * 10,
+    scope: '프로젝트 내부' as const,
+  }
+  const events: DocumentHistoryEvent[] = []
+  const day = 24 * 60 * 60 * 1000
+  const base = Date.parse('2026-12-01T09:00:00+09:00')
+  for (let v = 1; v <= doc.version; v++) {
+    const at = base + (v - 1) * 3 * day
+    const versionId = doc.headVersionId - (doc.version - v)
+    events.push({
+      id: `${documentId}-s${v}`,
+      type: 'SUBMITTED',
+      at: new Date(at).toISOString(),
+      actor: doc.owner,
+      version_number: v,
+      version_id: versionId,
+      detail: v === 1 ? '새 문서로 등록' : null,
+    })
+    if (v === 2) {
+      events.push({
+        id: `${documentId}-r${v}`,
+        type: 'REJECTED',
+        at: new Date(at + 2 * 60 * 60 * 1000).toISOString(),
+        actor: '최유진',
+        version_number: v,
+        version_id: versionId,
+        detail: '적용 시점이 빠져 있습니다. 시행일을 적어 다시 올려 주세요.',
+      })
+      events.push({
+        id: `${documentId}-s${v}b`,
+        type: 'SUBMITTED',
+        at: new Date(at + day).toISOString(),
+        actor: doc.owner,
+        version_number: v,
+        version_id: versionId,
+        detail: '반려 사유 반영 후 다시 제출',
+      })
+    }
+    events.push({
+      id: `${documentId}-a${v}`,
+      type: 'APPROVED',
+      at: new Date(at + day + 3 * 60 * 60 * 1000).toISOString(),
+      actor: '최유진',
+      version_number: v,
+      version_id: versionId,
+      detail: null,
+    })
+  }
+  events.push({
+    id: `${documentId}-c1`,
+    type: 'CHANGE_REQUESTED',
+    at: new Date(base + doc.version * 3 * day).toISOString(),
+    actor: '이도윤',
+    version_number: null,
+    version_id: null,
+    detail: '결제 실패 시 재시도 횟수 기준을 추가해 주세요.',
+  })
+  if (doc.scope !== '프로젝트 내부') {
+    events.push({
+      id: `${documentId}-g1`,
+      type: 'GRADE_CHANGED',
+      at: new Date(base + day).toISOString(),
+      actor: doc.owner,
+      version_number: 1,
+      version_id: null,
+      detail: `프로젝트 내부 → ${doc.scope}`,
+    })
+  }
+  return events.sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+}
+
 export const pendingHandlers = [
+  http.get<{ docId: string }>(`${API}/documents/:docId/history`, async ({ params }) => {
+    await delay(300)
+    return HttpResponse.json(mockHistory(Number(params.docId)))
+  }),
+
   http.get(`${API}/projects/:projectId/metrics`, () => HttpResponse.json(metrics)),
 
   // 상세 목업은 요구사항정의서 한 건만 있어 모든 문서에 같은 검토 데이터를 돌려준다
