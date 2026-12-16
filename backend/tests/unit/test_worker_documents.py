@@ -119,6 +119,45 @@ def test_prepare_upload_unsupported_format(env):
     assert tasks.prepare_upload.apply(args=[f"{COMPANY}/temp/a.exe"]).get() == "FAILED"
 
 
+def crashed(redis, key, times):
+    """워커가 파싱 도중 times번 죽어 메시지가 돌아온 상태 (시작만 세고 끝나지 못함)."""
+    redis.set(tasks.PREPARE_STARTS.format(key), times)
+
+
+def test_prepare_upload_is_tried_once_more_after_worker_crash(env):
+    storage, redis = env
+    key = f"{COMPANY}/temp/a.md"
+    put(storage, key, TEXT)
+    crashed(redis, key, 1)
+
+    assert tasks.prepare_upload.apply(args=[key]).get() == "COMPLETED"
+    assert redis.get(tasks.PREPARE_STARTS.format(key)) is None  # 끝났으면 횟수를 지운다
+
+
+def test_prepare_upload_gives_up_after_repeated_worker_crashes(env, monkeypatch):
+    storage, redis = env
+    key = f"{COMPANY}/temp/poison.md"
+    put(storage, key, TEXT)
+    crashed(redis, key, 1 + tasks.MAX_REDELIVERIES)
+    # 파싱 안의 예외는 prepare_upload가 삼키므로, 막는 대신 불렸는지를 기록한다
+    parsed = []
+    monkeypatch.setattr(tasks, "get_prepared", lambda *args, **kwargs: parsed.append(args))
+
+    # 다시 파싱하지 않고 끝낸다 → 메시지가 ack되어 큐로 돌아오지 않는다. 분석 때 다시 파싱한다
+    assert tasks.prepare_upload.apply(args=[key]).get() == "FAILED"
+    assert parsed == []
+
+
+def test_prepare_upload_storage_retries_are_not_counted_as_crashes(env):
+    storage, redis = env
+    key = f"{COMPANY}/temp/a.md"
+    put(storage, key, TEXT)
+    # 저장소 오류로 두 번 다시 시도했다 (self.retry → retries=2). 죽은 것이 아니므로 계속 파싱한다
+    crashed(redis, key, 2)
+
+    assert tasks.prepare_upload.apply(args=[key], retries=2).get() == "COMPLETED"
+
+
 # ---- 분석 ----
 
 
