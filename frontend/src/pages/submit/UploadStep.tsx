@@ -40,7 +40,7 @@ function formatSize(bytes: number) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
-// 올린 파일과 이름이 비슷한 다른 팀 문서. 소유 팀만 새 버전을 올릴 수 있어 누구에게 요청할지 알린다
+// 올린 파일과 이름이 같은 다른 팀 문서 (확장자·버전 표기 제외). 소유 팀만 새 버전을 올릴 수 있어 누구에게 요청할지 알린다
 export interface OtherTeamMatch {
   doc: DocumentSummary
   contactRole: 'PL' | 'PM' // 팀 문서면 그 팀 PL, 팀 없는 PM 문서면 PM
@@ -290,8 +290,8 @@ function UploadStep({
           >
             <i className="ri-information-line mt-px text-body text-primary-300" aria-hidden />
             <span>
-              {otherTeamMatch.doc.team} 문서 '{otherTeamMatch.doc.name}'와 이름이 비슷합니다. 다른
-              팀 문서는 소유 팀만 새 버전을 올릴 수 있습니다. 수정이 필요하면{' '}
+              {otherTeamMatch.doc.team} 문서 '{otherTeamMatch.doc.name}'와 이름이 같습니다. 다른 팀
+              문서는 소유 팀만 새 버전을 올릴 수 있습니다. 수정이 필요하면{' '}
               {otherTeamMatch.contacts.length > 0
                 ? `${otherTeamMatch.contactRole === 'PM' ? 'PM' : `${otherTeamMatch.doc.team} PL`} ${otherTeamMatch.contacts.join(', ')}에게`
                 : otherTeamMatch.contactRole === 'PM'

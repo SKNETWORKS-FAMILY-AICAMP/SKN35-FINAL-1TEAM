@@ -1,12 +1,23 @@
-// 파일명 비교용: 확장자·버전 표기(v2, ver1.3)·최종/final·기호·공백을 빼고 NFC 소문자로 맞춘다
+// 구분자 사이에 따로 있을 때만 버전 표기·꼬리말로 본다 (server2·copyright·최종보고서는 건드리지 않는다)
+const SEP = '[\\s_\\-()\\[\\].·]'
+const VERSION_TAG = new RegExp(`(^|${SEP})(?:ver|v)\\s?\\d+(?:\\.\\d+)*(?=$|${SEP})`, 'g')
+const SUFFIX_WORD = new RegExp(`(^|${SEP})(?:최종|수정본|사본|final|copy)(?=$|${SEP})`, 'g')
+
+// 파일명 비교용: 확장자·버전 표기(_v2, ver1.3)·최종/final·기호·공백을 빼고 NFC 소문자로 맞춘다
 function nameKey(name: string) {
   return name
     .normalize('NFC')
     .toLowerCase()
     .replace(/\.[a-z0-9]+$/, '')
-    .replace(/(ver|v)\s?\d+(\.\d+)*/g, '')
-    .replace(/최종|수정본|사본|final|copy/g, '')
+    .replace(VERSION_TAG, '$1')
+    .replace(SUFFIX_WORD, '$1')
     .replace(/[^\p{L}\p{N}]/gu, '')
+}
+
+// 정리한 이름이 완전히 같은가. 다른 팀 문서 안내처럼 틀리면 안 되는 곳에 쓴다 (유사도 점수는 추천에만)
+export function sameNameKey(a: string, b: string) {
+  const x = nameKey(a)
+  return x !== '' && x === nameKey(b)
 }
 
 function bigrams(text: string) {

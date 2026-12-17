@@ -20,7 +20,7 @@ import {
 import { useCurrentUser } from '../../hooks/useAuth'
 import AnalyzingStep from './AnalyzingStep'
 import ReviewStep from './ReviewStep'
-import { nameSimilarity } from './nameSimilarity'
+import { sameNameKey } from './nameSimilarity'
 import UploadStep, { type OtherTeamMatch } from './UploadStep'
 import Page from '../../components/Page'
 
@@ -28,8 +28,6 @@ const STEPS = ['업로드', '변경 분석', '영향 팀 확인', '승인 요청
 
 // 분석이 실패하면 이만큼은 분석 화면을 보여 준 뒤 업로드 화면으로 돌아간다 (바로 튕기면 눌렀는지 모른다)
 const MIN_ANALYZING_MS = 1500
-// 이만큼 비슷해야 다른 팀 문서라고 알린다 (1 = 같은 이름, 0.9 = 한쪽이 다른 쪽을 포함)
-const OTHER_TEAM_MIN_SCORE = 0.6
 
 const STEP_BADGE = {
   done: 'border-accent-500/40 bg-accent-500/15 text-accent-300',
@@ -110,19 +108,17 @@ function SubmitPage() {
   const { data: members = [] } = useQuery(projectQueries.members(project.project_id))
   const myMemberId = members.find((m) => m.user_id === user.user_id)?.project_member_id
 
-  // 다른 팀 문서는 소유 팀만 새 버전을 올린다. 올린 파일이 다른 팀 문서와 이름이 비슷하면 누구에게 요청할지 알려 준다.
-  // 내 팀 문서가 같거나 더 비슷하면 내 문서로 보고 알리지 않는다 (팀 내부 문서는 목록에 없어 대상이 아니다)
+  // 다른 팀 문서는 소유 팀만 새 버전을 올린다. 올린 파일이 다른 팀 문서와 이름이 같으면 누구에게 요청할지 알려 준다.
+  // 판정은 정리한 이름(확장자·버전 표기·기호 제외)의 완전 일치만 쓴다. 비슷한 정도로 판단하면 엉뚱한 안내가 뜬다.
+  // 내 팀에도 같은 이름 문서가 있으면 내 문서로 보고 알리지 않는다 (팀 내부 문서는 목록에 없어 대상이 아니다)
   const otherTeamMatch = ((): OtherTeamMatch | undefined => {
     if (isPM || !file) return undefined
-    const best = (docs: typeof documents) =>
-      docs
-        .map((doc) => ({ doc, score: nameSimilarity(doc.name, file.name) }))
-        .sort((a, b) => b.score - a.score)[0]
-    const other = best(documents.filter((d) => !baseDocuments.includes(d)))
-    const own = best(baseDocuments)
-    if (!other || other.score < OTHER_TEAM_MIN_SCORE || (own && own.score >= other.score))
-      return undefined
-    const ownerTeamId = other.doc.projectTeamId
+    if (baseDocuments.some((d) => sameNameKey(d.name, file.name))) return undefined
+    const other = documents.find(
+      (d) => !baseDocuments.includes(d) && sameNameKey(d.name, file.name),
+    )
+    if (!other) return undefined
+    const ownerTeamId = other.projectTeamId
     // 팀 없는 PM 문서는 PM 에게, 팀 문서는 그 팀 PL 에게 요청한다
     const contacts = members
       .filter((m) =>
@@ -131,7 +127,7 @@ function SubmitPage() {
           : m.role === 'PL' && m.project_team_id === ownerTeamId,
       )
       .map((m) => m.name)
-    return { doc: other.doc, contactRole: ownerTeamId == null ? 'PM' : 'PL', contacts }
+    return { doc: other, contactRole: ownerTeamId == null ? 'PM' : 'PL', contacts }
   })()
   const approvalMode: ApprovalMode =
     selectedDoc?.approvalPolicy === 'SKIP'
