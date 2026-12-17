@@ -61,6 +61,7 @@ def test_tools_list_exposes_identity_and_document_tools(connection):
         "upload_document",
         "analyze_uploaded_document",
         "get_document_analysis",
+        "request_document_approval",
         "download_document",
     ]
     assert tools[0]["inputSchema"].get("properties", {}) == {}
@@ -68,6 +69,10 @@ def test_tools_list_exposes_identity_and_document_tools(connection):
     by_name = {tool["name"]: tool for tool in tools}
     assert by_name["list_upload_projects"]["annotations"]["readOnlyHint"] is True
     assert by_name["get_document_upload_options"]["annotations"]["readOnlyHint"] is True
+    submission = by_name["request_document_approval"]
+    assert submission["annotations"]["readOnlyHint"] is False
+    assert submission["annotations"]["idempotentHint"] is True
+    assert set(submission["inputSchema"]["required"]) == {"analysis_id", "teams"}
     upload = by_name["upload_document"]
     assert upload["annotations"]["readOnlyHint"] is False
     assert upload["_meta"]["openai/fileParams"] == ["file"]
