@@ -107,6 +107,21 @@ def test_상한을_넘으면_절_단위로_나누고_번호를_전체_기준으�
     assert [len(c.problem["teams"][0]["shared_entities"]) for c in plan.chunks] == [0, 1]
 
 
+def test_여러_조각이_영향_있음이면_근거는_확신도_높은_조각_하나에_나머지_수만_붙인다():
+    def judgment(reason, confidence, nos):
+        return TeamJudgment(team_id=2, reason=reason, affected=True, confidence=confidence,
+                            evidence=Evidence(change_nos=nos, shared_entities=[], reference_path=[]))
+
+    merged = split._merge([
+        (0, judgment("낮은 확신으로 판단합니다.", "낮음", [1])),
+        (10, judgment("IF-005 응답 항목을 그대로 씁니다.", "높음", [2])),
+        (20, judgment("화면 연결을 갱신해야 합니다.", "중간", [3])),
+    ])
+
+    assert (merged.confidence, merged.reason) == ("높음", "IF-005 응답 항목을 그대로 씁니다. (다른 부분 2곳에서도 영향이 있습니다)")
+    assert merged.evidence.change_nos == [1, 12, 23]          # 근거 번호는 그대로 모두 모은다
+
+
 def test_못_본_부분이_있으면_영향_없음을_영향_있음_낮음으로_바꾼다(monkeypatch):
     rows = [row(f"{i}. 절", i) for i in range(1, 5)] + [row("9. 주문", 90)]
     base = split.estimate_tokens(build([]))

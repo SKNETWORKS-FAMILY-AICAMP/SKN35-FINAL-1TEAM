@@ -335,8 +335,12 @@ function ReviewStep({
                           </span>
                         )}
                       </span>
+                      {/* 근거는 2줄까지만 보여 주고 전체는 마우스를 올리면 본다 (행 전체가 체크 버튼이라 펼치기 버튼을 두지 않는다) */}
                       {team.reason && (
-                        <span className="mt-1 block text-small leading-relaxed text-foreground-500">
+                        <span
+                          title={team.reason}
+                          className="mt-1 line-clamp-2 text-small leading-relaxed text-foreground-500"
+                        >
                           {team.reason}
                         </span>
                       )}
