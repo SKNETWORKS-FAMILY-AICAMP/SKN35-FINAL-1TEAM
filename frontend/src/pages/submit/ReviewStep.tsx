@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import type { VersionAnalysis } from '../../api/documents'
 import type {
@@ -28,6 +28,48 @@ const CONFIDENCE_RANK: Record<NonNullable<ImpactCandidate['confidence']> | 'none
 }
 
 const SUMMARY_MAX = 500
+
+// 판정 근거. 2줄을 넘으면 말줄임하고 그때만 '더 보기/접기'를 보여 준다.
+// 버튼은 행(체크 영역) 안에 있으므로 눌러도 체크가 바뀌지 않게 클릭 전파를 막는다
+function TeamReason({ text }: { text: string }) {
+  const ref = useRef<HTMLSpanElement>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [overflowing, setOverflowing] = useState(false)
+
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el || expanded) return
+    const measure = () => setOverflowing(el.scrollHeight > el.clientHeight + 1)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [text, expanded])
+
+  return (
+    <span className="mt-1 block">
+      <span
+        ref={ref}
+        className={`text-small leading-relaxed text-foreground-500 ${expanded ? 'block' : 'line-clamp-2'}`}
+      >
+        {text}
+      </span>
+      {(overflowing || expanded) && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={(e) => {
+            e.stopPropagation()
+            setExpanded((open) => !open)
+          }}
+          className="mt-0.5 cursor-pointer text-caption text-primary-300 underline-offset-2 transition hover:text-primary-200 hover:underline"
+        >
+          {expanded ? '접기' : '더 보기'}
+        </button>
+      )}
+    </span>
+  )
+}
 
 // 영향 팀 판정(LLM, 보통 ~30초) 대기 화면. 실제 진행률이 없어 퍼센트 막대 대신 경과 시간과 팀 줄 자리 표시를 보여 준다
 function TeamsLoading() {
@@ -301,21 +343,25 @@ function ReviewStep({
             >
               {sortedTeams.map((team) => (
                 <li key={team.name}>
-                  {/* 행 전체가 체크 영역이다 (체크 해제 = 알림 제외) */}
-                  <button
-                    type="button"
-                    role="checkbox"
-                    aria-checked={team.checked}
-                    aria-label={`${team.name} 알림 대상`}
+                  {/* 행 전체가 체크 영역이다 (체크 해제 = 알림 제외). 키보드는 체크박스 버튼으로 바꾼다.
+                      행을 버튼으로 두면 안에 '더 보기' 버튼을 넣을 수 없어 div로 둔다 */}
+                  <div
                     onClick={() => setChecked(team.name, !team.checked)}
                     className={`flex w-full cursor-pointer items-start gap-2.5 rounded-md border p-3 text-left transition ${team.checked ? 'border-primary-500/30 bg-primary-500/[0.05] hover:border-primary-500/50' : 'border-background-700/70 bg-background-800/20 opacity-85 hover:border-background-500 hover:opacity-100'}`}
                   >
-                    <span
-                      aria-hidden
-                      className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border transition ${team.checked ? 'border-primary-400 bg-primary-400 text-background-950' : 'border-background-500 text-transparent'}`}
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={team.checked}
+                      aria-label={`${team.name} 알림 대상`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setChecked(team.name, !team.checked)
+                      }}
+                      className={`mt-0.5 flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-sm border transition ${team.checked ? 'border-primary-400 bg-primary-400 text-background-950' : 'border-background-500 text-transparent'}`}
                     >
                       <i className="ri-check-line text-small" />
-                    </span>
+                    </button>
                     <span className="block min-w-0 flex-1">
                       <span className="flex flex-wrap items-center gap-1.5">
                         <span className="text-lead text-foreground-100">{team.name}</span>
@@ -335,17 +381,9 @@ function ReviewStep({
                           </span>
                         )}
                       </span>
-                      {/* 근거는 2줄까지만 보여 주고 전체는 마우스를 올리면 본다 (행 전체가 체크 버튼이라 펼치기 버튼을 두지 않는다) */}
-                      {team.reason && (
-                        <span
-                          title={team.reason}
-                          className="mt-1 line-clamp-2 text-small leading-relaxed text-foreground-500"
-                        >
-                          {team.reason}
-                        </span>
-                      )}
+                      {team.reason && <TeamReason text={team.reason} />}
                     </span>
-                  </button>
+                  </div>
                 </li>
               ))}
             </ul>
