@@ -264,9 +264,6 @@ function ReviewStep({
 
           <div className="panel p-4 md:p-5">
             <h2 className="text-subtitle font-semibold text-foreground-50">영향 팀 확인</h2>
-            <p className="mt-1 text-small leading-relaxed text-foreground-500">
-              {judgeError ? '알림 보낼 팀을 체크하세요.' : '불필요한 팀은 제외하세요.'}
-            </p>
             {judgeError && (
               <JudgeFailedNotice
                 error={judgeError}
