@@ -5,6 +5,7 @@ import type {
   ApprovalMode,
   ApprovalRequestBody,
   ImpactCandidate,
+  ImpactJudgeError,
   ImpactSuggestion,
 } from '../../api/submissions'
 import AnalysisNotices from '../../components/AnalysisNotices'
@@ -12,10 +13,17 @@ import Badge from '../../components/Badge'
 import { Skeleton } from '../../components/QueryState'
 import ChangeList, { ChangeStats } from '../../components/ChangeList'
 
-const CONFIDENCE_CLASS: Record<ImpactCandidate['confidence'], string> = {
+const CONFIDENCE_CLASS: Record<NonNullable<ImpactCandidate['confidence']>, string> = {
   높음: 'text-accent-300',
   보통: 'text-amber-300',
   낮음: 'bg-background-700/70 text-foreground-400',
+}
+
+const CONFIDENCE_RANK: Record<NonNullable<ImpactCandidate['confidence']> | 'none', number> = {
+  높음: 0,
+  보통: 1,
+  낮음: 2,
+  none: 3,
 }
 
 const SUMMARY_MAX = 500
@@ -74,7 +82,59 @@ interface ReviewStepProps {
   submitError: string
   onBack: () => void
   onRetryImpact: () => void
+  retryingJudge: boolean
+  retryJudgeError: string
+  onRetryJudge: () => void
   onRequestApproval: (body: ApprovalRequestBody) => void
+}
+
+// AI 판정이 실패했을 때. '모두 영향 있음'으로 채우지 않고 실패를 알린 뒤 다시 시도하거나 직접 고르게 한다
+function JudgeFailedNotice({
+  error,
+  retrying,
+  retryError,
+  onRetry,
+}: {
+  error: ImpactJudgeError
+  retrying: boolean
+  retryError: string
+  onRetry: () => void
+}) {
+  const notConfigured = error === 'not_configured'
+  return (
+    <div
+      role="alert"
+      className="mt-3 rounded-md border border-amber-400/30 bg-amber-400/[0.07] px-3.5 py-3"
+    >
+      <div className="flex items-start gap-2.5">
+        <i className="ri-error-warning-line mt-px text-lead text-amber-300" />
+        <div className="min-w-0 flex-1">
+          <p className="text-body font-medium text-amber-100">
+            {notConfigured
+              ? 'AI 영향 팀 판정을 사용할 수 없습니다'
+              : 'AI가 영향 팀을 판정하지 못했습니다'}
+          </p>
+          <p className="mt-0.5 text-small leading-relaxed text-amber-200/90">
+            {notConfigured
+              ? '판정 서비스가 설정되지 않았습니다. 알림 보낼 팀을 아래에서 직접 선택해 주세요.'
+              : '다시 시도하거나, 알림 보낼 팀을 아래에서 직접 선택해 주세요.'}
+          </p>
+          {retryError && <p className="mt-1.5 text-caption text-red-300">{retryError}</p>}
+        </div>
+        {!notConfigured && (
+          <button
+            type="button"
+            onClick={onRetry}
+            disabled={retrying}
+            className="flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-amber-300/40 px-2.5 text-small text-amber-100 transition hover:bg-amber-400/10 disabled:cursor-default disabled:opacity-60"
+          >
+            <i className={`ri-refresh-line text-body ${retrying ? 'animate-spin' : ''}`} />
+            다시 시도
+          </button>
+        )}
+      </div>
+    </div>
+  )
 }
 
 function ReviewStep({
@@ -88,11 +148,16 @@ function ReviewStep({
   submitError,
   onBack,
   onRetryImpact,
+  retryingJudge,
+  retryJudgeError,
+  onRetryJudge,
   onRequestApproval,
 }: ReviewStepProps) {
   // 사용자가 체크를 바꾸기 전까지는 AI 판정 결과를 그대로 쓴다
   const [editedTeams, setEditedTeams] = useState<ImpactCandidate[] | null>(null)
   const [addOpen, setAddOpen] = useState(false)
+  // 판정 실패 + 팀 0개로 보낼 때 '영향 팀 없음'을 직접 확인했는지 (서버도 같은 조건으로 거절)
+  const [confirmNoImpact, setConfirmNoImpact] = useState(false)
   const [summaryOverride, setSummaryOverride] = useState('')
 
   const summaryPending = impact != null && !impact.summaryReady
@@ -104,6 +169,13 @@ function ReviewStep({
 
   const included = teams.filter((t) => t.checked)
   const excluded = teams.filter((t) => !t.checked)
+  // 화면 순서: 확신도 높음 → 보통 → 낮음 → 없음(판정 실패). 같은 확신도 안에서는 판정 순서를 유지한다
+  const sortedTeams = [...teams].sort(
+    (a, b) => CONFIDENCE_RANK[a.confidence ?? 'none'] - CONFIDENCE_RANK[b.confidence ?? 'none'],
+  )
+  const judgeError = impact?.teamsReady ? (impact.teamsError ?? null) : null
+  const needsNoImpactConfirm =
+    approvalMode !== 'minor' && judgeError != null && included.length === 0
 
   // 판정·요약이 끝나기 전에 보내면 영향 팀 0개·빈 요약으로 확정된다 (서버도 같은 조건으로 거절).
   // 경미한 변경은 팀·요약을 쓰지 않는다. 요약은 직접 작성했으면 기다리지 않는다
@@ -115,6 +187,17 @@ function ReviewStep({
         : summaryPending && !summaryOverride.trim()
           ? '요약이 만들어지면 보낼 수 있어요'
           : ''
+  const blockedReason =
+    needsNoImpactConfirm && !confirmNoImpact
+      ? '알림 보낼 팀을 선택하거나 영향 팀 없음을 확인해 주세요'
+      : ''
+
+  const retryJudge = () => {
+    // 다시 판정하면 새 결과를 써야 하므로 직접 바꾼 체크는 버린다
+    setEditedTeams(null)
+    setConfirmNoImpact(false)
+    onRetryJudge()
+  }
 
   // 기다리던 판정이 막 끝났으면 팀 목록을 2초간 강조해 시선을 옮긴다
   const [justJudged, setJustJudged] = useState(false)
@@ -182,8 +265,16 @@ function ReviewStep({
           <div className="panel p-4 md:p-5">
             <h2 className="text-subtitle font-semibold text-foreground-50">영향 팀 확인</h2>
             <p className="mt-1 text-small leading-relaxed text-foreground-500">
-              불필요한 팀은 제외하세요.
+              {judgeError ? '알림 보낼 팀을 체크하세요.' : '불필요한 팀은 제외하세요.'}
             </p>
+            {judgeError && (
+              <JudgeFailedNotice
+                error={judgeError}
+                retrying={retryingJudge}
+                retryError={retryJudgeError}
+                onRetry={retryJudge}
+              />
+            )}
             {impactError && !impact ? (
               <p className="mt-3 flex items-center gap-1.5 text-small text-red-300">
                 <i className="ri-error-warning-line text-body" />
@@ -202,37 +293,41 @@ function ReviewStep({
             <ul
               className={`mt-3 space-y-2 rounded-md transition-shadow duration-700 ${justJudged ? 'shadow-[0_0_0_1px_var(--color-primary-400),0_0_24px_-6px_var(--color-primary-500)]' : ''}`}
             >
-              {teams.map((team) => (
-                <li
-                  key={team.name}
-                  className={`rounded-md border p-3 transition ${team.checked ? 'border-primary-500/30 bg-primary-500/[0.05]' : 'border-background-700/70 bg-background-800/20 opacity-85'}`}
-                >
-                  <div className="flex items-start gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setChecked(team.name, !team.checked)}
-                      aria-label={`${team.name} 알림 대상 ${team.checked ? '제외' : '포함'}`}
-                      className={`mt-0.5 flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-sm border transition ${team.checked ? 'border-primary-400 bg-primary-400 text-background-950' : 'border-background-500 text-transparent'}`}
+              {sortedTeams.map((team) => (
+                <li key={team.name}>
+                  {/* 행 전체가 체크 영역이다 (체크 해제 = 알림 제외) */}
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={team.checked}
+                    aria-label={`${team.name} 알림 대상`}
+                    onClick={() => setChecked(team.name, !team.checked)}
+                    className={`flex w-full cursor-pointer items-start gap-2.5 rounded-md border p-3 text-left transition ${team.checked ? 'border-primary-500/30 bg-primary-500/[0.05] hover:border-primary-500/50' : 'border-background-700/70 bg-background-800/20 opacity-85 hover:border-background-500 hover:opacity-100'}`}
+                  >
+                    <span
+                      aria-hidden
+                      className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border transition ${team.checked ? 'border-primary-400 bg-primary-400 text-background-950' : 'border-background-500 text-transparent'}`}
                     >
                       <i className="ri-check-line text-small" />
-                    </button>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                    </span>
+                    <span className="block min-w-0 flex-1">
+                      <span className="flex flex-wrap items-center gap-1.5">
                         <span className="text-lead text-foreground-100">{team.name}</span>
-                        <span
-                          className={`rounded-sm px-1.5 py-0.5 text-caption uppercase tracking-wider ${CONFIDENCE_CLASS[team.confidence]}`}
-                        >
-                          확신도 {team.confidence}
-                        </span>
-                        {!team.checked && (
-                          <span className="text-caption text-foreground-600">알림 제외</span>
+                        {team.confidence && (
+                          <span
+                            className={`rounded-sm px-1.5 py-0.5 text-caption uppercase tracking-wider ${CONFIDENCE_CLASS[team.confidence]}`}
+                          >
+                            확신도 {team.confidence}
+                          </span>
                         )}
-                      </div>
-                      <p className="mt-1 text-small leading-relaxed text-foreground-500">
-                        {team.reason}
-                      </p>
-                    </div>
-                  </div>
+                      </span>
+                      {team.reason && (
+                        <span className="mt-1 block text-small leading-relaxed text-foreground-500">
+                          {team.reason}
+                        </span>
+                      )}
+                    </span>
+                  </button>
                 </li>
               ))}
             </ul>
@@ -275,6 +370,17 @@ function ReviewStep({
                 알림 대상 {included.length}팀
               </span>
             </div>
+            {needsNoImpactConfirm && (
+              <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-md border border-background-700/70 bg-background-800/30 px-3 py-2.5 text-small text-foreground-300">
+                <input
+                  type="checkbox"
+                  checked={confirmNoImpact}
+                  onChange={(e) => setConfirmNoImpact(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 cursor-pointer accent-primary-400"
+                />
+                <span>영향 받는 팀이 없습니다. 다른 팀에 알림을 보내지 않고 진행합니다.</span>
+              </label>
+            )}
           </div>
         </section>
 
@@ -361,15 +467,22 @@ function ReviewStep({
                 요약을 만드는 중입니다. 기다리거나 직접 작성하면 보낼 수 있어요.
               </p>
             ) : null}
+            {!waitReason && blockedReason && (
+              <p className="mb-2 flex items-start gap-1.5 rounded-md border border-amber-400/25 bg-amber-400/[0.06] px-2.5 py-2 text-caption leading-relaxed text-amber-200">
+                <i className="ri-error-warning-line mt-px text-body text-amber-300" />
+                {blockedReason}
+              </p>
+            )}
             <button
               type="button"
-              disabled={submitting || !impact || waitReason !== ''}
+              disabled={submitting || !impact || waitReason !== '' || blockedReason !== ''}
               onClick={() =>
                 onRequestApproval({
                   teams: included.map((t) => t.name),
                   // 서버 필수 필드라 빈 값으로 보낸다 (제외 사유는 저장되지 않아 입력란을 없앰)
                   excludeReason: '',
                   summaryOverride,
+                  confirmNoImpact: needsNoImpactConfirm && confirmNoImpact,
                 })
               }
               className="h-9 w-full cursor-pointer whitespace-nowrap rounded-md bg-primary-500 text-body font-semibold text-background-950 shadow-glow transition hover:bg-primary-400 disabled:cursor-default disabled:opacity-60"
