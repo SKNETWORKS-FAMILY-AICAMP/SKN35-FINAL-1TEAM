@@ -1,10 +1,12 @@
 """S3 구현체. 영구 파일은 버킷에 저장하고 open() 동안만 임시 로컬 파일을 사용한다."""
 
+import gc
 import logging
+import shutil
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
-from tempfile import SpooledTemporaryFile, TemporaryDirectory
+from tempfile import SpooledTemporaryFile, mkdtemp
 from typing import BinaryIO
 
 import boto3
@@ -15,6 +17,28 @@ from app.storage.base import FileStorage, StorageError, iter_chunks, validate_ke
 
 logger = logging.getLogger(__name__)
 _MISSING = {"404", "NoSuchKey", "NotFound", "NoSuchVersion"}
+
+
+def _remove_download(directory: str) -> None:
+    """open()이 내려받은 임시 폴더를 지운다.
+
+    Windows는 열린 파일을 지우지 못한다. Camelot이 쓰는 playa는 close() 뒤에도 PDF의 mmap을
+    GC 때까지 잡고 있어서 첫 삭제가 WinError 32로 거부될 수 있다 → GC로 풀고 한 번 더 지운다.
+    그래도 남으면 이미 끝난 파싱 결과를 버리지 않도록 경고만 남긴다 (예외를 올리지 않는다).
+    """
+    try:
+        shutil.rmtree(directory)
+        return
+    except FileNotFoundError:
+        return
+    except OSError:
+        gc.collect()
+    try:
+        shutil.rmtree(directory)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.warning("S3 임시 파일을 지우지 못해 남겨 둡니다 (원본 문서 사본): %s (%s)", directory, exc)
 
 
 class S3Storage(FileStorage):
@@ -84,12 +108,15 @@ class S3Storage(FileStorage):
         response = self._call("get_object", Key=key)
         body = response["Body"]
         try:
-            with TemporaryDirectory(prefix="document-s3-") as directory:
+            directory = mkdtemp(prefix="document-s3-")
+            try:
                 path = Path(directory) / PurePosixPath(key).name
                 with path.open("xb") as output:
                     for chunk in iter_chunks(body):
                         output.write(chunk)
                 yield path
+            finally:
+                _remove_download(directory)
         except BotoCoreError as exc:
             raise StorageError("S3 파일 다운로드 실패") from exc
         finally:
