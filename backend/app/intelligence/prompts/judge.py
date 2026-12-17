@@ -11,7 +11,7 @@ LLM에 보내는 것은 세 가지다.
 3. 출력 칸별 설명은 schemas.py 의 Field description 에 있다. 여기에는 판정 기준과 근거 규칙을 둔다.
 """
 
-PROMPT_VERSION = "judge_v3"  # v2: 수정 위치(fix_locations) 칸 제거. v3: 2단계 A 조정 (회차별 해시로 구분)
+PROMPT_VERSION = "judge_v4"  # v2: 수정 위치(fix_locations) 칸 제거. v3: 2단계 A 조정. v4: 4단계 A+B 조정 (회차별 해시로 구분)
 
 _BASE = """\
 너는 SI 프로젝트의 변경 영향도 분석 담당자다.

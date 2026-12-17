@@ -44,7 +44,14 @@ class TeamJudgment(BaseModel):
     evidence: Evidence
     reason: str = Field(description="판정 이유를 한두 문장으로 쓴다.")
     affected: bool = Field(description="이 변경 때문에 이 팀이 자기 산출물이나 코드를 고쳐야 하면 true.")
-    confidence: Confidence = Field(description="판정 확신도: 높음 / 중간 / 낮음.")
+    confidence: Confidence = Field(
+        description=(
+            "판정 확신도: 높음 / 중간 / 낮음. "
+            "영향 없음(affected=false)을 '높음'으로 쓰려면, 이 팀 문서가 바뀐 대상(같은 데이터·화면·인터페이스·업무 흐름·일정)을 "
+            "다루지 않는다는 것이 입력에서 분명해야 한다. 이 팀 문서가 같은 대상을 다루는데 바뀐 값이 본문에 적혀 있는지 "
+            "입력만으로 확인할 수 없으면 '높음'으로 쓰지 않는다."
+        )
+    )
 
 
 class JudgeOutput(BaseModel):
