@@ -194,7 +194,8 @@ async def retrieve(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
         if user is None:
             raise ForbiddenError("사용자를 찾을 수 없습니다.")
     hits = await search_documents(
-        user, runtime.context.project_id, state["search_query"]
+        user, runtime.context.project_id, state["search_query"],
+        rewritten=state.get("retrieve_attempts", 1) > 1,
     )
     previous_results = [
         {"doc": hit["document_name"], "section": section_label(hit.get("heading"))}

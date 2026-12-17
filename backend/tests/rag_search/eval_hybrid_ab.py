@@ -1,6 +1,7 @@
-"""Run on a disposable skn35-rag-ab container (see eval_keyword_search.py).
+"""임시 skn35-rag-ab 컨테이너에서 실행한다(eval_keyword_search.py 참고).
 
-Use paradedb/paradedb:v0.27.2-pg16 with --network none. Tables are rolled back.
+paradedb/paradedb:v0.27.2-pg16 이미지를 --network none으로 실행한다.
+테이블 생성과 변경은 롤백한다.
 """
 import re
 import subprocess

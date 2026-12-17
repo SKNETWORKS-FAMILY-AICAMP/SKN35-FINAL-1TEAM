@@ -1,4 +1,4 @@
-"""Run retrieval-only query strategy comparisons against checked-in parser fixtures."""
+"""저장소에 포함된 파서 테스트 데이터로 질문 처리 방식별 검색 결과를 비교한다."""
 
 import argparse
 import math
@@ -29,7 +29,7 @@ CASES = {
              ("ERP 재고 수신(5분 주기)", "예외 ID: EX-07")),
 }
 
-# Domain terminology only. No answer values or expected chunk identifiers.
+# 도메인 용어만 포함하며 정답 값이나 정답 청크 식별자는 제외한다.
 TERMS = (
     ("결제사가", "PG"),
     ("응답을 안 해요", "응답 타임아웃"),

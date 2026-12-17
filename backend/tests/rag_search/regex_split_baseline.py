@@ -1,4 +1,4 @@
-"""Previous production splitter for regression comparisons."""
+"""회귀 비교에 사용하는 기존 정규식 기반 질문 분리 로직."""
 import re
 
 FINAL_LIMIT = 5
@@ -16,7 +16,7 @@ def split_question(question: str) -> list[str]:
     )]
     if not 2 <= len(parts) <= FINAL_LIMIT:
         return [question]
-    # A coordinated clause must itself request information.
+    # 연결된 절도 그 자체로 정보를 요청해야 한다.
     if any(not (part.endswith(("?", "？")) or _QUESTION_WORD.search(part)) for part in parts):
         return [question]
     seen = set()
@@ -24,7 +24,7 @@ def split_question(question: str) -> list[str]:
         subject = _SUBJECT.search(part)
         if not subject or (index and _REFERENCE.search(part)):
             return [question]
-        # Compare topic words before the first particle, including noun modifiers.
+        # 첫 조사 앞의 주제어를 명사 수식어까지 포함해 비교한다.
         words = set(re.findall(r"[\w-]{2,}", part[:subject.end(1)].casefold()))
         if seen & words:
             return [question]

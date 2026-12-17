@@ -30,7 +30,7 @@ from app.db.session import get_db
 
 @pytest.fixture
 def retry(monkeypatch):
-    """재검색을 켠다 (운영 기본값 MAX_RETRIEVE=1은 재검색하지 않는다)."""
+    """첫 검색과 재검색을 각각 한 번으로 고정한다."""
     monkeypatch.setattr(graph_module, "MAX_RETRIEVE", 2)
     return 2
 
@@ -114,9 +114,10 @@ def tools(monkeypatch):
     monkeypatch.setattr(nodes, "_mentioned_document", mentioned_document)
     monkeypatch.setattr(nodes, "TOOLS", {i: fake(i) for i in ("my_todo", "find_head", "change_history", "impact")})
 
-    async def search_documents(user, project_id, question):
+    async def search_documents(user, project_id, question, *, rewritten=False):
         """'배송비'가 있으면 관련 문단(같은 문서·같은 본문 중복 포함)과 관련 없는 문단(점수 음수)을 돌려준다."""
         state["searches"].append(question)
+        state["rewritten_searches"].append(rewritten)
         if state.get("hits"):
             return state["hits"]
         if "배송비" not in question:
@@ -130,6 +131,7 @@ def tools(monkeypatch):
         ]
 
     state["searches"] = []
+    state["rewritten_searches"] = []
     monkeypatch.setattr(nodes, "search_documents", search_documents)
     return state
 
@@ -182,7 +184,7 @@ def test_after_verify_routes():
     assert after_verify({"verified": False, "llm_failed": True, "generate_attempts": 1}) == "rule_answer"
     # 근거 부족: 문서 질문은 재검색 1번, 그다음 거절. 도구 질문은 도구 문장
     insufficient = {"verified": False, "insufficient": True, "generate_attempts": 1}
-    assert after_verify({**insufficient, "intent": "doc_qa", "retrieve_attempts": 1}) == "out_of_scope"  # 기본값
+    assert after_verify({**insufficient, "intent": "doc_qa", "retrieve_attempts": 1}) == "rewrite_query"
     assert after_verify({**insufficient, "intent": "change_history"}) == "rule_answer"
 
 
@@ -270,12 +272,13 @@ async def test_doc_qa_without_candidates_falls_back_when_rewrite_fails(member, t
 
 
 @pytest.mark.asyncio
-async def test_doc_qa_without_candidates_retries_with_rewritten_query(member, tools, route, retry):
+async def test_doc_qa_without_candidates_retries_with_rewritten_query(member, tools, route):
     route["rewrites"] = ["배송비 기준"]
     route["answers"] = [AnswerOutput(insufficient=False, answer="배송비는 3,000원이에요 [1]")]
     result = await run("회의실 예약 규정 알려줘")
     assert tools["searches"] == ["회의실 예약 규정 알려줘", "배송비 기준"]
-    assert result["retrieve_attempts"] == retry and result["answer"] == "배송비는 3,000원이에요 [1]"
+    assert tools["rewritten_searches"] == [False, True]
+    assert result["retrieve_attempts"] == 2 and result["answer"] == "배송비는 3,000원이에요 [1]"
 
 
 @pytest.mark.asyncio
@@ -556,10 +559,12 @@ def test_stream_reports_error_event(client, tools, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_no_retry_by_default(member, tools, route):
-    route["answers"] = [AnswerOutput(insufficient=True, answer="")]
+async def test_only_one_retry_by_default(member, tools, route):
+    route["answers"] = [AnswerOutput(insufficient=True, answer="")] * 2
+    route["rewrites"] = ["배송비 기준 금액", "배송비 다른 검색어"]
     result = await run("배송비 정책 알려줘")
-    assert MAX_RETRIEVE == 1 and route["rewrite_calls"] == [] and len(tools["searches"]) == 1
+    assert MAX_RETRIEVE == 2 and len(route["rewrite_calls"]) == 1
+    assert tools["rewritten_searches"] == [False, True]
     assert result["answer"] == nodes.FALLBACK_ANSWER
 
 
