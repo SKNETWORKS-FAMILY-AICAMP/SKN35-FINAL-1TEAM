@@ -1062,6 +1062,7 @@ export const implementedHandlers = [
       )
     return HttpResponse.json(rows.slice(0, limit))
   }),
+  http.get(`${API}/projects/:projectId/overview`, () => HttpResponse.json(projectOverview)),
 ]
 
 // 백엔드에 아직 없는 API 의 목업
@@ -1092,8 +1093,6 @@ export const pendingHandlers = [
     },
   ),
 
-
-  http.get(`${API}/projects/:projectId/overview`, () => HttpResponse.json(projectOverview)),
 
   http.put<{ docId: string }, { teams: string[]; reason: string }>(
     `${API}/documents/:docId/impact-teams`,
