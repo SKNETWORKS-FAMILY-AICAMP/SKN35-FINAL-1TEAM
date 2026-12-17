@@ -1,6 +1,5 @@
 import type { AssistantAnswer } from '../api/assistant'
 import type {
-  ChangeRequest,
   ChangeRow,
   ChangeView,
   DocumentReview,
@@ -810,19 +809,6 @@ export const invitations: Invitation[] = [
     invitee_name: '이도윤',
     created_at: '2026-12-01T10:00:00+09:00',
     excluded_user_ids: [],
-  },
-]
-
-export const changeRequests: ChangeRequest[] = [
-  {
-    id: 'cr-1',
-    doc_id: '1',
-    paragraph: 'FR-012 무료배송 기준 50,000원 → 70,000원',
-    message: 'FR-012 적용 시점에 예약 주문 기준이 빠져 있어요. 결제 시점 기준인지 확인 부탁드립니다.',
-    requester: '박서연',
-    requester_team: '주문·결제 개발',
-    status: '요청됨',
-    created_at: '2026-12-02T09:30:00+09:00',
   },
 ]
 

@@ -20,7 +20,6 @@ import { useReadResultsOnVisit } from '../../hooks/useNotificationRead'
 import { useToast } from '../../hooks/useToast'
 import AnalysisNotices from '../../components/AnalysisNotices'
 import ApprovalPanel, { type ApprovalStatus } from './ApprovalPanel'
-import ChangeRequestList from './ChangeRequestList'
 import OwnerResponsePanel from './OwnerResponsePanel'
 import ReviewSidebar from './ReviewSidebar'
 import SubmitterPanel from './SubmitterPanel'
@@ -51,7 +50,7 @@ function DocumentReviewPage() {
   const params = useParams()
   const versionId = Number(params.versionId ?? 0)
   const queryClient = useQueryClient()
-  const { user, teamName, isPM, isPL, can, project } = useCurrentUser()
+  const { user, teamName, can, project } = useCurrentUser()
   const toast = useToast()
 
   // 승인·반려 직후 화면에 바로 보이도록 서버 상태 위에 덮어쓴다 ("되돌리기"는 데모용)
@@ -293,11 +292,6 @@ function DocumentReviewPage() {
           onNotify={toast.show}
         />
       )}
-
-      <ChangeRequestList
-        docId={review.id}
-        canClose={isSubmitter || isPM || (isPL && review.team === teamName)}
-      />
 
       {historyOpen && docId && (
         <DocumentHistoryDrawer

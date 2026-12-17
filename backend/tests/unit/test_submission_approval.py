@@ -379,6 +379,47 @@ async def test_new_document_with_same_name_is_allowed(env):
     assert all(saved == unicodedata.normalize("NFC", saved) for saved in names)
 
 
+async def upload_named(env, user_id, filename, content=b"Updated document content\n"):
+    return await service.upload_document_file(
+        env.db, UploadFile(file=io.BytesIO(content), filename=filename), 1, env.user(user_id)
+    )
+
+
+@pytest.mark.asyncio
+async def test_upload_reports_same_file_and_same_name_documents(env):
+    # 첫 승인 전(승인 대기)의 새 문서도 같은 이름으로 잡는다. 확장자는 비교하지 않는다
+    first = await start_named(env, 3, 102, 10, "요구사항정의서.txt")
+    await service.request_document_approval(env.db, first.version_id, BODY, env.user(3))
+
+    same_name = await upload_named(env, 3, unicodedata.normalize("NFD", "요구사항정의서.MD"), b"other\n")
+    [dup] = same_name.duplicates
+    assert (dup.name, dup.reasons, dup.version_number, dup.pending, dup.project_team_id) == (
+        "요구사항정의서.txt", ["SAME_NAME"], None, True, 10,
+    )
+
+    same_file = await upload_named(env, 3, "다른이름.txt")
+    assert [d.reasons for d in same_file.duplicates] == [["SAME_FILE"]]
+
+    both = await upload_named(env, 3, "요구사항정의서.txt")
+    assert [d.reasons for d in both.duplicates] == [["SAME_FILE", "SAME_NAME"]]
+
+    unrelated = await upload_named(env, 3, "회의록.txt", b"other\n")
+    assert unrelated.duplicates == []
+
+
+@pytest.mark.asyncio
+async def test_upload_duplicates_hide_other_teams_private_documents(env):
+    started = await service.start_document_analysis(env.db, DocumentAnalysisRequest(
+        file=UploadFile(file=io.BytesIO(b"secret\n"), filename="내부계획.txt"),
+        project_id=1, project_team_id=10, to_user_id=102,
+        document_grade=DocumentGrade.TEAM_PRIVATE,
+    ), env.user(3))
+    await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
+    # 같은 팀 PL은 보이고, 다른 팀 PL은 이름·내용이 같아도 알 수 없다
+    assert len((await upload_named(env, 2, "내부계획.txt", b"secret\n")).duplicates) == 1
+    assert (await upload_named(env, 4, "내부계획.txt", b"secret\n")).duplicates == []
+
+
 @pytest.mark.asyncio
 async def test_new_document_is_never_minor_even_if_record_says_so(env):
     started = await analyzed(env, 3, 101, 10)
