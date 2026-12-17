@@ -51,7 +51,7 @@ class ChatState(TypedDict, total=False):
     retrieve_attempts: int
     generate_attempts: int
     grounded: bool  # grade_docs: 검색 결과로 답할 수 있는가
-    verified: bool  # verify_answer: 출처 번호·값이 근거에 있는가
+    verified: bool  # verify_answer: 출처 번호·값이 유효하고 인용이 주장을 뒷받침하는가
     feedback: list[str]  # verify_answer 실패 이유. 재생성 때 LLM에 넘긴다
     evidence: list[str]  # 인용한 출처의 근거 글 (sources와 같은 순서). 값 대조용
     common_evidence: str  # 출처와 별개로 대조에 쓰는 글 (도구 문장의 건수·기간)

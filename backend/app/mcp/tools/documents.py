@@ -12,7 +12,7 @@ from mcp.server.mcpserver import Context
 from mcp_types import CallToolResult, ResourceLink, TextContent, ToolAnnotations
 from pydantic import Field
 
-from app.audit.documents import record_upload
+from app.audit.documents import record_upload, record_view
 from app.core.enums import (
     ApprovalStatus,
     AuditChannel,
@@ -214,6 +214,74 @@ async def list_documents(ctx: Context, project_id: PositiveId) -> CallToolResult
 
 
 @_errors
+async def list_pending_approval_requests(
+    ctx: Context, project_id: PositiveId | None = None
+) -> CallToolResult:
+    """현재 로그인한 승인권자에게 지정된 승인 대기 문서 목록을 조회한다.
+
+    '내가 승인할 문서', '내 승인 대기 목록'에 사용한다. project_id를 생략하면 소속 프로젝트
+    전체를 조회한다. 특정 프로젝트를 지정할 때는 list_my_projects의 실제 ID를 사용한다.
+    승인권자 ID는 OAuth 사용자로 결정하며 다른 사람의 대기 목록은 조회하지 않는다.
+    각 요청의 version_id로 get_document_version_detail을 호출해 제출본과 변경 내용을 조회한다.
+    approval_id는 승인 요청 ID다. 목록이 비어 있으면 현재 승인 대기 건이 없다고 안내한다.
+    조회만 수행하며 승인·반려·읽음 처리나 알림 발송은 하지 않는다.
+    """
+    async with _document_context(ctx, MCPScope.DOCUMENTS_READ) as (request, db, _):
+        identity = await _live_identity(request, db, MCPScope.DOCUMENTS_READ)
+        user = identity.user
+        if project_id is None:
+            projects = await project_service.get_my_projects(db, user)
+        else:
+            project, _ = await project_service.get_my_project(db, user, project_id)
+            projects = [project]
+        requests = []
+        for project in projects:
+            pending = await service.list_pending_approval_requests(
+                db, project.project_id, user
+            )
+            requests.extend(
+                {
+                    **item.model_dump(mode="json"),
+                    "project_id": project.project_id,
+                    "project_name": project.name,
+                }
+                for item in pending
+            )
+        # 여러 프로젝트를 모은 경우에도 최신 요청부터 일관되게 보여준다.
+        requests.sort(key=lambda item: (item["requested_at"], item["approval_id"]), reverse=True)
+        return _result(
+            {
+                "requests": requests,
+                "total": len(requests),
+                "detail_tool": "get_document_version_detail",
+                "detail_id_field": "version_id",
+            }
+        )
+
+
+@_errors
+async def get_document_version_detail(
+    ctx: Context, version_id: PositiveId
+) -> CallToolResult:
+    """열람 가능한 제출본의 상세 정보와 DB에 저장된 변경 분석을 조회한다.
+
+    승인권자는 list_pending_approval_requests의 version_id를 사용한다. list_documents의
+    headVersionId로 승인된 HEAD도 조회할 수 있다. Redis 임시 analysis_id나 approval_id를
+    version_id로 전달하지 않는다. 본인의 업로드 분석 진행 조회는 get_document_analysis다.
+    문서명·제출자·승인권자·승인 상태·요약·변경 전후·변경 보기·덮어쓰기 경고·영향 팀을 반환한다.
+    status=COMPLETED는 저장된 분석 상태이며 승인 여부는 approval_status로 판단한다.
+    version_number가 null이면 아직 확정 버전 번호가 없는 제출본이다. 새 문서는 비교할 이전
+    버전이 없어 changes가 비어 있을 수 있다. 없는 결과나 전체 본문을 추측하지 않는다.
+    저장 분석이 없는 예전 버전은 오류를 안내한다. 재분석·승인·반려·알림 발송은 하지 않는다.
+    """
+    async with _document_context(ctx, MCPScope.DOCUMENTS_READ) as (request, db, _):
+        identity = await _live_identity(request, db, MCPScope.DOCUMENTS_READ)
+        result = await service.get_version_analysis(db, version_id, identity.user)
+        await record_view(db, identity.user, {}, result, channel=AuditChannel.MCP)
+        return _result(result.model_dump(mode="json", by_alias=True))
+
+
+@_errors
 async def upload_document(
     ctx: Context,
     project_id: PositiveId,
@@ -389,6 +457,7 @@ async def request_document_approval(
     teams: list[str],
     exclude_reason: str = "",
     summary_override: Annotated[str, Field(max_length=500)] = "",
+    confirm_no_impact: bool = False,
 ) -> CallToolResult:
     """분석한 제출본을 지정 승인권자에게 보내고 기존 헤디 승인 요청 알림을 생성한다.
 
@@ -398,6 +467,8 @@ async def request_document_approval(
     이름을 중복 없이 전달한다 (대상 없음은 []). 제외 사유는 선택이며 summary_override가 비어
     있으면 기존 AI 요약을 사용한다. 부분 실패 시 issues를 안내하고 필요한 요약을 직접 입력한다.
     자기 승인·승인 생략·경미한 변경은 웹과 동일하게 즉시 HEAD에 반영될 수 있다.
+    영향 팀 판정이 실패했으면(impact.teamsError) AI 제안이 없으므로 사용자에게 알릴 팀을 물어 teams에
+    넣는다. 사용자가 영향 팀이 없다고 직접 확인한 경우에만 teams=[]와 confirm_no_impact=true로 보낸다.
     같은 analysis_id와 같은 인자의 재시도는 기존 승인 요청을 반환하며 알림을 중복 생성하지 않는다.
     """
     async with _document_context(ctx, MCPScope.DOCUMENTS_SUBMIT) as (request, db, _):
@@ -416,6 +487,7 @@ async def request_document_approval(
                 teams=teams,
                 excludeReason=exclude_reason,
                 summaryOverride=summary_override,
+                confirmNoImpact=confirm_no_impact,
             ),
             identity.user,
         )
@@ -472,6 +544,8 @@ def register_tools(server: MCPServer) -> None:
         (list_upload_projects, True),
         (get_document_upload_options, True),
         (list_documents, True),
+        (list_pending_approval_requests, True),
+        (get_document_version_detail, True),
         (upload_document, False),
         (analyze_uploaded_document, False),
         (get_document_analysis, True),

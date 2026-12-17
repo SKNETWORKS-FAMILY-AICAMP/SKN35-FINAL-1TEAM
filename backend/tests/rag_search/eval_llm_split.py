@@ -1,4 +1,4 @@
-"""Compare production routing with the same retriever forced to use one question."""
+"""같은 검색기로 질문 분리를 적용한 경우와 원문 하나로 검색한 경우를 비교한다."""
 import asyncio
 import json
 import re
@@ -11,12 +11,12 @@ from unittest.mock import patch
 
 import torch
 from eval_natural_queries import CASES, document_input, fuse_rankings, get_embedder, load_passages, quote, rank_of_all, sql
-from app.intelligence.retrieval import retriever
+from app.intelligence.retrieval import query_planner, retriever
 from app.intelligence.retrieval.hybrid_search import ChunkHit
 
 
 async def main():
-    print(await retriever.classify_question("문서 보존 기간은 얼마인가요? 온실 센서는 언제 교정하나요?"), flush=True)
+    print(await query_planner.classify_question("문서 보존 기간은 얼마인가요? 온실 센서는 언제 교정하나요?"), flush=True)
     torch.set_num_threads(4)
     passages = load_passages()
     vectors = get_embedder().embed_documents([document_input(t) for _, t in passages])
@@ -47,11 +47,11 @@ async def main():
             assert all(groups)
             for mode in (("regex","llm") if index%2==0 else ("llm","regex")):
                 async def split(q):
-                    plan = ([retriever.SearchQuery(part) for part in regex_split(q)]
-                            if mode == "regex" else await retriever.classify_question(q))
+                    plan = ([query_planner.SearchQuery(part) for part in regex_split(q)]
+                            if mode == "regex" else await query_planner.classify_question(q))
                     parts.extend(part.question for part in plan)
-                    # Keep the candidate budget fixed when comparing splitters.
-                    return [retriever.SearchQuery(part.question) for part in plan]
+                    # 질문 분리 방식을 비교할 때 검색 후보 수는 동일하게 유지한다.
+                    return [query_planner.SearchQuery(part.question) for part in plan]
 
                 parts = []
                 with patch.object(retriever, "split_question", split):

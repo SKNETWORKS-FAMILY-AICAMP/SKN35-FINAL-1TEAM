@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 
 import { errorMessage } from '../../api/client'
-import { documentQueries, updateImpactTeams, type DocumentReview } from '../../api/documents'
+import { updateImpactTeams, type DocumentReview } from '../../api/documents'
 import { useCurrentUser } from '../../hooks/useAuth'
 
 interface ImpactTeamEditorProps {
@@ -14,7 +14,8 @@ interface ImpactTeamEditorProps {
 function ImpactTeamEditor({ review, onNotify }: ImpactTeamEditorProps) {
   const queryClient = useQueryClient()
   const { teams: projectTeams } = useCurrentUser()
-  const current = review.teams.map((t) => t.name)
+  // 승인 전 버전 API는 응답 현황(teams)이 비어 있어 확정된 대상(targetTeams)을 쓴다
+  const current = review.targetTeams ?? review.teams.map((t) => t.name)
   const [selected, setSelected] = useState<string[]>(current)
   const [reason, setReason] = useState('')
   const [error, setError] = useState('')
@@ -27,9 +28,10 @@ function ImpactTeamEditor({ review, onNotify }: ImpactTeamEditorProps) {
     selected.length !== current.length || selected.some((name) => !current.includes(name))
 
   const save = useMutation({
-    mutationFn: () => updateImpactTeams(review.id, selected, reason.trim()),
+    mutationFn: () => updateImpactTeams(review.approvalId, selected, reason.trim()),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: documentQueries.review(review.id).queryKey })
+      // 실서버는 버전 상세(['documents','versions',…]), 목업은 review 조회를 다시 받는다
+      queryClient.invalidateQueries({ queryKey: ['documents'] })
       setReason('')
       onNotify('영향 팀을 수정했습니다. 승인하면 바뀐 팀에 알림이 갑니다.')
     },

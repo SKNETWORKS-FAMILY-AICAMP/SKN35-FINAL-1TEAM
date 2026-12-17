@@ -40,7 +40,12 @@ def _overwrite_count(version: DocumentVersion) -> int | None:
 
 # HEAD 문서 열람: 상세 조회한 버전이 그 문서의 HEAD일 때만, 같은 사람·버전은 10분에 한 번
 async def record_view(
-    db: AsyncSession, user: User, _: dict[str, Any], result: DocumentVersionAnalysisResult
+    db: AsyncSession,
+    user: User,
+    _: dict[str, Any],
+    result: DocumentVersionAnalysisResult,
+    *,
+    channel: AuditChannel = AuditChannel.WEB,
 ) -> None:
     document = await doc_repo.get_document(db, result.document_id)
     if document is None or document.head_version_id != result.version_id:
@@ -56,6 +61,7 @@ async def record_view(
         version_id=result.version_id,
         target_name=result.name,
         detail={"version_number": result.version_number},
+        channel=channel,
     )
 
 

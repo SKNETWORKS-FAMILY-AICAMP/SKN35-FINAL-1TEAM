@@ -36,14 +36,14 @@ def warm_up() -> None:
 
 
 async def _retrieve_in_own_loop(
-    user: User, project_id: int, question: str, limit: int
+    user: User, project_id: int, question: str, limit: int, *, rewritten: bool
 ) -> list[ChunkHit]:
     """스레드 안의 새 이벤트 루프에서 실행된다. DB 연결은 루프마다 따로여야 해서 이 루프 전용 엔진을 쓴다."""
     engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
     try:
         async with AsyncSession(engine) as db:
             return await retriever.retrieve(
-                db, question, project_id=project_id, user=user, limit=limit
+                db, question, project_id=project_id, user=user, limit=limit, rewritten=rewritten
             )
     finally:
         await engine.dispose()
@@ -72,10 +72,12 @@ def _to_dict(hit: ChunkHit) -> dict:
     process_outputs=search_outputs,
 )
 async def search_documents(
-    user: User, project_id: int, question: str, *, limit: int = FINAL_LIMIT
+    user: User, project_id: int, question: str, *, limit: int = FINAL_LIMIT, rewritten: bool = False
 ) -> list[dict]:
     """retrieve() 결과를 순서 그대로 dict로. 권한(멤버·팀 내부) 조건은 retrieve() 안의 search_chunks에 있다."""
     hits = await asyncio.to_thread(
-        lambda: asyncio.run(_retrieve_in_own_loop(user, project_id, question, limit))
+        lambda: asyncio.run(
+            _retrieve_in_own_loop(user, project_id, question, limit, rewritten=rewritten)
+        )
     )
     return [_to_dict(hit) for hit in hits]

@@ -4,7 +4,8 @@ expire_stuck_analyses (5분마다)
     워커가 죽었거나 작업 등록이 유실돼 분석이 PENDING·RUNNING에 오래 머물면 프론트가 끝없이 기다린다.
     대기(PENDING)는 만든 지 STUCK_MINUTES, 실행 중(RUNNING)은 시작한 지 RUNNING_STUCK_MINUTES가 지나면
     FAILED("다시 시도")로, 판정·요약 중 안 채워진 칸은 (만든 지 STUCK_MINUTES 뒤) 대체 결과로 바꾼다
-    (판정 → 모든 후보 팀 영향 있음·낮음, 요약 → 빈 요약).
+    (판정 → 판정 실패 teamsError="failed", 후보 팀 체크 해제 / 요약 → 빈 요약).
+    판정을 다시 시도했으면(impact_retried_at) 만든 시각 대신 그 시각부터 잰다.
 
 cleanup_abandoned_uploads (매일 04:00)
     업로드만 하고 승인 요청하지 않은 원본은 Redis 기록(24시간)이 사라져도 저장소 temp/에 남는다.
@@ -46,7 +47,7 @@ from app.worker.tasks.documents import (
     get_sync_redis,
     update_record,
 )
-from app.worker.tasks.impact import fallback_teams, fill_impact, ready_flags
+from app.worker.tasks.impact import TEAMS_FAILED, failed_teams, fill_impact, ready_flags
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +56,6 @@ STUCK_MINUTES = 15
 # 실행 중(RUNNING): 시작 시각(started_at)부터 작업 시간 제한(10분) + 여유. 그 뒤에도 RUNNING이면 워커가 죽은 것
 RUNNING_STUCK_MINUTES = 12
 STUCK_MESSAGE = "분석이 오래 걸려 중단되었습니다. 다시 시도해 주세요."
-STUCK_IMPACT_REASON = "자동 판정이 끝나지 않아 놓치지 않도록 영향 있음으로 두었습니다. 직접 확인해 주세요."
 ABANDON_HOURS = 48
 CLEANUP_BATCH = 500
 
@@ -80,6 +80,9 @@ def expire_stuck_analyses(stuck_minutes: int = STUCK_MINUTES, running_stuck_minu
     def change(record):
         outcome.clear()
         age = _age_minutes(record, now)
+        if record.get("impact_retried_at"):
+            # 판정 다시 시도: 분석은 이미 끝났으므로 다시 시작한 시각부터 잰다
+            age = _age_minutes({"created_at": record["impact_retried_at"]}, now)
         if age is None:
             return None
         result = record.get("result", {})
@@ -102,7 +105,8 @@ def expire_stuck_analyses(stuck_minutes: int = STUCK_MINUTES, running_stuck_minu
             record["impact"] = fill_impact(
                 impact,
                 summary=None if summary_ready else [],
-                teams=None if teams_ready else fallback_teams(record.get("impact_input") or {}, STUCK_IMPACT_REASON),
+                teams=None if teams_ready else failed_teams(record.get("impact_input") or {}),
+                teams_error=None if teams_ready else TEAMS_FAILED,
             )
             log = record.setdefault("impact_log", {})
             if not summary_ready:

@@ -1,4 +1,4 @@
-"""Compare production routing with the same retriever forced to use one question."""
+"""같은 검색기로 질문 분리를 적용한 경우와 원문 하나로 검색한 경우를 비교한다."""
 import asyncio
 import json
 import re
@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import torch
 from eval_natural_queries import CASES, document_input, fuse_rankings, get_embedder, load_passages, quote, rank_of_all, sql
-from app.intelligence.retrieval import retriever
+from app.intelligence.retrieval import query_planner, retriever
 from app.intelligence.retrieval.hybrid_search import ChunkHit
 
 
@@ -46,7 +46,7 @@ async def main():
             assert all(groups)
             for mode in (("base","new") if index%2==0 else ("new","base")):
                 async def split(q):
-                    return [retriever.SearchQuery(part) for part in (regex_split(q) if mode == "new" else [q])]
+                    return [query_planner.SearchQuery(part) for part in (regex_split(q) if mode == "new" else [q])]
 
                 with patch.object(retriever, "split_question", split):
                     start = perf_counter()

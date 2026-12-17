@@ -19,8 +19,12 @@ async def test_hybrid_search_uses_index_and_respects_permissions_and_version_sco
     engine = create_async_engine(url)
     try:
         async with AsyncSession(engine) as db:
-            vector_data, revision = (await db.execute(text(
-                "SELECT embedding::text, model_revision FROM document_chunk WHERE chunk_id = 241"
+            chunk_id, vector_data, revision = (await db.execute(text(
+                """
+                SELECT chunk_id, embedding::text, model_revision
+                FROM document_chunk
+                WHERE version_id = 5 AND strpos(text, '변경 ID: CHG-005') > 0
+                """
             ))).one()
             vector = list(map(float, vector_data.strip("[]").split(",")))
             # The transaction rolls back all fixture changes.
@@ -31,11 +35,11 @@ async def test_hybrid_search_uses_index_and_respects_permissions_and_version_sco
             kwargs = dict(project_id=4, revision=revision, query_text="CHG-005 변경 승인", version_ids=[5])
 
             hits = await search_chunks(db, vector, user=owner, **kwargs)
-            assert hits[0].chunk_id == 241
+            assert hits[0].chunk_id == chunk_id
             assert hits[0].hybrid_score == pytest.approx(1 / 61)
             assert hits[0].similarity == pytest.approx(1)
             vector_only = await search_chunks(db, vector, user=owner, **(kwargs | {"query_text": " "}))
-            assert vector_only[0].chunk_id == 241
+            assert vector_only[0].chunk_id == chunk_id
             assert vector_only[0].hybrid_score is None
             assert await search_chunks(db, vector, user=other_team, **kwargs) == []
             assert await search_chunks(db, vector, user=other_company, **kwargs) == []
@@ -44,7 +48,7 @@ async def test_hybrid_search_uses_index_and_respects_permissions_and_version_sco
             await db.execute(text("UPDATE document SET head_version_id=NULL WHERE document_id=3"))
             assert await search_chunks(db, vector, user=owner, **kwargs) == []
             approved = await search_chunks(db, vector, user=owner, scope="approved", **kwargs)
-            assert approved[0].chunk_id == 241
+            assert approved[0].chunk_id == chunk_id
             assert approved[0].is_head is False
             assert approved[0].same_text_versions == (approved[0].version_number,)
             await db.execute(text("UPDATE document SET is_deleted='Y' WHERE document_id=3"))

@@ -23,15 +23,17 @@ async def test_search_documents_calls_retrieve_off_the_server_loop(monkeypatch):
     server_loop = asyncio.get_running_loop()
     received = {}
 
-    async def retrieve(db, question, *, project_id, user, limit):
+    async def retrieve(db, question, *, project_id, user, limit, rewritten):
         received.update(question=question, project_id=project_id, user=user, limit=limit, db=db,
                         thread=threading.get_ident(), loop=asyncio.get_running_loop())
+        received["rewritten"] = rewritten
         return [_hit(2, 2.0, 1), _hit(1, 0.1, 3)]
 
     monkeypatch.setattr(search.retriever, "retrieve", retrieve)
     user = SimpleNamespace(user_id=5, company_id=1)
 
-    hits = await search.search_documents(user, 7, "질문", limit=2)
+    hits = await search.search_documents(user, 7, "질문", limit=2, rewritten=True)
+    assert received["rewritten"] is True
 
     # retrieve()가 정한 순서와 점수를 그대로 쓴다
     assert [hit["chunk_id"] for hit in hits] == [2, 1]

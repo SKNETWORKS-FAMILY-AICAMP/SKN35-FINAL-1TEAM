@@ -29,6 +29,8 @@
 | `list_upload_projects` | 없음 | `documents:upload` | 현재 사용자가 멤버인 프로젝트 ID·이름·역할 |
 | `get_document_upload_options` | `project_id` | `documents:upload` | 업로드 필수 인자·제한과 웹 후속 단계의 팀·승인자·문서 선택지 |
 | `list_documents` | `project_id` | `documents:read` | 열람 가능한 HEAD 문서 목록 |
+| `list_pending_approval_requests` | 선택 `project_id` | `documents:read` | 본인에게 지정된 승인 대기 문서와 상세 조회용 DB version_id |
+| `get_document_version_detail` | `version_id` | `documents:read` | 저장된 제출본 상세·승인 상태·요약·변경 전후·덮어쓰기 경고 |
 | `upload_document` | `project_id`, `file`, 선택 `filename`, `analysis` | `documents:upload` | 검사·저장 후 분석 시작 또는 부족한 인자 안내 |
 | `analyze_uploaded_document` | `project_id`, `upload_id`, 선택 `analysis` | `documents:upload` | 재업로드 없이 분석 재개·기존 분석 재사용 |
 | `get_document_analysis` | `analysis_id`, 선택 `wait_seconds`(0~20, 기본 10) | `documents:upload` | 진행 상태·변경 분석·영향 팀·3줄 요약·실패 사유 |
@@ -38,6 +40,45 @@
 파일 HTTP 경로는 `GET /mcp/files/downloads/{ticket}`만 제공한다.
 기존 `/mcp/files/uploads/{ticket}` GET/POST와 `prepare_document_upload`, `get_document_upload_status` 도구는 제거했다.
 웹 화면의 기존 `/api/v1/documents/upload-document`와 문서 서비스 로직은 그대로다.
+
+## 승인권자의 승인 대기 목록과 문서 검토
+
+두 도구는 `documents:read` 권한을 사용하며 업로드·승인 요청 권한은 필요하지 않다.
+
+1. “내가 승인할 문서를 보여줘”라는 요청에는 `list_pending_approval_requests()`를 호출한다.
+   `project_id`를 생략하면 현재 소속 프로젝트 전체, 지정하면 해당 프로젝트만 조회한다.
+   특정 프로젝트 ID를 모르면 기존 `list_my_projects` 결과에서 선택한다.
+2. 기존 `documents.service.list_pending_approval_requests()`를 프로젝트별로 호출한다.
+   현재 로그인한 사용자가 지정 승인권자이고 지금도 승인 가능한 역할·소속인 `PENDING` 요청만 반환한다.
+   결과의 `requests`에는 프로젝트 ID·이름, 문서명, 제출자, 소유 팀, 요청 시각, 승인 요청 ID와
+   DB 버전 ID가 포함된다. `total=0`이면 현재 승인 대기 건이 없다.
+3. 선택한 요청의 `version_id`로 `get_document_version_detail(version_id)`를 호출한다.
+   기존 `documents.service.get_version_analysis()`의 문서 열람 규칙과 저장 결과를 재사용한다.
+   승인 대기 목록의 범위는 본인에게 지정된 요청이며, 상세 조회의 범위는 기존 웹과 동일하게 열람 가능한 버전이다.
+
+```json
+{"name": "list_pending_approval_requests", "arguments": {"project_id": 10}}
+```
+
+```json
+{"name": "get_document_version_detail", "arguments": {"version_id": 42}}
+```
+
+상세 결과에는 제출자·승인권자, `approval_status`, 요약, `changes`, 변경 보기 `view`,
+덮어쓰기 경고 `overwrite`, 파싱 경고, 영향 팀과 파일 메타데이터가 포함된다.
+`status=COMPLETED`는 저장 분석 상태다. 승인 여부는 `approval_status`로 안내하며,
+`version_number=null`은 확정 번호가 없는 제출본이다. 새 문서는 비교 대상이 없어 변경 목록이 비어 있을 수 있다.
+
+이 도구의 `version_id`는 DB 버전 ID이며 임시 `analysis_id` 및 `approval_id`와 구분한다.
+업로드한 본인의 진행 상태는 기존 `get_document_analysis`로 조회한다.
+저장된 분석은 Redis 임시 기록·S3 원본을 다시 읽거나 워커를 실행하지 않는다.
+예전 버전에 저장 분석이 없으면 404로 안내하며 결과를 만들어내지 않는다.
+내부 저장소 경로·원본 본문·판정 추론 로그는 반환하지 않는다.
+
+조회로 승인·반려·알림 읽음 상태를 바꾸거나 알림을 발송하지 않는다.
+HEAD 상세 열람은 웹과 같은 감사 로그 규칙(사용자·버전별 10분 중복 방지)을 재사용하고 채널을 `MCP`로 기록한다.
+승인 대기 제출본은 기존 규칙대로 HEAD 열람 로그 대상에서 제외한다.
+배포 후 ChatGPT에서 HEADY 도구 목록을 새로고침한다. 기존 연결에 문서 조회 권한이 없으면 해당 권한으로 재연결한다.
 
 ## 업로드 값 조회와 누락 처리
 
@@ -289,5 +330,7 @@ MCP_ATTACHMENT_DOWNLOAD_TIMEOUT_SECONDS=90
 OAuth 승인부터 직접 업로드, 파일 입력 스키마, 수신 전/후 권한 검사, 원본 보존, 크기·시간·URL 제한, 실패 정리와 다운로드 회귀를 검사한다.
 실제 파싱·변경 분석 워커와 MCP 연결, 누락 인자 재개, 중복 분석 방지, 부분 결과, 실패 사유 및 승인 요청 미생성도 검증한다.
 명시적 제출에서는 지정 승인권자 알림·중복 방지·권한 거절·자기 승인과 MCP 감사 로그를 local/S3 모의 저장소에서 검증한다.
+승인권자 조회에서는 실제 제출 후 목록→상세 연결, 회사·소속·역할·지정 승인권자·문서 공개 범위 검사,
+임시 기록과 원본 없이 저장 분석 조회, 상태 변경 미발생, HEAD 열람의 MCP 감사 로그도 검증한다.
 LLM 응답은 테스트 대역으로 검증하며 실제 외부 LLM 호출은 테스트에서 실행하지 않는다.
 외부 AI 계정의 실제 첨부파일 전달은 배포 후 확인해야 한다. OAuth 설정과 DB 전환(`00_sync_schema.sql`) 방법은 [OAuth 가이드](README.md)를 참고한다.

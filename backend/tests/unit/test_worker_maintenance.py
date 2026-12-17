@@ -60,7 +60,7 @@ def test_stuck_analyses_fail_and_fresh_ones_are_left(env):
     assert 0 < redis.ttl(doc_tasks.analysis_key(1)) <= 3600  # 만료 시간 유지
 
 
-def test_stuck_impact_is_filled_with_fallback(env):
+def test_stuck_impact_is_marked_failed(env):
     _, redis, _ = env
     analysis(redis, 4, minutes_ago=45, status="COMPLETED")
     analysis(redis, 5, minutes_ago=45, status="COMPLETED", approval_request={"teams": []})
@@ -70,7 +70,8 @@ def test_stuck_impact_is_filled_with_fallback(env):
     assert counts == {"analysis_failed": 0, "impact_filled": 1}
     impact = load(redis, 4)["impact"]
     assert impact["placeholder"] is False and impact["summaryReady"] and impact["teamsReady"]
-    assert [(t["name"], t["checked"], t["confidence"]) for t in impact["impactTeams"]] == [("주문", True, "낮음")]
+    assert impact["teamsError"] == "failed"
+    assert [(t["name"], t["checked"], t["confidence"]) for t in impact["impactTeams"]] == [("주문", False, None)]
     assert load(redis, 5)["impact"]["placeholder"] is True  # 승인 요청이 끝난 기록은 건드리지 않는다
     assert load(redis, 4)["impact_log"] == {"summary_error": "worker_timeout", "judge_error": "worker_timeout"}
 
@@ -89,6 +90,22 @@ def test_stuck_judgment_keeps_finished_summary(env):
     assert impact["summary"] == ["요약"] and impact["placeholder"] is False
     assert [t["name"] for t in impact["impactTeams"]] == ["주문"]
     assert load(redis, 6)["impact_log"] == {"judge_error": "worker_timeout"}
+
+
+def test_retried_judgment_is_timed_from_retry_not_creation(env):
+    _, redis, _ = env
+    # 분석은 45분 전이지만 판정은 방금 다시 시도했다 → 아직 멈춘 것이 아니다
+    analysis(redis, 7, minutes_ago=45, status="COMPLETED")
+    record = load(redis, 7)
+    record["impact"] = {"summary": ["요약"], "summaryReady": True, "impactTeams": [], "teamsReady": False,
+                        "teamsError": None, "placeholder": True}
+    record["impact_retried_at"] = datetime.now(UTC).isoformat()
+    redis.set(doc_tasks.analysis_key(7), json.dumps(record), ex=3600)
+
+    counts = tasks.expire_stuck_analyses.apply().get()
+
+    assert counts["impact_filled"] == 0
+    assert load(redis, 7)["impact"]["placeholder"] is True
 
 
 # ---- 버려진 업로드 ----

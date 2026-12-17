@@ -15,6 +15,7 @@ from app.documents.models import (
     Document,
     DocumentApproval,
     DocumentVersion,
+    VersionTeamImpact,
 )
 from app.organizations.models import User
 from app.projects.models import Project, ProjectMember, ProjectTeam
@@ -439,3 +440,23 @@ async def create_document_approval(
     db.add(approval)
     await db.flush()
     return approval
+
+
+async def add_team_impacts(db: AsyncSession, rows: list[VersionTeamImpact]) -> None:
+    """영향 판정 줄을 넣는다. commit은 호출자가 맡는다."""
+    for row in rows:
+        db.add(row)
+    if rows:
+        await db.flush()
+
+
+async def get_latest_team_impacts(db: AsyncSession, version_id: int) -> dict[int, VersionTeamImpact]:
+    """버전의 팀별 최신 판정 줄 (팀 ID → 줄). 승인권자가 바꾼 팀은 새 줄이 쌓이므로 impact_id가 가장 큰 줄이 최신이다."""
+    rows = (
+        await db.scalars(
+            select(VersionTeamImpact)
+            .where(VersionTeamImpact.version_id == version_id)
+            .order_by(VersionTeamImpact.impact_id)
+        )
+    ).all()
+    return {row.project_team_id: row for row in rows}

@@ -30,7 +30,7 @@ from app.db.session import get_db
 
 @pytest.fixture
 def retry(monkeypatch):
-    """재검색을 켠다 (운영 기본값 MAX_RETRIEVE=1은 재검색하지 않는다)."""
+    """첫 검색과 재검색을 각각 한 번으로 고정한다."""
     monkeypatch.setattr(graph_module, "MAX_RETRIEVE", 2)
     return 2
 
@@ -69,9 +69,17 @@ def route(monkeypatch):
                                        "documents": documents})
         return state["rewrites"].pop(0) if state["rewrites"] else None
 
-    state.update(answers=[], answer_calls=[], rewrites=[], rewrite_calls=[])
+    async def check_grounding(answer, evidence, common_evidence):
+        state["grounding_calls"].append((answer, evidence, common_evidence))
+        return state["grounding_results"].pop(0) if state["grounding_results"] else True
+
+    state.update(
+        answers=[], answer_calls=[], rewrites=[], rewrite_calls=[],
+        grounding_calls=[], grounding_results=[],
+    )
     monkeypatch.setattr(nodes.llm, "answer", answer)
     monkeypatch.setattr(nodes.llm, "rewrite", rewrite)
+    monkeypatch.setattr(nodes.llm, "check_grounding", check_grounding)
     return state
 
 
@@ -114,9 +122,10 @@ def tools(monkeypatch):
     monkeypatch.setattr(nodes, "_mentioned_document", mentioned_document)
     monkeypatch.setattr(nodes, "TOOLS", {i: fake(i) for i in ("my_todo", "find_head", "change_history", "impact")})
 
-    async def search_documents(user, project_id, question):
+    async def search_documents(user, project_id, question, *, rewritten=False):
         """'배송비'가 있으면 관련 문단(같은 문서·같은 본문 중복 포함)과 관련 없는 문단(점수 음수)을 돌려준다."""
         state["searches"].append(question)
+        state["rewritten_searches"].append(rewritten)
         if state.get("hits"):
             return state["hits"]
         if "배송비" not in question:
@@ -130,6 +139,7 @@ def tools(monkeypatch):
         ]
 
     state["searches"] = []
+    state["rewritten_searches"] = []
     monkeypatch.setattr(nodes, "search_documents", search_documents)
     return state
 
@@ -182,7 +192,7 @@ def test_after_verify_routes():
     assert after_verify({"verified": False, "llm_failed": True, "generate_attempts": 1}) == "rule_answer"
     # 근거 부족: 문서 질문은 재검색 1번, 그다음 거절. 도구 질문은 도구 문장
     insufficient = {"verified": False, "insufficient": True, "generate_attempts": 1}
-    assert after_verify({**insufficient, "intent": "doc_qa", "retrieve_attempts": 1}) == "out_of_scope"  # 기본값
+    assert after_verify({**insufficient, "intent": "doc_qa", "retrieve_attempts": 1}) == "rewrite_query"
     assert after_verify({**insufficient, "intent": "change_history"}) == "rule_answer"
 
 
@@ -270,12 +280,13 @@ async def test_doc_qa_without_candidates_falls_back_when_rewrite_fails(member, t
 
 
 @pytest.mark.asyncio
-async def test_doc_qa_without_candidates_retries_with_rewritten_query(member, tools, route, retry):
+async def test_doc_qa_without_candidates_retries_with_rewritten_query(member, tools, route):
     route["rewrites"] = ["배송비 기준"]
     route["answers"] = [AnswerOutput(insufficient=False, answer="배송비는 3,000원이에요 [1]")]
     result = await run("회의실 예약 규정 알려줘")
     assert tools["searches"] == ["회의실 예약 규정 알려줘", "배송비 기준"]
-    assert result["retrieve_attempts"] == retry and result["answer"] == "배송비는 3,000원이에요 [1]"
+    assert tools["rewritten_searches"] == [False, True]
+    assert result["retrieve_attempts"] == 2 and result["answer"] == "배송비는 3,000원이에요 [1]"
 
 
 @pytest.mark.asyncio
@@ -475,6 +486,10 @@ async def test_out_of_scope_intent_gets_guidance(member, tools, route):
         ("7만 원이에요 [1]", "70,000원", ["7"]),  # 단위를 바꾼 값은 다른 값
         ("IF-099 기준이에요 [1]", "IF-008", ["IF-099"]),
         ("v3이에요 [1]", "HEAD v2", ["v3"]),
+        ("수수료는 7원입니다. [1]", "수수료는 7.5원입니다.", ["7"]),
+        ("수수료는 5원입니다. [1]", "수수료는 7.5원입니다.", ["5"]),
+        ("수수료는 7.5원입니다. [1]", "수수료는 7.5원입니다.", []),
+        ("수수료는 7원입니다. [1]", "수수료는 7.", []),
         ("12/16 승인, ±1%, 1, 2단계 [1]", "12/16 15:35 승인 ±1% 1단계 2단계", []),
     ],
 )
@@ -502,25 +517,53 @@ def stream(client, question):
     return events
 
 
-def test_stream_sends_steps_then_deltas_then_final(client, route):
+def test_stream_sends_steps_then_verified_final(client, route):
     route["answers"] = [AnswerOutput(insufficient=False, answer="배송비는 3,000원이에요 [1]")]
     events = stream(client, "배송비 정책 알려줘")
     names = [name for name, _ in events]
-    assert names == ["step", "step", "step", "delta", "delta", "step", "final"]
+    assert names == ["step", "step", "step", "step", "final"]
     assert [data["label"] for name, data in events if name == "step"] == [
         "질문 이해 중", "문서 검색 중", "답변 작성 중", "근거 확인 중"]
-    assert "".join(data["text"] for name, data in events if name == "delta") == "배송비는 3,000원이에요 [1]"
     final = events[-1][1]  # /ask 응답과 같은 모양
     assert set(final) == {"text", "sources"} and final["text"] == "배송비는 3,000원이에요 [1]"
 
 
-def test_stream_resets_on_failed_verification_and_ends_with_rule_answer(client, route):
+def test_stream_withholds_invalid_number_and_ends_with_rule_answer(client, route):
     route["answers"] = [AnswerOutput(insufficient=False, answer="배송비는 5,000원이에요 [1]")] * 2
     events = stream(client, "배송비 정책 알려줘")
     names = [name for name, _ in events]
-    assert names.count("reset") == 1 and names.index("reset") > names.index("delta")
+    assert "delta" not in names
     assert ("step", {"step": "answer", "label": "다시 작성 중"}) in events
     assert events[-1][0] == "final" and events[-1][1]["text"].startswith("관련 문단입니다.")
+
+
+def test_stream_rejects_contradictory_answer_then_returns_supported_answer(client, tools, route):
+    tools["hits"] = [nodes_hit(1, "환불 가능합니다.")]
+    route["answers"] = [
+        AnswerOutput(insufficient=False, answer="환불은 불가능합니다. [1]"),
+        AnswerOutput(insufficient=False, answer="환불 가능합니다. [1]"),
+    ]
+    route["grounding_results"] = [False, True]
+
+    events = stream(client, "환불이 가능한가요?")
+
+    assert "불가능" not in str(events)
+    assert events[-1][1]["text"] == "환불 가능합니다. [1]"
+    assert route["grounding_calls"][0][0] == "환불은 불가능합니다. [1]"
+    assert "환불 가능합니다." in route["grounding_calls"][0][1][0]
+    assert route["answer_calls"][1]["feedback"]
+
+
+@pytest.mark.asyncio
+async def test_grounding_unavailable_uses_document_excerpt(member, tools, route):
+    route["answers"] = [AnswerOutput(insufficient=False, answer="배송은 무료입니다. [1]")]
+    route["grounding_results"] = [None]
+
+    result = await run("배송비 정책 알려줘")
+
+    assert result["answer_source"] == "rule"
+    assert "3,000원" in result["answer"]
+    assert len(route["answer_calls"]) == 1
 
 
 def test_stream_without_llm_sends_final_only(client):
@@ -556,10 +599,12 @@ def test_stream_reports_error_event(client, tools, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_no_retry_by_default(member, tools, route):
-    route["answers"] = [AnswerOutput(insufficient=True, answer="")]
+async def test_only_one_retry_by_default(member, tools, route):
+    route["answers"] = [AnswerOutput(insufficient=True, answer="")] * 2
+    route["rewrites"] = ["배송비 기준 금액", "배송비 다른 검색어"]
     result = await run("배송비 정책 알려줘")
-    assert MAX_RETRIEVE == 1 and route["rewrite_calls"] == [] and len(tools["searches"]) == 1
+    assert MAX_RETRIEVE == 2 and len(route["rewrite_calls"]) == 1
+    assert tools["rewritten_searches"] == [False, True]
     assert result["answer"] == nodes.FALLBACK_ANSWER
 
 

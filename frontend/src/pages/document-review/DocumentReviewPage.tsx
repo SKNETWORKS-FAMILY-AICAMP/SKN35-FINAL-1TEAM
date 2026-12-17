@@ -266,8 +266,9 @@ function DocumentReviewPage() {
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
         <section className="panel overflow-clip">
+          {/* 비교 대상은 제출 때의 기준 버전 (승인 뒤 HEAD 가 바뀌어도 그대로) */}
           <DiffView
-            oldLabel={`이전 ${review.headVersion}`}
+            oldLabel={`이전 ${review.baseVersion}`}
             newLabel={`${review.candidateVersion} · ${CANDIDATE_LABEL[approvalStatus]}`}
             view={review.view}
           />

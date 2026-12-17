@@ -88,17 +88,11 @@ def next_step(node: str, update: dict) -> tuple[str, str] | None:
 
 
 async def stream_events(state: dict, options: dict) -> AsyncIterator[str]:
-    """step(단계) · delta(검증 전 글자) · reset(다시 작성) · final(확정 답, /ask 응답과 같은 모양) · error."""
+    """진행 단계와 검증이 끝난 최종 답변을 SSE로 보낸다."""
     yield sse("step", {"step": "route", "label": "질문 이해 중"})
     final: dict = {"answer": "", "sources": []}
     try:
-        async for mode, chunk in graph.astream(
-            state, stream_mode=["updates", "custom"], **options
-        ):
-            if mode == "custom":
-                event = chunk.pop("event")
-                yield sse(event, chunk)
-                continue
+        async for chunk in graph.astream(state, stream_mode="updates", **options):
             for node, update in chunk.items():
                 update = update or {}
                 if (

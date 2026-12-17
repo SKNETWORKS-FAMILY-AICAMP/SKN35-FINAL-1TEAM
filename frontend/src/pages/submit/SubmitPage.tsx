@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
@@ -12,6 +12,7 @@ import {
 import { projectQueries } from '../../api/project'
 import {
   requestApproval,
+  retryImpactJudgment,
   submissionQueries,
   type ApprovalMode,
   type ApprovalRequestBody,
@@ -226,6 +227,14 @@ function SubmitPage() {
     enabled: versionId != null && analysisDone,
   })
 
+  // 판정이 실패했을 때 다시 시도. 응답(판정 중 상태)을 캐시에 넣으면 placeholder 라서 다시 조회가 이어진다
+  const queryClient = useQueryClient()
+  const retryJudge = useMutation({
+    mutationFn: () => retryImpactJudgment(versionId!),
+    onSuccess: (data) =>
+      queryClient.setQueryData(submissionQueries.impact(versionId!).queryKey, data),
+  })
+
   const approval = useMutation({
     mutationFn: (body: ApprovalRequestBody) => requestApproval(versionId!, body),
     onError: (err) => {
@@ -244,6 +253,7 @@ function SubmitPage() {
     setApprovalSent(null)
     create.reset()
     approval.reset()
+    retryJudge.reset()
   }
 
   // 제출을 마쳤으면 파일도 비워서 업로드 영역부터 다시 시작한다
@@ -343,6 +353,11 @@ function SubmitPage() {
           }
           onBack={restart}
           onRetryImpact={() => void impact.refetch()}
+          retryingJudge={retryJudge.isPending}
+          retryJudgeError={
+            retryJudge.error ? errorMessage(retryJudge.error, '다시 시도하지 못했습니다.') : ''
+          }
+          onRetryJudge={() => retryJudge.mutate()}
           onRequestApproval={(body) => approval.mutate(body)}
         />
       )}

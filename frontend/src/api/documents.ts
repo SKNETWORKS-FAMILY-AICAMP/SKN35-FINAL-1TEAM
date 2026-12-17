@@ -59,6 +59,8 @@ export interface DiffHunk {
 export interface ChangeView {
   hunks: DiffHunk[]
   skipped_after: number
+  // 표지·개정 이력 변경 (문서 정보). 문맥 없이 바뀐 것만. 변경 요약·건수에는 넣지 않는다
+  meta?: ParagraphDiff[]
 }
 
 // 기획서 5-1: 읽음 표시 용도. 어느 쪽을 눌러도 팀별 읽음 카운트가 올라간다
@@ -257,6 +259,8 @@ export interface DocumentReview {
   parser: { engine: string; paragraphCount: number }
   view: ChangeView // 변경 보기 (CHG-06). 사이드바 변경 목록은 changeItemsOf(view)로 만든다
   teams: ImpactTeamStatus[]
+  // 알림 대상으로 확정된 영향 팀 이름. 승인 전에도 있다 (teams 는 승인 뒤 응답 현황). 없으면 teams 이름을 쓴다
+  targetTeams?: string[]
   // 실서버: 내가 받은 이 버전의 변경 알림. 응답은 POST /notifications/response/{id} 로 보낸다
   changeNotification?: { id: number; response: TeamResponse | null }
 }
@@ -314,6 +318,7 @@ export interface VersionDetail {
   minor?: MinorInfo | null
   placeholder: boolean
   impact_teams?: SentTeamStatusResponse[] // 승인 후 영향 팀별 응답 현황 (보낸 변경 목록과 같은 집계)
+  impact_target_teams?: string[] // 알림 대상 영향 팀 이름 (승인 전에도 채움)
   my_change_notification?: {
     notification_id: number
     response: NotificationResponseValue | null
@@ -350,6 +355,7 @@ export function reviewFromVersion(detail: VersionDetail, extra?: DocumentReview)
   const mine = detail.my_change_notification
   return {
     teams: (detail.impact_teams ?? []).map(teamFromSent),
+    targetTeams: detail.impact_target_teams,
     changeNotification: mine
       ? {
           id: mine.notification_id,
@@ -606,12 +612,21 @@ export function changeApprover(approvalId: number, approverUserId: number) {
   })
 }
 
-// ---- 아래는 백엔드 미구현 (MSW 목업)
-
-// 승인권자도 영향 팀을 추가·제외할 수 있다. 바꾼 기록은 추론 로그에 남아 다음 판정에 쓰인다
-export function updateImpactTeams(docId: string, teams: string[], reason: string) {
-  return request<void>(`/documents/${docId}/impact-teams`, {
-    method: 'PUT',
-    body: JSON.stringify({ teams, reason }),
-  })
+// 승인권자가 승인 전에 영향 팀을 추가·제외한다 (teams = 바꾼 뒤 전체 목록). 승인하면 바뀐 팀에 알림이 간다.
+// 바꾼 기록은 version_team_impact 에 쌓여 다음 판정의 과거 기록이 된다
+export interface ImpactTeamsUpdateResponse {
+  approval_id: number
+  version_id: number
+  teams: string[]
+  added: string[]
+  removed: string[]
 }
+
+export function updateImpactTeams(approvalId: number, teams: string[], reason: string) {
+  return request<ImpactTeamsUpdateResponse>(
+    `/documents/approval-request/${approvalId}/impact-teams`,
+    { method: 'PUT', body: JSON.stringify({ teams, reason }) },
+  )
+}
+
+// ---- 아래는 백엔드 미구현 (MSW 목업)

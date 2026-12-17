@@ -6,6 +6,7 @@ from botocore.stub import ANY, Stubber
 from storage_fakes import FakeS3Client
 
 from app.storage import StorageError
+from app.storage import s3 as s3_module
 from app.storage.base import InvalidStorageKey
 from app.storage.keys import company_key, document_key
 from app.storage.s3 import S3Storage
@@ -69,7 +70,40 @@ def test_open_removes_download_after_parser_exception(storage):
     assert not path.exists()
 
 
-@pytest.mark.parametrize("key", ["../other", "/absolute", "C:/absolute", "a\\b", "a/./b", "a//b", "a/../b", "a\x00b"])
+def test_open_retries_cleanup_after_gc_when_file_is_locked(storage, monkeypatch):
+    # Windows: PDF 라이브러리의 mmap이 남아 첫 삭제가 WinError 32로 거부되는 경우
+    real_rmtree, calls = s3_module.shutil.rmtree, []
+
+    def locked_once(directory, *args, **kwargs):
+        calls.append(directory)
+        if len(calls) == 1:
+            raise PermissionError(32, "다른 프로세스가 파일을 사용 중")
+        real_rmtree(directory, *args, **kwargs)
+
+    collected = []
+    monkeypatch.setattr(s3_module.shutil, "rmtree", locked_once)
+    monkeypatch.setattr(s3_module.gc, "collect", lambda: collected.append(True))
+    storage.save("temp/a.pdf", io.BytesIO(b"content"))
+    with storage.open("temp/a.pdf") as path:
+        pass
+    assert len(calls) == 2 and collected and not path.exists()
+
+
+def test_open_keeps_result_when_cleanup_keeps_failing(storage, monkeypatch, caplog):
+    def always_locked(directory, *args, **kwargs):
+        raise PermissionError(32, "다른 프로세스가 파일을 사용 중")
+
+    storage.save("temp/a.pdf", io.BytesIO(b"content"))
+    with monkeypatch.context() as patch:
+        patch.setattr(s3_module.shutil, "rmtree", always_locked)
+        with storage.open("temp/a.pdf") as path:
+            parsed = path.read_bytes()      # 정리 실패가 파싱 결과를 버리지 않는다
+    assert parsed == b"content"
+    assert "임시 파일을 지우지 못해" in caplog.text
+    s3_module.shutil.rmtree(path.parent)
+
+
+@pytest.mark.parametrize("key",["../other", "/absolute", "C:/absolute", "a\\b", "a/./b", "a//b", "a/../b", "a\x00b"])
 def test_invalid_keys_are_rejected_before_s3_access(storage, key):
     with pytest.raises(InvalidStorageKey):
         storage.save(key, io.BytesIO(b"data"))

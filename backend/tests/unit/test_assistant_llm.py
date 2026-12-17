@@ -122,6 +122,29 @@ async def test_answer_omits_empty_feedback_and_returns_none_on_error():
     assert await llm.answer("q", [], feedback=[], effort="none", client=FakeClient(error=error)) is None
 
 
+@pytest.mark.asyncio
+async def test_grounding_checks_the_numbered_evidence():
+    client = FakeClient(llm.GroundingOutput(supported=False))
+
+    result = await llm.check_grounding(
+        "환불은 불가능합니다. [1]", ["환불 가능합니다."], "", client=client
+    )
+
+    assert result is False
+    assert client.calls[0]["text_format"] is llm.GroundingOutput
+    assert json.loads(client.calls[0]["input"]) == {
+        "answer": "환불은 불가능합니다. [1]",
+        "citations": {"1": "환불 가능합니다."},
+        "common_evidence": "",
+    }
+
+
+@pytest.mark.asyncio
+async def test_grounding_returns_none_on_api_error():
+    error = openai.APIConnectionError(request=httpx.Request("POST", "https://api.openai.com/v1/responses"))
+    assert await llm.check_grounding("a [1]", ["a"], "", client=FakeClient(error=error)) is None
+
+
 # ── 답변 스트리밍 ──
 
 

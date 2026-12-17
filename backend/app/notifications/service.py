@@ -333,6 +333,19 @@ async def _team_statuses(
     return result
 
 
+async def get_impact_target_names(
+    db: AsyncSession, version: DocumentVersion, project_id: int
+) -> list[str]:
+    """알림 대상 영향 팀 이름 (확정 순서). 승인 전에도 읽는다 — 승인권자가 제출자가 고른 팀을 보고 바꾼다."""
+    try:
+        targets = load_impact_targets(version, project_id)
+    except ConflictError:
+        return []
+    ids = list(dict.fromkeys(targets.team_ids))
+    names = await repository.get_team_names(db, set(ids))
+    return [names[team_id] for team_id in ids if team_id in names]
+
+
 async def get_version_impact(
     db: AsyncSession,
     approval: DocumentApproval | None,
