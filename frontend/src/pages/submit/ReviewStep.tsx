@@ -13,10 +13,11 @@ import Badge from '../../components/Badge'
 import { Skeleton } from '../../components/QueryState'
 import ChangeList, { ChangeStats } from '../../components/ChangeList'
 
+// AI 확신 = AI가 고른 판단(영향 있음/없음)을 얼마나 확신하는지. 영향의 크기가 아니다
 const CONFIDENCE_CLASS: Record<NonNullable<ImpactCandidate['confidence']>, string> = {
-  높음: 'text-accent-300',
-  보통: 'text-amber-300',
-  낮음: 'bg-background-700/70 text-foreground-400',
+  높음: 'border-accent-500/25 text-accent-300',
+  보통: 'border-amber-400/25 text-amber-300',
+  낮음: 'border-background-600/70 bg-background-700/60 text-foreground-400',
 }
 
 const CONFIDENCE_RANK: Record<NonNullable<ImpactCandidate['confidence']> | 'none', number> = {
@@ -169,11 +170,19 @@ function ReviewStep({
 
   const included = teams.filter((t) => t.checked)
   const excluded = teams.filter((t) => !t.checked)
-  // 화면 순서: 확신도 높음 → 보통 → 낮음 → 없음(판정 실패). 같은 확신도 안에서는 판정 순서를 유지한다
-  const sortedTeams = [...teams].sort(
-    (a, b) => CONFIDENCE_RANK[a.confidence ?? 'none'] - CONFIDENCE_RANK[b.confidence ?? 'none'],
-  )
   const judgeError = impact?.teamsReady ? (impact.teamsError ?? null) : null
+  // AI 판단(영향 있음/없음)은 체크와 따로 본다. 체크는 제출자가 바꿀 수 있어서 판정 원본(impact.impactTeams)을 기준으로 한다.
+  // 판정 실패면 AI 판단이 없다 (undefined)
+  const aiAffected = new Map(
+    judgeError ? [] : (impact?.impactTeams ?? []).map((t) => [t.name, t.checked] as const),
+  )
+  // 화면 순서: AI 판단 영향 있음 → 없음, 그 안에서 AI 확신 높음 → 보통 → 낮음. 같으면 판정 순서를 유지한다
+  const aiRank = (name: string) => (aiAffected.get(name) === false ? 1 : 0)
+  const sortedTeams = [...teams].sort(
+    (a, b) =>
+      aiRank(a.name) - aiRank(b.name) ||
+      CONFIDENCE_RANK[a.confidence ?? 'none'] - CONFIDENCE_RANK[b.confidence ?? 'none'],
+  )
   const needsNoImpactConfirm =
     approvalMode !== 'minor' && judgeError != null && included.length === 0
 
@@ -310,11 +319,19 @@ function ReviewStep({
                     <span className="block min-w-0 flex-1">
                       <span className="flex flex-wrap items-center gap-1.5">
                         <span className="text-lead text-foreground-100">{team.name}</span>
-                        {team.confidence && (
+                        {aiAffected.has(team.name) && (
                           <span
-                            className={`rounded-sm px-1.5 py-0.5 text-caption uppercase tracking-wider ${CONFIDENCE_CLASS[team.confidence]}`}
+                            className={`rounded-sm border px-1.5 py-0.5 text-caption ${aiAffected.get(team.name) ? 'border-primary-500/30 bg-primary-500/10 text-primary-200' : 'border-background-600/70 text-foreground-400'}`}
                           >
-                            확신도 {team.confidence}
+                            {aiAffected.get(team.name) ? '영향 있음' : '영향 없음'}
+                          </span>
+                        )}
+                        {team.confidence && aiAffected.has(team.name) && (
+                          <span
+                            title="AI가 영향 있음/없음 판단을 얼마나 확신하는지입니다"
+                            className={`rounded-sm border px-1.5 py-0.5 text-caption ${CONFIDENCE_CLASS[team.confidence]}`}
+                          >
+                            AI 확신 {team.confidence}
                           </span>
                         )}
                       </span>
