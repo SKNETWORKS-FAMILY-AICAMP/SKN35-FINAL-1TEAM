@@ -2,7 +2,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
-import { errorMessage } from '../../api/client'
+import { ApiError, errorMessage } from '../../api/client'
 import {
   documentQueries,
   startDocumentAnalysis,
@@ -28,6 +28,11 @@ const STEPS = ['업로드', '변경 분석', '영향 팀 확인', '승인 요청
 
 // 분석이 실패하면 이만큼은 분석 화면을 보여 준 뒤 업로드 화면으로 돌아간다 (바로 튕기면 눌렀는지 모른다)
 const MIN_ANALYZING_MS = 1500
+
+// 고른 기준 문서가 그 사이 바뀌었다는 서버 응답 (_validate_submission 의 409: HEAD 불일치·승인 대기 중인 버전).
+// 같은 409 라도 다른 사유(이미 승인 요청한 파일 등)는 목록을 다시 불러와도 풀리지 않아 문구로 가른다
+const isBaseConflict = (err: unknown) =>
+  err instanceof ApiError && err.status === 409 && /HEAD|승인 대기 중인 버전/.test(err.message)
 
 const STEP_BADGE = {
   done: 'border-accent-500/40 bg-accent-500/15 text-accent-300',
@@ -197,6 +202,10 @@ function SubmitPage() {
       setFailure('')
     },
     onSuccess: (started) => setVersionId(started.version_id),
+    // 그 사이 다른 버전이 승인되면 목록을 새로 받아 최신 HEAD 로 다시 고르게 한다 (창 포커스로는 다시 불러오지 않는다)
+    onError: (err) => {
+      if (isBaseConflict(err)) void documentList.refetch()
+    },
   })
 
   const { data: analysis, error: analysisError } = useQuery({
@@ -219,6 +228,9 @@ function SubmitPage() {
 
   const approval = useMutation({
     mutationFn: (body: ApprovalRequestBody) => requestApproval(versionId!, body),
+    onError: (err) => {
+      if (isBaseConflict(err)) void documentList.refetch()
+    },
     onSuccess: (res, body) =>
       setApprovalSent({
         teamCount: res.approval_mode === 'MINOR' ? 0 : body.teams.length,
@@ -285,7 +297,11 @@ function SubmitPage() {
           uploadError={upload.error ? errorMessage(upload.error, '파일을 올리지 못했습니다.') : ''}
           failure={failure}
           submitting={create.isPending}
-          error={create.error?.message ?? ''}
+          error={
+            isBaseConflict(create.error)
+              ? '그 사이 이 문서에 다른 버전이 승인됐거나 승인 요청이 생겼습니다. 문서 목록을 새로 불러왔으니 기준 문서를 다시 확인해 주세요.'
+              : (create.error?.message ?? '')
+          }
           onFileChange={changeFile}
           onModeChange={setMode}
           onDocumentChange={setDocumentId}
@@ -319,7 +335,11 @@ function SubmitPage() {
           approverName={selectedApprover?.name ?? ''}
           submitting={approval.isPending}
           submitError={
-            approval.error ? errorMessage(approval.error, '승인 요청을 보내지 못했습니다.') : ''
+            isBaseConflict(approval.error)
+              ? '그 사이 이 문서에 다른 버전이 승인됐거나 승인 요청이 생겨, 이 분석으로는 승인 요청을 보낼 수 없습니다. "이전 단계로" 돌아가 최신 HEAD와 다시 비교해 주세요.'
+              : approval.error
+                ? errorMessage(approval.error, '승인 요청을 보내지 못했습니다.')
+                : ''
           }
           onBack={restart}
           onRetryImpact={() => void impact.refetch()}

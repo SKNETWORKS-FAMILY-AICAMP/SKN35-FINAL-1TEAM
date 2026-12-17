@@ -79,16 +79,29 @@ interface UploadStepProps {
   onStart: () => void
 }
 
+// 선택 컨트롤 공통 규칙: 라디오는 왼쪽, 선택되면 강조색 테두리 + 옅은 강조색 배경.
+// 강조색은 '고른 것'에만 쓰고 안내 상자에는 쓰지 않는다
+const SELECTED_SURFACE = 'border-primary-500/60 bg-primary-500/[0.07]'
+
+function RadioDot({ selected }: { selected: boolean }) {
+  return (
+    <span
+      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${selected ? 'border-primary-400' : 'border-background-500'}`}
+      aria-hidden
+    >
+      {selected && <span className="h-2 w-2 rounded-full bg-primary-400" />}
+    </span>
+  )
+}
+
 function ModeOption({
   selected,
   disabled = false,
   title,
   desc,
-  role,
   onClick,
 }: {
   selected: boolean
-  role?: 'radio'
   disabled?: boolean
   title: string
   desc: string
@@ -97,19 +110,67 @@ function ModeOption({
   return (
     <button
       type="button"
-      role={role}
-      aria-checked={role ? selected : undefined}
+      role="radio"
+      aria-checked={selected}
       onClick={onClick}
       disabled={disabled}
-      className={`cursor-pointer rounded-md border px-3.5 py-3 text-left transition disabled:cursor-not-allowed disabled:opacity-40 ${selected ? 'border-primary-500/50' : 'border-background-600/70 hover:border-background-500'}`}
+      className={`flex cursor-pointer items-start gap-3 rounded-md border px-3.5 py-3 text-left transition disabled:cursor-not-allowed disabled:opacity-40 ${selected ? SELECTED_SURFACE : 'border-background-600/70 hover:border-background-500'}`}
     >
-      <span className="flex items-center justify-between">
-        <span className="text-lead text-foreground-100">{title}</span>
-        <span
-          className={`h-3.5 w-3.5 rounded-full border ${selected ? 'border-primary-400 bg-primary-400' : 'border-background-500'}`}
-        />
+      <span className="mt-1">
+        <RadioDot selected={selected} />
       </span>
-      <span className="mt-1 block text-caption text-foreground-500">{desc}</span>
+      <span className="min-w-0">
+        <span
+          className={`block text-lead ${selected ? 'font-medium text-foreground-50' : 'text-foreground-100'}`}
+        >
+          {title}
+        </span>
+        <span className="mt-1 block text-caption text-foreground-500">{desc}</span>
+      </span>
+    </button>
+  )
+}
+
+// 공개 범위는 좁은 범위 → 넓은 범위 순서라 세로 목록으로 둔다 (아래로 갈수록 넓어진다).
+// 목록 폭(@container)이 넓으면 설명을 라벨 옆에, 좁으면 아래에 둔다 (화면 폭이 아니라 왼쪽 칸 폭 기준)
+function ScopeOption({
+  scope,
+  selected,
+  current,
+  blockedReason,
+  onClick,
+}: {
+  scope: Scope
+  selected: boolean
+  current: boolean // 기존 문서의 지금 범위
+  blockedReason: string // 고를 수 없는 사유 (고를 수 있으면 빈 값)
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      onClick={onClick}
+      disabled={blockedReason !== ''}
+      className={`flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-md border px-3 py-2 text-left transition disabled:cursor-not-allowed disabled:opacity-45 ${selected ? SELECTED_SURFACE : 'border-transparent hover:bg-background-800/50'}`}
+    >
+      <RadioDot selected={selected} />
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5 @md:flex-row @md:items-center @md:gap-4">
+        <span
+          className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap text-body @md:w-44 ${selected ? 'font-medium text-foreground-50' : 'text-foreground-200'}`}
+        >
+          {scope}
+          {current && (
+            <span className="rounded-sm border border-background-500/80 px-1 text-caption font-normal text-foreground-400">
+              지금 범위
+            </span>
+          )}
+        </span>
+        <span className="text-caption text-foreground-500">
+          {blockedReason || SCOPE_DESC[scope]}
+        </span>
+      </span>
     </button>
   )
 }
@@ -284,27 +345,43 @@ function UploadStep({
         )}
 
         {otherTeamMatch && (
+          // 하려던 일(이 문서의 새 버전)을 할 수 없다는 안내라 같은 이름·같은 파일과 같은 경고 단계로 둔다
           <div
             role="note"
-            className="mt-3 flex items-start gap-2 rounded-md border border-primary-500/30 bg-primary-500/[0.06] px-3 py-2.5 text-caption leading-relaxed text-foreground-300"
+            className="mt-3 flex items-start gap-2 rounded-md border border-amber-400/30 bg-amber-400/10 px-3 py-2.5 text-caption leading-relaxed text-amber-200"
           >
-            <i className="ri-information-line mt-px text-body text-primary-300" aria-hidden />
+            <i className="ri-error-warning-line mt-px text-body text-amber-400" aria-hidden />
             <span>
-              {otherTeamMatch.doc.team} 문서 '{otherTeamMatch.doc.name}'와 이름이 같습니다. 다른 팀
-              문서는 소유 팀만 새 버전을 올릴 수 있습니다. 수정이 필요하면{' '}
-              {otherTeamMatch.contacts.length > 0
-                ? `${otherTeamMatch.contactRole === 'PM' ? 'PM' : `${otherTeamMatch.doc.team} PL`} ${otherTeamMatch.contacts.join(', ')}에게`
-                : otherTeamMatch.contactRole === 'PM'
-                  ? 'PM에게'
-                  : `${otherTeamMatch.doc.team}에`}{' '}
+              <span className="block font-semibold text-amber-100">
+                다른 팀 문서와 이름이 같습니다
+              </span>
+              {otherTeamMatch.doc.team} 문서 '{otherTeamMatch.doc.name}'는 소유 팀만 새 버전을 올릴
+              수 있습니다. 수정이 필요하면{' '}
+              {otherTeamMatch.contacts.length > 0 ? (
+                <>
+                  {otherTeamMatch.contactRole === 'PM' ? 'PM' : `${otherTeamMatch.doc.team} PL`}{' '}
+                  <strong className="font-semibold text-amber-100">
+                    {otherTeamMatch.contacts.join(', ')}
+                  </strong>
+                  에게
+                </>
+              ) : otherTeamMatch.contactRole === 'PM' ? (
+                'PM에게'
+              ) : (
+                `${otherTeamMatch.doc.team}에`
+              )}{' '}
               요청하세요. 다른 문서라면 새 문서로 등록하면 됩니다.
             </span>
           </div>
         )}
 
         <div className="mt-5">
-          <p className="text-caption uppercase tracking-[0.18em] text-foreground-600">문서 연결</p>
-          <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {/* <p className="text-caption uppercase tracking-[0.18em] text-foreground-600">문서 연결</p> */}
+          <div
+            role="radiogroup"
+            aria-label="문서 연결"
+            className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2"
+          >
             <ModeOption
               selected={mode === 'existing'}
               disabled={documentsState === 'ready' && baseDocuments.length === 0}
@@ -410,27 +487,23 @@ function UploadStep({
           )}
         </div>
 
-        <div className="mt-5">
-          <p className="text-caption uppercase tracking-[0.18em] text-foreground-600">공개 범위</p>
-          <div
-            role="radiogroup"
-            aria-label="공개 범위"
-            className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2"
-          >
-            {SCOPE_OPTIONS.map((option) => {
-              const blocked = option === '팀 내부' && !teamScopeAllowed
-              return (
-                <ModeOption
-                  key={option}
-                  role="radio"
-                  selected={scope === option}
-                  disabled={blocked}
-                  title={option === previousScope ? `${option} · 지금 범위` : option}
-                  desc={blocked ? '팀이 없는 PM 문서는 쓸 수 없습니다' : SCOPE_DESC[option]}
-                  onClick={() => onScopeChange(option)}
-                />
-              )
-            })}
+        <div className="mt-6 border-t border-background-700/70 pt-6">
+          <p className="text-subtitle font-semibold text-foreground-50">공개 범위</p>
+          <div role="radiogroup" aria-label="공개 범위" className="@container mt-2 space-y-1">
+            {SCOPE_OPTIONS.map((option) => (
+              <ScopeOption
+                key={option}
+                scope={option}
+                selected={scope === option}
+                current={option === previousScope}
+                blockedReason={
+                  option === '팀 내부' && !teamScopeAllowed
+                    ? '팀이 없는 PM 문서는 쓸 수 없습니다'
+                    : ''
+                }
+                onClick={() => onScopeChange(option)}
+              />
+            ))}
           </div>
           {((previousScope &&
             SCOPE_OPTIONS.indexOf(scope) > SCOPE_OPTIONS.indexOf(previousScope)) ||
@@ -444,10 +517,10 @@ function UploadStep({
           )}
         </div>
 
-        <div className="mt-5">
-          <p className="text-caption uppercase tracking-[0.18em] text-foreground-600">승인자</p>
+        <div className="mt-6 border-t border-background-700/70 pt-6">
+          <p className="text-subtitle font-semibold text-foreground-50">승인자</p>
           {approvalMode === 'self' ? (
-            <p className="mt-2.5 flex items-center gap-2 rounded-md border border-primary-500/30 bg-primary-500/[0.06] px-3 py-2.5 text-body text-primary-200 sm:max-w-[calc(50%-4px)]">
+            <p className="mt-2.5 flex items-center gap-2 rounded-md border border-background-600/70 bg-background-800/40 px-3 py-2.5 text-body text-foreground-200 sm:max-w-[calc(50%-4px)]">
               <i className="ri-shield-user-line text-subtitle" /> 본인 승인
             </p>
           ) : approvalMode === 'skip' ? (
