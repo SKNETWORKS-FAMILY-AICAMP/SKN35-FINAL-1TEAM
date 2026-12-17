@@ -6,7 +6,8 @@ PM·PMO는 업데이트 알림을 받지 않는 대신 이 화면에서 프로�
 """
 
 from collections import defaultdict
-from datetime import datetime
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,6 +39,8 @@ from app.projects.service import get_my_project
 OVERVIEW_VIEWER_TEAM = "PMO"
 NO_TEAM = "PM 문서"
 NO_RECIPIENT_TEAM = "소속 팀 없음"
+# "오늘 처리"의 하루 기준
+KST = ZoneInfo("Asia/Seoul")
 
 
 async def _ensure_can_view(db: AsyncSession, current_user: User, project_id: int) -> ProjectMember:
@@ -64,11 +67,22 @@ def _visible(version, viewer: ProjectMember):
 
 
 async def _head_documents(db: AsyncSession, project_id: int, viewer: ProjectMember):
+    """HEAD 버전, 팀 이름, 제출자 이름, 승인 시각(승인 행이 없던 옛 데이터는 None)."""
+    uploader = aliased(ProjectMember)
     return (
         await db.execute(
-            select(Document, DocumentVersion, ProjectTeam.name)
+            select(
+                Document,
+                DocumentVersion,
+                ProjectTeam.name,
+                User.name,
+                DocumentApproval.decided_at,
+            )
             .join(DocumentVersion, Document.head_version_id == DocumentVersion.version_id)
             .outerjoin(ProjectTeam, DocumentVersion.project_team_id == ProjectTeam.project_team_id)
+            .join(uploader, DocumentVersion.upload_user == uploader.project_member_id)
+            .join(User, uploader.user_id == User.user_id)
+            .outerjoin(DocumentApproval, DocumentApproval.version_id == DocumentVersion.version_id)
             .where(
                 Document.project_id == project_id,
                 Document.is_deleted == YN.N,
@@ -79,17 +93,29 @@ async def _head_documents(db: AsyncSession, project_id: int, viewer: ProjectMemb
 
 
 async def _pending_approvals(db: AsyncSession, project_id: int, viewer: ProjectMember):
-    """승인 대기 건과 승인권자 이름. HEAD 없이 처음 제출된 문서도 여기서 잡힌다."""
+    """승인 대기 건과 승인권자·제출자 이름. HEAD 없이 처음 제출된 문서도 여기서 잡힌다."""
     approver = aliased(ProjectMember)
+    approver_user = aliased(User)
+    uploader = aliased(ProjectMember)
+    uploader_user = aliased(User)
     return (
         await db.execute(
-            select(Document, DocumentVersion, DocumentApproval, ProjectTeam.name, User.name)
+            select(
+                Document,
+                DocumentVersion,
+                DocumentApproval,
+                ProjectTeam.name,
+                approver_user.name,
+                uploader_user.name,
+            )
             .select_from(DocumentApproval)
             .join(DocumentVersion, DocumentApproval.version_id == DocumentVersion.version_id)
             .join(Document, DocumentVersion.document_id == Document.document_id)
             .outerjoin(ProjectTeam, DocumentVersion.project_team_id == ProjectTeam.project_team_id)
             .join(approver, DocumentApproval.to_user_id == approver.project_member_id)
-            .join(User, approver.user_id == User.user_id)
+            .join(approver_user, approver.user_id == approver_user.user_id)
+            .join(uploader, DocumentVersion.upload_user == uploader.project_member_id)
+            .join(uploader_user, uploader.user_id == uploader_user.user_id)
             .where(
                 Document.project_id == project_id,
                 Document.is_deleted == YN.N,
@@ -186,6 +212,28 @@ async def _unread_by_team(db: AsyncSession, project_id: int):
 # ---------- 조립 ----------
 
 
+async def _member_count(db: AsyncSession, project_id: int) -> int:
+    """참여 인원 (PM 포함, 빠진 멤버 제외)."""
+    return (
+        await db.scalar(
+            select(func.count(ProjectMember.project_member_id)).where(
+                ProjectMember.project_id == project_id,
+                ProjectMember.is_deleted == YN.N,
+            )
+        )
+    ) or 0
+
+
+def _decided_today(rows: list[tuple[datetime, datetime]]) -> int:
+    today = datetime.now(KST).date()
+    return sum(1 for _, decided in rows if _as_aware(decided).astimezone(KST).date() == today)
+
+
+def _as_aware(value: datetime) -> datetime:
+    # SQLite 테스트는 시간대 없이 돌려준다 (운영 PostgreSQL은 timestamptz)
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
 def _avg_days(rows: list[tuple[datetime, datetime]]) -> float | None:
     if not rows:
         return None
@@ -216,13 +264,15 @@ async def get_project_overview(
 
     documents: dict[int, OverviewDocument] = {}
     team_of_document: dict[int, int | None] = {}
-    for document, version, team_name in heads:
+    for document, version, team_name, submitter_name, approved_at in heads:
         documents[document.document_id] = OverviewDocument(
             document_id=document.document_id,
             name=version.name,
             team=team_name or NO_TEAM,
             head_version=version.version_number,
             head_version_id=version.version_id,
+            submitter=submitter_name,
+            approved_at=approved_at,
             approval_policy="REQUIRED" if document.need_approval == YN.Y else "SKIP",
             state="HEAD",
             updated_at=version.created_at,
@@ -230,7 +280,9 @@ async def get_project_overview(
         )
         team_of_document[document.document_id] = version.project_team_id
 
-    for document, version, approval, team_name, approver_name in pending_by_doc.values():
+    for document, version, approval, team_name, approver_name, submitter_name in (
+        pending_by_doc.values()
+    ):
         row = documents.get(document.document_id)
         if row is None:
             # 아직 HEAD가 없는 첫 제출
@@ -248,6 +300,7 @@ async def get_project_overview(
         row.state = "PENDING_APPROVAL"
         row.pending_version_id = version.version_id
         row.approver = approver_name
+        row.submitter = submitter_name  # 대기 중인 제출을 올린 사람
         row.requested_at = approval.created_at
 
     document_count: dict[int | None, int] = defaultdict(int)
@@ -268,15 +321,19 @@ async def get_project_overview(
             member_count=member_count,
             document_count=document_count.get(team.project_team_id, 0),
             unread_alerts=unread.get(team.project_team_id, (0, 0))[0],
+            overdue_alerts=unread.get(team.project_team_id, (0, 0))[1],
         )
         for team, member_count in await project_repo.get_project_teams_with_counts(db, project_id)
     ]
 
+    decided = await _decided_normal_approvals(db, project_id)
     return ProjectOverviewResponse(
         stats=OverviewStats(
             head_documents=len(heads),
             pending_approvals=len(pending_by_doc),
-            avg_approval_days=_avg_days(await _decided_normal_approvals(db, project_id)),
+            avg_approval_days=_avg_days(decided),
+            decided_today=_decided_today(decided),
+            member_count=await _member_count(db, project_id),
             unread_alerts=sum(count for count, _ in unread.values()),
             overdue_alerts=sum(reminded for _, reminded in unread.values()),
         ),
