@@ -1,7 +1,7 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 
 import { markKind, parseMarks } from '../components/markedText'
-import { request } from './client'
+import { request, requestFile } from './client'
 import type { NotificationResponseValue, SentTeamStatusResponse } from './notifications'
 
 export type Scope = '사내 공개' | '프로젝트 내부' | '팀 내부' | '외부 공유'
@@ -33,6 +33,7 @@ export interface CellChange {
   column: string
   old: string
   new: string
+  row?: string // 묶음 행 안의 실제 행('3.10')·소계 행 이름. 보통 행은 빈 글자
 }
 
 export interface ParagraphDiff {
@@ -114,7 +115,7 @@ export function changeItemsOf(view: ChangeView): ChangeItem[] {
       const detail = marked
         ? plain(cell ? cell.new : (p.after ?? ''))
         : cell
-          ? `${cell.column} ${plain(cell.old) || '(없음)'} → ${plain(cell.new) || '(없음)'}`
+          ? `${cell.row ? `${cell.row} · ` : ''}${cell.column} ${plain(cell.old) || '(없음)'} → ${plain(cell.new) || '(없음)'}`
           : plain((p.type === 'removed' ? p.before : p.after) ?? '')
       const label =
         p.type === 'moved' ? `(이동) ${detail}` : marked ? `${marked} · ${detail}` : detail
@@ -398,6 +399,12 @@ export const REVIEW_MOCKED = import.meta.env.DEV && import.meta.env.VITE_API_MOC
 // 문서를 여는 주소. 실서버는 HEAD 버전 상세(/versions/:id), 목업은 문서 기준 검토 화면
 export function documentPath(doc: Pick<DocumentSummary, 'id' | 'headVersionId'>): string {
   return REVIEW_MOCKED ? `/documents/${doc.id}` : `/versions/${doc.headVersionId}`
+}
+
+// 원본 다운로드. GET /documents/download-document?version_id=
+// 파일명은 서버가 업로드 때 받은 이름으로 내려준다. 서버가 다운로드 기록(감사 로그)을 남긴다
+export function downloadVersionFile(versionId: number) {
+  return requestFile(`/documents/download-document?version_id=${versionId}`)
 }
 
 // 문서 이력 (사이드 패널). GET /documents/{document_id}/history

@@ -5,12 +5,14 @@ import { Link, Navigate, useParams } from 'react-router'
 import {
   APPROVAL_POLICY_LABEL,
   documentQueries,
+  downloadVersionFile,
   REVIEW_MOCKED,
   reviewFromVersion,
   setApprovalPolicy,
   type ApprovalPolicy,
   type SubmissionStatus,
 } from '../../api/documents'
+import { errorMessage, saveFile } from '../../api/client'
 import DiffView from '../../components/DiffView'
 import DocumentHistoryDrawer from '../../components/DocumentHistoryDrawer'
 import { QueryError, Skeleton } from '../../components/QueryState'
@@ -89,6 +91,17 @@ function DocumentReviewPage() {
           : '승인 필수 문서로 바꿨습니다.',
       )
     },
+  })
+
+  // 원본 다운로드: 화면에 열린 버전의 파일. 서버가 남긴 다운로드 기록이 이력에 바로 보이도록 다시 불러온다
+  const downloadMutation = useMutation({
+    mutationFn: () => downloadVersionFile(versionId),
+    onSuccess: ({ blob, filename }) => {
+      saveFile(blob, filename ?? review?.name ?? 'document')
+      queryClient.invalidateQueries({ queryKey: ['documents', docId, 'history'] })
+      toast.show('원본 파일을 내려받았습니다.')
+    },
+    onError: (err) => toast.show(errorMessage(err, '원본 파일을 내려받지 못했습니다.')),
   })
 
   // 실서버에서 /documents/:docId (옛 링크·즐겨찾기) 로 들어오면 그 문서의 HEAD 버전 화면으로 보낸다
@@ -225,11 +238,12 @@ function DocumentReviewPage() {
               <i className="ri-history-line text-subtitle" /> 이력
             </button>
           )}
-          {/* TODO: 원본 다운로드 API 연결 (기준 버전 기록) */}
+          {/* 목업 문서 화면(/documents/:docId)에는 버전 ID가 없어 받을 파일이 없다 */}
           <button
             type="button"
-            onClick={() => toast.show('원본 파일 다운로드를 시작했습니다. 기준 버전이 기록됩니다.')}
-            className="flex h-10 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-600/80 px-3 text-body text-foreground-200 transition hover:border-background-500 hover:bg-background-800/60"
+            disabled={!versionId || downloadMutation.isPending}
+            onClick={() => downloadMutation.mutate()}
+            className="flex h-10 cursor-pointer items-center disabled:cursor-not-allowed disabled:opacity-50 gap-1.5 whitespace-nowrap rounded-md border border-background-600/80 px-3 text-body text-foreground-200 transition hover:border-background-500 hover:bg-background-800/60"
           >
             <i className="ri-download-2-line text-subtitle" /> 원본 다운로드
           </button>
