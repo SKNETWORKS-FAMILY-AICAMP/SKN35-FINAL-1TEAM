@@ -43,6 +43,10 @@ Redis 7 이상이 필요하다(배포 Compose는 Redis 7.4 사용).
 `mcp/tools/documents.py`의 `upload_document`는 채팅 첨부파일을 검사·저장하고 기존 문서 분석 워커를 시작한다.
 `mcp/tools/projects.py`의 `list_my_projects`는 `mcp:connect` 권한으로 로그인 사용자의 소속 프로젝트를 조회한다.
 별도 인자나 업로드 권한은 필요하지 않으며 같은 회사의 현재 멤버인 프로젝트만 반환한다.
+승인권자는 `documents:read` 권한으로 `list_pending_approval_requests`와 `get_document_version_detail`을 사용한다.
+목록의 `project_id`를 생략하면 소속 프로젝트 전체에서 본인에게 지정된 승인 대기 건을 조회한다.
+반환된 DB `version_id`로 저장된 상세·요약·변경 내용을 조회하며, 임시 분석 ID와 구분한다.
+기존 웹 문서 서비스와 열람 권한·HEAD 열람 감사 로그를 재사용하고 승인·반려나 알림 읽음 상태를 변경하지 않는다.
 분석 인자가 없으면 같은 `upload_id`로 `analyze_uploaded_document`에서 재개한다. `get_document_analysis`로
 변경 분석·영향 팀 판정·3줄 요약 결과와 실패 사유를 조회한다. 승인 요청은 생성하지 않는다.
 사용자가 승인 요청을 지시하면 `documents:submit` 권한으로 `request_document_approval(analysis_id, teams)`을

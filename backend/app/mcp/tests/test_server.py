@@ -58,6 +58,8 @@ def test_tools_list_exposes_identity_and_document_tools(connection):
         "list_upload_projects",
         "get_document_upload_options",
         "list_documents",
+        "list_pending_approval_requests",
+        "get_document_version_detail",
         "upload_document",
         "analyze_uploaded_document",
         "get_document_analysis",
@@ -69,6 +71,12 @@ def test_tools_list_exposes_identity_and_document_tools(connection):
     by_name = {tool["name"]: tool for tool in tools}
     assert by_name["list_upload_projects"]["annotations"]["readOnlyHint"] is True
     assert by_name["get_document_upload_options"]["annotations"]["readOnlyHint"] is True
+    for name in ("list_pending_approval_requests", "get_document_version_detail"):
+        assert by_name[name]["annotations"]["readOnlyHint"] is True
+        assert by_name[name]["annotations"]["idempotentHint"] is True
+        assert by_name[name]["annotations"]["openWorldHint"] is False
+    assert by_name["list_pending_approval_requests"]["inputSchema"].get("required", []) == []
+    assert by_name["get_document_version_detail"]["inputSchema"]["required"] == ["version_id"]
     submission = by_name["request_document_approval"]
     assert submission["annotations"]["readOnlyHint"] is False
     assert submission["annotations"]["idempotentHint"] is True
