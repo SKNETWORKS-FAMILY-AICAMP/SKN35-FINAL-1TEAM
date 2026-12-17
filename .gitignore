@@ -59,3 +59,6 @@ claude.md
 /backend/tools/eval_runs/
 /backend/tools/.parse_cache/
 /backend/tools/.embed_cache/
+
+# langgraph dev 로컬 실행 상태
+.langgraph_api/

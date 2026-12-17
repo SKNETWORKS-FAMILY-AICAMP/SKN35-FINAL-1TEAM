@@ -95,6 +95,12 @@ class Settings(BaseSettings):
     # 12/13 A 평가셋 6개 모델 비교(재현율 우선)로 정함. 바꾸면 tools/eval_judge.py로 다시 잰다
     LLM_FLAGSHIP_MODEL: str = "gpt-6.1-terra"   # 영향 팀 판정
     LLM_SUMMARY_MODEL: str = "gpt-6-luna"       # 3줄 요약
+    LLM_ASSISTANT_MODEL: str = ""                # 챗봇 의도 분류. 비면 LLM_SUMMARY_MODEL (app/assistant/llm.py)
+
+    # 챗봇 추적 (LangSmith, app/assistant/tracing.py). 켜면 질문·근거 문단·답변 본문이 LangSmith로 전송된다
+    LANGSMITH_TRACING: bool = False
+    LANGSMITH_API_KEY: str = ""
+    LANGSMITH_PROJECT: str = "heady-assistant"
     # 추론 정도: none | low | medium | high (gpt-5.1 이후·gpt-6은 minimal 없음). 추론 모델(impact.REASONING_MODEL)에만 보낸다
     # 판정 low: terra 재현율 0.914·평균 7초 / luna 0.730·4초 (luna는 모델 기본값일 때 0.810·8초)
     LLM_JUDGE_REASONING_EFFORT: str = "low"

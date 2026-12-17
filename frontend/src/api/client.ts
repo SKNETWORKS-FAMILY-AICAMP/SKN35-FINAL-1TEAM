@@ -120,3 +120,16 @@ export function saveFile(blob: Blob, filename: string) {
   link.click()
   URL.revokeObjectURL(url)
 }
+
+// 스트리밍(SSE)용: 본문을 읽지 않고 Response 를 돌려준다 (401 이면 request 와 같이 한 번 재발급 후 재시도)
+export async function requestStream(path: string, init?: RequestInit): Promise<Response> {
+  let res = await send(path, init)
+
+  if (res.status === 401 && (await refreshAccessToken())) {
+    res = await send(path, init)
+  }
+  if (!res.ok || !res.body) {
+    throw await toApiError(res)
+  }
+  return res
+}

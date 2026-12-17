@@ -2,7 +2,8 @@ import { useMutation } from '@tanstack/react-query'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 
-import { askAssistant, type AnswerSource } from '../api/assistant'
+import { streamAssistant, type AnswerSource, type HistoryTurn } from '../api/assistant'
+import { errorMessage } from '../api/client'
 import { useCurrentUser } from '../hooks/useAuth'
 import Page from '../components/Page'
 
@@ -11,6 +12,36 @@ interface Message {
   role: 'user' | 'assistant'
   text: string
   sources?: AnswerSource[]
+  /** 오류 안내 (앞 대화로 보내지 않는다) */
+  failed?: boolean
+}
+
+// 앞 대화로 보내는 최근 턴 수 (서버도 3턴만 쓴다)
+const HISTORY_TURNS = 3
+
+/** 질문 → 답 짝 중 최근 몇 턴. 오류 안내는 뺀다 */
+function recentHistory(messages: Message[]): HistoryTurn[] {
+  const turns: HistoryTurn[] = []
+  messages.forEach((message, index) => {
+    const next = messages[index + 1]
+    if (message.role === 'user' && next?.role === 'assistant' && !next.failed) {
+      turns.push({
+        question: message.text,
+        answer: next.text,
+        sources: (next.sources ?? []).map((source) => `${source.doc} ${source.version}`),
+      })
+    }
+  })
+  return turns.slice(-HISTORY_TURNS)
+}
+
+// 대화는 탭을 닫기 전까지 유지한다 (사용자·프로젝트별)
+function loadMessages(key: string): Message[] {
+  try {
+    return JSON.parse(sessionStorage.getItem(key) ?? '[]') as Message[]
+  } catch {
+    return []
+  }
 }
 
 const SAMPLE_QUESTIONS = [
@@ -33,9 +64,20 @@ function BotAvatar({ className = '' }: { className?: string }) {
 }
 
 function AssistantPage() {
-  const { user: me } = useCurrentUser()
+  const { user: me, project } = useCurrentUser()
+  // 사용자·프로젝트가 바뀌면 그 대화를 새로 불러온다
+  const storageKey = `assistant-chat:${me.user_id}:${project.project_id}`
+  return <AssistantChat key={storageKey} storageKey={storageKey} />
+}
+
+function AssistantChat({ storageKey }: { storageKey: string }) {
+  const { user: me, project } = useCurrentUser()
   const [input, setInput] = useState('')
-  const [messages, setMessages] = useState<Message[]>([])
+  const [messages, setMessages] = useState<Message[]>(() => loadMessages(storageKey))
+
+  useEffect(() => {
+    sessionStorage.setItem(storageKey, JSON.stringify(messages))
+  }, [storageKey, messages])
   const endRef = useRef<HTMLDivElement>(null)
 
   const greeting: Message = {
@@ -44,8 +86,29 @@ function AssistantPage() {
     text: `안녕하세요, ${me.name}님. 승인된 HEAD 문서만 근거로 답합니다. 권한이 없는 문서는 검색 단계에서 제외되고, 모든 답변에 문서명·버전·구간 출처를 붙입니다.`,
   }
 
+  // 스트리밍 중인 답: 진행 단계와 검증 전 글자. final 이 오면 messages 로 옮긴다
+  const [step, setStep] = useState('')
+  const [draft, setDraft] = useState('')
+  const abortRef = useRef<AbortController | null>(null)
+
+  // 화면을 떠나면 답변 생성을 멈춘다 (서버도 그래프 실행을 취소한다)
+  useEffect(() => () => abortRef.current?.abort(), [])
+
   const ask = useMutation({
-    mutationFn: askAssistant,
+    mutationFn: (body: Parameters<typeof streamAssistant>[0]) => {
+      abortRef.current = new AbortController()
+      setStep('질문 이해 중')
+      setDraft('')
+      return streamAssistant(
+        body,
+        {
+          onStep: setStep,
+          onDelta: (text) => setDraft((prev) => prev + text),
+          onReset: () => setDraft(''),
+        },
+        abortRef.current.signal,
+      )
+    },
     onSuccess: (answer) =>
       setMessages((prev) => [
         ...prev,
@@ -56,18 +119,40 @@ function AssistantPage() {
           sources: answer.sources,
         },
       ]),
+    onError: (err) => {
+      if (abortRef.current?.signal.aborted) return
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          text: errorMessage(err, '답변 중 문제가 생겼습니다. 잠시 후 다시 질문해 주세요.'),
+          failed: true,
+        },
+      ])
+    },
+    onSettled: () => {
+      setStep('')
+      setDraft('')
+    },
   })
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [messages, ask.isPending])
+  }, [messages, ask.isPending, draft])
 
   const send = (question: string) => {
     const q = question.trim()
     if (!q || ask.isPending) return
     setInput('')
     setMessages((prev) => [...prev, { id: `u-${Date.now()}`, role: 'user', text: q }])
-    ask.mutate(q)
+    ask.mutate({ question: q, project_id: project.project_id, history: recentHistory(messages) })
+  }
+
+  const startNewChat = () => {
+    if (ask.isPending) return
+    setMessages([])
+    setInput('')
   }
 
   const handleSubmit = (e: FormEvent) => {
@@ -86,6 +171,15 @@ function AssistantPage() {
               </span>
               <p className="text-body text-foreground-200">AI 어시스턴트</p>
             </div>
+            {/* 앞 대화를 지우고 새로 묻는다 (후속 질문 해석에 쓰는 대화도 함께 지워진다) */}
+            <button
+              type="button"
+              onClick={startNewChat}
+              disabled={ask.isPending || messages.length === 0}
+              className="flex items-center gap-1 rounded-md px-2 py-1 text-caption text-foreground-400 hover:bg-background-800 hover:text-foreground-200 disabled:opacity-40 disabled:hover:bg-transparent"
+            >
+              <i className="ri-add-line text-body" />새 대화
+            </button>
           </div>
 
           <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
@@ -94,7 +188,7 @@ function AssistantPage() {
                 <div key={message.id} className="flex gap-2.5">
                   <BotAvatar className="shrink-0" />
                   <div className="min-w-0 max-w-[92%]">
-                    <p className="rounded-lg rounded-tl-sm border border-background-700/70 bg-background-800/50 px-3.5 py-3 text-body leading-[1.75] text-foreground-200">
+                    <p className="whitespace-pre-line rounded-lg rounded-tl-sm border border-background-700/70 bg-background-800/50 px-3.5 py-3 text-body leading-[1.75] text-foreground-200">
                       {message.text}
                     </p>
                     {!!message.sources?.length && (
@@ -102,11 +196,16 @@ function AssistantPage() {
                         <p className="text-caption uppercase tracking-[0.16em] text-foreground-600">
                           출처
                         </p>
-                        {message.sources.map((source) => (
+                        {message.sources.map((source, index) => (
                           <div
-                            key={`${source.doc}-${source.section}`}
+                            // 같은 문서의 여러 버전이 출처로 함께 올 수 있어 순서([n])까지 키에 넣는다
+                            key={`${index}-${source.doc}-${source.version}-${source.section}`}
                             className="flex flex-wrap items-center gap-1.5 rounded-md border border-background-700/70 bg-background-900/60 px-2.5 py-1.5"
                           >
+                            {/* 답변 속 [n]과 같은 번호 */}
+                            <span className="text-caption tabular-nums text-primary-300">
+                              [{index + 1}]
+                            </span>
                             <i className="ri-file-text-line text-body text-primary-400" />
                             <span className="text-small text-foreground-200">{source.doc}</span>
                             <span className="rounded-sm px-1.5 py-0.5 text-caption text-primary-300">
@@ -134,17 +233,30 @@ function AssistantPage() {
             )}
 
             {ask.isPending && (
-              <div className="flex items-center gap-2.5">
-                <BotAvatar />
-                <span className="flex items-center gap-1 rounded-lg border border-background-700/70 bg-background-800/50 px-3 py-2.5">
-                  {[0, 1, 2].map((i) => (
-                    <span
-                      key={i}
-                      className="h-1.5 w-1.5 animate-pulse-dot rounded-full bg-primary-400"
-                      style={{ animationDelay: `${i * 160}ms` }}
-                    />
-                  ))}
-                </span>
+              <div className="flex gap-2.5">
+                <BotAvatar className="shrink-0" />
+                <div className="min-w-0 max-w-[92%]">
+                  {draft && (
+                    // 검증 전 글자: 근거 확인이 끝나면 확정 답(출처 번호 정리·출처 카드)으로 바뀐다
+                    <p className="whitespace-pre-line rounded-lg rounded-tl-sm border border-dashed border-background-700/70 bg-background-800/30 px-3.5 py-3 text-body leading-[1.75] text-foreground-500">
+                      {draft}
+                    </p>
+                  )}
+                  <span
+                    className={`flex items-center gap-2 text-caption text-foreground-500 ${draft ? 'mt-1.5' : 'rounded-lg border border-background-700/70 bg-background-800/50 px-3 py-2.5'}`}
+                  >
+                    <span className="flex items-center gap-1">
+                      {[0, 1, 2].map((i) => (
+                        <span
+                          key={i}
+                          className="h-1.5 w-1.5 animate-pulse-dot rounded-full bg-primary-400"
+                          style={{ animationDelay: `${i * 160}ms` }}
+                        />
+                      ))}
+                    </span>
+                    {draft ? `검증 전 · ${step}` : step}
+                  </span>
+                </div>
               </div>
             )}
             <div ref={endRef} />

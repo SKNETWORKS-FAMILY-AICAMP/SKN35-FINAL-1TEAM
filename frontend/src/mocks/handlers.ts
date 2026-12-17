@@ -30,6 +30,8 @@ import {
   sentChanges,
 } from './data'
 
+import type { AskAssistantRequest } from '../api/assistant'
+
 const API = '/api/v1'
 // 분석 목업: 업로드 뒤 이 시간이 지나면 다음 상태로 넘어간다
 const PENDING_MS = 1000
@@ -1137,10 +1139,43 @@ export const pendingHandlers = [
     },
   ),
 
-  http.post<never, { question: string }>(`${API}/assistant/ask`, async ({ request }) => {
+  http.post<never, AskAssistantRequest>(`${API}/assistant/ask`, async ({ request }) => {
     const { question } = await request.json()
     await delay(650)
     const matched = assistantKnowledge.find((k) => k.keywords.some((w) => question.includes(w)))
     return HttpResponse.json(matched?.answer ?? assistantFallback)
   }),
+
+  // 실제 백엔드처럼 단계(step) → 검증 전 글자(delta) → 확정 답(final)을 SSE 로 보낸다
+  http.post<never, AskAssistantRequest>(
+    `${API}/assistant/ask/stream`,
+    async ({ request }) => {
+      const { question } = await request.json()
+      const matched = assistantKnowledge.find((k) => k.keywords.some((w) => question.includes(w)))
+      const answer = matched?.answer ?? assistantFallback
+      const encoder = new TextEncoder()
+      const sse = (event: string, data: object) =>
+        encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+
+      const stream = new ReadableStream({
+        async start(controller) {
+          for (const label of ['질문 이해 중', '문서 검색 중', '답변 작성 중']) {
+            controller.enqueue(sse('step', { step: label, label }))
+            await delay(300)
+          }
+          if (matched) {
+            for (let i = 0; i < answer.text.length; i += 6) {
+              controller.enqueue(sse('delta', { text: answer.text.slice(i, i + 6) }))
+              await delay(40)
+            }
+            controller.enqueue(sse('step', { step: 'verify', label: '근거 확인 중' }))
+            await delay(300)
+          }
+          controller.enqueue(sse('final', answer))
+          controller.close()
+        },
+      })
+      return new HttpResponse(stream, { headers: { 'Content-Type': 'text/event-stream' } })
+    },
+  ),
 ]
