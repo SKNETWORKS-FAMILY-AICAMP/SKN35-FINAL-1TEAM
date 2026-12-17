@@ -77,6 +77,7 @@ async def search_chunks(
     document_ids: Collection[int] | None = None,
     scope: Scope = "head",
     limit: int = DEFAULT_LIMIT,
+    per_search_limit: int | None = None,
 ) -> list[ChunkHit]:
     """질문 원문이 있으면 벡터·BM25 순위를 합치고, 비어 있으면 벡터로 검색한다.
 
@@ -85,6 +86,8 @@ async def search_chunks(
     """
     if not 0 < limit <= MAX_LIMIT:
         raise ValueError(f"limit은 1~{MAX_LIMIT} 사이여야 합니다.")
+    if per_search_limit is not None and not limit <= per_search_limit <= MAX_LIMIT:
+        raise ValueError("per_search_limit은 limit 이상, MAX_LIMIT 이하여야 합니다.")
     if scope not in ("head", "approved"):
         raise ValueError(f"scope는 head 또는 approved입니다: {scope}")
     if (version_ids is not None and not version_ids) or (document_ids is not None and not document_ids):
@@ -139,7 +142,7 @@ async def search_chunks(
         ))
 
     query_text = query_text.strip()
-    candidates = max(limit, HYBRID_CANDIDATES) if query_text else limit
+    candidates = per_search_limit or (max(limit, HYBRID_CANDIDATES) if query_text else limit)
     fetch = candidates if scope == "head" else candidates * HISTORY_OVERFETCH
     vector_rows = await search_vector(db, query, distance, fetch)
     scores = {}

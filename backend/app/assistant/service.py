@@ -28,13 +28,18 @@ class OpenAILLM:
         async with AsyncOpenAI(api_key=self.api_key) as client:
             response = await client.responses.create(
                 model=self.model,
-                input=[{"role": "user" if role == "human" else role, "content": text} for role, text in messages],
+                input=[
+                    {"role": "user" if role == "human" else role, "content": text}
+                    for role, text in messages
+                ],
                 store=False,
             )
         return response.output_text
 
 
-async def ask(question: str, *, project_id: int, user_id: int) -> tuple[str, list[ChunkHit]]:
+async def ask(
+    question: str, *, project_id: int, user_id: int
+) -> tuple[str, list[ChunkHit]]:
     """질문에 대한 답변과 출처 번호 순서대로 검색된 청크를 돌려준다."""
     question = question.strip()
     if not question:
@@ -61,10 +66,12 @@ async def ask(question: str, *, project_id: int, user_id: int) -> tuple[str, lis
         model=settings.LLM_FLAGSHIP_MODEL,
         api_key=settings.LLM_API_KEY.strip(),
     )
-    answer = await llm.ainvoke([
-        ("system", INSTRUCTIONS),
-        ("human", f"[참고 문서]\n{context}\n\n[질문]\n{question}"),
-    ])
+    answer = await llm.ainvoke(
+        [
+            ("system", INSTRUCTIONS),
+            ("human", f"[참고 문서]\n{context}\n\n[질문]\n{question}"),
+        ]
+    )
     return answer, hits
 
 
@@ -76,7 +83,9 @@ async def main() -> None:
     args = parser.parse_args()
     try:
         try:
-            answer, hits = await ask(args.question, project_id=args.project_id, user_id=args.user_id)
+            answer, hits = await ask(
+                args.question, project_id=args.project_id, user_id=args.user_id
+            )
         except ValueError as exc:
             parser.error(str(exc))
     finally:
