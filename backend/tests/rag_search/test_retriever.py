@@ -1,10 +1,11 @@
+import json
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from eval_query_strategies import CASES
 from regex_split_baseline import split_question as regex_split
 
-from app.intelligence.retrieval import retriever
+from app.intelligence.retrieval import query_planner, reranker, retriever
 from app.intelligence.retrieval.hybrid_search import ChunkHit
 
 
@@ -29,18 +30,45 @@ def test_existing_single_questions_are_preserved(question):
 
 @pytest.mark.asyncio
 async def test_split_falls_back_on_invalid_model_output(monkeypatch):
-    monkeypatch.setattr(retriever.settings, "LLM_PROVIDER", "openai")
-    monkeypatch.setattr(retriever.settings, "LLM_API_KEY", "test")
+    monkeypatch.setattr(query_planner.settings, "LLM_PROVIDER", "openai")
+    monkeypatch.setattr(query_planner.settings, "LLM_API_KEY", "test")
     classify = AsyncMock(side_effect=ValueError)
-    monkeypatch.setattr(retriever, "classify_question", classify)
-    assert await retriever.split_question("원문") == [retriever.SearchQuery("원문")]
+    monkeypatch.setattr(query_planner, "classify_question", classify)
+    assert await query_planner.split_question("원문") == [query_planner.SearchQuery("원문")]
     classify.assert_awaited_once_with("원문")
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("scope", "budget"), [("narrow", 10), ("standard", 20), ("broad", 20)])
-async def test_reranks_scoped_rrf_candidates_before_returning_five(monkeypatch, scope, budget):
-    monkeypatch.setattr(retriever.settings, "LLM_API_KEY", "")
+async def test_searches_and_includes_evidence_for_more_than_five_groups(monkeypatch):
+    questions = [f"질문 {number}" for number in range(1, 7)]
+    response = Mock(output_text=json.dumps({
+        "queries": [{"question": question, "scope": "standard"} for question in questions],
+    }))
+    client = AsyncMock()
+    client.responses.create.return_value = response
+    connection = AsyncMock()
+    connection.__aenter__.return_value = client
+    monkeypatch.setattr(query_planner, "AsyncOpenAI", Mock(return_value=connection))
+    monkeypatch.setattr(query_planner.settings, "LLM_PROVIDER", "openai")
+    monkeypatch.setattr(query_planner.settings, "LLM_API_KEY", "test")
+    monkeypatch.setattr(retriever, "model_revision", lambda: "revision")
+    search = AsyncMock(side_effect=[
+        [Mock(chunk_id=number)] for number in range(1, 7)
+    ])
+    monkeypatch.setattr(retriever, "_retrieve_one", search)
+
+    hits = await retriever.retrieve(object(), "복합 질문 원문", project_id=4, user=object())
+
+    assert [call.args[1] for call in search.await_args_list] == questions
+    assert [hit.chunk_id for hit in hits] == list(range(1, 7))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("scope", "budget", "rewritten"), [
+    ("narrow", 10, False), ("standard", 20, False), ("narrow", 20, True),
+])
+async def test_reranks_scoped_rrf_candidates_before_returning_five(monkeypatch, scope, budget, rewritten):
+    monkeypatch.setattr(query_planner.settings, "LLM_API_KEY", "")
     hits = [
         ChunkHit(
             chunk_id=rank, document_id=1, version_id=1, document_name="process.pdf",
@@ -54,13 +82,15 @@ async def test_reranks_scoped_rrf_candidates_before_returning_five(monkeypatch, 
     monkeypatch.setattr(retriever, "get_embedder", lambda _: Mock(embed_query=Mock(return_value=vector)))
     search = AsyncMock(return_value=hits)
     score = Mock(return_value=[0.0] * (budget - 1) + [1.0])
-    monkeypatch.setattr(retriever, "split_question", AsyncMock(return_value=[retriever.SearchQuery("질문", scope)]))
+    split = AsyncMock(return_value=[query_planner.SearchQuery("질문", scope)])
+    monkeypatch.setattr(retriever, "split_question", split)
     monkeypatch.setattr(retriever, "search_chunks", search)
-    monkeypatch.setattr(retriever, "score_passages", score)
+    monkeypatch.setattr(reranker, "score_passages", score)
     db, user = object(), object()
 
-    result = await retriever.retrieve(db, "  질문  ", project_id=4, user=user)
+    result = await retriever.retrieve(db, "  질문  ", project_id=4, user=user, rewritten=rewritten)
 
+    assert split.await_count == (0 if rewritten else 1)
     search.assert_awaited_once_with(
         db, vector, project_id=4, user=user, revision="revision", query_text="질문",
         limit=budget, per_search_limit=budget,

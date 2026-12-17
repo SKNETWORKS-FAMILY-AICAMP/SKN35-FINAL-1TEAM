@@ -5,10 +5,8 @@ from langgraph.graph import END, START, StateGraph
 from app.assistant import nodes
 from app.assistant.state import ChatContext, ChatState
 
-# 검색 횟수. 2면 처음 검색 1번 + LLM이 검색어를 고쳐 쓴 재검색 1번.
-# 12/17 B 질문 22개 실측: 재검색 6건 중 살아난 질문 0건, 거절까지 최대 16초 → 1(재검색 안 함)로 둔다.
-# 코드는 남겨 둔다. 문서가 늘거나 재작성 프롬프트를 고치면 tests/assistant_eval/eval_answer.py로 다시 재고 2로 올린다
-MAX_RETRIEVE = 1
+# 최초 검색 1회와 검색어를 재작성한 재검색 1회.
+MAX_RETRIEVE = 2
 MAX_GENERATE = 2
 RECURSION_LIMIT = 25  # 분기 상한이 지켜지지 않을 때를 대비한 예비 상한
 

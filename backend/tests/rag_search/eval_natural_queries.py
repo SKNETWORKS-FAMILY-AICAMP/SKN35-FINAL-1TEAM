@@ -1,4 +1,4 @@
-"""Fixed natural-language cases, timed against the isolated skn35-rag-natural DB."""
+"""격리된 skn35-rag-natural DB에서 정해진 자연어 질문의 검색 시간을 측정한다."""
 import json
 import re
 import subprocess
