@@ -187,8 +187,9 @@ function Legend({ oldLabel, newLabel }: Pick<DiffViewProps, 'oldLabel' | 'newLab
   )
 }
 
-// 표지·개정 이력 변경 (문서 정보). 본문 변경과 나눠 맨 위에 접을 수 있게 둔다
-function MetaSection({ meta }: { meta: ParagraphDiff[] }) {
+// 표지·개정 이력 변경 (문서 정보). 본문 변경과 나눠 맨 위에 접을 수 있게 둔다.
+// 업로드 화면 변경 목록(ChangeList)도 같이 쓴다. 바깥에 @container 가 있어야 한다
+export function MetaSection({ meta }: { meta: ParagraphDiff[] }) {
   if (meta.length === 0) return null
   return (
     <details

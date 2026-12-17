@@ -209,6 +209,8 @@ function ReviewStep({
   const teamsPending = impact != null && !impact.teamsReady
   const teams = editedTeams ?? impact?.impactTeams ?? []
   const rows = analysis.changes
+  // 표지·개정 이력 변경 (작성자·문서 버전 등). 판정·요약에는 안 쓰지만 제출자가 보도록 따로 보여 준다
+  const meta = analysis.view?.meta ?? []
 
   const included = teams.filter((t) => t.checked)
   const excluded = teams.filter((t) => !t.checked)
@@ -299,12 +301,12 @@ function ReviewStep({
               <p className="border-t border-background-700/60 px-5 py-4 text-small text-foreground-400">
                 새 문서라 HEAD와 비교하지 않습니다. 승인되면 이 파일이 HEAD v1이 됩니다.
               </p>
-            ) : rows.length === 0 ? (
+            ) : rows.length === 0 && meta.length === 0 ? (
               <p className="border-t border-background-700/60 px-5 py-4 text-small text-foreground-400">
                 HEAD와 내용이 같습니다. 바뀐 곳이 없습니다.
               </p>
             ) : (
-              <ChangeList rows={rows} />
+              <ChangeList rows={rows} meta={meta} />
             )}
             {analysis.parser && (
               <p className="px-5 py-2.5 text-caption text-foreground-600">

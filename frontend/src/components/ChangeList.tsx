@@ -1,7 +1,8 @@
 import { useState } from 'react'
 
-import type { ChangeRow } from '../api/documents'
+import type { ChangeRow, ParagraphDiff } from '../api/documents'
 import { MarkedParts, MarkedPlain } from './ChangeMarks'
+import { MetaSection } from './DiffView'
 import { parseMarks } from './markedText'
 import Line, {
   ChangeBadge,
@@ -172,7 +173,8 @@ export function ChangeStats({ rows }: { rows: ChangeRow[] }) {
   )
 }
 
-function ChangeList({ rows }: { rows: ChangeRow[] }) {
+// meta: 표지·개정 이력 변경 (분석 응답 view.meta). 판정·요약용 rows 에는 없어서 따로 받아 맨 위에 보여 준다
+function ChangeList({ rows, meta = [] }: { rows: ChangeRow[]; meta?: ParagraphDiff[] }) {
   const groups = groupByLocation(rows)
   const [expanded, setExpanded] = useState(false)
   const visible = expanded ? groups : groups.slice(0, INITIAL_GROUPS)
@@ -183,6 +185,12 @@ function ChangeList({ rows }: { rows: ChangeRow[] }) {
       <SplitLegend oldLabel="이전" newLabel="올린 파일" hint="바뀐 글자만 색으로 표시" />
       {/* 위치 묶음마다 카드로 나누고 사이를 띄운다 (묶음이 많아도 경계가 보이게) */}
       <div className="space-y-3 p-4">
+        <MetaSection meta={meta} />
+        {rows.length === 0 && (
+          <p className="px-1 py-6 text-center text-small text-foreground-400">
+            본문은 HEAD와 같습니다. 문서 정보(표지·개정 이력)만 바뀌었어요.
+          </p>
+        )}
         {visible.map((group, i) => (
           <section key={`${group.location}-${i}`} aria-label={group.location} className={DIFF_CARD}>
             <GroupHeader group={group} />
