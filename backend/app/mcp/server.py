@@ -22,6 +22,10 @@ mcp_server = MCPServer(
     instructions=(
         "헤디의 인증된 사용자만 사용하는 서버입니다. whoami로 현재 사용자를 확인합니다. "
         "내가 속한 프로젝트 목록은 list_my_projects로 조회합니다. "
+        "내 승인 대기 목록은 list_pending_approval_requests로 조회합니다. project_id 생략 시 소속 프로젝트 전체가 대상입니다. "
+        "반환된 version_id로 get_document_version_detail을 호출해 제출본 상세·요약·변경점·덮어쓰기 경고를 안내합니다. "
+        "version_id는 DB 버전 ID이며 analysis_id·approval_id와 구분합니다. 승인 상태는 approval_status로 판단합니다. "
+        "이 조회 도구들은 documents:read 권한을 사용하며 승인·반려·알림 발송을 하지 않습니다. "
         "문서 업로드는 upload_document에 사용자가 첨부한 file 입력과 project_id를 전달합니다. "
         "클라이언트의 file 인자가 절대 로컬 파일 경로로 표시되면 실제 첨부파일 경로로 도구를 호출합니다. "
         "openai/fileParams 전송 계층이 파일을 업로드하고 서버가 받는 HTTPS 첨부 객체로 변환합니다. "
