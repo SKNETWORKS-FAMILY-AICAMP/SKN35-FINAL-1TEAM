@@ -35,6 +35,9 @@ class AsyncSessionAdapter:
     def add(self, value):
         self.session.add(value)
 
+    def get_bind(self):
+        return self.session.get_bind()
+
     async def get(self, model, identity):
         return self.session.get(model, identity)
 
