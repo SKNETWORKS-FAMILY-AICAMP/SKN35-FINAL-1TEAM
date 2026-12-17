@@ -9,8 +9,10 @@ export interface OverviewStats {
   head_documents: number
   pending_approvals: number
   avg_approval_days: number | null // 승인권자가 따로 처리한 승인·반려 평균. 처리한 건이 없으면 null
+  decided_today: number // 오늘(KST) 승인권자가 처리한 승인·반려
   unread_alerts: number // 아직 응답하지 않은 변경 알림
   overdue_alerts: number // 그중 2일 지나 리마인드가 간 알림
+  member_count: number // 참여 인원 (PM 포함)
 }
 
 export interface TeamOverview {
@@ -20,6 +22,7 @@ export interface TeamOverview {
   member_count: number
   document_count: number
   unread_alerts: number
+  overdue_alerts: number // 미응답 중 리마인드가 간 수
 }
 
 export type DocumentState = 'HEAD' | 'PENDING_APPROVAL'
@@ -37,6 +40,8 @@ export interface DocumentOverview {
   team: string
   head_version: number | null // HEAD 없는 첫 제출이면 null
   head_version_id: number | null
+  submitter: string | null // 승인 대기면 대기 중인 제출자, 아니면 HEAD 버전 제출자
+  approved_at: string | null // HEAD 버전 승인 시각
   approval_policy: ApprovalPolicy
   state: DocumentState
   pending_version_id: number | null

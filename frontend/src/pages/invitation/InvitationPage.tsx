@@ -112,7 +112,7 @@ function InvitationPage() {
             <p className="mt-1 text-small text-foreground-500">
               {isPL
                 ? 'PL은 팀 생성, 팀원 초대, 문서별 승인 설정, 승인, 자기 문서 승인을 할 수 있습니다.'
-                : '멤버는 파일 제출, 승인권자 선택, 영향 팀 추가·제외, 확인 응답, 변경 요청을 할 수 있습니다.'}
+                : '멤버는 파일 제출, 승인권자 선택, 영향 팀 추가·제외, 확인 응답을 할 수 있습니다.'}
             </p>
             {acceptMember.error && (
               <p className="mt-2 text-small text-red-300">

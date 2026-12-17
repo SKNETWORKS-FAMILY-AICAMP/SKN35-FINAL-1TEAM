@@ -14,7 +14,6 @@ import {
   type TeamCheck,
 } from '../api/notifications'
 import Badge, { type BadgeTone } from '../components/Badge'
-import ChangeRequestDialog from '../components/ChangeRequestDialog'
 import Drawer from '../components/Drawer'
 import Page from '../components/Page'
 import { QueryError, SkeletonRows } from '../components/QueryState'
@@ -44,10 +43,6 @@ const KIND_ICON: Record<NotificationKind, { icon: string; className: string }> =
   },
   CHANGE: { icon: 'ri-git-commit-line', className: 'bg-background-800 text-foreground-300' },
   NEW_DOCUMENT: { icon: 'ri-file-add-line', className: 'bg-background-800 text-foreground-300' },
-  CHANGE_REQUEST: {
-    icon: 'ri-chat-forward-line',
-    className: 'bg-amber-400/10 text-amber-300',
-  },
 }
 
 // 영향 팀 칩 모양. none = 알림 받을 팀원이 없어 응답할 수 없는 팀
@@ -183,7 +178,6 @@ function NotificationsPage() {
   const setTab = (next: Tab) => setParams(next === 'sent' ? { tab: 'sent' } : {}, { replace: true })
   const [receivedFilter, setReceivedFilter] = useState<ReceivedFilter>('todo')
   const [sentFilter, setSentFilter] = useState<SentFilter>('progress')
-  const [requestTarget, setRequestTarget] = useState<ReceivedNotification | null>(null)
   const [openChange, setOpenChange] = useState<SentChange | null>(null)
 
   const receivedQuery = useQuery(notificationQueries.received())
@@ -377,16 +371,6 @@ function NotificationsPage() {
                             >
                               변경 보기 <i className="ri-arrow-right-s-line" />
                             </Link>
-                            {/* 변경 요청 대화상자는 문서 ID 가 필요하다. 백엔드 알림에 document_id 가 오면 열린다 */}
-                            {NEEDS_RESPONSE.includes(n.kind) && n.docId && (
-                              <button
-                                type="button"
-                                onClick={() => setRequestTarget(n)}
-                                className="cursor-pointer text-foreground-400 transition hover:text-primary-200"
-                              >
-                                변경 요청
-                              </button>
-                            )}
                           </div>
                         </div>
                         <div className="shrink-0 md:pt-6">{renderAction(n)}</div>
@@ -506,19 +490,6 @@ function NotificationsPage() {
       )}
 
       {openChange && <SentDetailDrawer change={openChange} onClose={() => setOpenChange(null)} />}
-
-      {requestTarget && (
-        <ChangeRequestDialog
-          docId={requestTarget.docId ?? ''}
-          docName={requestTarget.title}
-          paragraphs={[]}
-          onClose={() => setRequestTarget(null)}
-          onSent={() => {
-            setRequestTarget(null)
-            toast.show('변경 요청을 보냈습니다. 문서 제출자와 그 팀 PL에게 알림이 갑니다.')
-          }}
-        />
-      )}
 
       <Toast message={toast.message} textSize="text-small" />
     </Page>

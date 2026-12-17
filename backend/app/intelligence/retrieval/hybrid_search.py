@@ -22,9 +22,8 @@ from __future__ import annotations
 
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from typing import Literal
 
-from sqlalchemy import Text, exists, func, literal, or_, select, text
+from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.enums import YN, ApprovalStatus, DocumentGrade
@@ -34,6 +33,9 @@ from app.documents.models import (
     DocumentChunk,
     DocumentVersion,
 )
+from app.intelligence.retrieval.fusion import Scope, fuse_rankings, latest_per_text
+from app.intelligence.retrieval.keyword import search_keyword
+from app.intelligence.retrieval.vector import search_vector
 from app.organizations.models import User
 from app.projects.models import Project, ProjectMember
 
@@ -42,9 +44,6 @@ MAX_LIMIT = 100
 # "approved"는 같은 글을 묶고 나서 limit개를 채워야 하므로 후보를 더 가져온다
 HISTORY_OVERFETCH = 5
 HYBRID_CANDIDATES = 20
-RRF_K = 60
-
-Scope = Literal["head", "approved"]
 
 
 @dataclass(frozen=True)
@@ -62,6 +61,8 @@ class ChunkHit:
     is_head: bool = True
     same_text_versions: tuple[int, ...] = ()  # scope="approved": 같은 글이 있던 버전 번호들 (오름차순)
     hybrid_score: float | None = None
+    rerank_score: float | None = None
+    rrf_rank: int | None = None
 
 
 async def search_chunks(
@@ -76,6 +77,7 @@ async def search_chunks(
     document_ids: Collection[int] | None = None,
     scope: Scope = "head",
     limit: int = DEFAULT_LIMIT,
+    per_search_limit: int | None = None,
 ) -> list[ChunkHit]:
     """질문 원문이 있으면 벡터·BM25 순위를 합치고, 비어 있으면 벡터로 검색한다.
 
@@ -84,6 +86,8 @@ async def search_chunks(
     """
     if not 0 < limit <= MAX_LIMIT:
         raise ValueError(f"limit은 1~{MAX_LIMIT} 사이여야 합니다.")
+    if per_search_limit is not None and not limit <= per_search_limit <= MAX_LIMIT:
+        raise ValueError("per_search_limit은 limit 이상, MAX_LIMIT 이하여야 합니다.")
     if scope not in ("head", "approved"):
         raise ValueError(f"scope는 head 또는 approved입니다: {scope}")
     if (version_ids is not None and not version_ids) or (document_ids is not None and not document_ids):
@@ -137,30 +141,29 @@ async def search_chunks(
             )
         ))
 
-    # HNSW 인덱스는 먼저 가까운 후보(ef_search개)를 고른 뒤 조건으로 거른다. 조건에 맞는 게 적으면 limit보다 적게 나온다.
-    # iterative_scan을 켜면 모자랄 때 후보를 더 찾는다 (pgvector 0.8+, 이 트랜잭션에만 적용).
-    # relaxed_order는 순서가 살짝 어긋날 수 있어 아래에서 거리로 다시 정렬한다.
-    if (await db.connection()).dialect.name == "postgresql":
-        await db.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
     query_text = query_text.strip()
-    candidates = max(limit, HYBRID_CANDIDATES) if query_text else limit
+    candidates = per_search_limit or (max(limit, HYBRID_CANDIDATES) if query_text else limit)
     fetch = candidates if scope == "head" else candidates * HISTORY_OVERFETCH
-    vector_rows = sorted(
-        (await db.execute(query.order_by(distance).limit(fetch))).all(),
-        key=lambda row: (row.distance, row.chunk_id),
-    )
+    vector_rows = await search_vector(db, query, distance, fetch)
     scores = {}
     if query_text:
-        # 같은 필터를 LIMIT 전에 적용한다. ||| 는 사용자 텍스트를 검색 문법으로 파싱하지 않는다.
-        keyword_query = query.where(DocumentChunk.text.bool_op("|||")(literal(query_text, Text())))
-        keyword_rows = (await db.execute(keyword_query.order_by(
-            func.pdb.score(DocumentChunk.chunk_id).desc(), DocumentChunk.chunk_id,
-        ).limit(fetch))).all()
-        rows, versions, scores = _fuse_rankings(
+        keyword_rows = await search_keyword(db, query, query_text, fetch)
+
+        # 디버깅용 코드
+        print(f"\n[벡터 후보] {len(vector_rows)}건")
+        for rank, row in enumerate(vector_rows, start=1):
+            print(f"{rank:>2}위 | 청크 {row.chunk_id} | {row.name}")
+
+        print(f"\n[BM25 후보] {len(keyword_rows)}건")
+        for rank, row in enumerate(keyword_rows, start=1):
+            print(f"{rank:>2}위 | 청크 {row.chunk_id} | {row.name}")
+        # 디버깅용 코드 끝
+        
+        rows, versions, scores = fuse_rankings(
             vector_rows, keyword_rows, scope=scope, candidates=candidates,
         )
     elif scope == "approved":
-        rows, versions = _latest_per_text(vector_rows)
+        rows, versions = latest_per_text(vector_rows)
     else:
         rows, versions = vector_rows, {}
     return [
@@ -175,43 +178,3 @@ async def search_chunks(
         for row in rows[:limit]
     ]
 
-
-def _fuse_rankings(vector_rows, keyword_rows, *, scope: Scope, candidates: int):
-    histories = {}
-    representatives = {}
-    ranks = {}
-    for ranking in (vector_rows, keyword_rows):
-        if scope == "approved":
-            ranking, versions = _latest_per_text(ranking)
-            for key, numbers in versions.items():
-                histories.setdefault(key, set()).update(numbers)
-        for rank, row in enumerate(ranking[:candidates], 1):
-            key = (row.document_id, row.text_hash) if scope == "approved" else row.chunk_id
-            ranks[key] = ranks.get(key, 0) + 1 / (RRF_K + rank)
-            current = representatives.setdefault(key, row)
-            if (row.version_number or 0) > (current.version_number or 0):
-                representatives[key] = row
-    ordered = sorted(ranks, key=lambda key: (-ranks[key], representatives[key].chunk_id))
-    return (
-        [representatives[key] for key in ordered],
-        {key: tuple(sorted(numbers)) for key, numbers in histories.items()},
-        {representatives[key].chunk_id: ranks[key] for key in ordered},
-    )
-
-
-def _latest_per_text(rows: Sequence) -> tuple[list, dict[tuple[int, str], tuple[int, ...]]]:
-    """같은 문서의 같은 글(text_hash)을 가장 최근 버전 하나로 묶는다. 거리순은 유지한다.
-
-    같은 글이면 벡터도 같아(재사용) 거리가 같다 → 어느 버전을 남겨도 순위는 같고, 최근 버전이 출처로 알맞다.
-    후보를 limit × HISTORY_OVERFETCH개만 보므로, 아주 많은 버전에 같은 글이 있으면 그보다 오래된 버전 번호는 빠질 수 있다.
-    """
-    groups: dict[tuple[int, str], list] = {}
-    for row in rows:
-        groups.setdefault((row.document_id, row.text_hash), []).append(row)
-    latest = {key: max(group, key=lambda r: r.version_number or 0) for key, group in groups.items()}
-    versions = {
-        key: tuple(sorted({r.version_number for r in group if r.version_number is not None}))
-        for key, group in groups.items()
-    }
-    kept = [row for row in rows if latest[(row.document_id, row.text_hash)] is row]
-    return kept, versions

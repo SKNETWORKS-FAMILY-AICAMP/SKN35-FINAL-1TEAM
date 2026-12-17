@@ -1,7 +1,5 @@
 """기존 FastAPI에 마운트하는 인증된 Streamable HTTP MCP 서버."""
 
-import os
-
 from mcp.server import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 
@@ -11,8 +9,8 @@ from app.mcp.tools import register_tools
 
 
 def _allowed_values(name: str, defaults: list[str]) -> list[str]:
-    """MCP 전용 환경변수가 없으면 로컬 개발용 허용 목록을 사용한다."""
-    value = os.environ.get(name)
+    """.env와 프로세스 환경에서 읽은 설정을 사용하고 미설정 시 기본값을 쓴다."""
+    value = getattr(settings, name)
     if value is None:
         return list(defaults)
     return [item.strip() for item in value.split(",") if item.strip()]
@@ -23,11 +21,28 @@ mcp_server = MCPServer(
     version="0.1.0",
     instructions=(
         "헤디의 인증된 사용자만 사용하는 서버입니다. whoami로 현재 사용자를 확인합니다. "
-        "문서 업로드는 upload_document에 사용자가 첨부한 file 참조와 project_id를 전달합니다. "
-        "첨부파일 원본을 직접 저장하고 status=uploaded와 upload_id가 반환될 때 완료입니다. "
-        "업로드 페이지를 안내하거나 임의 URL·로컬 경로·추출 텍스트로 대체하지 않습니다. "
+        "내가 속한 프로젝트 목록은 list_my_projects로 조회합니다. "
+        "내 승인 대기 목록은 list_pending_approval_requests로 조회합니다. project_id 생략 시 소속 프로젝트 전체가 대상입니다. "
+        "반환된 version_id로 get_document_version_detail을 호출해 제출본 상세·요약·변경점·덮어쓰기 경고를 안내합니다. "
+        "version_id는 DB 버전 ID이며 analysis_id·approval_id와 구분합니다. 승인 상태는 approval_status로 판단합니다. "
+        "이 조회 도구들은 documents:read 권한을 사용하며 승인·반려·알림 발송을 하지 않습니다. "
+        "문서 업로드는 upload_document에 사용자가 첨부한 file 입력과 project_id를 전달합니다. "
+        "클라이언트의 file 인자가 절대 로컬 파일 경로로 표시되면 실제 첨부파일 경로로 도구를 호출합니다. "
+        "openai/fileParams 전송 계층이 파일을 업로드하고 서버가 받는 HTTPS 첨부 객체로 변환합니다. "
+        "클라이언트 경로와 서버의 download_url 형식이 다르다는 이유로 호출을 생략하지 않습니다. "
+        "대상 프로젝트는 list_upload_projects로, 업로드 요구사항은 get_document_upload_options로 조회합니다. "
+        "필수 정보가 없거나 여러 후보를 구분할 수 없으면 사용자에게 질문합니다. ID와 파일 참조를 추측하지 않습니다. "
+        "upload_document의 analysis에 신규/기존 문서와 분석 인자를 전달하면 기존 문서 분석 파이프라인을 시작합니다. "
+        "workflow_status=needs_input이면 missing_fields를 질문하고 같은 upload_id로 analyze_uploaded_document를 호출합니다. "
+        "status=processing이면 get_document_analysis로 계속 조회하고, completed일 때만 분석 완료를 안내합니다. "
+        "failed는 message를, completed_with_errors는 성공한 결과와 issues를 함께 안내합니다. 결과를 추측하지 않습니다. "
+        "업로드 페이지를 안내하거나 임의 URL·서버 파일 경로·추출 텍스트로 대체하지 않습니다. "
         "클라이언트가 첨부파일 참조를 전달하지 못하면 해당 제한을 안내합니다. "
-        "업로드는 임시 저장이며 분석·제출은 별도입니다. "
+        "문서 분석·영향 팀·3줄 요약 결과를 안내합니다. 사용자가 승인 요청까지 지시했다면 "
+        "documents:submit 권한으로 request_document_approval을 호출합니다. 분석 시 선택한 승인권자와 "
+        "영향 팀을 사용하며, 지시가 없으면 분석 결과 안내에서 멈춥니다. "
+        "자기 승인·승인 생략·경미한 변경은 웹과 같은 정책에 따라 즉시 반영될 수 있습니다. "
+        "실제 응답의 status·approval_mode로 승인 대기와 즉시 반영을 구분해 안내합니다. "
         "다운로드는 list_documents의 headVersionId로 download_document를 호출하고 "
         "반환된 링크를 제공합니다. 파일 전송 링크는 5분간 유효합니다. "
         "파일 입력을 지원하는 클라이언트가 제공한 첨부파일만 사용합니다."

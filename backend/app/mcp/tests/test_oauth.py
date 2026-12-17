@@ -541,6 +541,43 @@ def test_consent_escapes_client_name_and_does_not_enable_public_cors(oauth):
     assert "password" not in page.headers["set-cookie"].lower()
 
 
+@pytest.mark.parametrize(
+    "redirect_uri, origin",
+    [
+        (CALLBACK + "?provider=heady", "https://chatgpt.com"),
+        ("http://localhost:6274/callback", "http://localhost:6274"),
+        ("http://[::1]:6274/callback", "http://[::1]:6274"),
+    ],
+)
+@pytest.mark.parametrize("decision", ["approve", "deny"])
+def test_consent_policy_allows_only_its_registered_callback_origin(
+    oauth, redirect_uri, origin, decision
+):
+    client = register(oauth, redirect_uris=[redirect_uri])
+    page, _, _ = begin(oauth, client, redirect_uri=redirect_uri)
+    assert page.status_code == 200
+    directives = {
+        parts[0]: parts[1:]
+        for directive in page.headers["Content-Security-Policy"].split(";")
+        if (parts := directive.split())
+    }
+    # Chromium also checks form-action against the post-submit 303 destination.
+    assert directives["form-action"] == ["'self'", origin]
+    assert directives["default-src"] == ["'none'"]
+    assert directives["frame-ancestors"] == ["'none'"]
+    assert directives["base-uri"] == ["'none'"]
+    response = consent(oauth, page, decision=decision)
+    assert response.status_code == 303
+    callback = urlsplit(response.headers["location"])
+    assert f"{callback.scheme}://{callback.netloc}" in directives["form-action"]
+    query = parse_qs(callback.query)
+    assert query["state"] == ["test-state"]
+    if decision == "approve":
+        assert "code" in query
+    else:
+        assert query["error"] == ["access_denied"]
+
+
 def test_registration_rate_limit_is_enforced(oauth):
     for _ in range(20):
         register(oauth)

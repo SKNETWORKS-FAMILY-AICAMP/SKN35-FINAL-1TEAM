@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit import repository as audit_repo
 from app.audit import service as audit_service
-from app.core.enums import ApprovalMode, ApprovalStatus, AuditAction
+from app.core.enums import ApprovalMode, ApprovalStatus, AuditAction, AuditChannel
 from app.documents import repository as doc_repo
 from app.documents import service as doc_service
 from app.documents.models import DocumentVersion
@@ -40,7 +40,12 @@ def _overwrite_count(version: DocumentVersion) -> int | None:
 
 # HEAD 문서 열람: 상세 조회한 버전이 그 문서의 HEAD일 때만, 같은 사람·버전은 10분에 한 번
 async def record_view(
-    db: AsyncSession, user: User, _: dict[str, Any], result: DocumentVersionAnalysisResult
+    db: AsyncSession,
+    user: User,
+    _: dict[str, Any],
+    result: DocumentVersionAnalysisResult,
+    *,
+    channel: AuditChannel = AuditChannel.WEB,
 ) -> None:
     document = await doc_repo.get_document(db, result.document_id)
     if document is None or document.head_version_id != result.version_id:
@@ -56,6 +61,7 @@ async def record_view(
         version_id=result.version_id,
         target_name=result.name,
         detail={"version_number": result.version_number},
+        channel=channel,
     )
 
 
@@ -82,7 +88,12 @@ async def record_download(
 # 업로드(승인 요청): 버전이 생기는 시점. 자기 승인·승인 생략은 같은 요청에서 바로 반영되므로 승인도 함께 남긴다.
 # 경미한 변경 자동 반영은 승인 기록을 남기지 않는다.
 async def record_upload(
-    db: AsyncSession, user: User, _: dict[str, Any], result: ApprovalRequestResponse
+    db: AsyncSession,
+    user: User,
+    _: dict[str, Any],
+    result: ApprovalRequestResponse,
+    *,
+    channel: AuditChannel = AuditChannel.WEB,
 ) -> None:
     # 같은 제출의 재시도는 기존 응답을 그대로 돌려주므로 다시 남기지 않는다
     if await audit_repo.exists_log(db, result.version_id, AuditAction.UPLOAD):
@@ -97,6 +108,7 @@ async def record_upload(
         "document_id": document.document_id,
         "version_id": version.version_id,
         "target_name": version.name,
+        "channel": channel,
     }
     await audit_service.record(
         db,

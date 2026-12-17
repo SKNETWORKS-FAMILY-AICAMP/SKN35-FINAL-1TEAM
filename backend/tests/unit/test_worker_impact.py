@@ -173,6 +173,14 @@ def test_judgment_is_converted_to_api_format(env):
     ]
     assert len(impact.summary) == 3  # 넷째 줄은 자른다
     assert record["impact_log"]["judge"]["calls"] == 1
+    # 승인 요청 때 version_team_impact에 넣을 팀별 원본 (team_id·근거·출처)
+    detail = record["impact_log"]["judge"]["teams"]
+    assert [(t["team_id"], t["affected"], t["confidence"], t["source"]) for t in detail] == [
+        (4, True, "높음", "llm"), (6, False, "보통", "llm"),
+    ]
+    assert detail[0]["evidence"]["change_nos"] == [1]
+    assert set(detail[0]["evidence"]) == {"change_nos", "shared_entities", "reference_path"}
+    assert record["impact_log"]["judge"]["judged_at"]
 
     # 문제지: 소유 팀(기획)은 판정 대상이 아니고, 팀 문서 구조·공유 엔티티가 들어간다
     problem = client.inputs["JudgeOutput"]
@@ -196,16 +204,17 @@ def test_new_document_uses_its_content_as_added_rows(env):
     assert client.inputs["SummaryOutput"]["document"]["is_new"] is True
 
 
-def test_llm_failure_falls_back_to_all_teams_affected(env):
+def test_llm_failure_marks_judge_failed_with_unchecked_candidates(env):
     use_llm(env, FakeLLM(judge_error=ValueError("bad"), summary=SummaryOutput(lines=["요약"])))
     analyzed(env, 4)
 
     assert run(4) == "COMPLETED"
     impact, record = impact_of(env, 4)
-    assert [(t.name, t.checked, t.confidence) for t in impact.impactTeams] == [
-        ("주문·결제", True, "낮음"), ("QA", True, "낮음"),
+    # AI 판정이 아니므로 '영향 있음'으로 채우지 않는다. 후보 팀은 제출자가 고르도록 체크 해제로 남긴다
+    assert impact.teamsReady and impact.teamsError == "failed"
+    assert [(t.name, t.checked, t.confidence, t.reason) for t in impact.impactTeams] == [
+        ("주문·결제", False, None, ""), ("QA", False, None, ""),
     ]
-    assert impact.impactTeams[0].reason == tasks.FAILED_REASON
     assert impact.summary == ["요약"]
     assert record["impact_log"]["judge_error"] == "ValueError"
 
@@ -218,7 +227,8 @@ def test_transient_llm_error_is_retried_then_falls_back(env):
     # apply()에서는 retry가 같은 프로세스에서 바로 다시 실행된다 → 두 번 다시 시도한 뒤 대체 결과
     assert run(5) == "COMPLETED"
     impact, _ = impact_of(env, 5)
-    assert all(t.checked and t.confidence == "낮음" for t in impact.impactTeams)
+    assert impact.teamsError == "failed"
+    assert impact.impactTeams and not any(t.checked for t in impact.impactTeams)
 
 
 def test_llm_timeout_is_not_retried(env):
@@ -231,7 +241,8 @@ def test_llm_timeout_is_not_retried(env):
     assert run(15) == "COMPLETED"
     assert client.calls["JudgeOutput"] == 1
     impact, record = impact_of(env, 15)
-    assert all(t.checked and t.confidence == "낮음" for t in impact.impactTeams)
+    assert impact.teamsError == "failed"
+    assert not any(t.checked for t in impact.impactTeams)
     assert record["impact_log"]["judge_error"] == "APITimeoutError"
 
 
@@ -254,14 +265,15 @@ def test_non_reasoning_model_gets_no_reasoning_option():
     assert tasks.with_reasoning(client, "gpt-4.1-mini", "low") is client
 
 
-def test_without_api_key_all_teams_are_flagged_and_summary_is_empty(env):
+def test_without_api_key_judge_is_not_configured_and_summary_is_empty(env):
     use_llm(env, None)
     analyzed(env, 6)
 
     assert run(6) == "COMPLETED"
     impact, _ = impact_of(env, 6)
     assert impact.summary == []
-    assert {t.reason for t in impact.impactTeams} == {tasks.NO_KEY_REASON}
+    assert impact.teamsError == "not_configured"
+    assert impact.impactTeams and not any(t.checked for t in impact.impactTeams)
 
 
 def no_team_document_loading(env):
@@ -413,7 +425,7 @@ def test_value_change_is_not_minor_and_calls_llm(env):
     assert client.calls == {"SummaryOutput": 1, "JudgeOutput": 1}
 
 
-def test_rows_failure_falls_back_to_all_teams_affected_not_unaffected(env):
+def test_rows_failure_is_judge_failure_not_unaffected(env):
     client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, False), judgment(6, False)]),
                      summary=SummaryOutput(lines=["요약"]))
     use_llm(env, client)
@@ -426,8 +438,9 @@ def test_rows_failure_falls_back_to_all_teams_affected_not_unaffected(env):
     assert run(22) == "COMPLETED"
     impact, record = impact_of(env, 22)
     assert client.calls == {}  # 빈 변경으로 LLM에 묻지 않는다
+    assert impact.teamsError == "failed"
     assert [(t.name, t.checked, t.confidence) for t in impact.impactTeams] == [
-        ("주문·결제", True, "낮음"), ("QA", True, "낮음"),
+        ("주문·결제", False, None), ("QA", False, None),
     ]
     assert record["impact_log"]["judge_error"] == "rows_failed"
     assert record["impact_log"]["summary_error"] == "rows_failed"

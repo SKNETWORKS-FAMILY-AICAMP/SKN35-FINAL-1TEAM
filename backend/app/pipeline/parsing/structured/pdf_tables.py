@@ -246,6 +246,19 @@ def _comparison_text(text: str) -> str:
     return "".join(text.translate(_PDF_PUNCTUATION).split())
 
 
+def same_glyphs_reordered(source: str, extracted: str) -> bool:
+    """두 글이 같은 글자로만 이뤄졌는데 순서만 다른지 (공백 무시).
+    PDF 글자를 그리는 순서가 화면 순서와 다르면 Docling이 줄을 뒤바꿔 잇는다 (diff 경계 N-10)."""
+    original, other = _comparison_text(source), _comparison_text(extracted)
+    return bool(original) and original != other and Counter(original) == Counter(other)
+
+
+def reorder_by_position(text: str, chars: list[dict], box: Box) -> str:
+    """글자가 같고 순서만 다르면 화면 위치(위→아래, 왼→오른) 순서로 다시 쓴 글을, 아니면 원래 글을 돌려준다."""
+    source = join_lines(chars, box)
+    return source if same_glyphs_reordered(source, plain(text)) else text
+
+
 def restore_cell_text(grid: Grid, box: Box, chars: list[dict]) -> list[dict]:
     """Restore text with an unambiguous cell location and return unresolved PDF words."""
     owners: dict[int, int] = {}
@@ -255,6 +268,8 @@ def restore_cell_text(grid: Grid, box: Box, chars: list[dict]) -> list[dict]:
         located = [cell for cell in table.cells if cell.box is not None]
         assigned: list[list[dict]] = [[] for cell in located]
         unresolved = []
+        missing: list[Counter] = []     # 칸마다 좌표상 칸 안에 있는데 Docling 글에는 없는 글자
+        surplus = []                    # Docling 글에 칸 밖 글자가 더 있는 칸
         for char in inside:
             point = center(char)
             matches = [i for i, cell in enumerate(located) if contains(cell.box, point)]
@@ -295,14 +310,33 @@ def restore_cell_text(grid: Grid, box: Box, chars: list[dict]) -> list[dict]:
             source = join_lines(own_chars, cell.box)
             original = _comparison_text(source)
             extracted = _comparison_text(plain(cell.text))
+            missing.append(Counter(original) - Counter(extracted))
             if original and original != extracted:
-                remaining = iter(original)
-                if all(value in remaining for value in extracted):
+                # Docling 글이 칸 안 글자의 일부면(빠진 글자가 있거나 그리는 순서 때문에 줄이 뒤바뀐 경우) 좌표 순서로 다시 쓴다
+                if Counter(extracted) <= Counter(original):
                     cell.text = source
+                # Docling 글에 남는 글자가 있으면 옆 칸 글자를 잘못 받았는지 나중에 표 전체를 보고 정한다
+                elif Counter(original) <= Counter(extracted):
+                    surplus.append((cell, source, own_chars, len(missing) - 1, Counter(extracted) - Counter(original)))
                 else:
                     unresolved.extend(own_chars)
             owners.update((id(char), id(cell)) for char in own_chars)
             cell_texts[id(cell)] = _comparison_text(plain(cell.text))
+        # 남는 글자가 다른 칸이 Docling에서 잃은 글자면(예: 줄바꿈된 '90일 경과'의 '경과'가 옆 칸으로 감) 좌표 글을 쓴다.
+        # 다른 칸 어딘가에 있다는 것만으로는 부족하다 ('0'처럼 흔한 글자는 어디에나 있다)
+        # 남는 글자는 낱말 통째여야 한다 (칸 경계에 걸린 글자 하나 때문에 'cost'가 'cos'가 되지 않게)
+        for cell, source, own_chars, index, extra in surplus:
+            others = sum((count for i, count in enumerate(missing) if i != index), Counter())
+            original = _comparison_text(source)
+            stray = sum(
+                (Counter(word) for word in map(_comparison_text, plain(cell.text).split()) if word not in original),
+                Counter(),
+            )
+            if extra <= others and stray == extra:
+                cell.text = source
+                cell_texts[id(cell)] = _comparison_text(plain(source))
+            else:
+                unresolved.extend(own_chars)
         return unresolved
 
     inside = chars_in(box, chars)

@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 
+from app.assistant.router import router as assistant_router
 from app.audit.router import document_router as audit_document_router
 from app.audit.router import router as audit_router
 from app.auth.router import router as auth_router
@@ -22,3 +23,4 @@ api_router.include_router(notifications_router)
 api_router.include_router(mcp_auth_router)
 api_router.include_router(audit_router)
 api_router.include_router(audit_document_router)
+api_router.include_router(assistant_router)

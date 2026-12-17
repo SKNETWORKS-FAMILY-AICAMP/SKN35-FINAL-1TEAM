@@ -5,7 +5,6 @@ import type {
   DocumentAccessLog,
   AnalysisStatus,
   ApprovalPolicy,
-  ChangeRequest,
   TeamResponse,
   VersionAnalysis,
 } from '../api/documents'
@@ -13,7 +12,6 @@ import type { TeamCreateFromInvitation } from '../api/project'
 import {
   accounts,
   auditLogs,
-  changeRequests,
   invitations,
   projectOverview,
   analysisChanges,
@@ -31,6 +29,8 @@ import {
   receivedNotifications,
   sentChanges,
 } from './data'
+
+import type { AskAssistantRequest } from '../api/assistant'
 
 const API = '/api/v1'
 // 분석 목업: 업로드 뒤 이 시간이 지나면 다음 상태로 넘어간다
@@ -130,8 +130,25 @@ async function uploadDocumentFile(request: Request) {
   }
   const uploadId = crypto.randomUUID()
   preparedFiles.set(uploadId, { fileName: file.name, size: file.size })
+  // 실서버는 파일 해시도 비교한다. 목업은 이름만 (확장자 제외, NFC·대소문자 무시)
+  const stem = (name: string) =>
+    name
+      .normalize('NFC')
+      .replace(/\.[^.]+$/, '')
+      .toLowerCase()
+  const duplicates = documents
+    .filter((d) => stem(d.name) === stem(file.name))
+    .map((d) => ({
+      document_id: d.documentId,
+      name: d.name,
+      team: d.team,
+      project_team_id: d.projectTeamId,
+      version_number: d.version,
+      pending: d.pending,
+      reasons: ['SAME_NAME'],
+    }))
   return HttpResponse.json(
-    { upload_id: uploadId, original_filename: file.name, file_size: file.size },
+    { upload_id: uploadId, original_filename: file.name, file_size: file.size, duplicates },
     { status: 202 },
   )
 }
@@ -840,9 +857,65 @@ export const implementedHandlers = [
       summaryReady: true,
       impactTeams: impactCandidates,
       teamsReady: true,
+      teamsError: null,
       placeholder: false,
     })
   }),
+  // 실패한 판정 다시 시도: 판정 중 상태를 돌려주고, 다음 조회(위)에서 결과가 온다
+  http.post(`${API}/documents/document-analysis/impact/:versionId/retry`, async () => {
+    await delay(300)
+    return HttpResponse.json({
+      summary: documentReview.summary,
+      summaryReady: true,
+      impactTeams: [],
+      teamsReady: false,
+      teamsError: null,
+      placeholder: true,
+    })
+  }),
+  // 승인권자의 영향 팀 수정 (승인 대기 중)
+  http.put<{ approvalId: string }, { teams: string[]; reason: string }>(
+    `${API}/documents/approval-request/:approvalId/impact-teams`,
+    async ({ request }) => {
+      const member = getMockMember(request)
+      if (member && !canApproveAsMock(member)) return forbidden()
+      const { teams, reason } = await request.json()
+      const before = documentReview.teams.map((t) => t.name)
+      documentReview.teams = teams.map(
+        (name) =>
+          documentReview.teams.find((t) => t.name === name) ?? {
+            name,
+            reason: '승인권자가 추가',
+            confidence: '보통',
+            state: 'pending',
+            by: '',
+            response: null,
+            read: 0,
+            total: membersOf(1).filter(
+              (m) => projectTeams.find((t) => t.project_team_id === m.project_team_id)?.name === name,
+            ).length,
+          },
+      )
+      // 사람이 고친 기록은 추론 로그에 남는다
+      auditLogs.unshift({
+        id: `a-${Date.now()}`,
+        at: new Date().toISOString(),
+        actor: member?.name ?? '승인권자',
+        category: 'AI',
+        action: '영향 팀 수정 (승인권자)',
+        target: `${documentReview.name} ${documentReview.candidateVersion}`,
+        detail: reason || '사유 없음',
+        flag: null,
+        ai: {
+          suggested: before,
+          added: teams.filter((t) => !before.includes(t)),
+          removed: before.filter((t) => !teams.includes(t)),
+          reason,
+        },
+      })
+      return HttpResponse.json({ approval_id: 0, version_id: 0, teams, added: [], removed: [] })
+    },
+  ),
   http.post<{ versionId: string }>(
     `${API}/documents/approval-request/:versionId`,
     async ({ params }) => {
@@ -1047,6 +1120,7 @@ export const implementedHandlers = [
       )
     return HttpResponse.json(rows.slice(0, limit))
   }),
+  http.get(`${API}/projects/:projectId/overview`, () => HttpResponse.json(projectOverview)),
 ]
 
 // 백엔드에 아직 없는 API 의 목업
@@ -1078,90 +1152,43 @@ export const pendingHandlers = [
   ),
 
 
-  http.get(`${API}/projects/:projectId/overview`, () => HttpResponse.json(projectOverview)),
-
-  http.put<{ docId: string }, { teams: string[]; reason: string }>(
-    `${API}/documents/:docId/impact-teams`,
-    async ({ request }) => {
-      const member = getMockMember(request)
-      if (member && !canApproveAsMock(member)) return forbidden()
-      const { teams, reason } = await request.json()
-      const before = documentReview.teams.map((t) => t.name)
-      documentReview.teams = teams.map(
-        (name) =>
-          documentReview.teams.find((t) => t.name === name) ?? {
-            name,
-            reason: '승인권자가 추가',
-            confidence: '보통',
-            state: 'pending',
-            by: '',
-            response: null,
-            read: 0,
-            total: membersOf(1).filter(
-              (m) => projectTeams.find((t) => t.project_team_id === m.project_team_id)?.name === name,
-            ).length,
-          },
-      )
-      // 사람이 고친 기록은 추론 로그에 남는다
-      auditLogs.unshift({
-        id: `a-${Date.now()}`,
-        at: new Date().toISOString(),
-        actor: member?.name ?? '승인권자',
-        category: 'AI',
-        action: '영향 팀 수정 (승인권자)',
-        target: `${documentReview.name} ${documentReview.candidateVersion}`,
-        detail: reason || '사유 없음',
-        flag: null,
-        ai: {
-          suggested: before,
-          added: teams.filter((t) => !before.includes(t)),
-          removed: before.filter((t) => !teams.includes(t)),
-          reason,
-        },
-      })
-      return noContent()
-    },
-  ),
-
-  http.get<{ docId: string }>(`${API}/documents/:docId/change-requests`, ({ params }) =>
-    HttpResponse.json(changeRequests.filter((r) => r.doc_id === params.docId)),
-  ),
-  http.post<{ docId: string }, { paragraph: string | null; message: string }>(
-    `${API}/documents/:docId/change-requests`,
-    async ({ params, request }) => {
-      const member = getMockMember(request)
-      const { paragraph, message } = await request.json()
-      if (!message?.trim()) {
-        return HttpResponse.json({ detail: '요청 내용을 입력해 주세요.' }, { status: 400 })
-      }
-      const created: ChangeRequest = {
-        id: `cr-${Date.now()}`,
-        doc_id: params.docId,
-        paragraph,
-        message: message.trim(),
-        requester: member?.name ?? '',
-        requester_team: member?.team ?? '',
-        status: '요청됨',
-        created_at: new Date().toISOString(),
-      }
-      changeRequests.unshift(created)
-      return HttpResponse.json(created, { status: 201 })
-    },
-  ),
-  http.patch<{ docId: string; requestId: string }>(
-    `${API}/documents/:docId/change-requests/:requestId`,
-    ({ params }) => {
-      const target = changeRequests.find((r) => r.id === params.requestId)
-      if (!target) return notFound()
-      target.status = '닫힘'
-      return noContent()
-    },
-  ),
-
-  http.post<never, { question: string }>(`${API}/assistant/ask`, async ({ request }) => {
+  http.post<never, AskAssistantRequest>(`${API}/assistant/ask`, async ({ request }) => {
     const { question } = await request.json()
     await delay(650)
     const matched = assistantKnowledge.find((k) => k.keywords.some((w) => question.includes(w)))
     return HttpResponse.json(matched?.answer ?? assistantFallback)
   }),
+
+  // 실제 백엔드처럼 단계(step) → 검증 전 글자(delta) → 확정 답(final)을 SSE 로 보낸다
+  http.post<never, AskAssistantRequest>(
+    `${API}/assistant/ask/stream`,
+    async ({ request }) => {
+      const { question } = await request.json()
+      const matched = assistantKnowledge.find((k) => k.keywords.some((w) => question.includes(w)))
+      const answer = matched?.answer ?? assistantFallback
+      const encoder = new TextEncoder()
+      const sse = (event: string, data: object) =>
+        encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+
+      const stream = new ReadableStream({
+        async start(controller) {
+          for (const label of ['질문 이해 중', '문서 검색 중', '답변 작성 중']) {
+            controller.enqueue(sse('step', { step: label, label }))
+            await delay(300)
+          }
+          if (matched) {
+            for (let i = 0; i < answer.text.length; i += 6) {
+              controller.enqueue(sse('delta', { text: answer.text.slice(i, i + 6) }))
+              await delay(40)
+            }
+            controller.enqueue(sse('step', { step: 'verify', label: '근거 확인 중' }))
+            await delay(300)
+          }
+          controller.enqueue(sse('final', answer))
+          controller.close()
+        },
+      })
+      return new HttpResponse(stream, { headers: { 'Content-Type': 'text/event-stream' } })
+    },
+  ),
 ]

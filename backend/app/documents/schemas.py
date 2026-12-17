@@ -69,10 +69,25 @@ class DocumentAnalysisRequest(BaseModel):
             raise RequestValidationError(exc.errors()) from exc
 
 
+class DuplicateDocument(BaseModel):
+    """업로드한 파일과 겹치는 기존 문서. 막지 않고 화면이 경고만 한다."""
+
+    document_id: int
+    name: str
+    team: str  # 팀 없는 문서는 "PM 문서"
+    project_team_id: int | None
+    version_number: int | None  # 승인된 HEAD 버전. 첫 승인 전의 새 문서면 None
+    pending: bool  # 승인 대기 중인 버전이 있음
+    # SAME_FILE: HEAD나 승인 대기 버전과 파일 바이트가 같음
+    # SAME_NAME: 문서명이 같음 (확장자 제외, NFC·대소문자 무시). 첫 승인 전의 새 문서도 포함
+    reasons: list[Literal["SAME_FILE", "SAME_NAME"]]
+
+
 class DocumentUploadResponse(BaseModel):
     upload_id: str
     original_filename: str
     file_size: int
+    duplicates: list[DuplicateDocument] = []
 
 
 class DocumentAnalysisStartResponse(BaseModel):
@@ -121,6 +136,7 @@ class CellChange(BaseModel):
     column: str
     old: str
     new: str
+    row: str = ""   # 묶음 행 안의 실제 행('3.10')·소계 행 이름. 보통 행은 빈 글자 (예전 저장분도 빈 글자)
 
 
 class ViewParagraph(BaseModel):
@@ -203,12 +219,18 @@ class DocumentVersionAnalysisResult(DocumentAnalysisResult):
     my_change_notification: MyChangeNotification | None = Field(
         default=None, description="조회자가 받은 이 버전의 변경 알림. 받지 않았으면 null"
     )
+    impact_target_teams: list[str] = Field(
+        default_factory=list,
+        description="알림 대상으로 확정된 영향 팀 이름. 승인 전에도 채운다 (승인권자 영향 팀 수정 화면)",
+    )
 
 
 class ImpactCandidate(BaseModel):
     name: str
     checked: bool
-    confidence: Literal["높음", "보통", "낮음"]
+    confidence: Literal["높음", "보통", "낮음"] | None = Field(
+        description="판정 실패(teamsError)로 AI가 판정하지 않은 팀은 null"
+    )
     reason: str
 
 
@@ -219,6 +241,11 @@ class DocumentImpactResult(BaseModel):
     summaryReady: bool = False
     impactTeams: list[ImpactCandidate] = Field(default_factory=list)
     teamsReady: bool = False
+    teamsError: Literal["failed", "not_configured"] | None = Field(
+        default=None,
+        description="판정 실패 종류. failed: 다시 시도 가능, not_configured: LLM 미설정이라 다시 시도해도 같다. "
+        "실패면 impactTeams는 후보 팀을 체크 해제·confidence null로 담는다",
+    )
     placeholder: bool = Field(default=True, description="요약·판정 중 하나라도 안 끝났으면 true")
 
     @model_validator(mode="before")
@@ -230,10 +257,30 @@ class DocumentImpactResult(BaseModel):
         return data
 
 
+class DocumentReviewIssue(BaseModel):
+    stage: Literal["summary", "impact"]
+    code: str
+    message: str
+
+
+class DocumentReviewResult(BaseModel):
+    """승인 요청 전 분석 결과. 원본 경로·본문·내부 추론 로그를 노출하지 않는다."""
+
+    analysis: DocumentAnalysisResult
+    impact: DocumentImpactResult | None = None
+    issues: list[DocumentReviewIssue] = Field(default_factory=list)
+    approval_requested: bool = False
+    requires_document_read: bool = False
+
+
 class ApprovalRequest(BaseModel):
     teams: list[str]
     excludeReason: str
     summaryOverride: str = Field(max_length=500)
+    confirmNoImpact: bool = Field(
+        default=False,
+        description="영향 팀 판정이 실패했는데 팀 0개로 보낼 때, 제출자가 '영향 팀 없음'을 직접 확인했다는 표시",
+    )
 
 
 class ApprovalRequestResponse(BaseModel):
@@ -256,6 +303,21 @@ class PendingApprovalRequest(BaseModel):
     team: str
     requested_at: datetime
     is_self_approval: YN
+
+
+class ImpactTeamsUpdateRequest(BaseModel):
+    """승인권자가 승인 전에 영향 팀(알림 대상)을 바꾼다. teams는 바꾼 뒤의 전체 목록."""
+
+    teams: list[str]
+    reason: str = Field(default="", max_length=500, description="AI가 '있음'으로 본 팀을 뺄 때의 이유 (선택)")
+
+
+class ImpactTeamsUpdateResponse(BaseModel):
+    approval_id: int
+    version_id: int
+    teams: list[str] = Field(description="바꾼 뒤의 영향 팀 이름")
+    added: list[str]
+    removed: list[str]
 
 
 class ApprovalApproverUpdateRequest(BaseModel):

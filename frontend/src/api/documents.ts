@@ -1,6 +1,7 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 
-import { request } from './client'
+import { markKind, parseMarks } from '../components/markedText'
+import { request, requestFile } from './client'
 import type { NotificationResponseValue, SentTeamStatusResponse } from './notifications'
 
 export type Scope = '사내 공개' | '프로젝트 내부' | '팀 내부' | '외부 공유'
@@ -32,6 +33,7 @@ export interface CellChange {
   column: string
   old: string
   new: string
+  row?: string // 묶음 행 안의 실제 행('3.10')·소계 행 이름. 보통 행은 빈 글자
 }
 
 export interface ParagraphDiff {
@@ -101,16 +103,22 @@ function clip(text: string) {
   return flat.length > LABEL_MAX ? `${flat.slice(0, LABEL_MAX)}…` : flat
 }
 
-// 사이드바 "변경 요약"·변경 요청 창의 한 줄: 표 행이면 바뀐 첫 칸, 아니면 문단 앞부분
+// 사이드바 "변경 요약"의 한 줄: 표 행이면 바뀐 첫 칸, 아니면 문단 앞부분
 export function changeItemsOf(view: ChangeView): ChangeItem[] {
   return view.hunks.flatMap((hunk) =>
     hunk.paragraphs.flatMap((p) => {
       if (p.type === 'unchanged') return []
       const cell = p.cells.find((c) => c.old !== c.new)
-      const detail = cell
-        ? `${cell.column} ${cell.old || '(없음)'} → ${cell.new || '(없음)'}`
-        : clip((p.type === 'removed' ? p.before : p.after) ?? '')
-      const label = p.type === 'moved' ? `(이동) ${detail}` : detail
+      // 취소선·빨간 글씨 기호(~~, <red>)는 떼고, 표시만 그은 변경이면 그 이름을 앞에 붙인다
+      const plain = (text: string) => parseMarks(text).plain
+      const marked = cell ? markKind(cell.old, cell.new) : markKind(p.before ?? '', p.after ?? '')
+      const detail = marked
+        ? plain(cell ? cell.new : (p.after ?? ''))
+        : cell
+          ? `${cell.row ? `${cell.row} · ` : ''}${cell.column} ${plain(cell.old) || '(없음)'} → ${plain(cell.new) || '(없음)'}`
+          : plain((p.type === 'removed' ? p.before : p.after) ?? '')
+      const label =
+        p.type === 'moved' ? `(이동) ${detail}` : marked ? `${marked} · ${detail}` : detail
       return [{ paragraphId: p.id, type: CHANGE_ITEM_TYPE[p.type], label: clip(label) }]
     }),
   )
@@ -123,7 +131,8 @@ export interface DocumentSummary {
   documentId: number
   headVersionId: number // 목록에는 승인된 HEAD 가 있는 문서만 온다
   name: string
-  team: string // 소유 팀 이름 (새 버전은 내 팀 문서에만 올릴 수 있다)
+  team: string // 소유 팀 이름. 팀 없는 문서는 "PM 문서"
+  projectTeamId: number | null // 소유 팀 id. 팀 없는 PM 문서는 null (새 버전 제출 때 이 값을 보낸다)
   owner: string
   version: number
   scope: Scope
@@ -176,7 +185,7 @@ export type AnalysisStatus = 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED'
 
 // backend/app/pipeline/diff/diff.py to_rows(diff, include_meta=False) 한 줄 그대로
 export interface ChangeRow {
-  유형: string // 추가 · 삭제 · 수정 · 이동, 뒤에 " (표현 수정)"이 붙을 수 있다
+  유형: string // 추가 · 삭제 · 수정 · 이동, 뒤에 " (표현 수정)"이 붙을 수 있다. 표시만 그은 변경은 "삭제 표시(취소선)" · "변경 표시(빨간 글씨)"
   위치: string
   항목: string // 표 칸이 바뀌었을 때 열 이름, 문단이면 빈 값
   '이전 값': string
@@ -248,6 +257,8 @@ export interface DocumentReview {
   parser: { engine: string; paragraphCount: number }
   view: ChangeView // 변경 보기 (CHG-06). 사이드바 변경 목록은 changeItemsOf(view)로 만든다
   teams: ImpactTeamStatus[]
+  // 알림 대상으로 확정된 영향 팀 이름. 승인 전에도 있다 (teams 는 승인 뒤 응답 현황). 없으면 teams 이름을 쓴다
+  targetTeams?: string[]
   // 실서버: 내가 받은 이 버전의 변경 알림. 응답은 POST /notifications/response/{id} 로 보낸다
   changeNotification?: { id: number; response: TeamResponse | null }
 }
@@ -305,6 +316,7 @@ export interface VersionDetail {
   minor?: MinorInfo | null
   placeholder: boolean
   impact_teams?: SentTeamStatusResponse[] // 승인 후 영향 팀별 응답 현황 (보낸 변경 목록과 같은 집계)
+  impact_target_teams?: string[] // 알림 대상 영향 팀 이름 (승인 전에도 채움)
   my_change_notification?: {
     notification_id: number
     response: NotificationResponseValue | null
@@ -341,6 +353,7 @@ export function reviewFromVersion(detail: VersionDetail, extra?: DocumentReview)
   const mine = detail.my_change_notification
   return {
     teams: (detail.impact_teams ?? []).map(teamFromSent),
+    targetTeams: detail.impact_target_teams,
     changeNotification: mine
       ? {
           id: mine.notification_id,
@@ -390,6 +403,12 @@ export const REVIEW_MOCKED = import.meta.env.DEV && import.meta.env.VITE_API_MOC
 // 문서를 여는 주소. 실서버는 HEAD 버전 상세(/versions/:id), 목업은 문서 기준 검토 화면
 export function documentPath(doc: Pick<DocumentSummary, 'id' | 'headVersionId'>): string {
   return REVIEW_MOCKED ? `/documents/${doc.id}` : `/versions/${doc.headVersionId}`
+}
+
+// 원본 다운로드. GET /documents/download-document?version_id=
+// 파일명은 서버가 업로드 때 받은 이름으로 내려준다. 서버가 다운로드 기록(감사 로그)을 남긴다
+export function downloadVersionFile(versionId: number) {
+  return requestFile(`/documents/download-document?version_id=${versionId}`)
 }
 
 // 문서 이력 (사이드 패널). GET /documents/{document_id}/history
@@ -530,10 +549,23 @@ export function startDocumentAnalysis(body: StartAnalysisBody) {
 
 // POST /documents/upload-document 응답. 가드레일(형식·크기·매크로·악성 파일)을 통과하면 바로 돌아오고,
 // 파싱·개인정보 마스킹·인젝션 검사는 뒤에서(Celery) 이어서 한다. 걸리면 400 + detail
+// 업로드한 파일과 겹치는 기존 문서 = backend DuplicateDocument. 막지 않고 경고만 한다
+export interface DuplicateDocument {
+  document_id: number
+  name: string
+  team: string // 팀 없는 문서는 "PM 문서"
+  project_team_id: number | null
+  version_number: number | null // 승인된 HEAD 버전. 첫 승인 전의 새 문서면 null
+  pending: boolean // 승인 대기 중인 버전이 있음
+  // SAME_FILE: 파일 바이트가 같음 · SAME_NAME: 이름이 같음 (확장자 제외, 첫 승인 전 새 문서 포함)
+  reasons: ('SAME_FILE' | 'SAME_NAME')[]
+}
+
 export interface UploadResponse {
   upload_id: string
   original_filename: string
   file_size: number
+  duplicates?: DuplicateDocument[]
 }
 
 // 파일을 고르자마자 올린다. 사용자가 문서·승인자를 고르는 동안 서버가 미리 읽어 두어 분석 대기 시간을 줄인다
@@ -578,48 +610,21 @@ export function changeApprover(approvalId: number, approverUserId: number) {
   })
 }
 
+// 승인권자가 승인 전에 영향 팀을 추가·제외한다 (teams = 바꾼 뒤 전체 목록). 승인하면 바뀐 팀에 알림이 간다.
+// 바꾼 기록은 version_team_impact 에 쌓여 다음 판정의 과거 기록이 된다
+export interface ImpactTeamsUpdateResponse {
+  approval_id: number
+  version_id: number
+  teams: string[]
+  added: string[]
+  removed: string[]
+}
+
+export function updateImpactTeams(approvalId: number, teams: string[], reason: string) {
+  return request<ImpactTeamsUpdateResponse>(
+    `/documents/approval-request/${approvalId}/impact-teams`,
+    { method: 'PUT', body: JSON.stringify({ teams, reason }) },
+  )
+}
+
 // ---- 아래는 백엔드 미구현 (MSW 목업)
-
-// 승인권자도 영향 팀을 추가·제외할 수 있다. 바꾼 기록은 추론 로그에 남아 다음 판정에 쓰인다
-export function updateImpactTeams(docId: string, teams: string[], reason: string) {
-  return request<void>(`/documents/${docId}/impact-teams`, {
-    method: 'PUT',
-    body: JSON.stringify({ teams, reason }),
-  })
-}
-
-// 변경 요청: 알림을 받은 팀이 문서 작성자에게 수정을 요청 (기획서 5-4). 댓글·승인 절차는 없다
-export type ChangeRequestStatus = '요청됨' | '반영됨' | '닫힘'
-
-export interface ChangeRequest {
-  id: string
-  doc_id: string
-  paragraph: string | null // 관련 문단 (없으면 문서 전체)
-  message: string
-  requester: string
-  requester_team: string
-  status: ChangeRequestStatus
-  created_at: string
-}
-
-export const changeRequestQueries = {
-  ofDocument: (docId: string) =>
-    queryOptions({
-      queryKey: ['documents', docId, 'change-requests'],
-      queryFn: () => request<ChangeRequest[]>(`/documents/${docId}/change-requests`),
-    }),
-}
-
-export function createChangeRequest(docId: string, paragraph: string | null, message: string) {
-  return request<ChangeRequest>(`/documents/${docId}/change-requests`, {
-    method: 'POST',
-    body: JSON.stringify({ paragraph, message }),
-  })
-}
-
-export function closeChangeRequest(docId: string, requestId: string) {
-  return request<void>(`/documents/${docId}/change-requests/${requestId}`, {
-    method: 'PATCH',
-    body: JSON.stringify({ status: '닫힘' }),
-  })
-}

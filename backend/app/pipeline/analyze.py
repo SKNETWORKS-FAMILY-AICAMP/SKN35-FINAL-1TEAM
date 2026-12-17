@@ -400,7 +400,9 @@ def load_document(text: str) -> ParsedDocument:
     try:
         data = json.loads(text)
         blocks = tuple(_load_block(b) for b in data["blocks"])
-        return ParsedDocument(blocks=blocks, source_format=data["source_format"], warnings=tuple(data["warnings"]))
+        hidden = tuple(_load_block(b) for b in data.get("hidden_blocks", ()))
+        return ParsedDocument(blocks=blocks, source_format=data["source_format"], warnings=tuple(data["warnings"]),
+                              hidden_blocks=hidden)
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError(f"저장된 파싱 결과 형식이 맞지 않음: {exc}") from exc
 

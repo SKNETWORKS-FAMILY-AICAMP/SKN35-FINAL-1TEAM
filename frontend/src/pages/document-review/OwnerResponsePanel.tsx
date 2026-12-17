@@ -1,8 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
 
 import {
-  changeItemsOf,
   documentQueries,
   respondToChange,
   type DocumentReview,
@@ -10,7 +8,6 @@ import {
 } from '../../api/documents'
 import { respondToNotification } from '../../api/notifications'
 import Badge from '../../components/Badge'
-import ChangeRequestDialog from '../../components/ChangeRequestDialog'
 
 interface OwnerResponsePanelProps {
   review: DocumentReview
@@ -21,7 +18,6 @@ interface OwnerResponsePanelProps {
 // 영향 팀 팀원의 확인 응답. 어느 버튼이든 읽음 카운트만 올리고 판정 근거로는 쓰지 않는다 (기획서 5-1)
 function OwnerResponsePanel({ review, team, onNotify }: OwnerResponsePanelProps) {
   const queryClient = useQueryClient()
-  const [requestOpen, setRequestOpen] = useState(false)
   const myTeam = review.teams.find((t) => t.name === team)
   // 실서버에서는 내가 받은 변경 알림에 응답하고, 목업에서는 팀 단위로 응답한다
   const mine = review.changeNotification
@@ -78,31 +74,6 @@ function OwnerResponsePanel({ review, team, onNotify }: OwnerResponsePanelProps)
             <i className="ri-check-double-line text-subtitle" /> 작업 불필요
           </button>
         </div>
-      )}
-
-      {/* 확인 버튼과 따로 둔다 (세 번째 버튼으로 넣으면 읽음 카운트의 의미가 흐려진다) */}
-      <p className="mt-4 border-t border-background-700/60 pt-3 text-small text-foreground-500">
-        변경 내용에 문제가 있나요?{' '}
-        <button
-          type="button"
-          onClick={() => setRequestOpen(true)}
-          className="cursor-pointer text-primary-300 underline-offset-2 hover:text-primary-200 hover:underline"
-        >
-          변경 요청
-        </button>
-      </p>
-
-      {requestOpen && (
-        <ChangeRequestDialog
-          docId={review.id}
-          docName={review.name}
-          paragraphs={changeItemsOf(review.view).map((c) => c.label)}
-          onClose={() => setRequestOpen(false)}
-          onSent={() => {
-            setRequestOpen(false)
-            onNotify('변경 요청을 보냈습니다. 문서 제출자와 그 팀 PL에게 알림이 갑니다.')
-          }}
-        />
       )}
     </section>
   )

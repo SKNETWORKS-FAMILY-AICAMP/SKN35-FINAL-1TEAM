@@ -14,9 +14,12 @@ export type ApprovalMode = 'approver' | 'self' | 'skip' | 'minor'
 export interface ImpactCandidate {
   name: string
   checked: boolean
-  confidence: '높음' | '보통' | '낮음'
+  confidence: '높음' | '보통' | '낮음' | null // 판정 실패(teamsError)로 AI가 판정하지 않은 팀은 null
   reason: string
 }
+
+// 판정 실패 종류. failed: 다시 시도 가능 / not_configured: LLM 미설정이라 다시 해도 같다
+export type ImpactJudgeError = 'failed' | 'not_configured'
 
 // LLM 영향 팀 판정 + 3줄 요약 (분석 COMPLETED 뒤에 조회) = backend DocumentImpactResult
 // 워커가 요약(몇 초)과 판정(~30초)을 따로 채운다. 보통 요약이 먼저 온다
@@ -25,6 +28,8 @@ export interface ImpactSuggestion {
   summaryReady: boolean
   impactTeams: ImpactCandidate[]
   teamsReady: boolean
+  // 실패면 impactTeams 는 후보 팀(체크 해제·확신도 없음)이다. 제출자가 직접 고르거나 다시 시도한다
+  teamsError?: ImpactJudgeError | null
   placeholder: boolean // 둘 중 하나라도 안 끝났으면 true (그동안 계속 조회)
 }
 
@@ -32,6 +37,7 @@ export interface ApprovalRequestBody {
   teams: string[]
   excludeReason: string
   summaryOverride: string
+  confirmNoImpact?: boolean // 판정 실패 + 팀 0개일 때 '영향 팀 없음'을 직접 확인했다는 표시
 }
 
 // backend ApprovalRequestResponse: 이때 DB 에 문서 버전·승인 요청이 처음 생긴다
@@ -49,6 +55,13 @@ export function requestApproval(versionId: number, body: ApprovalRequestBody) {
   return request<ApprovalRequestResponse>(`/documents/approval-request/${versionId}`, {
     method: 'POST',
     body: JSON.stringify(body),
+  })
+}
+
+// 실패한 영향 팀 판정을 다시 등록한다 (제출자 본인, 승인 요청 전, 2번까지). 응답은 판정 중 상태
+export function retryImpactJudgment(versionId: number) {
+  return request<ImpactSuggestion>(`/documents/document-analysis/impact/${versionId}/retry`, {
+    method: 'POST',
   })
 }
 

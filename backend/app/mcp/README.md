@@ -12,7 +12,7 @@ MCP_PUBLIC_BASE_URL=https://api.example.com
 MCP_OAUTH_ACCESS_SECONDS=3600
 MCP_OAUTH_REFRESH_DAYS=30
 MCP_OAUTH_REDIRECT_HOSTS=["chatgpt.com","chat.openai.com","claude.ai","localhost","127.0.0.1","::1"]
-MCP_ATTACHMENT_DOWNLOAD_HOSTS=["files.oaiusercontent.com"]
+MCP_ATTACHMENT_DOWNLOAD_HOSTS=["*.oaiusercontent.com"]
 MCP_ATTACHMENT_DOWNLOAD_TIMEOUT_SECONDS=90
 ```
 
@@ -40,7 +40,18 @@ Redis 7 이상이 필요하다(배포 Compose는 Redis 7.4 사용).
 
 표준 discovery는 루트 `/.well-known` 경로의 별칭도 제공한다. 나머지 MCP HTTP API는 `mcp/router.py`가 `/mcp` 아래에서 등록한다.
 `mcp/routers/oauth.py`는 OAuth HTTP 경계, `mcp_auth/`는 모델·DB 접근·인증/교환 로직을 담당한다.
-`mcp/tools/documents.py`의 `upload_document`는 채팅 첨부파일을 직접 받아 저장한다.
+`mcp/tools/documents.py`의 `upload_document`는 채팅 첨부파일을 검사·저장하고 기존 문서 분석 워커를 시작한다.
+`mcp/tools/projects.py`의 `list_my_projects`는 `mcp:connect` 권한으로 로그인 사용자의 소속 프로젝트를 조회한다.
+별도 인자나 업로드 권한은 필요하지 않으며 같은 회사의 현재 멤버인 프로젝트만 반환한다.
+승인권자는 `documents:read` 권한으로 `list_pending_approval_requests`와 `get_document_version_detail`을 사용한다.
+목록의 `project_id`를 생략하면 소속 프로젝트 전체에서 본인에게 지정된 승인 대기 건을 조회한다.
+반환된 DB `version_id`로 저장된 상세·요약·변경 내용을 조회하며, 임시 분석 ID와 구분한다.
+기존 웹 문서 서비스와 열람 권한·HEAD 열람 감사 로그를 재사용하고 승인·반려나 알림 읽음 상태를 변경하지 않는다.
+분석 인자가 없으면 같은 `upload_id`로 `analyze_uploaded_document`에서 재개한다. `get_document_analysis`로
+변경 분석·영향 팀 판정·3줄 요약 결과와 실패 사유를 조회한다. 승인 요청은 생성하지 않는다.
+사용자가 승인 요청을 지시하면 `documents:submit` 권한으로 `request_document_approval(analysis_id, teams)`을
+호출한다. 기존 웹 제출 서비스를 재사용해 지정 승인권자 알림과 MCP 감사 로그를 남긴다.
+자기 승인·승인 생략·경미한 변경은 기존 정책에 따라 즉시 반영된다. 자세한 인자는 [파일 전송 가이드](FILE_TRANSFERS.md)를 참고한다.
 `mcp/attachments.py`는 첨부파일 원본을 안전하게 수신하고 `mcp/routers/files.py`는 다운로드만 제공한다.
 token/revoke 요청은 `application/x-www-form-urlencoded`를 사용한다. `POST /api/v1/mcp-tokens`는 제공하지 않는다.
 

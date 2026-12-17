@@ -1,6 +1,5 @@
 import type { AssistantAnswer } from '../api/assistant'
 import type {
-  ChangeRequest,
   ChangeRow,
   ChangeView,
   DocumentReview,
@@ -285,6 +284,7 @@ export const documents: DocumentSummaryResponse[] = mockDocuments
     headVersionId: d.head_version_id!,
     name: d.name,
     team: d.team_name,
+    projectTeamId: d.project_team_id,
     owner: d.owner_name,
     version: d.head_version_number ?? 0,
     scope: GRADE_LABEL[d.document_grade],
@@ -812,42 +812,31 @@ export const invitations: Invitation[] = [
   },
 ]
 
-export const changeRequests: ChangeRequest[] = [
-  {
-    id: 'cr-1',
-    doc_id: '1',
-    paragraph: 'FR-012 무료배송 기준 50,000원 → 70,000원',
-    message: 'FR-012 적용 시점에 예약 주문 기준이 빠져 있어요. 결제 시점 기준인지 확인 부탁드립니다.',
-    requester: '박서연',
-    requester_team: '주문·결제 개발',
-    status: '요청됨',
-    created_at: '2026-12-02T09:30:00+09:00',
-  },
-]
-
 export const projectOverview: ProjectOverview = {
   stats: {
     head_documents: 5,
     pending_approvals: 2,
     avg_approval_days: 0.8,
+    decided_today: 0,
+    member_count: 6,
     unread_alerts: 7,
     overdue_alerts: 1,
   },
   teams: [
-    { project_team_id: 1, name: '기획팀', leader_names: ['최유진'], member_count: 2, document_count: 1, unread_alerts: 0 },
-    { project_team_id: 2, name: '디자인&퍼블리싱', leader_names: [], member_count: 0, document_count: 1, unread_alerts: 3 },
-    { project_team_id: 3, name: '주문·결제 개발', leader_names: [], member_count: 1, document_count: 1, unread_alerts: 3 },
-    { project_team_id: 4, name: '회원·상품 개발', leader_names: [], member_count: 0, document_count: 0, unread_alerts: 0 },
-    { project_team_id: 5, name: '공통기술·데이터', leader_names: [], member_count: 0, document_count: 1, unread_alerts: 1 },
-    { project_team_id: 6, name: 'QA', leader_names: [], member_count: 0, document_count: 1, unread_alerts: 0 },
-    { project_team_id: 7, name: 'PMO', leader_names: ['김민준'], member_count: 1, document_count: 0, unread_alerts: 0 },
+    { project_team_id: 1, name: '기획팀', leader_names: ['최유진'], member_count: 2, document_count: 1, unread_alerts: 0, overdue_alerts: 0 },
+    { project_team_id: 2, name: '디자인&퍼블리싱', leader_names: [], member_count: 0, document_count: 1, unread_alerts: 3, overdue_alerts: 1 },
+    { project_team_id: 3, name: '주문·결제 개발', leader_names: [], member_count: 1, document_count: 1, unread_alerts: 3, overdue_alerts: 1 },
+    { project_team_id: 4, name: '회원·상품 개발', leader_names: [], member_count: 0, document_count: 0, unread_alerts: 0, overdue_alerts: 0 },
+    { project_team_id: 5, name: '공통기술·데이터', leader_names: [], member_count: 0, document_count: 1, unread_alerts: 1, overdue_alerts: 0 },
+    { project_team_id: 6, name: 'QA', leader_names: [], member_count: 0, document_count: 1, unread_alerts: 0, overdue_alerts: 0 },
+    { project_team_id: 7, name: 'PMO', leader_names: ['김민준'], member_count: 1, document_count: 0, unread_alerts: 0, overdue_alerts: 0 },
   ],
   documents: [
-    { document_id: 1, name: '요구사항정의서', team: '기획팀', head_version: 2, head_version_id: 2, pending_version_id: 102, requested_at: '2026-12-14T09:00:00+09:00', approval_policy: 'REQUIRED', state: 'PENDING_APPROVAL', approver: '최유진', updated_at: '2026-11-24T09:10:00+09:00', read_counts: [{ team: 'QA', responded: 1, total: 4 }, { team: '디자인&퍼블리싱', responded: 0, total: 3 }, { team: '주문·결제 개발', responded: 0, total: 4 }, { team: '공통기술·데이터', responded: 0, total: 2 }] },
-    { document_id: 2, name: 'UI 가이드', team: '디자인&퍼블리싱', head_version: 4, head_version_id: 4, pending_version_id: null, requested_at: null, approval_policy: 'REQUIRED', state: 'HEAD', approver: null, updated_at: '2026-11-23T16:40:00+09:00', read_counts: [{ team: '디자인&퍼블리싱', responded: 3, total: 3 }, { team: '주문·결제 개발', responded: 4, total: 4 }] },
-    { document_id: 3, name: '배송비 계산 API 명세서', team: '주문·결제 개발', head_version: 2, head_version_id: 2, pending_version_id: null, requested_at: null, approval_policy: 'REQUIRED', state: 'HEAD', approver: null, updated_at: '2026-11-22T14:05:00+09:00', read_counts: [{ team: '주문·결제 개발', responded: 2, total: 4 }, { team: '공통기술·데이터', responded: 2, total: 2 }] },
-    { document_id: 4, name: '주문 테이블 정의서', team: '공통기술·데이터', head_version: 1, head_version_id: 1, pending_version_id: 101, requested_at: '2026-12-14T09:00:00+09:00', approval_policy: 'REQUIRED', state: 'PENDING_APPROVAL', approver: '김민준', updated_at: '2026-11-20T11:12:00+09:00', read_counts: [] },
-    { document_id: 5, name: 'QA 테스트 케이스', team: 'QA', head_version: 5, head_version_id: 5, pending_version_id: null, requested_at: null, approval_policy: 'SKIP', state: 'HEAD', approver: null, updated_at: '2026-11-24T08:55:00+09:00', read_counts: [{ team: 'QA', responded: 4, total: 4 }, { team: '주문·결제 개발', responded: 1, total: 4 }] },
+    { document_id: 1, name: '요구사항정의서', team: '기획팀', head_version: 2, head_version_id: 2, submitter: '홍길동', pending_version_id: 102, requested_at: '2026-12-14T09:00:00+09:00', approval_policy: 'REQUIRED', state: 'PENDING_APPROVAL', approver: '최유진', approved_at: '2026-11-24T09:10:00+09:00', updated_at: '2026-11-24T09:10:00+09:00', read_counts: [{ team: 'QA', responded: 1, total: 4 }, { team: '디자인&퍼블리싱', responded: 0, total: 3 }, { team: '주문·결제 개발', responded: 0, total: 4 }, { team: '공통기술·데이터', responded: 0, total: 2 }] },
+    { document_id: 2, name: 'UI 가이드', team: '디자인&퍼블리싱', head_version: 4, head_version_id: 4, submitter: '홍길동', pending_version_id: null, requested_at: null, approval_policy: 'REQUIRED', state: 'HEAD', approver: null, approved_at: '2026-11-23T16:40:00+09:00', updated_at: '2026-11-23T16:40:00+09:00', read_counts: [{ team: '디자인&퍼블리싱', responded: 3, total: 3 }, { team: '주문·결제 개발', responded: 4, total: 4 }] },
+    { document_id: 3, name: '배송비 계산 API 명세서', team: '주문·결제 개발', head_version: 2, head_version_id: 2, submitter: '홍길동', pending_version_id: null, requested_at: null, approval_policy: 'REQUIRED', state: 'HEAD', approver: null, approved_at: '2026-11-22T14:05:00+09:00', updated_at: '2026-11-22T14:05:00+09:00', read_counts: [{ team: '주문·결제 개발', responded: 2, total: 4 }, { team: '공통기술·데이터', responded: 2, total: 2 }] },
+    { document_id: 4, name: '주문 테이블 정의서', team: '공통기술·데이터', head_version: 1, head_version_id: 1, submitter: '홍길동', pending_version_id: 101, requested_at: '2026-12-14T09:00:00+09:00', approval_policy: 'REQUIRED', state: 'PENDING_APPROVAL', approver: '김민준', approved_at: '2026-11-20T11:12:00+09:00', updated_at: '2026-11-20T11:12:00+09:00', read_counts: [] },
+    { document_id: 5, name: 'QA 테스트 케이스', team: 'QA', head_version: 5, head_version_id: 5, submitter: '홍길동', pending_version_id: null, requested_at: null, approval_policy: 'SKIP', state: 'HEAD', approver: null, approved_at: '2026-11-24T08:55:00+09:00', updated_at: '2026-11-24T08:55:00+09:00', read_counts: [{ team: 'QA', responded: 4, total: 4 }, { team: '주문·결제 개발', responded: 1, total: 4 }] },
   ],
 }
 

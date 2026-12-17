@@ -336,8 +336,10 @@ class OverviewStats(BaseModel):
     avg_approval_days: float | None = Field(
         description="승인권자가 따로 처리한 승인·반려의 평균 소요 일수. 처리한 건이 없으면 null"
     )
+    decided_today: int = Field(description="오늘(KST) 승인권자가 처리한 승인·반려 수")
     unread_alerts: int = Field(description="아직 응답하지 않은 변경 알림 수")
     overdue_alerts: int = Field(description="그중 2일이 지나 리마인드가 나간 알림 수")
+    member_count: int = Field(description="참여 인원 (PM 포함)")
 
 
 class OverviewTeam(BaseModel):
@@ -347,6 +349,7 @@ class OverviewTeam(BaseModel):
     member_count: int
     document_count: int
     unread_alerts: int
+    overdue_alerts: int = Field(description="미응답 중 리마인드가 나간 수")
 
 
 class OverviewTeamResponse(BaseModel):
@@ -363,6 +366,10 @@ class OverviewDocument(BaseModel):
     team: str
     head_version: int | None = Field(default=None, description="HEAD가 없는 첫 제출이면 null")
     head_version_id: int | None = None
+    submitter: str | None = Field(
+        default=None, description="승인 대기면 대기 중인 제출자, 아니면 HEAD 버전 제출자"
+    )
+    approved_at: datetime | None = Field(default=None, description="HEAD 버전이 승인된 시각")
     approval_policy: Literal["REQUIRED", "SKIP"]
     state: Literal["HEAD", "PENDING_APPROVAL"]
     pending_version_id: int | None = None

@@ -726,7 +726,6 @@ async def test_approval_request_notification_is_atomic_and_retry_does_not_duplic
         "create_document": document,
         "create_document_version": version,
         "create_document_approval": approval,
-        "list_live_document_names": [],
     }.items():
         monkeypatch.setattr(repo, name, AsyncMock(return_value=value))
     events = []

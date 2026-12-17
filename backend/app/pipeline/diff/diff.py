@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from enum import Enum
@@ -85,6 +85,9 @@ class CellChange:
     column: str
     old: str
     new: str
+    # 문단 위치의 행 키 대신 쓸 행 이름. 묶음 행(세로 병합으로 묶인 여러 행)에서 실제로 바뀐 행('3.10'),
+    # 묶음 전체에 걸친 병합 칸('3.1~3.10'), 첫 칸이 빈 소계 행('소계(설계)'). 보통 행은 빈 글자
+    row: str = ""
 
 
 @dataclass(frozen=True)
@@ -282,6 +285,15 @@ def diff_documents(old: ParsedDocument, new: ParsedDocument) -> DocumentDiff:
         else:
             regions.append((a[i1:i2], b[j1:j2]))
 
+    # 숨긴 행 (26.11 파이프라인 팀 합의: 숨김 열·행은 diff 아님). 보이던 행을 숨겼거나(X-03) 숨긴 행을 다시
+    # 보이게 한 것은 다른 쪽 문서의 숨긴 행에 같은 글이 있으므로 변경이 아니다. 숨긴 채 넣은 행(X-02)은 처음부터 안 보인다
+    hidden_old, hidden_new = _hidden_norms(old), _hidden_norms(new)
+    if hidden_old or hidden_new:
+        before = sum(len(olds) + len(news) for olds, news in regions)
+        regions = [([o for o in olds if not _take(hidden_new, o.norm)], [n for n in news if not _take(hidden_old, n.norm)])
+                   for olds, news in regions]
+        unchanged += before - sum(len(olds) + len(news) for olds, news in regions)
+
     # ② 다른 구간에 같은 글자가 있으면 이동
     pool_new: dict[str, list[ParagraphRef]] = defaultdict(list)
     for _, news in regions:
@@ -336,6 +348,21 @@ def diff_documents(old: ParsedDocument, new: ParsedDocument) -> DocumentDiff:
     return DocumentDiff(tuple(changes), unchanged, tuple(sorted(pairs)), ignored, tuple(warnings))
 
 
+def _hidden_norms(doc: ParsedDocument) -> Counter:
+    if not doc.hidden_blocks:
+        return Counter()
+    hidden = ParsedDocument(blocks=doc.hidden_blocks, source_format=doc.source_format)
+    return Counter(ref.norm for ref in paragraph_refs(hidden))
+
+
+def _take(pool: Counter, norm: str) -> bool:
+    """pool에 norm이 남아 있으면 하나 쓰고 True"""
+    if pool[norm] > 0:
+        pool[norm] -= 1
+        return True
+    return False
+
+
 _GENERIC_COLUMN = re.compile(r"^열\s*(\d+)$")
 
 
@@ -362,6 +389,20 @@ def cell_changes(old: ParagraphRef | None, new: ParagraphRef | None) -> tuple[Ce
     """표 행의 바뀐 칸. 열 이름으로 맞추므로 열이 추가·삭제돼도 된다. 표가 아니면 ()."""
     if not ((old and old.table_columns) or (new and new.table_columns)):
         return ()
+    if any(ref and len(ref.table_rows) > 1 for ref in (old, new)):
+        grouped = _grouped_cell_changes(old, new)
+        if grouped is not None:
+            return grouped
+    cells = _joined_cell_changes(old, new)
+    any_ref = new or old
+    if cells and len(any_ref.table_rows) == 1 and not any_ref.row_key:
+        label = _row_label(any_ref.table_rows[0])     # 첫 칸이 빈 소계 행: 위치에 '소계(설계)'를 붙인다
+        cells = tuple(replace(c, row=label) for c in cells)
+    return cells
+
+
+def _joined_cell_changes(old: ParagraphRef | None, new: ParagraphRef | None) -> tuple[CellChange, ...]:
+    """열마다 값을 모아 비교한다 (여러 행 묶음이면 열 값을 줄바꿈으로 이은 채로)."""
     a = _column_values(old) if old else {}
     b = _column_values(new) if new else {}
     names = list(dict.fromkeys([*(old.table_columns if old else ()), *(new.table_columns if new else ())]))
@@ -376,6 +417,90 @@ def cell_changes(old: ParagraphRef | None, new: ParagraphRef | None) -> tuple[Ce
         if (key_changed and (a.get(name) or b.get(name)))
         or normalize_text(a.get(name, "")) != normalize_text(b.get(name, ""))
     )
+
+
+_ROW_LABEL_MAX = 30
+
+
+def _row_label(row: tuple[str | None, ...]) -> str:
+    """행을 가리키는 짧은 이름: 첫 번째로 값이 있는 칸 (첫 칸이 빈 소계 행 등)."""
+    text = " ".join(next((v for v in row if v), "").split())
+    return text if len(text) <= _ROW_LABEL_MAX else text[:_ROW_LABEL_MAX] + "…"
+
+
+def _row_dicts(ref: ParagraphRef | None) -> list[dict[str, str]]:
+    if ref is None:
+        return []
+    return [{name: v for name, v in zip(ref.table_columns, row) if v} for row in ref.table_rows]
+
+
+def _match_key(value: str) -> str:
+    return content_key(normalize_text(value))
+
+
+def _key_column(names: list[str], sides: list[list[dict[str, str]]]) -> str | None:
+    """행 키 열: 모든 행에 값이 있는 첫 열 (WBS ID 등). 그 열 값이 같은 쪽 안에서 겹치면 None.
+
+    겹친다고 다음 열로 넘어가지 않는다 — 작업명·날짜가 키가 되면 값 변경이 '다른 행'으로 잡힌다."""
+    for name in names:
+        if all(all(row.get(name) for row in rows) for rows in sides if rows):
+            unique = all(len({_match_key(row[name]) for row in rows}) == len(rows) for rows in sides if rows)
+            return name if unique else None
+    return None
+
+
+def _grouped_cell_changes(old: ParagraphRef | None, new: ParagraphRef | None) -> tuple[CellChange, ...] | None:
+    """세로 병합으로 묶인 여러 행: 행 키로 행끼리 짝지어 바뀐 칸만 그 행 이름과 함께 낸다.
+
+    판정팀 B 테스트: WBS '설계' 묶음(3.1~3.10)의 3.10 일정이 바뀌면 위치는 3.1, 값은 10행 날짜 묶음으로 나왔다.
+    행 키를 믿을 수 없거나(빈 칸·중복) 행 단위로는 바뀐 칸이 없는데 묶음 글은 다르면(행 순서만 바뀜 등)
+    None → 기존처럼 열 값을 이어서 비교한다.
+    """
+    olds, news = _row_dicts(old), _row_dicts(new)
+    names = list(dict.fromkeys([*(old.table_columns if old else ()), *(new.table_columns if new else ())]))
+    key = _key_column(names, [olds, news])
+    if key is None:
+        return None
+    any_ref = new or old
+
+    # 묶음 전체에 걸친 병합 칸(단계 '설계'): 여러 행인 쪽에서 첫 행에만 값이 있는 열. 묶음 하나로 비교한다
+    group_columns = [
+        name for name in names
+        if name != key and any(len(rows) > 1 for rows in (olds, news))
+        and all(not any(row.get(name) for row in rows[1:]) for rows in (olds, news) if len(rows) > 1)
+    ]
+    keys = [row[key] for row in (news or olds)]
+    span = " ".join(keys[0].split()) + (f"~{' '.join(keys[-1].split())}" if len(keys) > 1 else "")
+    out: list[CellChange] = []
+    for name in group_columns:
+        a, b = (olds[0].get(name, "") if olds else ""), (news[0].get(name, "") if news else "")
+        if normalize_text(a) != normalize_text(b):
+            out.append(CellChange(_column_name(any_ref, name), a, b, span))
+
+    # 행 짝: 같은 키끼리 → 남은 행은 순서대로 (키가 바뀐 행) → 그래도 남으면 추가·삭제된 행
+    by_key = {_match_key(row[key]): row for row in olds}
+    matched = {id(row) for row in news if _match_key(row[key]) in by_key}
+    spare_old = iter([row for row in olds if _match_key(row[key]) not in {_match_key(n[key]) for n in news}])
+    pairs: list[tuple[dict[str, str], dict[str, str]]] = []
+    for row in news:
+        if id(row) in matched:
+            pairs.append((by_key[_match_key(row[key])], row))
+        else:
+            pairs.append((next(spare_old, {}), row))
+    pairs.extend((row, {}) for row in spare_old)
+
+    row_columns = [name for name in names if name not in group_columns]
+    for a, b in pairs:
+        key_changed = bool(a and b) and _match_key(a[key]) != _match_key(b[key])
+        label = " ".join((b or a)[key].split())
+        for name in row_columns:
+            before, after = a.get(name, ""), b.get(name, "")
+            if ((key_changed or not (a and b)) and (before or after)) or normalize_text(before) != normalize_text(after):
+                out.append(CellChange(_column_name(any_ref, name), before, after, label))
+
+    if not out and _joined_cell_changes(old, new):
+        return None     # 행마다 같은데 묶음 글이 다름 (행 순서 바뀜 등): 기존 방식으로
+    return tuple(out)
 
 
 def _with_cells(c: Change) -> Change:
@@ -415,10 +540,25 @@ def _mark_moved_modifications(changes: list[Change], pairs: list[tuple[int, int]
     """수정 짝이 다른 짝과 순서가 엇갈리면 '이동'(글자도 일부 바뀜)으로 바꾼다.
     예: 표 행 두 개의 내용을 맞바꾸고 번호 열은 그대로 둔 경우 (흐름 변경)."""
     keep = _in_order(pairs)
+    kept_old = sorted(i for i, _ in keep)
+    kept_new = sorted(j for _, j in keep)
+    # 순서가 엇갈린 짝 (이동). 바로 붙은 두 행을 맞바꾸면 최장 증가 부분열은 둘 중 하나만 남기므로
+    # 남은 쪽도 이 짝과 맞바뀐 것이면 이동이다 (X-13: 남은 쪽이 '수정'으로 나와 번호만 바뀐 칸까지 다 나왔다)
+    crossing = [(c.old.order, c.new.order) for c in changes
+                if c.type in (ChangeType.MODIFIED, ChangeType.MOVED) and (c.old.order, c.new.order) not in keep]
+
+    def between(orders: list[int], a: int, b: int) -> bool:
+        lo, hi = sorted((a, b))
+        return bisect_right(orders, lo) < bisect_left(orders, hi)
+
+    def swapped(i: int, j: int) -> bool:
+        return any((i2 - i) * (j2 - j) < 0 and not between(kept_old, i, i2) and not between(kept_new, j, j2)
+                   for i2, j2 in crossing)
+
     out = []
     for c in changes:
-        if (c.type == ChangeType.MODIFIED and (c.old.order, c.new.order) not in keep
-                and not (unstable and _same_page(c.old, c.new))):
+        if (c.type == ChangeType.MODIFIED and not (unstable and _same_page(c.old, c.new))
+                and ((c.old.order, c.new.order) not in keep or swapped(c.old.order, c.new.order))):
             c = Change(ChangeType.MOVED, c.old, c.new, c.similarity, c.trivial, c.segments)
         out.append(c)
     return out
@@ -437,7 +577,8 @@ def _pair_cross(olds: list[ParagraphRef], news: list[ParagraphRef], threshold: f
 
 # ───────────── 정답 시트와 같은 모양 (위치, 항목, 이전 값, 이후 값) ─────────────
 
-def location_label(ref: ParagraphRef) -> str:
+def location_label(ref: ParagraphRef, row: str = "") -> str:
+    """row: 행 키 대신 쓸 행 이름 (CellChange.row — 묶음 안의 실제 행, 소계 행)."""
     loc = ref.location
     parts = []
     if loc.page is not None:
@@ -448,8 +589,8 @@ def location_label(ref: ParagraphRef) -> str:
         parts.append(loc.sheet)
     if ref.heading_path:
         parts.append(" > ".join(" ".join(h.split()) for h in ref.heading_path))
-    if ref.row_key:
-        parts.append(ref.row_key)
+    if row or ref.row_key:
+        parts.append(row or ref.row_key)
     elif ref.para_no is not None:
         parts.append(f"문단{ref.para_no}")
     if not parts and loc.index is not None:
@@ -469,7 +610,31 @@ def to_rows(result: DocumentDiff, *, include_meta: bool = True) -> list[dict[str
         kind = labels[c.type] + (" (표현 수정)" if c.trivial else "")
         common = {ROW_TYPE: kind, ROW_LOCATION: location_label(ref)}
         if c.cells and c.type != ChangeType.MOVED:
-            rows.extend({**common, ROW_ITEM: cell.column, ROW_BEFORE: cell.old, ROW_AFTER: cell.new} for cell in c.cells)
+            rows.extend({**common, ROW_TYPE: _marked_kind(c, cell.old, cell.new) or kind,
+                         ROW_LOCATION: location_label(ref, cell.row) if cell.row else common[ROW_LOCATION],
+                         ROW_ITEM: cell.column, ROW_BEFORE: cell.old, ROW_AFTER: cell.new} for cell in c.cells)
         else:
-            rows.append({**common, ROW_ITEM: "", ROW_BEFORE: c.old.text if c.old else "", ROW_AFTER: c.new.text if c.new else ""})
+            before, after = c.old.text if c.old else "", c.new.text if c.new else ""
+            rows.append({**common, ROW_TYPE: _marked_kind(c, before, after) or kind,
+                         ROW_ITEM: "", ROW_BEFORE: before, ROW_AFTER: after})
     return rows
+
+
+# 파서가 남기는 변경 표시: 취소선 ~~…~~, 빨간 글씨 <red>…</red>
+STRIKE_KIND = "삭제 표시(취소선)"
+RED_KIND = "변경 표시(빨간 글씨)"
+_MARKUP = re.compile(r"~~|</?red>")
+
+
+def _marked_kind(c: Change, before: str, after: str) -> str | None:
+    """글은 그대로이고 취소선·빨간 글씨만 새로 그었으면 정답 시트의 유형 이름 (26.11 합의: 둘 다 변경, X-06·X-07·X-08)."""
+    if c.type != ChangeType.MODIFIED or before == after:
+        return None
+    plain = [content_key(normalize_text(_MARKUP.sub("", text))) for text in (before, after)]
+    if plain[0] != plain[1]:
+        return None
+    if after.count("~~") > before.count("~~"):
+        return STRIKE_KIND
+    if after.count("<red>") > before.count("<red>"):
+        return RED_KIND
+    return None

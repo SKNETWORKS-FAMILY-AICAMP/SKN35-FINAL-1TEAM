@@ -6,7 +6,8 @@ judge_impact(analysis_id)      "impact.judge"       ~40초 (팀 문서 읽기 + 
     서로의 결과는 쓰지 않으므로 순서가 바뀌거나 동시에 돌아도 된다 (update_record가 WATCH로 겹쳐 쓰기를 막는다).
     impact 형식은 API(DocumentImpactResult)에 맞춘다:
         {"summary": [3줄], "summaryReady": bool,
-         "impactTeams": [{"name", "checked", "confidence": 높음|보통|낮음, "reason"}], "teamsReady": bool,
+         "impactTeams": [{"name", "checked", "confidence": 높음|보통|낮음|null, "reason"}], "teamsReady": bool,
+         "teamsError": null | "failed" | "not_configured",
          "placeholder": 둘 중 하나라도 안 끝났으면 true}
     판정은 team_id·확신도 '중간'으로 답하므로 여기서 팀 이름·'보통'으로 바꾼다 (판정 모듈·API·프론트는 그대로).
 
@@ -21,8 +22,11 @@ judge_impact(analysis_id)      "impact.judge"       ~40초 (팀 문서 읽기 + 
 팀 문서는 한 번만 읽어(_load_team_documents) 목차·공유 ID·참조 경로에 같이 쓴다.
 재료 7(과거 기록)은 아직 없다.
 
-실패 처리 (놓치는 것보다 괜한 알림이 낫다, 기획서 6-5):
-    판정 실패·키 없음·변경 행을 못 만듦 → 판정할 팀 모두 '영향 있음·확신도 낮음' + 직접 확인 문구
+실패 처리:
+    판정 실패·키 없음·변경 행을 못 만듦 → teamsError("failed"·"not_configured")를 남기고, 후보 팀은 모두
+        체크 해제·확신도 없음(null)으로 둔다. AI 판정이 아니므로 '영향 있음'으로 채우지 않는다 (26.12.17 변경).
+        제출자는 다시 시도(POST .../impact/{id}/retry)하거나 팀을 직접 고른다. 팀 0개로 보내려면
+        "영향 팀 없음"을 직접 확인해야 한다 (documents/service.request_document_approval) → 놓침은 사람이 막는다.
     바뀐 내용이 정말 없음(변경 행 0건) → LLM을 부르지 않고 모든 팀 '영향 없음'
     요약 실패·키 없음 → 빈 요약 (승인 화면에서 제출자가 직접 쓸 수 있다)
     LLM 일시 오류(연결·속도 제한·서버 오류)는 두 번까지 다시 시도한 뒤 위처럼 둔다.
@@ -41,6 +45,7 @@ import json
 import logging
 import re
 from dataclasses import replace
+from datetime import UTC, datetime
 from functools import lru_cache, partial
 from types import SimpleNamespace
 
@@ -79,8 +84,9 @@ REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhig
 REASONING_MODEL = re.compile(r"^(gpt-5|gpt-6|o\d)")
 # 판정 모듈은 '중간', API·화면은 '보통'
 CONFIDENCE_TO_API = {"높음": "높음", "중간": "보통", "낮음": "낮음"}
-FAILED_REASON = "자동 판정을 하지 못해 놓치지 않도록 영향 있음으로 두었습니다. 직접 확인해 주세요."
-NO_KEY_REASON = "자동 판정이 설정되지 않아 놓치지 않도록 영향 있음으로 두었습니다. 직접 확인해 주세요."
+# 판정 실패 종류 (impact.teamsError). not_configured는 다시 시도해도 같으므로 화면이 다시 시도 버튼을 숨긴다
+TEAMS_FAILED = "failed"
+TEAMS_NOT_CONFIGURED = "not_configured"
 NO_CHANGE_REASON = "바뀐 내용이 없어 영향이 없습니다."
 MINOR_REASON = "경미한 변경(공백·문장 부호·받침 오타)이라 판정하지 않았습니다."
 # APITimeoutError는 APIConnectionError의 하위라, 작업에서 먼저 잡아 다시 시도하지 않는다
@@ -203,9 +209,10 @@ def _candidates(info: dict) -> list[dict]:
     return [team for team in info.get("teams", []) if team["team_id"] != owner and not team.get("judge_excluded")]
 
 
-def fallback_teams(info: dict, reason: str) -> list[dict]:
+def failed_teams(info: dict) -> list[dict]:
+    """판정 실패: 후보 팀을 체크 해제·확신도 없음으로 둔다. 제출자가 이 목록에서 직접 고른다."""
     return [
-        {"name": team["name"], "checked": True, "confidence": "낮음", "reason": reason}
+        {"name": team["name"], "checked": False, "confidence": None, "reason": ""}
         for team in _candidates(info)
     ]
 
@@ -267,6 +274,23 @@ def _judge(
         "unseen_changes": result.unseen_changes,                   # 못 본 행 (조각 수 초과·조각 실패·칸 잘림)
         "truncated_team_ids": list(result.truncated_team_ids),     # 그 때문에 '영향 있음·낮음'으로 바꾼 팀
         "change_locations": {str(no): loc for no, loc in result.change_locations.items()},   # 근거 번호 → 행 위치
+        # 팀별 AI 판정 원본. 승인 요청 때 version_team_impact의 ai_* 칸이 된다 (documents/service._record_team_impacts)
+        "judged_at": datetime.now(UTC).isoformat(),
+        "teams": [
+            {
+                "team_id": item.team_id,
+                "affected": item.affected,
+                "confidence": CONFIDENCE_TO_API[item.confidence],
+                "reason": item.reason,
+                "evidence": item.evidence.model_dump(),
+                "source": (
+                    "fallback" if item.team_id in result.fallback_team_ids
+                    else "truncated" if item.team_id in result.truncated_team_ids
+                    else "llm"
+                ),
+            }
+            for item in result.output.teams
+        ],
     }
     return impact_teams, log
 
@@ -297,27 +321,37 @@ def ready_flags(impact: dict) -> tuple[bool, bool]:
     return impact.get("summaryReady", done), impact.get("teamsReady", done)
 
 
-def fill_impact(impact: dict, *, summary: list[str] | None = None, teams: list[dict] | None = None) -> dict:
-    """impact에 요약이나 판정을 채우고 placeholder를 다시 계산한 새 dict."""
+def fill_impact(
+    impact: dict, *, summary: list[str] | None = None, teams: list[dict] | None = None,
+    teams_error: str | None = None,
+) -> dict:
+    """impact에 요약이나 판정을 채우고 placeholder를 다시 계산한 새 dict.
+    teams_error: 판정을 채울 때 실패 종류 (성공이면 None). 판정을 채우지 않으면 기존 값을 둔다."""
     summary_ready, teams_ready = ready_flags(impact)
-    out = {"summary": impact.get("summary", []), "impactTeams": impact.get("impactTeams", [])}
+    out = {
+        "summary": impact.get("summary", []),
+        "impactTeams": impact.get("impactTeams", []),
+        "teamsError": impact.get("teamsError"),
+    }
     if summary is not None:
         out["summary"], summary_ready = summary, True
     if teams is not None:
-        out["impactTeams"], teams_ready = teams, True
+        out["impactTeams"], out["teamsError"], teams_ready = teams, teams_error, True
     out.update(summaryReady=summary_ready, teamsReady=teams_ready, placeholder=not (summary_ready and teams_ready))
     return out
 
 
-def _store(analysis_id: int, part: dict, value, log: dict) -> bool:
-    """자기 칸만 채운다. 이미 채웠으면(중복 실행) 그대로 둔다."""
+def _store(analysis_id: int, part: dict, value, log: dict, teams_error: str | None = None) -> bool:
+    """자기 칸만 채운다. 이미 채웠으면(중복 실행) 그대로 둔다. teams_error는 판정 칸에만 쓴다."""
     def change(record):
         impact = record.get("impact") or {}
         summary_ready, teams_ready = ready_flags(impact)
         if (summary_ready, teams_ready)[part is TEAMS_PART]:
             return None
-        key = "teams" if part is TEAMS_PART else "summary"
-        record["impact"] = fill_impact(impact, **{key: value})
+        if part is TEAMS_PART:
+            record["impact"] = fill_impact(impact, teams=value, teams_error=teams_error)
+        else:
+            record["impact"] = fill_impact(impact, summary=value)
         # 추론 로그용 (모델·프롬프트 버전·토큰). 화면 응답에는 나가지 않는다
         record["impact_log"] = {**(record.get("impact_log") or {}), **log}
         return record
@@ -421,14 +455,17 @@ def judge_impact(self, analysis_id: int) -> str:
     rows = _changed_rows(record, analysis_id)
     client = get_llm_client()
     log: dict = {}
+    teams_error: str | None = TEAMS_FAILED  # 성공 경로에서 None으로 바꾼다
     if rows is None:
-        # 변경 행을 못 만들면 '변경 없음'이 아니다 → 놓치지 않도록 영향 있음 (기획서 6-5)
-        impact_teams, log["judge_error"] = fallback_teams(info, FAILED_REASON), "rows_failed"
+        # 변경 행을 못 만들면 '변경 없음'이 아니다 → 실패로 두고 제출자가 고른다
+        impact_teams, log["judge_error"] = failed_teams(info), "rows_failed"
     elif not rows:
         impact_teams, log["judge"] = unchanged_teams(info), {"calls": 0, "skipped": "no_changes"}
+        teams_error = None
     elif client is None:
         logger.warning("OPENAI_API_KEY가 없어 판정을 건너뜁니다: analysis_id=%s", analysis_id)
-        impact_teams, log["judge_error"] = fallback_teams(info, NO_KEY_REASON), "no_api_key"
+        impact_teams, log["judge_error"] = failed_teams(info), "no_api_key"
+        teams_error = TEAMS_NOT_CONFIGURED
     else:
         # 재료 6: 바뀐 행과 비슷한 팀 문서 문단. 실패해도 빈 값으로 판정은 계속한다
         signals, log["related"] = (
@@ -443,15 +480,16 @@ def judge_impact(self, analysis_id: int) -> str:
             )
             signals = merge_signals(signals, paths)
             impact_teams, log["judge"] = _judge(info, rows, client, signals, loaded)
+            teams_error = None
         except openai.APITimeoutError as exc:
             logger.warning("영향 팀 판정 응답 시간 초과: analysis_id=%s", analysis_id)
-            impact_teams, log["judge_error"] = fallback_teams(info, FAILED_REASON), type(exc).__name__
+            impact_teams, log["judge_error"] = failed_teams(info), type(exc).__name__
         except TRANSIENT_ERRORS as exc:
             if self.request.retries < LLM_RETRIES:
                 raise self.retry(exc=exc, countdown=5 * (self.request.retries + 1)) from exc
             logger.exception("영향 팀 판정 실패: analysis_id=%s", analysis_id)
-            impact_teams, log["judge_error"] = fallback_teams(info, FAILED_REASON), type(exc).__name__
+            impact_teams, log["judge_error"] = failed_teams(info), type(exc).__name__
         except Exception as exc:  # SoftTimeLimitExceeded 포함
             logger.exception("영향 팀 판정 실패: analysis_id=%s", analysis_id)
-            impact_teams, log["judge_error"] = fallback_teams(info, FAILED_REASON), type(exc).__name__
-    return "COMPLETED" if _store(analysis_id, TEAMS_PART, impact_teams, log) else "SKIPPED"
+            impact_teams, log["judge_error"] = failed_teams(info), type(exc).__name__
+    return "COMPLETED" if _store(analysis_id, TEAMS_PART, impact_teams, log, teams_error) else "SKIPPED"

@@ -226,6 +226,14 @@ def _judgment(result: JudgeResult, team_id: int) -> TeamJudgment:
     return next(j for j in result.output.teams if j.team_id == team_id)
 
 
+MORE_PARTS_REASON = " (다른 부분 {n}곳에서도 영향이 있습니다)"
+
+
+def _merged_reason(reason: str, affected_parts: int) -> str:
+    """영향 있음 조각이 여럿이면 대표 근거 뒤에 나머지 조각 수만 붙인다."""
+    return reason + (MORE_PARTS_REASON.format(n=affected_parts - 1) if affected_parts > 1 else "")
+
+
 def _merge(parts: list[tuple[int, TeamJudgment]]) -> TeamJudgment:
     """조각 판정 합치기 (계획서 '조각 결과 합치기' 표). 조각이 하나면 그대로."""
     if len(parts) == 1:
@@ -241,7 +249,9 @@ def _merge(parts: list[tuple[int, TeamJudgment]]) -> TeamJudgment:
             shared_entities=unique(e for _, j in parts for e in j.evidence.shared_entities),
             reference_path=best.evidence.reference_path,   # 입력의 경로라 조각마다 같다
         ),
-        reason=" / ".join(unique(j.reason for j in affected)) if affected else best.reason,
+        # 근거는 확신도가 가장 높은 조각 하나만 쓴다. 조각 근거를 다 이으면 수백 자가 되고,
+        # 확신도(가장 높은 값)와 다른 조각의 '낮은 확신' 문장이 섞여 배지와 어긋난다
+        reason=_merged_reason(best.reason, len(affected)),
         affected=bool(affected),
         confidence=best.confidence,
     )

@@ -15,7 +15,6 @@ const KIND_ICON: Record<NotificationKind, { icon: string; className: string }> =
   },
   CHANGE: { icon: 'ri-git-commit-line', className: 'bg-background-700/80 text-foreground-200' },
   NEW_DOCUMENT: { icon: 'ri-file-add-line', className: 'bg-background-700/80 text-foreground-200' },
-  CHANGE_REQUEST: { icon: 'ri-chat-forward-line', className: 'bg-amber-400/15 text-amber-300' },
 }
 
 interface LiveToastsProps {

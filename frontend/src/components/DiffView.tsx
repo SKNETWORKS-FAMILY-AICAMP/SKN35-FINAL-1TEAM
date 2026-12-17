@@ -1,8 +1,9 @@
 import { Fragment } from 'react'
 
 import type { CellChange, ChangeView, DiffSegment, ParagraphDiff } from '../api/documents'
-import { MaskedText } from './AnalysisNotices'
-import DiffLine, { DiffHeader, Marked, SplitLegend, SplitRow } from './DiffLine'
+import { MarkedParts, MarkedPlain } from './ChangeMarks'
+import DiffLine, { DiffHeader, SplitLegend, SplitRow } from './DiffLine'
+import { markKind, markPieces, parseMarks } from './markedText'
 import { wordDiff } from './wordDiff'
 
 // 변경 보기 (CHG-06): 바뀐 문단과 앞뒤 1문단(문맥)만 그린다. 문서 전체는 원본 다운로드로 본다.
@@ -15,7 +16,8 @@ interface DiffViewProps {
   view: ChangeView
 }
 
-// side 쪽 글만 그리고, 바뀐 구간은 강조한다. 구간 정보가 없으면(추가·삭제·단순 이동) 글 전체를 그대로
+// side 쪽 글만 그리고, 바뀐 구간은 강조한다. 구간 정보가 없으면(추가·삭제·단순 이동) 글 전체를 그대로.
+// 취소선·빨간 글씨 기호(~~, <red>)는 떼고 실제 서식으로 그린다
 function SegmentText({
   segments,
   side,
@@ -25,21 +27,11 @@ function SegmentText({
   side: 'old' | 'new'
   text: string
 }) {
-  if (segments.length === 0) return <MaskedText text={text} />
-  return (
-    <>
-      {segments.map((s, i) => {
-        const part = side === 'old' ? s.old : s.new
-        if (!part) return null
-        if (s.op === 'equal') return <MaskedText key={i} text={part} />
-        return (
-          <span key={i} className={side === 'old' ? 'diff-mark-del' : 'diff-mark-ins'}>
-            <MaskedText text={part} />
-          </span>
-        )
-      })}
-    </>
+  if (segments.length === 0) return <MarkedPlain marked={parseMarks(text)} />
+  const { marked, parts } = markPieces(
+    segments.map((s) => ({ text: (side === 'old' ? s.old : s.new) ?? '', changed: s.op !== 'equal' })),
   )
+  return <MarkedParts parts={parts} marked={marked} side={side} />
 }
 
 const TYPE_LABEL: Record<Exclude<ParagraphDiff['type'], 'unchanged'>, string> = {
@@ -61,8 +53,12 @@ function HeaderExtra({ p }: { p: ParagraphDiff }) {
         </span>
       )}
       <span className="font-medium text-foreground-300">
-        {TYPE_LABEL[p.type]}
-        {p.trivial && ' (표현 수정)'}
+        {(p.type === 'modified' && markKind(p.before ?? '', p.after ?? '')) || (
+          <>
+            {TYPE_LABEL[p.type]}
+            {p.trivial && ' (표현 수정)'}
+          </>
+        )}
       </span>
     </>
   )
@@ -74,21 +70,33 @@ function CellLines({ cells }: { cells: CellChange[] }) {
   return (
     <>
       {changed.map((c) => {
-        const diff = c.old && c.new ? wordDiff(c.old, c.new) : null
+        // 묶음 행이면 같은 열이 행마다 오므로 행 이름을 붙인다 ('3.10 · 일정 > 종료')
+        const field = c.row ? `${c.row} · ${c.column}` : c.column
+        const old = parseMarks(c.old)
+        const next = parseMarks(c.new)
+        const diff = c.old && c.new ? wordDiff(old.plain, next.plain) : null
         return (
           <SplitRow
-            key={c.column}
+            key={field}
             before={
               c.old && (
-                <DiffLine tone="del" field={c.column}>
-                  {diff ? <Marked parts={diff[0]} side="old" /> : <MaskedText text={c.old} />}
+                <DiffLine tone="del" field={field}>
+                  {diff ? (
+                    <MarkedParts parts={diff[0]} marked={old} side="old" />
+                  ) : (
+                    <MarkedPlain marked={old} />
+                  )}
                 </DiffLine>
               )
             }
             after={
               c.new && (
-                <DiffLine tone="add" field={c.column}>
-                  {diff ? <Marked parts={diff[1]} side="new" /> : <MaskedText text={c.new} />}
+                <DiffLine tone="add" field={field}>
+                  {diff ? (
+                    <MarkedParts parts={diff[1]} marked={next} side="new" />
+                  ) : (
+                    <MarkedPlain marked={next} />
+                  )}
                 </DiffLine>
               )
             }
@@ -181,7 +189,7 @@ function DiffView({ oldLabel, newLabel, view }: DiffViewProps) {
                 className="scroll-mt-32 border-b border-background-700/60"
               >
                 <DiffLine tone="context">
-                  <MaskedText text={p.after ?? ''} />
+                  <MarkedPlain marked={parseMarks(p.after ?? '')} />
                 </DiffLine>
               </div>
             ) : (

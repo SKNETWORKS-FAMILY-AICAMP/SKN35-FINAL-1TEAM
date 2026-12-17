@@ -79,10 +79,13 @@ def mask_document(doc: ParsedDocument, key: str) -> tuple[ParsedDocument, MaskRe
         raise ValueError("마스킹 비밀 키가 비어 있습니다.")
     seen: set[tuple[str, str]] = set()
     blocks = tuple(_mask_block(b, key, seen) for b in doc.blocks)
-    if not seen:
+    # 숨긴 행도 같은 토큰으로 가려야 보이는 행과 비교된다. 건수에는 넣지 않는다 (화면에 없는 값)
+    hidden_seen: set[tuple[str, str]] = set()
+    hidden = tuple(_mask_block(b, key, hidden_seen) for b in doc.hidden_blocks)
+    if not seen and not hidden_seen:
         return doc, MaskReport({})
     counts = Counter(kind for kind, _ in seen)
-    return replace(doc, blocks=blocks), MaskReport(dict(counts))
+    return replace(doc, blocks=blocks, hidden_blocks=hidden), MaskReport(dict(counts))
 
 
 def find_injections(raw: ParsedDocument, masked: ParsedDocument) -> list[InjectionHit]:

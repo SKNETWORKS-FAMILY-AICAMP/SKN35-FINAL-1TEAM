@@ -1,15 +1,20 @@
 import { useState } from 'react'
 
 import type { ChangeRow } from '../api/documents'
-import { MaskedText } from './AnalysisNotices'
-import Line, { DiffHeader, Marked, SplitLegend, SplitRow } from './DiffLine'
+import { MarkedParts, MarkedPlain } from './ChangeMarks'
+import { parseMarks } from './markedText'
+import Line, { DiffHeader, SplitLegend, SplitRow } from './DiffLine'
 import { wordDiff } from './wordDiff'
 
 // 문서 업로드 화면의 변경 목록. 코드 리뷰 diff 처럼 위치별 머리줄 + 왼쪽 이전 / 오른쪽 이후로 나란히 보여 준다.
 // 줄마다 상자를 씌우지 않고, 바뀐 낱말만 강조해 무엇이 달라졌는지 바로 읽히게 한다.
 
+// 글은 그대로 두고 취소선·빨간 글씨만 그은 변경. 이전·이후를 나란히 보여 주는 '수정'으로 센다
+const MARKED_KINDS = ['삭제 표시', '변경 표시']
+
 // "수정 (표현 수정)" 처럼 뒤에 붙는 말을 떼고 앞 낱말만 본다
-const changeKind = (row: ChangeRow) => row.유형.split(' ')[0]
+const changeKind = (row: ChangeRow) =>
+  MARKED_KINDS.some((kind) => row.유형.startsWith(kind)) ? '수정' : row.유형.split(' ')[0]
 
 const squash = (text: string) => text.normalize('NFC').replace(/\s+/g, ' ').trim()
 
@@ -24,11 +29,14 @@ function ChangeLines({ row }: { row: ChangeRow }) {
   const before = row['이전 값']
   const after = row['이후 값']
   const field = row.항목 || undefined
+  // 취소선·빨간 글씨 기호를 떼고 서식으로 그린다. 낱말 비교도 기호를 뗀 글로 해서 기호 때문에 강조되지 않게 한다
+  const old = parseMarks(before)
+  const next = parseMarks(after)
 
   if (isSameValue(row)) {
     return (
       <Line tone="context" field={field} title="행 이름이 바뀌어 같은 행의 칸을 함께 보여 줍니다">
-        <MaskedText text={after} />
+        <MarkedPlain marked={next} />
       </Line>
     )
   }
@@ -37,7 +45,7 @@ function ChangeLines({ row }: { row: ChangeRow }) {
       <SplitRow
         after={
           <Line tone="add" field={field}>
-            <MaskedText text={after} />
+            <MarkedPlain marked={next} />
           </Line>
         }
       />
@@ -48,26 +56,34 @@ function ChangeLines({ row }: { row: ChangeRow }) {
       <SplitRow
         before={
           <Line tone="del" field={field}>
-            <MaskedText text={before} />
+            <MarkedPlain marked={old} />
           </Line>
         }
       />
     )
   }
-  const diff = before && after ? wordDiff(before, after) : null
+  const diff = before && after ? wordDiff(old.plain, next.plain) : null
   return (
     <SplitRow
       before={
         before && (
           <Line tone="del" field={field}>
-            {diff ? <Marked parts={diff[0]} side="old" /> : <MaskedText text={before} />}
+            {diff ? (
+              <MarkedParts parts={diff[0]} marked={old} side="old" />
+            ) : (
+              <MarkedPlain marked={old} />
+            )}
           </Line>
         )
       }
       after={
         after && (
           <Line tone="add" field={field}>
-            {diff ? <Marked parts={diff[1]} side="new" /> : <MaskedText text={after} />}
+            {diff ? (
+              <MarkedParts parts={diff[1]} marked={next} side="new" />
+            ) : (
+              <MarkedPlain marked={next} />
+            )}
           </Line>
         )
       }

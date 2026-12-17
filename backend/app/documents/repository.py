@@ -15,6 +15,7 @@ from app.documents.models import (
     Document,
     DocumentApproval,
     DocumentVersion,
+    VersionTeamImpact,
 )
 from app.organizations.models import User
 from app.projects.models import Project, ProjectMember, ProjectTeam
@@ -134,15 +135,9 @@ async def list_head_documents(db: AsyncSession, user: User, project_id: int):
     ).all()
 
 
-async def list_live_document_names(
-    db: AsyncSession, project_id: int, project_team_id: int | None
-) -> list[str]:
-    """같은 프로젝트·같은 소유 팀에서 HEAD이거나, HEAD 없이 승인 대기 중인 새 문서의 이름."""
-    team = (
-        DocumentVersion.project_team_id.is_(None)
-        if project_team_id is None
-        else DocumentVersion.project_team_id == project_team_id
-    )
+async def list_duplicate_candidates(db: AsyncSession, user: User, project_id: int):
+    """업로드 중복 검사 대상: 이 사용자가 볼 수 있는 문서의 HEAD 버전과 승인 대기 버전.
+    팀 내부 문서는 목록(list_head_documents)과 같은 규칙으로 소유 팀에게만 보인다."""
     pending = (
         select(DocumentApproval.approval_id)
         .where(
@@ -151,23 +146,32 @@ async def list_live_document_names(
         )
         .exists()
     )
-    return list(
-        (
-            await db.scalars(
-                select(DocumentVersion.name)
-                .join(Document, DocumentVersion.document_id == Document.document_id)
-                .where(
-                    Document.project_id == project_id,
-                    Document.is_deleted == YN.N,
-                    team,
-                    or_(
-                        Document.head_version_id == DocumentVersion.version_id,
-                        and_(Document.head_version_id.is_(None), pending),
-                    ),
-                )
+    member = aliased(ProjectMember)
+    return (
+        await db.execute(
+            select(Document, DocumentVersion, ProjectTeam.name, pending)
+            .select_from(DocumentVersion)
+            .join(Document, DocumentVersion.document_id == Document.document_id)
+            .join(Project, Document.project_id == Project.project_id)
+            .join(member, member.project_id == Project.project_id)
+            .outerjoin(
+                ProjectTeam,
+                DocumentVersion.project_team_id == ProjectTeam.project_team_id,
             )
-        ).all()
-    )
+            .where(
+                Document.project_id == project_id,
+                Project.company_id == user.company_id,
+                member.user_id == user.user_id,
+                member.is_deleted == YN.N,
+                Document.is_deleted == YN.N,
+                or_(Document.head_version_id == DocumentVersion.version_id, pending),
+                or_(
+                    DocumentVersion.document_grade != DocumentGrade.TEAM_PRIVATE,
+                    DocumentVersion.project_team_id == member.project_team_id,
+                ),
+            )
+        )
+    ).all()
 
 
 async def get_document_for_update(db: AsyncSession, document_id: int):
@@ -436,3 +440,23 @@ async def create_document_approval(
     db.add(approval)
     await db.flush()
     return approval
+
+
+async def add_team_impacts(db: AsyncSession, rows: list[VersionTeamImpact]) -> None:
+    """영향 판정 줄을 넣는다. commit은 호출자가 맡는다."""
+    for row in rows:
+        db.add(row)
+    if rows:
+        await db.flush()
+
+
+async def get_latest_team_impacts(db: AsyncSession, version_id: int) -> dict[int, VersionTeamImpact]:
+    """버전의 팀별 최신 판정 줄 (팀 ID → 줄). 승인권자가 바꾼 팀은 새 줄이 쌓이므로 impact_id가 가장 큰 줄이 최신이다."""
+    rows = (
+        await db.scalars(
+            select(VersionTeamImpact)
+            .where(VersionTeamImpact.version_id == version_id)
+            .order_by(VersionTeamImpact.impact_id)
+        )
+    ).all()
+    return {row.project_team_id: row for row in rows}
