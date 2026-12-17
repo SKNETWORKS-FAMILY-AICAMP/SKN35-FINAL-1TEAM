@@ -12,7 +12,7 @@ MCP_PUBLIC_BASE_URL=https://api.example.com
 MCP_OAUTH_ACCESS_SECONDS=3600
 MCP_OAUTH_REFRESH_DAYS=30
 MCP_OAUTH_REDIRECT_HOSTS=["chatgpt.com","chat.openai.com","claude.ai","localhost","127.0.0.1","::1"]
-MCP_ATTACHMENT_DOWNLOAD_HOSTS=["files.oaiusercontent.com"]
+MCP_ATTACHMENT_DOWNLOAD_HOSTS=["*.oaiusercontent.com"]
 MCP_ATTACHMENT_DOWNLOAD_TIMEOUT_SECONDS=90
 ```
 
@@ -40,7 +40,11 @@ Redis 7 이상이 필요하다(배포 Compose는 Redis 7.4 사용).
 
 표준 discovery는 루트 `/.well-known` 경로의 별칭도 제공한다. 나머지 MCP HTTP API는 `mcp/router.py`가 `/mcp` 아래에서 등록한다.
 `mcp/routers/oauth.py`는 OAuth HTTP 경계, `mcp_auth/`는 모델·DB 접근·인증/교환 로직을 담당한다.
-`mcp/tools/documents.py`의 `upload_document`는 채팅 첨부파일을 직접 받아 저장한다.
+`mcp/tools/documents.py`의 `upload_document`는 채팅 첨부파일을 검사·저장하고 기존 문서 분석 워커를 시작한다.
+`mcp/tools/projects.py`의 `list_my_projects`는 `mcp:connect` 권한으로 로그인 사용자의 소속 프로젝트를 조회한다.
+별도 인자나 업로드 권한은 필요하지 않으며 같은 회사의 현재 멤버인 프로젝트만 반환한다.
+분석 인자가 없으면 같은 `upload_id`로 `analyze_uploaded_document`에서 재개한다. `get_document_analysis`로
+변경 분석·영향 팀 판정·3줄 요약 결과와 실패 사유를 조회한다. 승인 요청은 생성하지 않는다.
 `mcp/attachments.py`는 첨부파일 원본을 안전하게 수신하고 `mcp/routers/files.py`는 다운로드만 제공한다.
 token/revoke 요청은 `application/x-www-form-urlencoded`를 사용한다. `POST /api/v1/mcp-tokens`는 제공하지 않는다.
 

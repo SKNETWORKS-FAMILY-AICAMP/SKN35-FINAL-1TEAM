@@ -54,14 +54,22 @@ def test_tools_list_exposes_identity_and_document_tools(connection):
     tools = response.json()["result"]["tools"]
     assert [tool["name"] for tool in tools] == [
         "whoami",
+        "list_my_projects",
+        "list_upload_projects",
+        "get_document_upload_options",
         "list_documents",
         "upload_document",
+        "analyze_uploaded_document",
+        "get_document_analysis",
         "download_document",
     ]
     assert tools[0]["inputSchema"].get("properties", {}) == {}
     assert tools[0]["annotations"]["readOnlyHint"] is True
-    assert tools[2]["annotations"]["readOnlyHint"] is False
-    upload = tools[2]
+    by_name = {tool["name"]: tool for tool in tools}
+    assert by_name["list_upload_projects"]["annotations"]["readOnlyHint"] is True
+    assert by_name["get_document_upload_options"]["annotations"]["readOnlyHint"] is True
+    upload = by_name["upload_document"]
+    assert upload["annotations"]["readOnlyHint"] is False
     assert upload["_meta"]["openai/fileParams"] == ["file"]
     schema = upload["inputSchema"]
     file_schema = schema["$defs"][

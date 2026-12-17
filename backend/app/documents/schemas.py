@@ -245,6 +245,22 @@ class DocumentImpactResult(BaseModel):
         return data
 
 
+class DocumentReviewIssue(BaseModel):
+    stage: Literal["summary", "impact"]
+    code: str
+    message: str
+
+
+class DocumentReviewResult(BaseModel):
+    """승인 요청 전 분석 결과. 원본 경로·본문·내부 추론 로그를 노출하지 않는다."""
+
+    analysis: DocumentAnalysisResult
+    impact: DocumentImpactResult | None = None
+    issues: list[DocumentReviewIssue] = Field(default_factory=list)
+    approval_requested: bool = False
+    requires_document_read: bool = False
+
+
 class ApprovalRequest(BaseModel):
     teams: list[str]
     excludeReason: str

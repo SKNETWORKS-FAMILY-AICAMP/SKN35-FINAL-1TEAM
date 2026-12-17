@@ -48,6 +48,91 @@ def test_untrusted_attachment_urls_are_rejected(url):
 
 
 @pytest.mark.parametrize(
+    "url, code, host",
+    [
+        ("sandbox:/mnt/data/private.txt", "https_required", None),
+        ("/mnt/data/private.txt", "https_required", None),
+        ("http://files.oaiusercontent.com/private?sig=secret", "https_required", "files.oaiusercontent.com"),
+        ("https://uploads.example.test/private?sig=secret", "host_not_allowed", "uploads.example.test"),
+        ("https://files.oaiusercontent.com:invalid/private?sig=secret", "invalid_url", None),
+        ("https://user:password@files.oaiusercontent.com/private?sig=secret", "unsafe_url", "files.oaiusercontent.com"),
+        ("https://files.oaiusercontent.com/private#secret", "unsafe_url", "files.oaiusercontent.com"),
+        ("https://files.oaiusercontent.com/private\r\nsecret", "invalid_url", None),
+    ],
+)
+def test_rejection_identifies_reason_without_leaking_file_url(url, code, host, caplog):
+    with pytest.raises(attachments.AttachmentURLRejected) as caught:
+        attachments.attachment_target(url)
+    error = caught.value
+    assert error.error_code == f"attachment_{code}"
+    assert error.received_host == host
+    diagnostic = error.detail + repr(error) + caplog.text
+    assert "private" not in diagnostic
+    assert "secret" not in diagnostic
+    assert "password" not in diagnostic
+
+
+def test_exact_configured_download_host_is_accepted(monkeypatch):
+    monkeypatch.setattr(
+        attachments.settings, "MCP_ATTACHMENT_DOWNLOAD_HOSTS", ["uploads.example.test"]
+    )
+    assert attachments.attachment_target(
+        "https://uploads.example.test/original.txt?sig=secret"
+    ) == ("uploads.example.test", "/original.txt?sig=secret")
+    with pytest.raises(attachments.AttachmentURLRejected):
+        attachments.attachment_target("https://uploads.example.test.evil.test/file")
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "files.oaiusercontent.com",
+        "sdmntprcentralus.oaiusercontent.com",
+        "sdmntprwestcentralus.oaiusercontent.com",
+        "new.region.oaiusercontent.com",
+        "SDMNTPRWESTCENTRALUS.OAIUSERCONTENT.COM",
+    ],
+)
+def test_openai_subdomain_pattern_accepts_regional_hosts(monkeypatch, host):
+    monkeypatch.setattr(
+        attachments.settings, "MCP_ATTACHMENT_DOWNLOAD_HOSTS", ["*.oaiusercontent.com"]
+    )
+    assert attachments.attachment_target(f"https://{host}/file?sig=secret") == (
+        host.lower(), "/file?sig=secret"
+    )
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "oaiusercontent.com",
+        "eviloaiusercontent.com",
+        "oaiusercontent.com.evil.test",
+        "files.oaiusercontent.com.evil.test",
+        "sdmntprwestcentralus.oaiuse",
+        "files..oaiusercontent.com",
+        "-bad.oaiusercontent.com",
+        "bad-.oaiusercontent.com",
+        "files.oaiusercontent.com.",
+        "127.0.0.1",
+    ],
+)
+def test_openai_subdomain_pattern_rejects_lookalikes_and_invalid_hosts(monkeypatch, host):
+    monkeypatch.setattr(
+        attachments.settings, "MCP_ATTACHMENT_DOWNLOAD_HOSTS", ["*.oaiusercontent.com"]
+    )
+    with pytest.raises(attachments.AttachmentURLRejected):
+        attachments.attachment_target(f"https://{host}/file")
+
+
+@pytest.mark.parametrize("pattern", ["*", "*.com", "*oaiusercontent.com", "oaiusercontent.*", "*.*.com"])
+def test_unsupported_host_patterns_do_not_expand_access(monkeypatch, pattern):
+    monkeypatch.setattr(attachments.settings, "MCP_ATTACHMENT_DOWNLOAD_HOSTS", [pattern])
+    with pytest.raises(attachments.AttachmentURLRejected):
+        attachments.attachment_target("https://files.oaiusercontent.com/file")
+
+
+@pytest.mark.parametrize(
     "addresses",
     [
         ["127.0.0.1"],
