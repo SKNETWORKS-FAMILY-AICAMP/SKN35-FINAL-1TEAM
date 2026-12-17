@@ -857,7 +857,20 @@ export const implementedHandlers = [
       summaryReady: true,
       impactTeams: impactCandidates,
       teamsReady: true,
+      teamsError: null,
       placeholder: false,
+    })
+  }),
+  // 실패한 판정 다시 시도: 판정 중 상태를 돌려주고, 다음 조회(위)에서 결과가 온다
+  http.post(`${API}/documents/document-analysis/impact/:versionId/retry`, async () => {
+    await delay(300)
+    return HttpResponse.json({
+      summary: documentReview.summary,
+      summaryReady: true,
+      impactTeams: [],
+      teamsReady: false,
+      teamsError: null,
+      placeholder: true,
     })
   }),
   http.post<{ versionId: string }>(
