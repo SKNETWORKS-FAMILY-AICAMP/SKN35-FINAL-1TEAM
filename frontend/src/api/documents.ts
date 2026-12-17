@@ -1,7 +1,7 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 
 import { markKind, parseMarks } from '../components/markedText'
-import { request } from './client'
+import { request, requestFile } from './client'
 import type { NotificationResponseValue, SentTeamStatusResponse } from './notifications'
 
 export type Scope = '사내 공개' | '프로젝트 내부' | '팀 내부' | '외부 공유'
@@ -33,6 +33,7 @@ export interface CellChange {
   column: string
   old: string
   new: string
+  row?: string // 묶음 행 안의 실제 행('3.10')·소계 행 이름. 보통 행은 빈 글자
 }
 
 export interface ParagraphDiff {
@@ -102,7 +103,7 @@ function clip(text: string) {
   return flat.length > LABEL_MAX ? `${flat.slice(0, LABEL_MAX)}…` : flat
 }
 
-// 사이드바 "변경 요약"·변경 요청 창의 한 줄: 표 행이면 바뀐 첫 칸, 아니면 문단 앞부분
+// 사이드바 "변경 요약"의 한 줄: 표 행이면 바뀐 첫 칸, 아니면 문단 앞부분
 export function changeItemsOf(view: ChangeView): ChangeItem[] {
   return view.hunks.flatMap((hunk) =>
     hunk.paragraphs.flatMap((p) => {
@@ -114,7 +115,7 @@ export function changeItemsOf(view: ChangeView): ChangeItem[] {
       const detail = marked
         ? plain(cell ? cell.new : (p.after ?? ''))
         : cell
-          ? `${cell.column} ${plain(cell.old) || '(없음)'} → ${plain(cell.new) || '(없음)'}`
+          ? `${cell.row ? `${cell.row} · ` : ''}${cell.column} ${plain(cell.old) || '(없음)'} → ${plain(cell.new) || '(없음)'}`
           : plain((p.type === 'removed' ? p.before : p.after) ?? '')
       const label =
         p.type === 'moved' ? `(이동) ${detail}` : marked ? `${marked} · ${detail}` : detail
@@ -400,6 +401,12 @@ export function documentPath(doc: Pick<DocumentSummary, 'id' | 'headVersionId'>)
   return REVIEW_MOCKED ? `/documents/${doc.id}` : `/versions/${doc.headVersionId}`
 }
 
+// 원본 다운로드. GET /documents/download-document?version_id=
+// 파일명은 서버가 업로드 때 받은 이름으로 내려준다. 서버가 다운로드 기록(감사 로그)을 남긴다
+export function downloadVersionFile(versionId: number) {
+  return requestFile(`/documents/download-document?version_id=${versionId}`)
+}
+
 // 문서 이력 (사이드 패널). GET /documents/{document_id}/history
 // 그 문서의 열람·다운로드 기록 최신순 (감사 로그와 같은 기록). 문서를 볼 수 있는 멤버면 본다
 export type DocumentAccessAction = 'VIEW' | 'DOWNLOAD'
@@ -538,10 +545,23 @@ export function startDocumentAnalysis(body: StartAnalysisBody) {
 
 // POST /documents/upload-document 응답. 가드레일(형식·크기·매크로·악성 파일)을 통과하면 바로 돌아오고,
 // 파싱·개인정보 마스킹·인젝션 검사는 뒤에서(Celery) 이어서 한다. 걸리면 400 + detail
+// 업로드한 파일과 겹치는 기존 문서 = backend DuplicateDocument. 막지 않고 경고만 한다
+export interface DuplicateDocument {
+  document_id: number
+  name: string
+  team: string // 팀 없는 문서는 "PM 문서"
+  project_team_id: number | null
+  version_number: number | null // 승인된 HEAD 버전. 첫 승인 전의 새 문서면 null
+  pending: boolean // 승인 대기 중인 버전이 있음
+  // SAME_FILE: 파일 바이트가 같음 · SAME_NAME: 이름이 같음 (확장자 제외, 첫 승인 전 새 문서 포함)
+  reasons: ('SAME_FILE' | 'SAME_NAME')[]
+}
+
 export interface UploadResponse {
   upload_id: string
   original_filename: string
   file_size: number
+  duplicates?: DuplicateDocument[]
 }
 
 // 파일을 고르자마자 올린다. 사용자가 문서·승인자를 고르는 동안 서버가 미리 읽어 두어 분석 대기 시간을 줄인다
@@ -593,41 +613,5 @@ export function updateImpactTeams(docId: string, teams: string[], reason: string
   return request<void>(`/documents/${docId}/impact-teams`, {
     method: 'PUT',
     body: JSON.stringify({ teams, reason }),
-  })
-}
-
-// 변경 요청: 알림을 받은 팀이 문서 작성자에게 수정을 요청 (기획서 5-4). 댓글·승인 절차는 없다
-export type ChangeRequestStatus = '요청됨' | '반영됨' | '닫힘'
-
-export interface ChangeRequest {
-  id: string
-  doc_id: string
-  paragraph: string | null // 관련 문단 (없으면 문서 전체)
-  message: string
-  requester: string
-  requester_team: string
-  status: ChangeRequestStatus
-  created_at: string
-}
-
-export const changeRequestQueries = {
-  ofDocument: (docId: string) =>
-    queryOptions({
-      queryKey: ['documents', docId, 'change-requests'],
-      queryFn: () => request<ChangeRequest[]>(`/documents/${docId}/change-requests`),
-    }),
-}
-
-export function createChangeRequest(docId: string, paragraph: string | null, message: string) {
-  return request<ChangeRequest>(`/documents/${docId}/change-requests`, {
-    method: 'POST',
-    body: JSON.stringify({ paragraph, message }),
-  })
-}
-
-export function closeChangeRequest(docId: string, requestId: string) {
-  return request<void>(`/documents/${docId}/change-requests/${requestId}`, {
-    method: 'PATCH',
-    body: JSON.stringify({ status: '닫힘' }),
   })
 }

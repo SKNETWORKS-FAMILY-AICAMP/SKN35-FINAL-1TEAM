@@ -134,6 +134,45 @@ async def list_head_documents(db: AsyncSession, user: User, project_id: int):
     ).all()
 
 
+async def list_duplicate_candidates(db: AsyncSession, user: User, project_id: int):
+    """업로드 중복 검사 대상: 이 사용자가 볼 수 있는 문서의 HEAD 버전과 승인 대기 버전.
+    팀 내부 문서는 목록(list_head_documents)과 같은 규칙으로 소유 팀에게만 보인다."""
+    pending = (
+        select(DocumentApproval.approval_id)
+        .where(
+            DocumentApproval.version_id == DocumentVersion.version_id,
+            DocumentApproval.status == ApprovalStatus.PENDING,
+        )
+        .exists()
+    )
+    member = aliased(ProjectMember)
+    return (
+        await db.execute(
+            select(Document, DocumentVersion, ProjectTeam.name, pending)
+            .select_from(DocumentVersion)
+            .join(Document, DocumentVersion.document_id == Document.document_id)
+            .join(Project, Document.project_id == Project.project_id)
+            .join(member, member.project_id == Project.project_id)
+            .outerjoin(
+                ProjectTeam,
+                DocumentVersion.project_team_id == ProjectTeam.project_team_id,
+            )
+            .where(
+                Document.project_id == project_id,
+                Project.company_id == user.company_id,
+                member.user_id == user.user_id,
+                member.is_deleted == YN.N,
+                Document.is_deleted == YN.N,
+                or_(Document.head_version_id == DocumentVersion.version_id, pending),
+                or_(
+                    DocumentVersion.document_grade != DocumentGrade.TEAM_PRIVATE,
+                    DocumentVersion.project_team_id == member.project_team_id,
+                ),
+            )
+        )
+    ).all()
+
+
 async def get_document_for_update(db: AsyncSession, document_id: int):
     # 같은 문서의 동시 업로드를 직렬화한다.
     return await db.scalar(

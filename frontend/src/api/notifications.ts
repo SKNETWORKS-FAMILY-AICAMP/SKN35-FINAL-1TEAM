@@ -16,14 +16,12 @@ export type NotificationKind =
   | 'NEW_DOCUMENT'
   | 'APPROVAL_REQUEST'
   | 'APPROVAL_RESULT'
-  | 'CHANGE_REQUEST'
 
 export const NOTIFICATION_KIND_LABEL: Record<NotificationKind, string> = {
   CHANGE: '변경 알림',
   NEW_DOCUMENT: '새 문서',
   APPROVAL_REQUEST: '승인 요청',
   APPROVAL_RESULT: '승인 결과',
-  CHANGE_REQUEST: '변경 요청',
 }
 
 // GET /notifications 한 줄 = backend NotificationResponse
@@ -65,7 +63,6 @@ export interface ReceivedNotification {
   kind: NotificationKind
   href: string // 알림이 가리키는 제출 버전 화면
   versionId: number
-  docId?: string // 백엔드 알림에는 document_id 가 없다 (변경 요청 대화상자용)
   title: string
   time: string
   unread: boolean

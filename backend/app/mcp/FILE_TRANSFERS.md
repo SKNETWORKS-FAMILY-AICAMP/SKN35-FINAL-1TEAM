@@ -1,7 +1,8 @@
 # MCP 채팅 첨부파일 업로드·분석과 다운로드
 
 업로드는 OAuth로 인증한 `upload_document` 도구가 채팅 첨부파일 원본을 받아 기존 문서 서비스로 검사·저장하고
-문서 분석·영향 팀 판정·3줄 요약 파이프라인을 시작한다. 결과는 승인 요청 전 단계까지만 제공한다.
+문서 분석·영향 팀 판정·3줄 요약 파이프라인을 시작한다. 사용자가 승인 요청까지 지시하면
+`request_document_approval`로 지정 승인권자에게 제출한다.
 사용자가 별도 페이지에 방문해 파일을 다시 선택하지 않는다. 다운로드는 기존의 5분 링크 방식이다.
 
 ## 클라이언트 지원 범위
@@ -31,6 +32,7 @@
 | `upload_document` | `project_id`, `file`, 선택 `filename`, `analysis` | `documents:upload` | 검사·저장 후 분석 시작 또는 부족한 인자 안내 |
 | `analyze_uploaded_document` | `project_id`, `upload_id`, 선택 `analysis` | `documents:upload` | 재업로드 없이 분석 재개·기존 분석 재사용 |
 | `get_document_analysis` | `analysis_id`, 선택 `wait_seconds`(0~20, 기본 10) | `documents:upload` | 진행 상태·변경 분석·영향 팀·3줄 요약·실패 사유 |
+| `request_document_approval` | `analysis_id`, `teams`, 선택 `exclude_reason`, `summary_override` | `documents:submit` | 승인 요청·지정 승인권자 알림 또는 기존 정책에 따른 즉시 반영 |
 | `download_document` | `version_id` | `documents:read` | 다운로드 URL·만료 시각·resource_link |
 
 파일 HTTP 경로는 `GET /mcp/files/downloads/{ticket}`만 제공한다.
@@ -55,7 +57,7 @@
 팀은 기존 `can_upload` 권한으로 필터링한다. 기존 문서는 `documents:read` scope가 있는 경우에만 조회하고,
 열람 가능하며 현재 사용자가 새 버전을 제출할 수 있고 승인 대기 중이지 않은 문서의 HEAD ID를 반환한다.
 승인 생략 문서는 `self_approval_allowed`를 반환한다. 조회 이후에도 실제 웹 분석·제출 시 권한과 HEAD를 다시 검사한다.
-`web_analysis.available_via_mcp`는 `true`다. 분석 시작·결과 조회 도구만 제공하며 승인 요청 도구는 제공하지 않는다.
+`web_analysis.available_via_mcp`는 `true`다. `approval_submission`에는 승인 요청 도구와 필요한 권한·인자를 반환한다.
 
 ## 웹 API 인자와 MCP 분석 흐름
 
@@ -84,13 +86,14 @@ MCP 인증 사용자와 같은 서비스 함수를 사용한다. 웹의 처리 �
 4. 분석 성공 후 기존 워커가 `impact.summarize`, `impact.judge`를 등록한다. 요약과 영향 팀 결과는 서로 따로 준비될 수 있다.
 5. `processing` 응답의 `next_action`에 따라 `get_document_analysis`를 조회한다.
    최대 20초까지만 기다리며, 대기 중 DB 연결을 닫고 매 조회에서 토큰·권한·소유권을 다시 검사한다.
-6. 완성된 결과 또는 실패 사유를 GPT가 사용자에게 설명한다. DB 문서 버전·승인 요청 생성 및 자동 HEAD 반영은 하지 않는다.
+6. 완성된 결과 또는 실패 사유를 GPT가 사용자에게 설명한다. 조회만으로는 DB 문서 버전이나 승인 요청을 생성하지 않는다.
+7. 사용자가 승인 요청을 지시했다면 아래 제출 도구로 이어간다.
 
 | 상태 | 사용자에게 안내할 내용 |
 | --- | --- |
 | `uploaded` + `workflow_status: needs_input` | 파일 검사·저장은 완료. `missing_fields`를 질문하고 같은 파일로 분석 재개 |
 | `processing` | 분석 또는 영향 팀·요약 처리 중. `next_action`으로 이어서 조회 |
-| `completed` | 분석과 후속 작업 완료. `analysis`·`impact`를 설명하고 승인 요청 전에 멈춤 |
+| `completed` | 분석과 후속 작업 완료. `analysis`·`impact`를 설명하고 승인 요청 지시가 있으면 제출 |
 | `completed_with_errors` | 완료된 결과와 `issues`의 실패 사유를 함께 설명. 대체 판정은 확정 결과처럼 안내하지 않음 |
 | `failed` | `stage`와 `message`의 실제 실패 사유 설명. 분석 인자 오류면 반환된 `upload_id`로 수정·재개 |
 
@@ -98,6 +101,39 @@ MCP 인증 사용자와 같은 서비스 함수를 사용한다. 웹의 처리 �
 이미 시작한 분석의 조건을 바꾸면 409를 반환한다. 결과 조회는 작업을 다시 등록하지 않는다.
 실행에는 기존 Celery 분석·파싱·기본 큐 워커와 Redis가 필요하다.
 요약·판정 LLM이 설정되지 않거나 실패한 경우 빈 요약/대체 팀 목록을 전체 성공으로 처리하지 않는다.
+
+## 지정 승인권자에게 승인 요청
+
+`request_document_approval`은 웹과 같은 `documents.service.request_document_approval()`과
+`ApprovalRequest`를 사용한다. 승인권자는 분석할 때 지정한 `analysis.to_user_id`이며,
+새 사용자 ID나 저장소 경로를 인자로 받지 않는다. 사용자·회사·분석 소유권과 현재 프로젝트·승인권한,
+기준 HEAD·원본 해시를 기존 서비스에서 검사한다. 기존 문서는 `documents:read`도 필요하다.
+
+```json
+{
+  "analysis_id": 123456,
+  "teams": ["개발팀", "QA팀"],
+  "exclude_reason": "",
+  "summary_override": ""
+}
+```
+
+- `analysis_id`는 업로드/분석 응답의 임시 ID다. 제출 뒤 반환하는 실제 DB `version_id`와 구분한다.
+- `teams`는 프로젝트의 영향 팀 이름 목록이다. 분석 결과의 `approval_submission.arguments`는
+  체크된 팀을 제안한다. 사용자의 선택을 반영하며 대상이 없으면 명시적으로 `[]`를 보낸다.
+- `exclude_reason`은 선택 입력이다. `summary_override`는 최대 500자로, 비어 있으면 AI 요약을 사용한다.
+  요약 생성에 실패했다면 실패 사유를 안내하고 직접 작성한 요약을 전달할 수 있다.
+  분석·영향 팀 판정 준비 여부는 웹의 기존 서비스 규칙으로 확인한다.
+- 일반 제출은 `status=PENDING`, `approval_mode=NORMAL`을 반환하고 지정 승인권자에게 기존
+  `APPROVAL_REQUEST` 알림을 저장·전송한다. 원본은 기존 S3/local `temp` 경로를 유지한다.
+- 자기 승인(`SELF`)·승인 생략(`SKIP`)·경미한 변경(`MINOR`)은 기존 웹 정책대로 즉시 HEAD에 반영하며
+  `status=APPROVED`를 반환한다. 이 경우 승인 대기 알림을 생성하지 않는다.
+- 같은 분석 ID·같은 인자로 재시도하면 기존 응답을 반환한다. 문서 버전·승인 요청·알림·감사 로그를
+  중복 생성하지 않는다. 다른 내용으로 재제출하면 409다. 감사 로그의 채널은 `MCP`로 기록한다.
+
+업로드/분석만 요청한 경우 결과 안내에서 멈춘다. 승인 요청까지 지시한 경우에는 불필요한 재확인 없이
+결과 확인 후 제출한다. 승인 요청 도구 호출에는 OAuth의 `documents:submit` 권한이 필요하다.
+기존 연결에 권한이 없으면 해당 권한을 포함해 OAuth를 다시 연결하고, 배포 후 도구 목록도 새로고침한다.
 
 ## 파일 입력 계약
 
@@ -252,5 +288,6 @@ MCP_ATTACHMENT_DOWNLOAD_TIMEOUT_SECONDS=90
 테스트는 실제 MCP SDK·FastAPI·SQLite·가짜 Redis·HTTP 수신 모의 객체·임시 local/S3 모의 저장소로 검증한다.
 OAuth 승인부터 직접 업로드, 파일 입력 스키마, 수신 전/후 권한 검사, 원본 보존, 크기·시간·URL 제한, 실패 정리와 다운로드 회귀를 검사한다.
 실제 파싱·변경 분석 워커와 MCP 연결, 누락 인자 재개, 중복 분석 방지, 부분 결과, 실패 사유 및 승인 요청 미생성도 검증한다.
+명시적 제출에서는 지정 승인권자 알림·중복 방지·권한 거절·자기 승인과 MCP 감사 로그를 local/S3 모의 저장소에서 검증한다.
 LLM 응답은 테스트 대역으로 검증하며 실제 외부 LLM 호출은 테스트에서 실행하지 않는다.
 외부 AI 계정의 실제 첨부파일 전달은 배포 후 확인해야 한다. OAuth 설정과 DB 전환(`00_sync_schema.sql`) 방법은 [OAuth 가이드](README.md)를 참고한다.

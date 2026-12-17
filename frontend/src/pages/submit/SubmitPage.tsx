@@ -2,7 +2,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
-import { errorMessage } from '../../api/client'
+import { ApiError, errorMessage } from '../../api/client'
 import {
   documentQueries,
   startDocumentAnalysis,
@@ -20,13 +20,19 @@ import {
 import { useCurrentUser } from '../../hooks/useAuth'
 import AnalyzingStep from './AnalyzingStep'
 import ReviewStep from './ReviewStep'
-import UploadStep from './UploadStep'
+import { sameNameKey } from './nameSimilarity'
+import UploadStep, { type OtherTeamMatch } from './UploadStep'
 import Page from '../../components/Page'
 
 const STEPS = ['업로드', '변경 분석', '영향 팀 확인', '승인 요청']
 
 // 분석이 실패하면 이만큼은 분석 화면을 보여 준 뒤 업로드 화면으로 돌아간다 (바로 튕기면 눌렀는지 모른다)
 const MIN_ANALYZING_MS = 1500
+
+// 고른 기준 문서가 그 사이 바뀌었다는 서버 응답 (_validate_submission 의 409: HEAD 불일치·승인 대기 중인 버전).
+// 같은 409 라도 다른 사유(이미 승인 요청한 파일 등)는 목록을 다시 불러와도 풀리지 않아 문구로 가른다
+const isBaseConflict = (err: unknown) =>
+  err instanceof ApiError && err.status === 409 && /HEAD|승인 대기 중인 버전/.test(err.message)
 
 const STEP_BADGE = {
   done: 'border-accent-500/40 bg-accent-500/15 text-accent-300',
@@ -78,27 +84,56 @@ function SubmitPage() {
   } | null>(null)
   const [approverId, setApproverId] = useState<number | null>(null)
 
-  const { data: documents = [] } = useQuery(documentQueries.list(project.project_id))
+  const documentList = useQuery(documentQueries.list(project.project_id))
+  const documents = documentList.data ?? []
+  // 목록을 받기 전에는 '문서 없음'으로 보지 않는다. 받기 전에 새 문서로 돌리면 기존 문서를 또 만들 수 있다
+  const documentsState = documentList.isSuccess
+    ? 'ready'
+    : documentList.isError
+      ? 'error'
+      : 'loading'
   // 새 버전을 올릴 수 있는 문서: PM 은 프로젝트의 모든 문서, 그 외는 내 팀 문서 (팀은 id 로 맞춘다)
   const baseDocuments = isPM
     ? documents
     : documents.filter(
         (d) => d.projectTeamId != null && d.projectTeamId === project.my_project_team_id,
       )
-  const selectedMode = baseDocuments.length === 0 ? 'new' : mode
+  const selectedMode = documentsState === 'ready' && baseDocuments.length === 0 ? 'new' : mode
   // 기준 문서는 사용자가 직접 고른다. 첫 문서를 자동으로 잡으면 엉뚱한 문서와 비교하게 된다
   const selectedDoc =
     selectedMode === 'existing' ? baseDocuments.find((d) => d.id === documentId) : undefined
   // 새 버전은 문서 소유 팀으로, 새 문서는 내 팀으로 제출한다 (팀 없는 PM 은 null)
   const ownerTeamId = selectedDoc ? selectedDoc.projectTeamId : project.my_project_team_id
 
-  // 승인권자 후보: PM + 우리 팀 PL (본인 제외)
+  // 승인권자 후보: PM + 내 팀 PL (본인 제외)
   const { data: approverList } = useQuery(projectQueries.approvers(project.project_id))
   const approvers = approverList?.approvers ?? []
   const selectedApprover = approvers.find((m) => m.project_member_id === approverId) ?? approvers[0]
   // PM·PL 은 자기 승인, 승인 생략 문서는 바로 반영. 이때는 내 project_member_id 를 보낸다
   const { data: members = [] } = useQuery(projectQueries.members(project.project_id))
   const myMemberId = members.find((m) => m.user_id === user.user_id)?.project_member_id
+
+  // 다른 팀 문서는 소유 팀만 새 버전을 올린다. 올린 파일이 다른 팀 문서와 이름이 같으면 누구에게 요청할지 알려 준다.
+  // 판정은 정리한 이름(확장자·버전 표기·기호 제외)의 완전 일치만 쓴다. 비슷한 정도로 판단하면 엉뚱한 안내가 뜬다.
+  // 내 팀에도 같은 이름 문서가 있으면 내 문서로 보고 알리지 않는다 (팀 내부 문서는 목록에 없어 대상이 아니다)
+  const otherTeamMatch = ((): OtherTeamMatch | undefined => {
+    if (isPM || !file) return undefined
+    if (baseDocuments.some((d) => sameNameKey(d.name, file.name))) return undefined
+    const other = documents.find(
+      (d) => !baseDocuments.includes(d) && sameNameKey(d.name, file.name),
+    )
+    if (!other) return undefined
+    const ownerTeamId = other.projectTeamId
+    // 팀 없는 PM 문서는 PM 에게, 팀 문서는 그 팀 PL 에게 요청한다
+    const contacts = members
+      .filter((m) =>
+        ownerTeamId == null
+          ? m.role === 'PM'
+          : m.role === 'PL' && m.project_team_id === ownerTeamId,
+      )
+      .map((m) => m.name)
+    return { doc: other, contactRole: ownerTeamId == null ? 'PM' : 'PL', contacts }
+  })()
   const approvalMode: ApprovalMode =
     selectedDoc?.approvalPolicy === 'SKIP'
       ? 'skip'
@@ -137,6 +172,15 @@ function SubmitPage() {
     }
   }
 
+  // 서버가 알려 준 중복 후보 (지금 파일의 업로드 결과일 때만)
+  const duplicates = uploadId != null ? (upload.data?.duplicates ?? []) : []
+  const sameFileDocs = duplicates.filter((d) => d.reasons.includes('SAME_FILE'))
+  // 같은 이름은 새 문서가 들어갈 자리(내 팀, PM 은 전체)에서만 본다. 다른 팀 문서는 otherTeamMatch 가 안내한다
+  const nameDuplicate = duplicates.find(
+    (d) =>
+      d.reasons.includes('SAME_NAME') && (isPM || d.project_team_id === project.my_project_team_id),
+  )
+
   const create = useMutation({
     mutationFn: async (target: string) => {
       // 팀 없이 제출할 수 있는 건 PM 뿐이다 (PM 문서로 저장된다)
@@ -158,6 +202,10 @@ function SubmitPage() {
       setFailure('')
     },
     onSuccess: (started) => setVersionId(started.version_id),
+    // 그 사이 다른 버전이 승인되면 목록을 새로 받아 최신 HEAD 로 다시 고르게 한다 (창 포커스로는 다시 불러오지 않는다)
+    onError: (err) => {
+      if (isBaseConflict(err)) void documentList.refetch()
+    },
   })
 
   const { data: analysis, error: analysisError } = useQuery({
@@ -180,6 +228,9 @@ function SubmitPage() {
 
   const approval = useMutation({
     mutationFn: (body: ApprovalRequestBody) => requestApproval(versionId!, body),
+    onError: (err) => {
+      if (isBaseConflict(err)) void documentList.refetch()
+    },
     onSuccess: (res, body) =>
       setApprovalSent({
         teamCount: res.approval_mode === 'MINOR' ? 0 : body.teams.length,
@@ -232,6 +283,11 @@ function SubmitPage() {
           projectDocuments={documents}
           baseDocuments={baseDocuments}
           ownTeamOnly={!isPM}
+          otherTeamMatch={otherTeamMatch}
+          documentsState={documentsState}
+          onRetryDocuments={() => void documentList.refetch()}
+          sameFileDocs={sameFileDocs}
+          nameDuplicate={nameDuplicate}
           selectedDoc={selectedDoc}
           approvers={approvers}
           approverId={selectedApprover?.project_member_id ?? null}
@@ -241,7 +297,11 @@ function SubmitPage() {
           uploadError={upload.error ? errorMessage(upload.error, '파일을 올리지 못했습니다.') : ''}
           failure={failure}
           submitting={create.isPending}
-          error={create.error?.message ?? ''}
+          error={
+            isBaseConflict(create.error)
+              ? '그 사이 이 문서에 다른 버전이 승인됐거나 승인 요청이 생겼습니다. 문서 목록을 새로 불러왔으니 기준 문서를 다시 확인해 주세요.'
+              : (create.error?.message ?? '')
+          }
           onFileChange={changeFile}
           onModeChange={setMode}
           onDocumentChange={setDocumentId}
@@ -275,7 +335,11 @@ function SubmitPage() {
           approverName={selectedApprover?.name ?? ''}
           submitting={approval.isPending}
           submitError={
-            approval.error ? errorMessage(approval.error, '승인 요청을 보내지 못했습니다.') : ''
+            isBaseConflict(approval.error)
+              ? '그 사이 이 문서에 다른 버전이 승인됐거나 승인 요청이 생겨, 이 분석으로는 승인 요청을 보낼 수 없습니다. "이전 단계로" 돌아가 최신 HEAD와 다시 비교해 주세요.'
+              : approval.error
+                ? errorMessage(approval.error, '승인 요청을 보내지 못했습니다.')
+                : ''
           }
           onBack={restart}
           onRetryImpact={() => void impact.refetch()}

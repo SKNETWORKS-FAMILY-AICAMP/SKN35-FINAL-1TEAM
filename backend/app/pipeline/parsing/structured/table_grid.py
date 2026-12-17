@@ -381,6 +381,44 @@ def first_row_columns(grid: Grid, row: int, *, fill_gaps: bool = False) -> tuple
     return tuple(bounds)
 
 
+def split_grouped_columns(
+    grid: Grid, first: int, data_start: int, spans: tuple[tuple[int, int], ...], names: list[str],
+) -> tuple[tuple[tuple[int, int], ...], list[str]]:
+    """두 줄 헤더에서 가로 병합 칸 아래 하위 제목이 있으면 그 열을 하위 제목 단위로 나눈다.
+
+    예: '일정'(F4:G4) 아래 '시작'·'종료' → 열 '일정 > 시작', '일정 > 종료'.
+    첫 헤더 행 경계만 쓰면 하위 열 값이 한 칸에 줄바꿈으로 합쳐진다 (판정팀 B 테스트: WBS 일정, TC 수행 요약).
+    잘못 쪼개지 않도록 병합 칸 바로 아래 행의 하위 제목이 병합 칸 너비를 빈틈없이 채우고,
+    서로 다른 이름이 2개 이상이며, 데이터 모양(숫자·날짜·ID)이 아닐 때만 나눈다.
+    """
+    out_spans: list[tuple[int, int]] = []
+    out_names: list[str] = []
+    for (left, right), name in zip(spans, names, strict=True):
+        group = next((c for c in grid.cells if c.row == first and c.column == left and c.text and not c.children
+                      and 1 < c.end_column - c.column and c.end_column <= right and c.end_row < data_start), None)
+        subs = sorted(
+            (c for c in grid.cells if group and c.row == group.end_row and left <= c.column
+             and c.end_column <= group.end_column and (c.text or c.children)),
+            key=lambda c: c.column,
+        )
+        if (
+            group is None or len(subs) < 2
+            or subs[0].column != left or subs[-1].end_column != group.end_column
+            or any(a.end_column != b.column for a, b in pairwise(subs))
+            or any(c.children or data_pattern(c.text) is not None for c in subs)
+            or len({plain(c.text).strip() for c in subs}) < 2
+        ):
+            out_spans.append((left, right))
+            out_names.append(name)
+            continue
+        parent = " ".join(group.text.split())
+        for index, sub in enumerate(subs):
+            end = right if index == len(subs) - 1 else sub.end_column   # 빈 열을 메운 오른쪽 끝은 마지막 하위 열에
+            out_spans.append((sub.column, end))
+            out_names.append(f"{parent} > {' '.join(sub.text.split())}")
+    return tuple(out_spans), out_names
+
+
 # 셀이 걸치는 논리 열의 이름을 모은다.
 def cell_labels(cell: TableCell, columns: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(columns[index] for index in cell.column_indexes)
@@ -604,6 +642,8 @@ def structured_blocks(
         labels = {c.column: " ".join(c.text.split()) for c in grid.cells if c.row == titles and c.text}
         names = [labels.get(left, f"{prefix}{index}") if count else f"{prefix}{index}"
                  for index, (left, _) in enumerate(column_spans, start=1)]
+        if count > 1:
+            column_spans, names = split_grouped_columns(grid, titles, titles + count, column_spans, names)
         duplicates = Counter(names)
         seen = Counter()
         taken = {name for name in names if duplicates[name] == 1}   # 번호를 붙일 때 피할 원래 이름
@@ -704,10 +744,13 @@ def structured_blocks(
         header_rows = logical_rows(header_data, row_numbers[titles:data_start], len(columns))
         header_text = "  |  ".join(columns)
         for row in header_rows[1:]:
-            if any(row):
-                header_text += "\n" + "  |  ".join(
-                    f"{name}: {' / '.join(value.splitlines())}" for name, value in zip(columns, row) if value
-                )
+            # 열 이름에 이미 들어간 하위 제목('일정 > 시작'의 '시작')은 다시 적지 않는다
+            parts = [
+                f"{name}: {' / '.join(value.splitlines())}" for name, value in zip(columns, row)
+                if value and not name.endswith(f" > {' '.join(value.split())}")
+            ]
+            if parts:
+                header_text += "\n" + "  |  ".join(parts)
         for cell in header_data:
             if not cell.column_indexes and cell.value:
                 header_text += f"\n첫 행 범위 밖 ({cell.range}): {cell.value}"

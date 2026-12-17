@@ -21,7 +21,8 @@ from app.organizations.models import Company, User
 from app.projects import overview
 from app.projects.models import Project, ProjectMember, ProjectMemberRole, ProjectTeam
 
-NOW = datetime(2026, 12, 16, 9, 0, tzinfo=UTC)
+# 실행 날짜와 겹치지 않게 지난 날짜로 고정 ("오늘 처리" 계산이 흔들리지 않도록)
+NOW = datetime(2025, 1, 6, 9, 0, tzinfo=UTC)
 
 
 class ReadSession:
@@ -165,6 +166,8 @@ async def test_pm_sees_documents_pending_and_latest_change_responses(database):
     assert by_id[2].pending_version_id == 4
     assert (by_id[3].head_version, by_id[3].head_version_id, by_id[3].approver) == (None, None, "PL A")
     assert (by_id[1].state, by_id[1].head_version, by_id[1].head_version_id) == ("HEAD", 2, 2)
+    assert (by_id[1].submitter, by_id[1].approved_at.date()) == ("PL A", (NOW + timedelta(days=2)).date())
+    assert (by_id[3].submitter, by_id[3].approved_at) == ("PL A", None)
     assert [(c.team, c.responded, c.total) for c in by_id[1].read_counts] == [("팀 A", 1, 2), ("팀 B", 0, 1)]
     assert by_id[2].read_counts == []
 
@@ -172,12 +175,15 @@ async def test_pm_sees_documents_pending_and_latest_change_responses(database):
         "head_documents": 2,
         "pending_approvals": 2,
         "avg_approval_days": 1.5,
+        "decided_today": 0,
+        "member_count": 5,
         "unread_alerts": 2,
         "overdue_alerts": 1,
     }
     teams = {t.name: t for t in result.teams}
     assert (teams["팀 A"].leader_names, teams["팀 A"].member_count) == (["PL A"], 2)
     assert (teams["팀 A"].document_count, teams["팀 A"].unread_alerts) == (2, 1)
+    assert (teams["팀 A"].overdue_alerts, teams["팀 B"].overdue_alerts) == (1, 0)
     assert (teams["팀 B"].document_count, teams["팀 B"].unread_alerts) == (1, 1)
     assert (teams["PMO"].document_count, teams["PMO"].unread_alerts) == (0, 0)
 
@@ -193,3 +199,9 @@ async def test_pmo_team_can_view_but_pl_and_member_cannot(database):
         await overview.get_project_overview(database, _user(6), 1)
     with pytest.raises(NotFoundError):
         await overview.get_project_overview(database, _user(1), 2)
+
+
+def test_decided_today_uses_korean_date():
+    now = datetime.now(overview.KST)
+    yesterday = now - timedelta(days=1)
+    assert overview._decided_today([(yesterday, now), (yesterday, yesterday)]) == 1

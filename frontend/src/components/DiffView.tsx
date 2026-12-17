@@ -70,15 +70,17 @@ function CellLines({ cells }: { cells: CellChange[] }) {
   return (
     <>
       {changed.map((c) => {
+        // 묶음 행이면 같은 열이 행마다 오므로 행 이름을 붙인다 ('3.10 · 일정 > 종료')
+        const field = c.row ? `${c.row} · ${c.column}` : c.column
         const old = parseMarks(c.old)
         const next = parseMarks(c.new)
         const diff = c.old && c.new ? wordDiff(old.plain, next.plain) : null
         return (
           <SplitRow
-            key={c.column}
+            key={field}
             before={
               c.old && (
-                <DiffLine tone="del" field={c.column}>
+                <DiffLine tone="del" field={field}>
                   {diff ? (
                     <MarkedParts parts={diff[0]} marked={old} side="old" />
                   ) : (
@@ -89,7 +91,7 @@ function CellLines({ cells }: { cells: CellChange[] }) {
             }
             after={
               c.new && (
-                <DiffLine tone="add" field={c.column}>
+                <DiffLine tone="add" field={field}>
                   {diff ? (
                     <MarkedParts parts={diff[1]} marked={next} side="new" />
                   ) : (

@@ -30,10 +30,6 @@ const KIND_ICON: Record<NotificationKind, { icon: string; className: string }> =
     icon: 'ri-file-add-line',
     className: 'border-background-600/80 bg-background-800/70 text-foreground-300',
   },
-  CHANGE_REQUEST: {
-    icon: 'ri-chat-forward-line',
-    className: 'border-amber-400/30 bg-amber-400/10 text-amber-300',
-  },
 }
 
 const isApproval = (kind: NotificationKind) =>

@@ -9,7 +9,7 @@ import { useDebouncedValue } from '../hooks/useDebouncedValue'
 import Page from '../components/Page'
 import SegmentedTabs from '../components/SegmentedTabs'
 
-// 지금 기록하는 분류만 둔다 (확인·변경 요청, 특수 기록, AI 추론 로그는 기록이 생기면 추가)
+// 지금 기록하는 분류만 둔다 (확인 응답, 특수 기록, AI 추론 로그는 기록이 생기면 추가)
 const CATEGORIES: { key: AuditLogFilter['category']; label: string }[] = [
   { key: null, label: '전체' },
   { key: 'SUBMISSION', label: '업로드·승인·반려' },

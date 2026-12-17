@@ -82,8 +82,19 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>
 }
 
-// 파일 다운로드용: 본문을 Blob 으로 받는다 (401 이면 request 와 같이 한 번 재발급 후 재시도)
-export async function requestBlob(path: string, init?: RequestInit): Promise<Blob> {
+// Content-Disposition 에서 파일명을 꺼낸다. 한글 파일명은 filename*=utf-8''... 로 온다
+function filenameFromDisposition(header: string | null) {
+  if (!header) return null
+  const encoded = /filename\*=utf-8''([^;]+)/i.exec(header)
+  if (encoded) return decodeURIComponent(encoded[1])
+  return /filename="?([^";]+)"?/i.exec(header)?.[1] ?? null
+}
+
+// 파일 다운로드용: 본문(Blob)과 서버가 정한 파일명을 함께 받는다 (401 이면 request 와 같이 한 번 재발급 후 재시도)
+export async function requestFile(
+  path: string,
+  init?: RequestInit,
+): Promise<{ blob: Blob; filename: string | null }> {
   let res = await send(path, init)
 
   if (res.status === 401 && (await refreshAccessToken())) {
@@ -92,5 +103,20 @@ export async function requestBlob(path: string, init?: RequestInit): Promise<Blo
   if (!res.ok) {
     throw await toApiError(res)
   }
-  return res.blob()
+  const filename = filenameFromDisposition(res.headers.get('Content-Disposition'))
+  return { blob: await res.blob(), filename }
+}
+
+export async function requestBlob(path: string, init?: RequestInit): Promise<Blob> {
+  return (await requestFile(path, init)).blob
+}
+
+// 받은 파일을 브라우저 다운로드로 저장한다
+export function saveFile(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  URL.revokeObjectURL(url)
 }
