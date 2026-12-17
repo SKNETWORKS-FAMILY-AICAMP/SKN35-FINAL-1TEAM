@@ -159,6 +159,8 @@ class ViewHunk(BaseModel):
 class ChangeView(BaseModel):
     hunks: list[ViewHunk]
     skipped_after: int = Field(ge=0)
+    # 표지·개정 이력 변경 (문서 정보). 문맥 없이 바뀐 것만. 예전 저장분에는 없어 빈 목록
+    meta: list[ViewParagraph] = Field(default_factory=list)
 
 
 class PiiSummary(BaseModel):
