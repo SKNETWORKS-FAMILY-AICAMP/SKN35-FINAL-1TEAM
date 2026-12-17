@@ -69,10 +69,25 @@ class DocumentAnalysisRequest(BaseModel):
             raise RequestValidationError(exc.errors()) from exc
 
 
+class DuplicateDocument(BaseModel):
+    """업로드한 파일과 겹치는 기존 문서. 막지 않고 화면이 경고만 한다."""
+
+    document_id: int
+    name: str
+    team: str  # 팀 없는 문서는 "PM 문서"
+    project_team_id: int | None
+    version_number: int | None  # 승인된 HEAD 버전. 첫 승인 전의 새 문서면 None
+    pending: bool  # 승인 대기 중인 버전이 있음
+    # SAME_FILE: HEAD나 승인 대기 버전과 파일 바이트가 같음
+    # SAME_NAME: 문서명이 같음 (확장자 제외, NFC·대소문자 무시). 첫 승인 전의 새 문서도 포함
+    reasons: list[Literal["SAME_FILE", "SAME_NAME"]]
+
+
 class DocumentUploadResponse(BaseModel):
     upload_id: str
     original_filename: str
     file_size: int
+    duplicates: list[DuplicateDocument] = []
 
 
 class DocumentAnalysisStartResponse(BaseModel):

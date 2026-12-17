@@ -52,6 +52,7 @@ from app.documents.schemas import (
     DocumentSummary,
     DocumentUploadResponse,
     DocumentVersionAnalysisResult,
+    DuplicateDocument,
     PendingApprovalRequest,
 )
 from app.notifications import service as notification_service
@@ -123,7 +124,9 @@ async def _validate_submission(
         raise NotFoundError("프로젝트를 찾을 수 없습니다.")
     member = await project_repo.get_project_member(db, project_id, current_user.user_id)
     if member is None or not can_upload(project, member, team_id):
-        raise ForbiddenError("소속 프로젝트 팀의 문서만 제출할 수 있습니다.")
+        raise ForbiddenError(
+            "소유 팀 문서만 새 버전을 올릴 수 있습니다. 다른 팀 문서는 소유 팀 PL에게 요청하세요."
+        )
     if team_id is not None:
         team = await project_repo.get_project_team(db, project_id, team_id)
         if team is None:
@@ -169,6 +172,58 @@ async def _validate_submission(
 def _nfc(name: str) -> str:
     # macOS는 파일명을 자모가 풀린 NFD로 보내 같은 이름도 다른 문자열이 된다. 저장·비교는 NFC로 맞춘다
     return unicodedata.normalize("NFC", name)
+
+
+def _name_key(name: str) -> str:
+    # 같은 이름 판정: 확장자를 빼고(docx를 pdf로 바꿔 올리는 경우) NFC·대소문자를 맞춘다
+    return _nfc(Path(name).stem).casefold().strip()
+
+
+async def _find_duplicates(
+    db: AsyncSession, project_id: int, current_user: User, filename: str, file_hash: str
+) -> list[DuplicateDocument]:
+    """같은 파일(바이트 해시)이나 같은 이름의 문서를 찾는다. 경고용이라 막지 않는다."""
+    target = _name_key(filename)
+    found: dict[int, DuplicateDocument] = {}
+    rows = await doc_repo.list_duplicate_candidates(db, current_user, project_id)
+    for document, version, team_name, is_pending in rows:
+        reasons = []
+        if version.file_hash and version.file_hash == file_hash:
+            reasons.append("SAME_FILE")
+        # 이름은 문서의 현재 이름으로 본다: HEAD가 있으면 HEAD, 첫 승인 전이면 승인 대기 버전
+        is_head = document.head_version_id == version.version_id
+        if (is_head or document.head_version_id is None) and _name_key(version.name) == target:
+            reasons.append("SAME_NAME")
+        if not reasons:
+            continue
+        item = found.get(document.document_id)
+        if item is None:
+            found[document.document_id] = DuplicateDocument(
+                document_id=document.document_id,
+                name=version.name,
+                team=team_name or "PM 문서",
+                project_team_id=version.project_team_id,
+                version_number=version.version_number if is_head else None,
+                pending=bool(is_pending),
+                reasons=reasons,
+            )
+            continue
+        # 같은 문서의 HEAD와 승인 대기 버전이 둘 다 걸리면 하나로 합친다
+        item.reasons = sorted(set(item.reasons) | set(reasons))
+        item.pending = item.pending or bool(is_pending)
+        if is_head:
+            item.name = version.name
+            item.version_number = version.version_number
+    return list(found.values())
+
+
+async def _safe_duplicates(*args) -> list[DuplicateDocument]:
+    # 경고용 조회라 실패해도 업로드는 그대로 성공시킨다
+    try:
+        return await _find_duplicates(*args)
+    except Exception:
+        logger.exception("중복 문서 조회 실패")
+        return []
 
 
 def _document_key(key: str, company_id: int, *, area: str | None = None) -> str:
@@ -436,7 +491,12 @@ async def upload_document_file(
         # 사용자가 문서·승인자를 고르는 동안 미리 파싱한다. 최적화라 등록에 실패해도 분석 때 워커가 다시 한다
         await _send_task(PREPARE_TASK, key, file_hash)
         return DocumentUploadResponse(
-            upload_id=upload_id, original_filename=filename, file_size=size
+            upload_id=upload_id,
+            original_filename=filename,
+            file_size=size,
+            duplicates=await _safe_duplicates(
+                db, project_id, current_user, filename, file_hash
+            ),
         )
     except Exception:
         if saved_key is not None:

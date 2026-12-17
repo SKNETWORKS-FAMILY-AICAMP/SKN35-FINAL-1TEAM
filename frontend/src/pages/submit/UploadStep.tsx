@@ -1,7 +1,13 @@
 import { useState, type DragEvent } from 'react'
 import { Link } from 'react-router'
 
-import { SCOPE_DESC, SCOPE_OPTIONS, type DocumentSummary, type Scope } from '../../api/documents'
+import {
+  SCOPE_DESC,
+  SCOPE_OPTIONS,
+  type DocumentSummary,
+  type DuplicateDocument,
+  type Scope,
+} from '../../api/documents'
 import type { Approver } from '../../api/project'
 import type { ApprovalMode, SubmissionMode } from '../../api/submissions'
 import SelectBox from '../../components/SelectBox'
@@ -9,10 +15,6 @@ import DocumentPicker from './DocumentPicker'
 
 const ACCEPTED_EXTENSIONS = ['pdf', 'docx', 'pptx', 'hwp', 'hwpx', 'xlsx', 'md', 'txt']
 const PROJECT_DOC_PREVIEW = 4
-
-// 서버와 같은 기준으로 비교한다: macOS 파일명(NFD)과 대소문자 차이는 같은 이름으로 본다
-const sameDocumentName = (a: string, b: string) =>
-  a.normalize('NFC').toLowerCase() === b.normalize('NFC').toLowerCase()
 
 const EXT_ICON: Record<string, string> = {
   docx: 'ri-file-word-2-line',
@@ -23,6 +25,7 @@ const EXT_ICON: Record<string, string> = {
 }
 
 const CHECKLIST = [
+  '새 버전은 문서 소유 팀만 올릴 수 있습니다 (PM은 모든 문서).',
   '같은 문서에 승인 요청이 있으면 새로 제출할 수 없습니다.',
   'AI가 영향 있다고 본 팀은 기본으로 알림 대상에 들어갑니다.',
   '변경된 기준의 적용 시점을 함께 적어두세요.',
@@ -37,12 +40,24 @@ function formatSize(bytes: number) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
+// 올린 파일과 이름이 비슷한 다른 팀 문서. 소유 팀만 새 버전을 올릴 수 있어 누구에게 요청할지 알린다
+export interface OtherTeamMatch {
+  doc: DocumentSummary
+  contactRole: 'PL' | 'PM' // 팀 문서면 그 팀 PL, 팀 없는 PM 문서면 PM
+  contacts: string[]
+}
+
 interface UploadStepProps {
   file: File | null
   mode: SubmissionMode
   projectDocuments: DocumentSummary[]
   baseDocuments: DocumentSummary[] // 새 버전을 올릴 수 있는 문서 (PM 은 전체, 그 외는 내 팀)
   ownTeamOnly: boolean // PM 이 아니면 내 팀 문서만 기준 문서로 고를 수 있다
+  otherTeamMatch: OtherTeamMatch | undefined
+  documentsState: 'loading' | 'error' | 'ready' // 문서 목록 상태. 받기 전에는 제출하지 않는다
+  onRetryDocuments: () => void
+  sameFileDocs: DuplicateDocument[] // 올린 파일과 바이트가 같은 기존 문서
+  nameDuplicate: DuplicateDocument | undefined // 새 문서 자리에서 이름이 같은 문서
   selectedDoc: DocumentSummary | undefined
   approvers: Approver[]
   approverId: number | null
@@ -105,6 +120,11 @@ function UploadStep({
   projectDocuments,
   baseDocuments,
   ownTeamOnly,
+  otherTeamMatch,
+  documentsState,
+  onRetryDocuments,
+  sameFileDocs,
+  nameDuplicate,
   selectedDoc,
   approvers,
   approverId,
@@ -128,10 +148,11 @@ function UploadStep({
   const [dragging, setDragging] = useState(false)
   const [fileError, setFileError] = useState('')
   // 새 문서로 올리려는 파일과 이름이 같은 문서가 있으면 알린다. 막지는 않고, 새 버전으로 올릴지 사용자가 고른다
-  const duplicateDoc =
-    mode === 'new' && file
-      ? baseDocuments.find((doc) => sameDocumentName(doc.name, file.name))
-      : undefined
+  const duplicateDoc = mode === 'new' && file ? nameDuplicate : undefined
+  // '새 버전으로 올리기'는 승인된 HEAD 가 있고 내가 고를 수 있는 문서일 때만
+  const duplicateTarget = duplicateDoc
+    ? baseDocuments.find((d) => d.documentId === duplicateDoc.document_id)
+    : undefined
   const docScope = ownTeamOnly ? '내 팀' : '프로젝트'
 
   const selectFile = (next: File | undefined) => {
@@ -243,20 +264,62 @@ function UploadStep({
           </p>
         )}
 
+        {sameFileDocs.length > 0 && (
+          <div
+            role="alert"
+            className="mt-3 flex items-start gap-2 rounded-md border border-amber-400/30 bg-amber-400/10 px-3 py-2.5 text-caption leading-relaxed text-amber-200"
+          >
+            <i className="ri-file-copy-2-line mt-px text-body text-amber-400" aria-hidden />
+            <span>
+              이미 등록된 문서와 같은 파일입니다:{' '}
+              {sameFileDocs
+                .map(
+                  (d) =>
+                    `'${d.name}' (${d.team} · ${d.version_number != null ? `HEAD v${d.version_number}` : '첫 승인 대기 중'})`,
+                )
+                .join(', ')}
+              . 고친 파일을 올린 게 맞는지 확인하세요.
+            </span>
+          </div>
+        )}
+
+        {otherTeamMatch && (
+          <div
+            role="note"
+            className="mt-3 flex items-start gap-2 rounded-md border border-primary-500/30 bg-primary-500/[0.06] px-3 py-2.5 text-caption leading-relaxed text-foreground-300"
+          >
+            <i className="ri-information-line mt-px text-body text-primary-300" aria-hidden />
+            <span>
+              {otherTeamMatch.doc.team} 문서 '{otherTeamMatch.doc.name}'와 이름이 비슷합니다. 다른
+              팀 문서는 소유 팀만 새 버전을 올릴 수 있습니다. 수정이 필요하면{' '}
+              {otherTeamMatch.contacts.length > 0
+                ? `${otherTeamMatch.contactRole === 'PM' ? 'PM' : `${otherTeamMatch.doc.team} PL`} ${otherTeamMatch.contacts.join(', ')}에게`
+                : otherTeamMatch.contactRole === 'PM'
+                  ? 'PM에게'
+                  : `${otherTeamMatch.doc.team}에`}{' '}
+              요청하세요. 다른 문서라면 새 문서로 등록하면 됩니다.
+            </span>
+          </div>
+        )}
+
         <div className="mt-5">
           <p className="text-caption uppercase tracking-[0.18em] text-foreground-600">문서 연결</p>
           <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
             <ModeOption
               selected={mode === 'existing'}
-              disabled={baseDocuments.length === 0}
+              disabled={documentsState === 'ready' && baseDocuments.length === 0}
               title="기존 문서의 새 버전"
               // 새 문서 모드에서는 selectedDoc 이 비어 있다. '문서 없음'은 고를 수 있는 문서 개수로만 판단한다
               desc={
-                baseDocuments.length === 0
-                  ? `${docScope} 문서가 아직 없습니다`
-                  : selectedDoc
-                    ? `${selectedDoc.name} · HEAD v${selectedDoc.version} → v${selectedDoc.version + 1}`
-                    : `${docScope} 문서 ${baseDocuments.length}개 중 선택`
+                documentsState === 'loading'
+                  ? '문서 목록을 불러오는 중'
+                  : documentsState === 'error'
+                    ? '문서 목록을 불러오지 못했습니다'
+                    : baseDocuments.length === 0
+                      ? `${docScope} 문서가 아직 없습니다`
+                      : selectedDoc
+                        ? `${selectedDoc.name} · HEAD v${selectedDoc.version} → v${selectedDoc.version + 1}`
+                        : `${docScope} 문서 ${baseDocuments.length}개 중 선택`
               }
               onClick={() => onModeChange('existing')}
             />
@@ -268,7 +331,24 @@ function UploadStep({
             />
           </div>
 
-          {mode === 'existing' ? (
+          {documentsState === 'loading' ? (
+            <p className="mt-3 flex items-center gap-1.5 text-caption text-foreground-500">
+              <i className="ri-loader-4-line animate-spin text-body" aria-hidden />
+              문서 목록을 불러오는 중입니다. 목록을 받은 뒤 제출할 수 있습니다.
+            </p>
+          ) : documentsState === 'error' ? (
+            <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-red-300">
+              <i className="ri-error-warning-line text-body" aria-hidden />
+              문서 목록을 불러오지 못해 기존 문서 여부를 확인할 수 없습니다.
+              <button
+                type="button"
+                onClick={onRetryDocuments}
+                className="cursor-pointer text-primary-300 underline-offset-2 hover:text-primary-200 hover:underline"
+              >
+                다시 불러오기
+              </button>
+            </p>
+          ) : mode === 'existing' ? (
             <>
               <DocumentPicker
                 documents={baseDocuments}
@@ -293,24 +373,34 @@ function UploadStep({
             <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-amber-400/30 bg-amber-400/10 px-3 py-2.5 text-caption leading-relaxed text-amber-200">
               <span className="flex flex-1 items-start gap-1.5">
                 <i className="ri-error-warning-line mt-px text-body text-amber-400" />
-                <span>
-                  같은 이름의 문서가 있습니다 ({duplicateDoc.team} · HEAD v{duplicateDoc.version}).
-                  같은 문서를 고친 파일이면 새 버전으로 올려야 변경이 추적됩니다. 다른 문서라면
-                  그대로 새 문서로 등록해도 됩니다.
-                </span>
+                {duplicateDoc.version_number == null ? (
+                  <span>
+                    이름이 같은 새 문서 '{duplicateDoc.name}'({duplicateDoc.team})가 첫 승인을
+                    기다리고 있습니다. 같은 문서라면 승인된 뒤 새 버전으로 올리세요. 다른 문서라면
+                    그대로 새 문서로 등록해도 됩니다.
+                  </span>
+                ) : (
+                  <span>
+                    같은 이름의 문서가 있습니다 ('{duplicateDoc.name}' · {duplicateDoc.team} · HEAD
+                    v{duplicateDoc.version_number}). 같은 문서를 고친 파일이면 새 버전으로 올려야
+                    변경이 추적됩니다. 다른 문서라면 그대로 새 문서로 등록해도 됩니다.
+                  </span>
+                )}
               </span>
-              <button
-                type="button"
-                disabled={duplicateDoc.pending}
-                title={duplicateDoc.pending ? '이 문서는 승인 대기 중입니다' : undefined}
-                onClick={() => {
-                  onDocumentChange(duplicateDoc.id)
-                  onModeChange('existing')
-                }}
-                className="cursor-pointer whitespace-nowrap rounded-md border border-amber-400/40 px-2.5 py-1 font-medium text-amber-100 transition hover:bg-amber-400/15 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {duplicateDoc.pending ? '승인 대기 중' : '새 버전으로 올리기'}
-              </button>
+              {duplicateTarget && (
+                <button
+                  type="button"
+                  disabled={duplicateTarget.pending}
+                  title={duplicateTarget.pending ? '이 문서는 승인 대기 중입니다' : undefined}
+                  onClick={() => {
+                    onDocumentChange(duplicateTarget.id)
+                    onModeChange('existing')
+                  }}
+                  className="cursor-pointer whitespace-nowrap rounded-md border border-amber-400/40 px-2.5 py-1 font-medium text-amber-100 transition hover:bg-amber-400/15 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {duplicateTarget.pending ? '승인 대기 중' : '새 버전으로 올리기'}
+                </button>
+              )}
             </div>
           ) : (
             <p className="mt-3 flex items-center gap-1.5 text-caption leading-relaxed text-foreground-500">
@@ -411,6 +501,7 @@ function UploadStep({
               !uploaded ||
               (approvalMode === 'approver' && !approverId) ||
               submitting ||
+              documentsState !== 'ready' ||
               (mode === 'existing' && (!selectedDoc || selectedDoc.pending))
             }
             onClick={onStart}

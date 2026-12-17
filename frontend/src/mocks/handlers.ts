@@ -5,7 +5,6 @@ import type {
   DocumentAccessLog,
   AnalysisStatus,
   ApprovalPolicy,
-  ChangeRequest,
   TeamResponse,
   VersionAnalysis,
 } from '../api/documents'
@@ -13,7 +12,6 @@ import type { TeamCreateFromInvitation } from '../api/project'
 import {
   accounts,
   auditLogs,
-  changeRequests,
   invitations,
   projectOverview,
   analysisChanges,
@@ -130,8 +128,25 @@ async function uploadDocumentFile(request: Request) {
   }
   const uploadId = crypto.randomUUID()
   preparedFiles.set(uploadId, { fileName: file.name, size: file.size })
+  // 실서버는 파일 해시도 비교한다. 목업은 이름만 (확장자 제외, NFC·대소문자 무시)
+  const stem = (name: string) =>
+    name
+      .normalize('NFC')
+      .replace(/\.[^.]+$/, '')
+      .toLowerCase()
+  const duplicates = documents
+    .filter((d) => stem(d.name) === stem(file.name))
+    .map((d) => ({
+      document_id: d.documentId,
+      name: d.name,
+      team: d.team,
+      project_team_id: d.projectTeamId,
+      version_number: d.version,
+      pending: d.pending,
+      reasons: ['SAME_NAME'],
+    }))
   return HttpResponse.json(
-    { upload_id: uploadId, original_filename: file.name, file_size: file.size },
+    { upload_id: uploadId, original_filename: file.name, file_size: file.size, duplicates },
     { status: 202 },
   )
 }
@@ -1119,41 +1134,6 @@ export const pendingHandlers = [
           reason,
         },
       })
-      return noContent()
-    },
-  ),
-
-  http.get<{ docId: string }>(`${API}/documents/:docId/change-requests`, ({ params }) =>
-    HttpResponse.json(changeRequests.filter((r) => r.doc_id === params.docId)),
-  ),
-  http.post<{ docId: string }, { paragraph: string | null; message: string }>(
-    `${API}/documents/:docId/change-requests`,
-    async ({ params, request }) => {
-      const member = getMockMember(request)
-      const { paragraph, message } = await request.json()
-      if (!message?.trim()) {
-        return HttpResponse.json({ detail: '요청 내용을 입력해 주세요.' }, { status: 400 })
-      }
-      const created: ChangeRequest = {
-        id: `cr-${Date.now()}`,
-        doc_id: params.docId,
-        paragraph,
-        message: message.trim(),
-        requester: member?.name ?? '',
-        requester_team: member?.team ?? '',
-        status: '요청됨',
-        created_at: new Date().toISOString(),
-      }
-      changeRequests.unshift(created)
-      return HttpResponse.json(created, { status: 201 })
-    },
-  ),
-  http.patch<{ docId: string; requestId: string }>(
-    `${API}/documents/:docId/change-requests/:requestId`,
-    ({ params }) => {
-      const target = changeRequests.find((r) => r.id === params.requestId)
-      if (!target) return notFound()
-      target.status = '닫힘'
       return noContent()
     },
   ),

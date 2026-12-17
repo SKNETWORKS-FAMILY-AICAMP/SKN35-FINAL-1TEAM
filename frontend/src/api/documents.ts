@@ -102,7 +102,7 @@ function clip(text: string) {
   return flat.length > LABEL_MAX ? `${flat.slice(0, LABEL_MAX)}…` : flat
 }
 
-// 사이드바 "변경 요약"·변경 요청 창의 한 줄: 표 행이면 바뀐 첫 칸, 아니면 문단 앞부분
+// 사이드바 "변경 요약"의 한 줄: 표 행이면 바뀐 첫 칸, 아니면 문단 앞부분
 export function changeItemsOf(view: ChangeView): ChangeItem[] {
   return view.hunks.flatMap((hunk) =>
     hunk.paragraphs.flatMap((p) => {
@@ -538,10 +538,23 @@ export function startDocumentAnalysis(body: StartAnalysisBody) {
 
 // POST /documents/upload-document 응답. 가드레일(형식·크기·매크로·악성 파일)을 통과하면 바로 돌아오고,
 // 파싱·개인정보 마스킹·인젝션 검사는 뒤에서(Celery) 이어서 한다. 걸리면 400 + detail
+// 업로드한 파일과 겹치는 기존 문서 = backend DuplicateDocument. 막지 않고 경고만 한다
+export interface DuplicateDocument {
+  document_id: number
+  name: string
+  team: string // 팀 없는 문서는 "PM 문서"
+  project_team_id: number | null
+  version_number: number | null // 승인된 HEAD 버전. 첫 승인 전의 새 문서면 null
+  pending: boolean // 승인 대기 중인 버전이 있음
+  // SAME_FILE: 파일 바이트가 같음 · SAME_NAME: 이름이 같음 (확장자 제외, 첫 승인 전 새 문서 포함)
+  reasons: ('SAME_FILE' | 'SAME_NAME')[]
+}
+
 export interface UploadResponse {
   upload_id: string
   original_filename: string
   file_size: number
+  duplicates?: DuplicateDocument[]
 }
 
 // 파일을 고르자마자 올린다. 사용자가 문서·승인자를 고르는 동안 서버가 미리 읽어 두어 분석 대기 시간을 줄인다
@@ -593,41 +606,5 @@ export function updateImpactTeams(docId: string, teams: string[], reason: string
   return request<void>(`/documents/${docId}/impact-teams`, {
     method: 'PUT',
     body: JSON.stringify({ teams, reason }),
-  })
-}
-
-// 변경 요청: 알림을 받은 팀이 문서 작성자에게 수정을 요청 (기획서 5-4). 댓글·승인 절차는 없다
-export type ChangeRequestStatus = '요청됨' | '반영됨' | '닫힘'
-
-export interface ChangeRequest {
-  id: string
-  doc_id: string
-  paragraph: string | null // 관련 문단 (없으면 문서 전체)
-  message: string
-  requester: string
-  requester_team: string
-  status: ChangeRequestStatus
-  created_at: string
-}
-
-export const changeRequestQueries = {
-  ofDocument: (docId: string) =>
-    queryOptions({
-      queryKey: ['documents', docId, 'change-requests'],
-      queryFn: () => request<ChangeRequest[]>(`/documents/${docId}/change-requests`),
-    }),
-}
-
-export function createChangeRequest(docId: string, paragraph: string | null, message: string) {
-  return request<ChangeRequest>(`/documents/${docId}/change-requests`, {
-    method: 'POST',
-    body: JSON.stringify({ paragraph, message }),
-  })
-}
-
-export function closeChangeRequest(docId: string, requestId: string) {
-  return request<void>(`/documents/${docId}/change-requests/${requestId}`, {
-    method: 'PATCH',
-    body: JSON.stringify({ status: '닫힘' }),
   })
 }
