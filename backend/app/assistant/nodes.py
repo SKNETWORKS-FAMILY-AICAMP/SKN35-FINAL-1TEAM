@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import re
 
-from langgraph.config import get_stream_writer
 from langgraph.runtime import Runtime
 
 from app.assistant import llm
@@ -392,8 +391,7 @@ def _material_text(material: dict) -> str:
 
 
 async def generate(state: ChatState) -> dict:
-    """근거로 LLM이 답한다. 결과 없음(도구)은 LLM 없이 도구 문장 그대로.
-    답 글자는 스트림 작성기로 내보낸다 (검증 전. 확정 답은 그래프가 끝난 뒤 라우터가 final로 보낸다)."""
+    """근거로 LLM이 답한다. 결과 없음(도구)은 LLM 없이 도구 문장 그대로."""
     attempts = state.get("generate_attempts", 0) + 1
     result = state.get("tool_result") or {}
     if state.get("intent") != "doc_qa" and result.get("empty"):
@@ -406,16 +404,11 @@ async def generate(state: ChatState) -> dict:
         }
 
     materials, sources, common = build_materials(state)
-    # 스트리밍(/ask/stream)일 때 답 글자를 화면에 바로 보낸다. ainvoke(/ask)에서는 아무것도 하지 않는다
-    write = get_stream_writer()
-    if attempts > 1:
-        write({"event": "reset"})  # 검증에 실패한 앞 답을 화면에서 지운다
     output = await llm.answer(
         asked(state),
         materials,
         feedback=state.get("feedback", []),
         effort=DOC_QA_EFFORT if state.get("intent") == "doc_qa" else TOOL_EFFORT,
-        on_delta=lambda text: write({"event": "delta", "text": text}),
     )
     base = {
         "generate_attempts": attempts,
@@ -455,7 +448,7 @@ def unsupported_values(answer: str, evidence: str) -> list[str]:
     for token in _NUMBER.findall(_VERSION.sub(" ", _ID.sub(" ", body))):
         value = _normalize(token)
         # 숫자 경계로 찾는다: '7만'의 7이 '70000' 안에 있다고 통과시키지 않는다
-        found = re.search(rf"(?<![\d.]){re.escape(value)}(?![\d])", normalized)
+        found = re.search(rf"(?<![\d.]){re.escape(value)}(?!\d|\.\d)", normalized)
         if value and not found and token not in missing:
             missing.append(token)
     return missing
@@ -468,7 +461,7 @@ def citations_valid(answer: str, source_count: int) -> bool:
 
 
 async def verify_answer(state: ChatState) -> dict:
-    """출처 번호와 값(ID·버전·숫자)이 근거에 있는지 코드로 검사한다. 실패하면 이유를 feedback으로 넘긴다."""
+    """출처 번호와 값을 대조한 뒤, 인용이 답변의 의미를 뒷받침하는지 검사한다."""
     if state.get("llm_failed") or state.get("insufficient"):
         return {"verified": False}
     sources = state.get("sources", [])
@@ -483,11 +476,13 @@ async def verify_answer(state: ChatState) -> dict:
             "feedback": ["출처 번호 [n]이 없거나 materials에 없는 번호를 썼습니다."],
         }
     # 질문은 사용자가 직접 입력한 것만 근거로 인정한다 (독립 질문에 들어간 앞 답의 값은 이번 근거에 있어야 한다)
+    cited_evidence = state.get("evidence", [])
+    common_evidence = state.get("common_evidence", "")
     evidence = " ".join(
         [
-            *state.get("evidence", []),
+            *cited_evidence,
             state["question"],
-            state.get("common_evidence", ""),
+            common_evidence,
         ]
     )
     missing = unsupported_values(answer, evidence)
@@ -495,6 +490,14 @@ async def verify_answer(state: ChatState) -> dict:
         return {
             "verified": False,
             "feedback": [f"근거에 없는 값: {', '.join(missing)}"],
+        }
+    supported = await llm.check_grounding(answer, cited_evidence, common_evidence)
+    if supported is None:
+        return {"verified": False, "llm_failed": True}
+    if not supported:
+        return {
+            "verified": False,
+            "feedback": ["인용한 근거가 뒷받침하는 사실만 답변하세요. 조건과 부정 표현을 확인하세요."],
         }
     return {"verified": True, "feedback": []}
 
