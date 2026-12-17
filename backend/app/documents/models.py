@@ -135,6 +135,48 @@ class DocumentApproval(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class VersionTeamImpact(Base):
+    """버전 × 팀 영향 판정. AI 판정(ai_*)과 사람이 확정한 값(final_*)을 한 줄에 남긴다.
+
+    승인 요청 때 제출자의 선택으로 한 줄씩 쓰고, 승인권자가 승인 전에 팀을 바꾸면 바뀐 팀만 새 줄을 쌓는다
+    (같은 ai_* 복사, decided_by = 승인권자). 팀의 최신 확정은 impact_id가 가장 큰 줄이다.
+    AI 판정이 없으면(판정 실패·경미한 변경·바뀐 내용 없음) 줄을 만들지 않는다 → 비교할 AI 제안이 없다.
+    AI와 사람 값이 다른 줄이 '추가/제외' 기록이고, 다음 판정의 과거 기록(past_decisions) 재료가 된다."""
+
+    __tablename__ = "version_team_impact"
+    __table_args__ = (
+        CheckConstraint(
+            "(final_affected IS NULL) = (decided_by IS NULL)"
+            " AND (final_affected IS NULL) = (decided_at IS NULL)",
+            name="ck_impact_decided",
+        ),
+        Index("ix_version_team_impact_latest", "version_id", "project_team_id", "ai_judged_at"),
+        Index("ix_version_team_impact_team", "project_team_id"),
+    )
+
+    impact_id: Mapped[int] = mapped_column(primary_key=True)
+    version_id: Mapped[int] = mapped_column(ForeignKey("document_version.version_id"))
+    project_team_id: Mapped[int] = mapped_column(ForeignKey("project_team.project_team_id"))
+    ai_affected: Mapped[YN] = mapped_column(Enum(YN, name="yn"))
+    ai_confidence: Mapped[str] = mapped_column(Enum("높음", "보통", "낮음", name="impact_confidence"))
+    ai_reason: Mapped[str | None] = mapped_column(Text)
+    # change_nos, shared_entities, reference_path, change_locations
+    ai_evidence: Mapped[dict] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), default=dict, server_default="{}"
+    )
+    ai_source: Mapped[str] = mapped_column(
+        Enum("llm", "fallback", "truncated", name="impact_source"), default="llm", server_default="llm"
+    )
+    ai_model: Mapped[str] = mapped_column(String(100))
+    ai_prompt_version: Mapped[str] = mapped_column(String(50))
+    ai_prompt_hash: Mapped[str] = mapped_column(String(8))
+    ai_judged_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    final_affected: Mapped[YN | None] = mapped_column(Enum(YN, name="yn"))
+    decided_by: Mapped[int | None] = mapped_column(ForeignKey("project_member.project_member_id"))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    exclude_reason: Mapped[str | None] = mapped_column(Text)
+
+
 class DocumentChunk(Base):
     """문서 청크와 임베딩 벡터를 저장하는 테이블 (문서, 챗봇·MCP 검색용)"""
 
