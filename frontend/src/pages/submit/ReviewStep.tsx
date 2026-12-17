@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import type { VersionAnalysis } from '../../api/documents'
 import type {
@@ -13,10 +13,11 @@ import Badge from '../../components/Badge'
 import { Skeleton } from '../../components/QueryState'
 import ChangeList, { ChangeStats } from '../../components/ChangeList'
 
+// AI 확신 = AI가 고른 판단(영향 있음/없음)을 얼마나 확신하는지. 영향의 크기가 아니다
 const CONFIDENCE_CLASS: Record<NonNullable<ImpactCandidate['confidence']>, string> = {
-  높음: 'text-accent-300',
-  보통: 'text-amber-300',
-  낮음: 'bg-background-700/70 text-foreground-400',
+  높음: 'border-accent-500/25 text-accent-300',
+  보통: 'border-amber-400/25 text-amber-300',
+  낮음: 'border-background-600/70 bg-background-700/60 text-foreground-400',
 }
 
 const CONFIDENCE_RANK: Record<NonNullable<ImpactCandidate['confidence']> | 'none', number> = {
@@ -27,6 +28,48 @@ const CONFIDENCE_RANK: Record<NonNullable<ImpactCandidate['confidence']> | 'none
 }
 
 const SUMMARY_MAX = 500
+
+// 판정 근거. 2줄을 넘으면 말줄임하고 그때만 '더 보기/접기'를 보여 준다.
+// 버튼은 행(체크 영역) 안에 있으므로 눌러도 체크가 바뀌지 않게 클릭 전파를 막는다
+function TeamReason({ text }: { text: string }) {
+  const ref = useRef<HTMLSpanElement>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [overflowing, setOverflowing] = useState(false)
+
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el || expanded) return
+    const measure = () => setOverflowing(el.scrollHeight > el.clientHeight + 1)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [text, expanded])
+
+  return (
+    <span className="mt-1 block">
+      <span
+        ref={ref}
+        className={`text-small leading-relaxed text-foreground-500 ${expanded ? 'block' : 'line-clamp-2'}`}
+      >
+        {text}
+      </span>
+      {(overflowing || expanded) && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={(e) => {
+            e.stopPropagation()
+            setExpanded((open) => !open)
+          }}
+          className="mt-0.5 cursor-pointer text-caption text-primary-300 underline-offset-2 transition hover:text-primary-200 hover:underline"
+        >
+          {expanded ? '접기' : '더 보기'}
+        </button>
+      )}
+    </span>
+  )
+}
 
 // 영향 팀 판정(LLM, 보통 ~30초) 대기 화면. 실제 진행률이 없어 퍼센트 막대 대신 경과 시간과 팀 줄 자리 표시를 보여 준다
 function TeamsLoading() {
@@ -169,11 +212,19 @@ function ReviewStep({
 
   const included = teams.filter((t) => t.checked)
   const excluded = teams.filter((t) => !t.checked)
-  // 화면 순서: 확신도 높음 → 보통 → 낮음 → 없음(판정 실패). 같은 확신도 안에서는 판정 순서를 유지한다
-  const sortedTeams = [...teams].sort(
-    (a, b) => CONFIDENCE_RANK[a.confidence ?? 'none'] - CONFIDENCE_RANK[b.confidence ?? 'none'],
-  )
   const judgeError = impact?.teamsReady ? (impact.teamsError ?? null) : null
+  // AI 판단(영향 있음/없음)은 체크와 따로 본다. 체크는 제출자가 바꿀 수 있어서 판정 원본(impact.impactTeams)을 기준으로 한다.
+  // 판정 실패면 AI 판단이 없다 (undefined)
+  const aiAffected = new Map(
+    judgeError ? [] : (impact?.impactTeams ?? []).map((t) => [t.name, t.checked] as const),
+  )
+  // 화면 순서: AI 판단 영향 있음 → 없음, 그 안에서 AI 확신 높음 → 보통 → 낮음. 같으면 판정 순서를 유지한다
+  const aiRank = (name: string) => (aiAffected.get(name) === false ? 1 : 0)
+  const sortedTeams = [...teams].sort(
+    (a, b) =>
+      aiRank(a.name) - aiRank(b.name) ||
+      CONFIDENCE_RANK[a.confidence ?? 'none'] - CONFIDENCE_RANK[b.confidence ?? 'none'],
+  )
   const needsNoImpactConfirm =
     approvalMode !== 'minor' && judgeError != null && included.length === 0
 
@@ -292,39 +343,47 @@ function ReviewStep({
             >
               {sortedTeams.map((team) => (
                 <li key={team.name}>
-                  {/* 행 전체가 체크 영역이다 (체크 해제 = 알림 제외) */}
-                  <button
-                    type="button"
-                    role="checkbox"
-                    aria-checked={team.checked}
-                    aria-label={`${team.name} 알림 대상`}
+                  {/* 행 전체가 체크 영역이다 (체크 해제 = 알림 제외). 키보드는 체크박스 버튼으로 바꾼다.
+                      행을 버튼으로 두면 안에 '더 보기' 버튼을 넣을 수 없어 div로 둔다 */}
+                  <div
                     onClick={() => setChecked(team.name, !team.checked)}
                     className={`flex w-full cursor-pointer items-start gap-2.5 rounded-md border p-3 text-left transition ${team.checked ? 'border-primary-500/30 bg-primary-500/[0.05] hover:border-primary-500/50' : 'border-background-700/70 bg-background-800/20 opacity-85 hover:border-background-500 hover:opacity-100'}`}
                   >
-                    <span
-                      aria-hidden
-                      className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border transition ${team.checked ? 'border-primary-400 bg-primary-400 text-background-950' : 'border-background-500 text-transparent'}`}
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={team.checked}
+                      aria-label={`${team.name} 알림 대상`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setChecked(team.name, !team.checked)
+                      }}
+                      className={`mt-0.5 flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-sm border transition ${team.checked ? 'border-primary-400 bg-primary-400 text-background-950' : 'border-background-500 text-transparent'}`}
                     >
                       <i className="ri-check-line text-small" />
-                    </span>
+                    </button>
                     <span className="block min-w-0 flex-1">
                       <span className="flex flex-wrap items-center gap-1.5">
                         <span className="text-lead text-foreground-100">{team.name}</span>
-                        {team.confidence && (
+                        {aiAffected.has(team.name) && (
                           <span
-                            className={`rounded-sm px-1.5 py-0.5 text-caption uppercase tracking-wider ${CONFIDENCE_CLASS[team.confidence]}`}
+                            className={`rounded-sm border px-1.5 py-0.5 text-caption ${aiAffected.get(team.name) ? 'border-primary-500/30 bg-primary-500/10 text-primary-200' : 'border-background-600/70 text-foreground-400'}`}
                           >
-                            확신도 {team.confidence}
+                            {aiAffected.get(team.name) ? '영향 있음' : '영향 없음'}
+                          </span>
+                        )}
+                        {team.confidence && aiAffected.has(team.name) && (
+                          <span
+                            title="AI가 영향 있음/없음 판단을 얼마나 확신하는지입니다"
+                            className={`rounded-sm border px-1.5 py-0.5 text-caption ${CONFIDENCE_CLASS[team.confidence]}`}
+                          >
+                            AI 확신 {team.confidence}
                           </span>
                         )}
                       </span>
-                      {team.reason && (
-                        <span className="mt-1 block text-small leading-relaxed text-foreground-500">
-                          {team.reason}
-                        </span>
-                      )}
+                      {team.reason && <TeamReason text={team.reason} />}
                     </span>
-                  </button>
+                  </div>
                 </li>
               ))}
             </ul>
