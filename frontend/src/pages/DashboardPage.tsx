@@ -1,5 +1,4 @@
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
 import { Link } from 'react-router'
 
 import { documentQueries } from '../api/documents'
@@ -10,8 +9,10 @@ import {
   projectQueries,
   type ProjectMetric,
 } from '../api/project'
+import MyTasks from '../components/MyTasks'
 import RecentUpdates from '../components/RecentUpdates'
 import { useCurrentUser } from '../hooks/useAuth'
+import Page from '../components/Page'
 
 const METRIC_LINKS: Partial<Record<ProjectMetric['key'], string>> = {
   headDocuments: '/documents',
@@ -19,207 +20,164 @@ const METRIC_LINKS: Partial<Record<ProjectMetric['key'], string>> = {
   confirmRate: '/notifications',
 }
 
-const RECENT_DAYS = 7
-const DAY_MS = 24 * 60 * 60 * 1000
+const SENT_PREVIEW = 5
 
 function DashboardPage() {
   const { project } = useCurrentUser()
   const { data: documents = [] } = useQuery(documentQueries.list(project.project_id))
   // 팀 확인률은 백엔드 API가 없어 아직 목업 지표(/projects/{id}/metrics)에서 받는다
   const { data: metrics = [] } = useQuery(projectQueries.metrics(project.project_id))
-  const { data: approvals = [] } = useQuery(projectQueries.pendingApprovals(project.project_id))
-  const { data: changes = [] } = useQuery(notificationQueries.confirmedChanges())
-  // 종 아이콘·알림 페이지와 같은 목록 (GET /notifications)
-  const { data: received = [] } = useQuery(notificationQueries.received())
+  const approvalsQuery = useQuery(projectQueries.pendingApprovals(project.project_id))
+  const approvals = approvalsQuery.data ?? []
+  // 내가 제출해 승인된 변경과 영향 팀 확인 현황 (GET /notifications/sent, 알림 페이지 보낸 변경 탭과 같은 목록)
+  const { data: sent = [] } = useQuery(notificationQueries.sent())
+  const changes = sent.slice(0, SENT_PREVIEW)
+  // 종 아이콘과 같은 미확인 조회 (GET /notifications?unread_only=true)
+  const unreadQuery = useQuery(notificationQueries.unread())
+  const unread = unreadQuery.data ?? []
 
-  // HEAD 문서 수는 GET /documents 로, 승인 대기 수는 아래 목록과 같은 승인 대기 API로 센다
-  const [since] = useState(() => Date.now() - RECENT_DAYS * DAY_MS)
-  const recentCount = documents.filter((d) => d.updatedAtTime >= since).length
-  // GET /documents 에는 아직 승인 안 된 새 문서가 없어 pending 으로 세면 0이 된다
-  const pendingCount = approvals.length
+  // HEAD 문서 수는 GET /documents 로, 승인 대기 수는 승인 대기 API로 센다
+  // (GET /documents 에는 아직 승인 안 된 새 문서가 없어 pending 으로 세면 0이 된다)
   const computedMetrics: ProjectMetric[] = [
     {
       key: 'headDocuments',
-      label: '승인된 HEAD 문서',
+      label: 'HEAD 문서',
       value: String(documents.length),
       unit: '건',
-      hint: `최근 ${RECENT_DAYS}일 ${recentCount}건 반영`,
+      hint: '',
     },
     {
       key: 'pendingApprovals',
       label: '승인 대기',
-      value: String(pendingCount),
+      value: String(approvals.length),
       unit: '건',
-      hint: '승인 요청이 걸린 문서',
+      hint: '',
     },
   ]
-  const visibleMetrics = [
-    ...computedMetrics,
-    ...metrics.filter((m) => m.key === 'confirmRate'),
-  ]
-  const unreadCount = received.filter((n) => n.unread).length
+  const visibleMetrics = [...computedMetrics, ...metrics.filter((m) => m.key === 'confirmRate')]
 
   return (
-    <div className="mx-auto w-full max-w-[1120px] space-y-16 pb-16 md:space-y-20">
-      <section className="animate-fade-up">
-        <p className="overline">
-          {project.name} · {PROJECT_STATUS_LABEL[project.status]} · {formatDate(project.created_at)}{' '}
-          시작
-        </p>
-        <div className="mt-6 flex flex-col gap-8 lg:flex-row lg:items-end lg:justify-between">
-          <div>
-            <h1 className="text-[34px] font-light leading-[1.1] tracking-[-0.035em] text-foreground-50 md:text-[46px]">
-              {project.name}
-            </h1>
-            <p className="mt-4 max-w-md text-subtitle leading-[1.85] text-foreground-400">
-              승인된 산출물만 기준(HEAD)이 되고, 확정된 변경은 영향 팀에 세 줄로 전달됩니다.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+    <Page
+      title={project.name}
+      meta={`${PROJECT_STATUS_LABEL[project.status]} · ${formatDate(project.created_at)} 시작`}
+      actions={
+        <dl className="flex divide-x divide-background-700/70 rounded-md border border-background-700/70 bg-background-900/40 sm:flex-none">
+          {visibleMetrics.map((metric) => (
             <Link
-              to="/documents"
-              className="flex h-10 cursor-pointer items-center whitespace-nowrap rounded-[3px] border border-background-600/80 px-4 text-body text-foreground-200 transition hover:border-background-500 hover:bg-background-800/60"
+              key={metric.key}
+              to={METRIC_LINKS[metric.key]!}
+              className="flex min-w-0 flex-1 cursor-pointer flex-col px-4 py-2.5 transition first:rounded-l-md last:rounded-r-md hover:bg-background-800/60 sm:min-w-[112px]"
             >
-              기준 문서
-            </Link>
-            <Link
-              to="/submit"
-              className="flex h-10 cursor-pointer items-center whitespace-nowrap rounded-[3px] bg-foreground-50 px-4 text-body font-medium text-background-950 transition hover:bg-foreground-100"
-            >
-              변경 제출
-            </Link>
-          </div>
-        </div>
-      </section>
-
-      <section className="grid grid-cols-1 gap-px overflow-hidden rounded-[3px] border border-background-700/70 bg-background-700/70 sm:grid-cols-3">
-        {visibleMetrics.map((metric, i) => (
-          <Link
-            key={metric.key}
-            to={METRIC_LINKS[metric.key]!}
-            style={{ animationDelay: `${i * 70}ms` }}
-            className="animate-fade-up cursor-pointer bg-background-950/70 px-6 py-8 transition hover:bg-background-900/70 md:px-7 md:py-10"
-          >
-            <p className="text-small uppercase tracking-[0.18em] text-foreground-500">
-              {metric.label}
-            </p>
-            <p className="mt-5 text-[46px] font-light leading-none tracking-[-0.05em] text-foreground-50 md:text-[54px]">
-              {metric.value}
-              <span className="ml-1.5 text-lead font-normal tracking-normal text-foreground-500">
-                {metric.unit}
-              </span>
-            </p>
-            <p className="mt-4 text-body text-foreground-500">{metric.hint}</p>
-          </Link>
-        ))}
-      </section>
-
-      <section>
-        <div className="flex flex-wrap items-end justify-between gap-3 border-b border-background-700/60 pb-5">
-          <div>
-            <h2 className="text-heading font-normal tracking-[-0.02em] text-foreground-50">
-              확정된 변경
-            </h2>
-            <p className="mt-2 text-body text-foreground-500">
-              승인 후 영향 팀에 발송된 알림과 확인 현황입니다.
-            </p>
-          </div>
-          <Link
-            to="/notifications"
-            className="flex cursor-pointer items-center gap-1 whitespace-nowrap text-body text-foreground-400 transition hover:text-primary-300"
-          >
-            알림 전체 <i className="ri-arrow-right-line" />
-          </Link>
-        </div>
-
-        <div>
-          {changes.map((change) => {
-            const doneCount = change.teams.filter((t) => t.state === 'done').length
-            const allDone = doneCount === change.teams.length
-
-            return (
-              <article
-                key={change.id}
-                className="group flex flex-col gap-4 border-b border-background-800/70 py-7 transition last:border-0 md:flex-row md:items-center md:justify-between md:gap-8"
-              >
-                <div className="min-w-0 md:flex-1">
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    {change.unread && (
-                      <span className="h-1.5 w-1.5 shrink-0 animate-pulse-dot rounded-full bg-red-400" />
-                    )}
-                    <Link
-                      to={`/documents/${change.docId}`}
-                      className="cursor-pointer truncate text-subtitle text-foreground-100 transition hover:text-primary-300"
-                    >
-                      {change.doc}
-                    </Link>
-                    <span className="text-small text-foreground-500">
-                      {change.from} → <span className="text-primary-300">{change.to}</span>
-                    </span>
-                    <span className="text-small text-foreground-600">{change.time}</span>
-                  </div>
-                  <p className="mt-2.5 line-clamp-1 text-lead leading-relaxed text-foreground-400">
-                    {change.summary[0]}
-                  </p>
-                </div>
-                <div className="flex shrink-0 items-center gap-6">
-                  <div className="flex flex-col items-end gap-1">
-                    <span
-                      className={`text-body ${allDone ? 'text-accent-400' : 'text-foreground-400'}`}
-                    >
-                      확인 {doneCount} / {change.teams.length}
-                    </span>
-                    <span className="text-small text-foreground-600">
-                      영향 팀 {change.teams.length}
-                    </span>
-                  </div>
-                  <Link
-                    to={`/documents/${change.docId}`}
-                    className="flex h-8 cursor-pointer items-center gap-1 whitespace-nowrap rounded-[3px] border border-background-700/80 px-3 text-small text-foreground-300 transition group-hover:border-background-500 hover:text-foreground-50"
-                  >
-                    변경 보기 <i className="ri-arrow-right-s-line text-lead" />
-                  </Link>
-                </div>
-              </article>
-            )
-          })}
-        </div>
-      </section>
-
-      <RecentUpdates projectId={project.project_id} className="max-w-3xl" />
-
-      <section className="max-w-3xl">
-        <div className="flex items-baseline justify-between gap-3">
-          <h2 className="text-title font-normal tracking-[-0.02em] text-foreground-50">
-            승인 대기
-          </h2>
-          <span className="text-small text-foreground-500">{approvals.length}건</span>
-        </div>
-        <ul className="mt-3">
-          {approvals.map((approval) => (
-            <li key={approval.id} className="border-b border-background-800/70 last:border-0">
-              <Link
-                to={`/versions/${approval.versionId}`}
-                className="flex cursor-pointer items-center justify-between gap-4 py-4 transition hover:text-primary-200"
-              >
-                <span className="min-w-0">
-                  <span className="block truncate text-lead text-foreground-200">
-                    {approval.doc} <span className="text-foreground-600">{approval.version}</span>
-                  </span>
-                  <span className="mt-1 block truncate text-small text-foreground-600">
-                    {approval.submitter} · {approval.team} · {approval.time}
-                  </span>
+              <dt className="truncate text-caption text-foreground-500">{metric.label}</dt>
+              <dd className="mt-0.5 text-[22px] font-light leading-none tracking-[-0.03em] text-foreground-50">
+                {metric.value}
+                <span className="ml-1 text-small font-normal tracking-normal text-foreground-500">
+                  {metric.unit}
                 </span>
-                <i className="ri-arrow-right-s-line shrink-0 text-subtitle text-foreground-600" />
-              </Link>
-            </li>
+              </dd>
+            </Link>
           ))}
-        </ul>
-        <p className="mt-4 text-small text-foreground-600">
-          미확인 알림 {unreadCount}건 · 승인 대기 문서는 승인권자만 처리할 수 있습니다.
-        </p>
-      </section>
-    </div>
+        </dl>
+      }
+    >
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="space-y-6 lg:col-span-8">
+          <MyTasks
+            approvals={approvals}
+            unread={unread}
+            loading={approvalsQuery.isLoading || unreadQuery.isLoading}
+            failed={approvalsQuery.isError || unreadQuery.isError}
+            onRetry={() => {
+              approvalsQuery.refetch()
+              unreadQuery.refetch()
+            }}
+          />
+
+          <section className="panel animate-fade-up p-5 md:p-6" aria-labelledby="sent-title">
+            <div className="flex items-center justify-between gap-3">
+              <h2 id="sent-title" className="text-subtitle font-semibold text-foreground-50">
+                내가 보낸 변경
+              </h2>
+              <Link
+                to="/notifications?tab=sent"
+                className="flex cursor-pointer items-center gap-0.5 whitespace-nowrap text-small text-foreground-400 transition hover:text-primary-300"
+              >
+                전체 보기 <i className="ri-arrow-right-s-line" />
+              </Link>
+            </div>
+
+            {changes.length === 0 ? (
+              <p className="mt-4 text-body text-foreground-500">보낸 변경이 없습니다.</p>
+            ) : (
+              <ul className="mt-2">
+                {changes.map((change) => {
+                  // 수신자 없는 팀은 응답할 사람이 없어 분모에서 뺀다 (알림 페이지와 같은 기준)
+                  const answerable = change.targetTeams.filter((t) => t.state !== 'none')
+                  const doneCount = answerable.filter((t) => t.state === 'done').length
+                  const allDone = change.status === '확인 완료'
+                  const noReceiver = change.status === '수신자 없음'
+                  const ratio = answerable.length > 0 ? doneCount / answerable.length : 0
+
+                  return (
+                    <li key={change.id} className="border-b border-background-800/70 last:border-0">
+                      <Link
+                        to={`/versions/${change.versionId}`}
+                        className="group flex cursor-pointer flex-col gap-2 py-3.5 sm:flex-row sm:items-center sm:gap-6"
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-baseline gap-2">
+                            <span className="truncate text-body text-foreground-100 transition group-hover:text-primary-200">
+                              {change.doc}
+                            </span>
+                            <span className="shrink-0 text-small text-primary-300">
+                              {change.version}
+                            </span>
+                            <span className="shrink-0 text-small text-foreground-600">
+                              {change.time}
+                            </span>
+                          </span>
+                          <span className="mt-0.5 block truncate text-small text-foreground-500">
+                            {change.summary[0]}
+                          </span>
+                        </span>
+                        <span className="flex shrink-0 items-center gap-3 sm:w-[168px]">
+                          {noReceiver ? (
+                            <span className="text-small text-foreground-500">수신자 없음</span>
+                          ) : (
+                            <>
+                              <span
+                                className="h-1.5 flex-1 overflow-hidden rounded-full bg-background-800"
+                                aria-hidden
+                              >
+                                <span
+                                  className={`block h-full rounded-full ${allDone ? 'bg-accent-400' : 'bg-primary-500'}`}
+                                  style={{
+                                    width: `${Math.round(ratio * 100)}%`,
+                                  }}
+                                />
+                              </span>
+                              <span
+                                className={`w-12 text-right text-small tabular-nums ${allDone ? 'text-accent-400' : 'text-foreground-300'}`}
+                              >
+                                {allDone ? '완료' : `${doneCount}/${answerable.length}`}
+                              </span>
+                            </>
+                          )}
+                        </span>
+                      </Link>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </section>
+        </div>
+
+        <aside className="panel h-fit animate-fade-up p-5 md:p-6 lg:sticky lg:top-[96px] lg:col-span-4">
+          <RecentUpdates projectId={project.project_id} limit={8} />
+        </aside>
+      </div>
+    </Page>
   )
 }
 

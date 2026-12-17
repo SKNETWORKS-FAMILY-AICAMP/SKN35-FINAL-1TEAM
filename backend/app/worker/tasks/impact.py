@@ -15,8 +15,11 @@ judge_impact(analysis_id)      "impact.judge"       ~40초 (팀 문서 읽기 + 
         teams: [{"team_id", "name", "description", "keywords"}]                      프로젝트의 모든 팀
         team_documents: [{"team_id", "name", "storage_key", "file_hash", "team_private"}]  팀 소유 HEAD 문서 (바뀐 문서 제외)
 
-임베딩·참조 관계(판정 재료 5~7)는 아직 없어서 넘기지 않는다. 생기면 build_judge_input(signals=...)에 넣으면 된다.
-그때 쓰는 것은 다른 팀 HEAD 문서(승인 때 저장)의 임베딩이라, 이번 제출의 임베딩을 기다릴 필요는 없다.
+판정 재료 5(참조 경로)는 worker/reference_signals.py가 팀 HEAD 문서와 바뀐 문서(제출본 + HEAD)의 엔티티로 그 자리에서 계산한다.
+판정 재료 6(관련 문단)은 worker/related_paragraphs.py가 다른 팀 HEAD 문서의 청크(승인 때 저장)를 검색해 채운다.
+이번 제출의 임베딩을 기다릴 필요는 없다. 둘 다 실패하면 그 재료 없이 판정한다 (log["references"]·log["related"]에 이유).
+팀 문서는 한 번만 읽어(_load_team_documents) 목차·공유 ID·참조 경로에 같이 쓴다.
+재료 7(과거 기록)은 아직 없다.
 
 실패 처리 (놓치는 것보다 괜한 알림이 낫다, 기획서 6-5):
     판정 실패·키 없음·변경 행을 못 만듦 → 판정할 팀 모두 '영향 있음·확신도 낮음' + 직접 확인 문구
@@ -29,50 +32,57 @@ judge_impact(analysis_id)      "impact.judge"       ~40초 (팀 문서 읽기 + 
     12/9 같은 문서(새 문서 80행)로 잰 값 — 판정: medium 86초 / low 38초(판정 같음) / minimal 24초(팀 판정이 뒤집힘)
                                          요약: medium 26초 / minimal 7초(내용 같음)
     그래서 판정은 low, 요약은 minimal. 판정 모듈(judge/llm.py)은 그대로 두고 여기서 클라이언트에 끼워 넣는다.
+    12/13 gpt-5-mini 폐기(404) → 판정 gpt-6.1-terra·요약 gpt-6-luna (A 평가셋 6개 모델 비교, 재현율 우선).
+    gpt-5.1 이후·gpt-6 계열은 minimal을 받지 않아(400) 요약은 none(추론 없음)으로 바꿨다.
+    모델·추론 정도는 .env(LLM_FLAGSHIP_MODEL·LLM_SUMMARY_MODEL·LLM_*_REASONING_EFFORT), 기본값은 core/config.py.
 """
 
 import json
 import logging
 import re
+from dataclasses import replace
 from functools import lru_cache, partial
 from types import SimpleNamespace
 
 import openai
 
-from app.core.config import settings
+from app.core.config import Settings, settings
 from app.core.enums import AnalysisStatus
 from app.core.redis_keys import analysis_key
 from app.intelligence.judge.inputs import (
     EntityRef,
     Team,
     TeamDocument,
+    TeamSignals,
     build_judge_input,
 )
-from app.intelligence.judge.llm import judge
 from app.intelligence.judge.outline import outline
+from app.intelligence.judge.split import judge_plan, plan_chunks
 from app.intelligence.summary.llm import build_summary_input, summarize
 from app.pipeline.entities.extract import extract_entities
 from app.pipeline.models import ParsedDocument
 from app.storage import get_storage
 from app.worker.celery_app import DEFAULT_QUEUE, celery_app
 from app.worker.parsed_cache import SourceFile, get_prepared
+from app.worker.reference_signals import reference_signals
+from app.worker.related_paragraphs import related_signals
 from app.worker.tasks.documents import get_sync_redis, new_document_rows, update_record
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "gpt-5-mini"
 # 판정 한 번(추론 low)이 ~40초라 여유를 둔다. 판정은 빠진 팀 재요청까지 최대 2번 → 작업 시간 제한(9분) 안
 DEFAULT_TIMEOUT_SECONDS = 120.0
 LLM_RETRIES = 2
-JUDGE_REASONING_EFFORT = "low"
-SUMMARY_REASONING_EFFORT = "minimal"
-# reasoning 인자를 받는 모델 (그 밖의 모델에 보내면 400). gpt-5.1 이후는 minimal 대신 none을 쓰니 모델을 바꾸면 다시 잰다
-REASONING_MODEL = re.compile(r"^(gpt-5|o\d)")
+REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
+# reasoning 인자를 받는 모델 (그 밖의 모델에 보내면 400). 여기 없으면 추론 정도가 빠지고 모델 기본값으로 돈다.
+# 받는 값은 모델마다 다르다: gpt-5.1 이후·gpt-6은 none|low|medium|high (minimal 없음). 모델을 바꾸면 다시 잰다
+REASONING_MODEL = re.compile(r"^(gpt-5|gpt-6|o\d)")
 # 판정 모듈은 '중간', API·화면은 '보통'
 CONFIDENCE_TO_API = {"높음": "높음", "중간": "보통", "낮음": "낮음"}
 FAILED_REASON = "자동 판정을 하지 못해 놓치지 않도록 영향 있음으로 두었습니다. 직접 확인해 주세요."
 NO_KEY_REASON = "자동 판정이 설정되지 않아 놓치지 않도록 영향 있음으로 두었습니다. 직접 확인해 주세요."
 NO_CHANGE_REASON = "바뀐 내용이 없어 영향이 없습니다."
+MINOR_REASON = "경미한 변경(공백·문장 부호·받침 오타)이라 판정하지 않았습니다."
 # APITimeoutError는 APIConnectionError의 하위라, 작업에서 먼저 잡아 다시 시도하지 않는다
 TRANSIENT_ERRORS = (openai.APIConnectionError, openai.RateLimitError, openai.InternalServerError)
 
@@ -86,14 +96,32 @@ def get_llm_client() -> openai.OpenAI | None:
     return openai.OpenAI(api_key=settings.OPENAI_API_KEY, timeout=timeout, max_retries=0)
 
 
-def model_name(configured: str) -> str:
-    """설정한 모델 이름. 비었거나 API 키처럼 보이면(sk-로 시작) 기본 모델을 쓴다.
-    키를 모델 자리에 잘못 넣으면 그 값이 요청·오류 문구·로그에 그대로 찍히므로 여기서 막는다 (값은 로그에 남기지 않는다)."""
-    value = (configured or "").strip()
+def llm_setting(name: str) -> str:
+    """.env의 LLM 설정값. 비어 있으면(.env.example처럼 'LLM_FLAGSHIP_MODEL='만 있어도) core/config.py의 기본값."""
+    value = (getattr(settings, name) or "").strip()
+    return value or Settings.model_fields[name].default
+
+
+def model_name(configured: str = "", setting: str = "LLM_FLAGSHIP_MODEL") -> str:
+    """쓸 모델 이름: configured(평가 스크립트의 --model 등) → .env → config.py 기본값 순서.
+    API 키처럼 보이면(sk-로 시작) 기본 모델을 쓴다. 키를 모델 자리에 잘못 넣으면 그 값이 요청·오류 문구·로그에
+    그대로 찍히므로 여기서 막는다 (값은 로그에 남기지 않는다)."""
+    value = (configured or "").strip() or llm_setting(setting)
     if value.startswith("sk-"):
-        logger.error("LLM 모델 설정에 API 키로 보이는 값이 있어 기본 모델(%s)을 씁니다. .env를 확인하세요.", DEFAULT_MODEL)
-        return DEFAULT_MODEL
-    return value or DEFAULT_MODEL
+        default = Settings.model_fields[setting].default
+        logger.error("%s에 API 키로 보이는 값이 있어 기본 모델(%s)을 씁니다. .env를 확인하세요.", setting, default)
+        return default
+    return value
+
+
+def reasoning_effort(setting: str) -> str:
+    """추론 정도 설정. 모르는 값(오타)이면 OpenAI가 400을 내 판정이 대체 결과가 되므로 기본값으로 바꾸고 로그를 남긴다."""
+    value = llm_setting(setting).lower()
+    if value not in REASONING_EFFORTS:
+        default = Settings.model_fields[setting].default
+        logger.error("%s 값(%s)을 알 수 없어 %s를 씁니다.", setting, value, default)
+        return default
+    return value
 
 
 def with_reasoning(client: openai.OpenAI, model: str, effort: str):
@@ -110,10 +138,11 @@ def entity_refs(doc: ParsedDocument) -> tuple[EntityRef, ...]:
     return tuple(refs.values())
 
 
-def _team_documents(info: dict) -> dict[int, list[TeamDocument]]:
-    """팀별 HEAD 문서. 파싱 캐시를 쓰고, 없으면 파싱해서 캐시에 남긴다. 읽지 못한 문서는 빼고 계속한다."""
+def _load_team_documents(info: dict) -> list[tuple[dict, ParsedDocument]]:
+    """팀 소유 HEAD 문서 (impact_input.team_documents 항목, 파싱 결과). 파싱 캐시를 쓰고, 없으면 파싱해서 캐시에 남긴다.
+    읽지 못한 문서는 빼고 계속한다."""
     storage = get_storage()
-    by_team: dict[int, list[TeamDocument]] = {}
+    loaded = []
     for item in info.get("team_documents", []):
         try:
             prepared = get_prepared(
@@ -123,7 +152,16 @@ def _team_documents(info: dict) -> dict[int, list[TeamDocument]]:
         except Exception:
             logger.warning("판정용 팀 문서를 읽지 못해 뺍니다: %s", item.get("storage_key"), exc_info=True)
             continue
-        doc = prepared.document
+        loaded.append((item, prepared.document))
+    return loaded
+
+
+def _team_documents(
+    info: dict, loaded: list[tuple[dict, ParsedDocument]] | None = None,
+) -> dict[int, list[TeamDocument]]:
+    """팀별 HEAD 문서 (목차·공유 ID). loaded가 없으면 직접 읽는다."""
+    by_team: dict[int, list[TeamDocument]] = {}
+    for item, doc in _load_team_documents(info) if loaded is None else loaded:
         by_team.setdefault(item["team_id"], []).append(TeamDocument(
             name=item["name"],
             outline=outline(doc),
@@ -131,6 +169,16 @@ def _team_documents(info: dict) -> dict[int, list[TeamDocument]]:
             team_private=bool(item.get("team_private")),
         ))
     return by_team
+
+
+def merge_signals(
+    signals: dict[int, TeamSignals], paths: dict[int, tuple[str, ...]],
+) -> dict[int, TeamSignals]:
+    """관련 문단(재료 6)에 참조 경로(재료 5)를 더한다. 한쪽만 있는 팀도 넣는다."""
+    merged = dict(signals)
+    for team_id, path in paths.items():
+        merged[team_id] = replace(merged.get(team_id, TeamSignals()), reference_path=path)
+    return merged
 
 
 def _rows(record: dict) -> list[dict]:
@@ -152,7 +200,7 @@ def _candidates(info: dict) -> list[dict]:
     if info.get("document_team_private"):
         return []
     owner = info.get("owner_team_id")
-    return [team for team in info.get("teams", []) if team["team_id"] != owner]
+    return [team for team in info.get("teams", []) if team["team_id"] != owner and not team.get("judge_excluded")]
 
 
 def fallback_teams(info: dict, reason: str) -> list[dict]:
@@ -162,8 +210,13 @@ def fallback_teams(info: dict, reason: str) -> list[dict]:
     ]
 
 
-def _judge(info: dict, rows: list[dict], client: openai.OpenAI) -> tuple[list[dict], dict]:
-    documents = _team_documents(info)
+def _judge(
+    info: dict, rows: list[dict], client: openai.OpenAI, signals: dict[int, TeamSignals] | None = None,
+    loaded: list[tuple[dict, ParsedDocument]] | None = None,
+) -> tuple[list[dict], dict]:
+    """signals: 팀 ID → 재료 5~7 (참조 경로·관련 문단). 없으면 목차·공유 ID로만 판정한다.
+    loaded: 이미 읽은 팀 문서 (_load_team_documents). 없으면 여기서 읽는다."""
+    documents = _team_documents(info, loaded)
     teams = {
         team["team_id"]: Team(
             team_id=team["team_id"],
@@ -171,19 +224,27 @@ def _judge(info: dict, rows: list[dict], client: openai.OpenAI) -> tuple[list[di
             description=team.get("description") or "",
             keywords=tuple(team.get("keywords") or ()),
             documents=tuple(documents.get(team["team_id"], ())),
+            # ponytail: DB(project_team)에 판정 제외 칸이 아직 없어 늘 False. DB 담당이 칸을 추가하면 그 값이 들어온다
+            judge_excluded=bool(team.get("judge_excluded")),
         )
         for team in info.get("teams", [])
     }
     owner = teams.get(info.get("owner_team_id"))
-    problem = build_judge_input(
-        document_name=info.get("document_name", ""),
-        owner_team=owner,
-        rows=rows,
-        teams=teams.values(),
-        document_team_private=bool(info.get("document_team_private")),
-    )
-    model = model_name(settings.LLM_FLAGSHIP_MODEL)
-    result = judge(problem, client=with_reasoning(client, model, JUDGE_REASONING_EFFORT), model=model)
+
+    def build(part: list[dict]) -> dict:
+        return build_judge_input(
+            document_name=info.get("document_name", ""),
+            owner_team=owner,
+            rows=part,
+            teams=teams.values(),
+            document_team_private=bool(info.get("document_team_private")),
+            signals=signals,
+        )
+
+    model = model_name()
+    effort = reasoning_effort("LLM_JUDGE_REASONING_EFFORT")
+    # 문제지가 상한(16k 토큰, judge/split.CHUNK_TOKENS)을 넘으면 나눠서 동시에 판정하고 합친다. 수정본은 거의 1조각 = judge() 한 번 (judge/split.py)
+    result = judge_plan(plan_chunks(rows, build), client=with_reasoning(client, model, effort), model=model)
     impact_teams = [
         {
             "name": teams[item.team_id].name,
@@ -202,14 +263,19 @@ def _judge(info: dict, rows: list[dict], client: openai.OpenAI) -> tuple[list[di
         "input_tokens": result.input_tokens,
         "output_tokens": result.output_tokens,
         "fallback_team_ids": list(result.fallback_team_ids),
+        "chunks": result.chunks,                                   # 나눈 조각 수
+        "unseen_changes": result.unseen_changes,                   # 못 본 행 (조각 수 초과·조각 실패·칸 잘림)
+        "truncated_team_ids": list(result.truncated_team_ids),     # 그 때문에 '영향 있음·낮음'으로 바꾼 팀
+        "change_locations": {str(no): loc for no, loc in result.change_locations.items()},   # 근거 번호 → 행 위치
     }
     return impact_teams, log
 
 
 def _summarize(info: dict, rows: list[dict], is_new: bool, client: openai.OpenAI) -> tuple[list[str], dict]:
     problem = build_summary_input(document_name=info.get("document_name", ""), is_new=is_new, rows=rows)
-    model = model_name(settings.LLM_SUMMARY_MODEL)
-    result = summarize(problem, client=with_reasoning(client, model, SUMMARY_REASONING_EFFORT), model=model)
+    model = model_name(setting="LLM_SUMMARY_MODEL")
+    effort = reasoning_effort("LLM_SUMMARY_REASONING_EFFORT")
+    result = summarize(problem, client=with_reasoning(client, model, effort), model=model)
     log = {
         "model": result.model,
         "prompt_version": result.prompt_version,
@@ -282,6 +348,19 @@ def _changed_rows(record: dict, analysis_id: int) -> list[dict] | None:
         return None
 
 
+def is_minor(record: dict) -> bool:
+    """분석이 경미한 변경으로 판단했는지. 경미하면 승인·알림 없이 반영되므로 요약·판정(LLM)을 부르지 않는다."""
+    return (record.get("result", {}).get("minor") or {}).get("is_minor") is True
+
+
+def minor_teams(info: dict) -> list[dict]:
+    """경미한 변경: LLM 없이 모든 후보 팀을 영향 없음으로 둔다 (알림은 승인 요청 단계에서 보내지 않는다)."""
+    return [
+        {"name": team["name"], "checked": False, "confidence": "높음", "reason": MINOR_REASON}
+        for team in _candidates(info)
+    ]
+
+
 def unchanged_teams(info: dict) -> list[dict]:
     """바뀐 내용이 없을 때: LLM을 부르지 않고 모든 후보 팀을 영향 없음으로 둔다 (제출자가 직접 추가할 수 있게 목록은 남긴다)."""
     return [
@@ -296,6 +375,8 @@ def summarize_impact(self, analysis_id: int) -> str:
     record = _load(analysis_id, SUMMARY_PART)
     if isinstance(record, str):
         return record
+    if is_minor(record):
+        return "COMPLETED" if _store(analysis_id, SUMMARY_PART, [], {"summary": {"calls": 0, "skipped": "minor"}}) else "SKIPPED"
     client = get_llm_client()
     log: dict = {}
     if client is None:
@@ -330,6 +411,13 @@ def judge_impact(self, analysis_id: int) -> str:
     if isinstance(record, str):
         return record
     info = record.get("impact_input") or {}
+    if is_minor(record):
+        teams = minor_teams(info)
+        return "COMPLETED" if _store(analysis_id, TEAMS_PART, teams, {"judge": {"calls": 0, "skipped": "minor"}}) else "SKIPPED"
+    if not _candidates(info):
+        # 알릴 팀이 없으면(팀 내부 문서, 다른 팀 없음, 모두 판정 제외) 변경 행·팀 문서 파싱·LLM 없이 끝낸다
+        teams_log = {"judge": {"calls": 0, "skipped": "no_candidates"}}
+        return "COMPLETED" if _store(analysis_id, TEAMS_PART, [], teams_log) else "SKIPPED"
     rows = _changed_rows(record, analysis_id)
     client = get_llm_client()
     log: dict = {}
@@ -342,8 +430,19 @@ def judge_impact(self, analysis_id: int) -> str:
         logger.warning("OPENAI_API_KEY가 없어 판정을 건너뜁니다: analysis_id=%s", analysis_id)
         impact_teams, log["judge_error"] = fallback_teams(info, NO_KEY_REASON), "no_api_key"
     else:
+        # 재료 6: 바뀐 행과 비슷한 팀 문서 문단. 실패해도 빈 값으로 판정은 계속한다
+        signals, log["related"] = (
+            ({}, {"skipped": "team_private"}) if info.get("document_team_private") else related_signals(record, rows)
+        )
         try:
-            impact_teams, log["judge"] = _judge(info, rows, client)
+            loaded = _load_team_documents(info)
+            # 재료 5: 참조 경로. 팀 내부 문서가 바뀌면 다른 팀 판정에 그 문서 이야기를 넣지 않는다 (재료 6과 같은 규칙)
+            paths, log["references"] = (
+                ({}, {"skipped": "team_private"}) if info.get("document_team_private")
+                else reference_signals(record, info, loaded)
+            )
+            signals = merge_signals(signals, paths)
+            impact_teams, log["judge"] = _judge(info, rows, client, signals, loaded)
         except openai.APITimeoutError as exc:
             logger.warning("영향 팀 판정 응답 시간 초과: analysis_id=%s", analysis_id)
             impact_teams, log["judge_error"] = fallback_teams(info, FAILED_REASON), type(exc).__name__

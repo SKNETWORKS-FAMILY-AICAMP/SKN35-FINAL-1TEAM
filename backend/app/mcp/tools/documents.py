@@ -1,0 +1,492 @@
+"""OAuth로 인증한 문서 도구. 채팅 첨부파일을 직접 받아 기존 문서 서비스로 저장한다."""
+
+import json
+import logging
+from contextlib import asynccontextmanager
+from functools import wraps
+from typing import Annotated
+
+import anyio
+from mcp.server import MCPServer
+from mcp.server.mcpserver import Context
+from mcp_types import CallToolResult, ResourceLink, TextContent, ToolAnnotations
+from pydantic import Field
+
+from app.audit.documents import record_upload
+from app.core.enums import (
+    ApprovalStatus,
+    AuditChannel,
+    DocumentGrade,
+    ProjectMemberRole,
+)
+from app.core.exceptions import AppError, UnauthorizedError
+from app.documents import service
+from app.documents.schemas import ApprovalRequest
+from app.mcp import analysis as document_analysis
+from app.mcp.analysis import AnalysisParameters
+from app.mcp.attachments import AttachedFile, AttachmentURLRejected, attached_upload
+from app.mcp.auth import authenticate_mcp_transfer
+from app.mcp.middleware import get_mcp_user, require_mcp_scopes
+from app.mcp.transfers import issue_transfer
+from app.mcp_auth.schemas import MCPScope
+from app.projects import service as project_service
+from app.safety.guardrails.doc_guard.exceptions import FileRejectedError
+from app.safety.guardrails.doc_guard.file_guard import ALLOWED_EXTENSIONS
+
+logger = logging.getLogger(__name__)
+PositiveId = Annotated[int, Field(gt=0)]
+
+
+def _result(
+    data: dict, *, link: ResourceLink | None = None, is_error: bool = False
+) -> CallToolResult:
+    content = [TextContent(type="text", text=json.dumps(data, ensure_ascii=False))]
+    if link is not None:
+        content.append(link)
+    return CallToolResult(content=content, structured_content=data, is_error=is_error)
+
+
+def _errors(function):
+    @wraps(function)
+    async def invoke(*args, **kwargs):
+        try:
+            return await function(*args, **kwargs)
+        except AppError as exc:
+            code, message = exc.status_code, exc.detail
+        except Exception:
+            logger.exception("MCP 문서 도구 실행 실패: %s", function.__name__)
+            code, message = (
+                503,
+                "문서 작업을 처리할 수 없습니다. 잠시 후 다시 시도해주세요.",
+            )
+        data = {
+            "status": "failed",
+            "stage": function.__name__,
+            "status_code": code,
+            "message": message,
+        }
+        return CallToolResult(
+            content=[
+                TextContent(type="text", text=json.dumps(data, ensure_ascii=False))
+            ],
+            structured_content=data,
+            is_error=True,
+        )
+
+    return invoke
+
+
+@asynccontextmanager
+async def _document_context(ctx: Context, scope: MCPScope):
+    request = ctx.request_context.request
+    if request is None:
+        raise UnauthorizedError("인증된 MCP HTTP 요청이 필요합니다.")
+    require_mcp_scopes(request, scope)
+    user = get_mcp_user(request)
+    async with request.state.mcp_session_factory() as db:
+        try:
+            yield request, db, user
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            raise
+
+
+@_errors
+async def list_upload_projects(ctx: Context) -> CallToolResult:
+    """사용자가 업로드할 수 있는 소속 프로젝트의 실제 ID·이름·역할을 조회한다.
+
+    업로드 요청에서 project_id를 모르면 먼저 호출한다. 프로젝트 이름을 결과와 대조하고,
+    여러 후보이거나 대상이 불명확하면 사용자에게 선택을 요청한다. ID를 만들어내지 않는다.
+    """
+    async with _document_context(ctx, MCPScope.DOCUMENTS_UPLOAD) as (_, db, user):
+        projects = await project_service.get_my_projects(db, user)
+        return _result(
+            {"projects": [item.model_dump(mode="json") for item in projects]}
+        )
+
+
+@_errors
+async def get_document_upload_options(
+    ctx: Context, project_id: PositiveId
+) -> CallToolResult:
+    """선택한 프로젝트의 파일 업로드·문서 분석에 필요한 인자와 선택지를 조회한다.
+
+    upload_document의 analysis에 팀·승인자·신규/기존 문서 선택을 전달하면 분석도 시작한다. 여러 선택지가
+    있으면 사용자 의도를 확인하고, 파일 참조가 없으면 파일 첨부를 요청한다.
+    """
+    async with _document_context(ctx, MCPScope.DOCUMENTS_UPLOAD) as (request, db, user):
+        project, member = await project_service.get_my_project(db, user, project_id)
+        teams = await project_service.get_project_teams(db, user, project_id)
+        approvers = await project_service.get_approver_candidates(db, user, project_id)
+        team_options = [
+            {"project_team_id": team.project_team_id, "name": team.name}
+            for team in teams
+            if project_service.can_upload(project, member, team.project_team_id)
+        ]
+        if member.role == ProjectMemberRole.PM:
+            team_options.insert(0, {"project_team_id": None, "name": "PM 문서"})
+        readable = MCPScope.DOCUMENTS_READ in request.state.mcp_identity.scopes
+        documents = (
+            await service.list_documents(db, user, project_id) if readable else []
+        )
+        return _result(
+            {
+                "project": {"project_id": project_id, "name": project.name},
+                "upload": {
+                    "tool": "upload_document",
+                    "required_fields": ["project_id", "file"],
+                    "optional_fields": ["filename", "analysis"],
+                    "arguments": {"project_id": project_id},
+                    "file_source": "host_attachment",
+                    "max_file_size_bytes": service.MAX_FILE_SIZE,
+                    "allowed_extensions": sorted(ALLOWED_EXTENSIONS),
+                    "result": "analysis_workflow",
+                    "expires_in_seconds": service.UPLOAD_TTL,
+                },
+                "web_analysis": {
+                    "available_via_mcp": True,
+                    "upload_parameter": "analysis",
+                    "resume_tool": "analyze_uploaded_document",
+                    "result_tool": "get_document_analysis",
+                    "document_mode_options": ["new", "existing"],
+                    "input_schema": AnalysisParameters.model_json_schema(),
+                    "required_fields": ["upload_id", "project_id", "to_user_id"],
+                    "conditionally_required_fields": {
+                        "project_team_id": "PM 외에는 소속 팀 ID가 필요합니다.",
+                        "document_id": "기존 문서의 새 버전이면 base_version_id와 함께 필요합니다.",
+                        "base_version_id": "기존 문서의 현재 승인된 HEAD 버전 ID입니다.",
+                    },
+                    "team_rule": "PM만 팀 없이 제출 가능하며, 다른 역할은 소속 팀을 지정합니다.",
+                    "project_team_options": team_options,
+                    "self_approval": approvers.self_approval,
+                    "self_project_member_id": member.project_member_id,
+                    "approver_options": [
+                        {"to_user_id": item.project_member_id, "name": item.name}
+                        for item in approvers.approvers
+                    ],
+                    "to_user_id_type": "project_member_id (user_id가 아님)",
+                    "document_grade_options": [grade.value for grade in DocumentGrade],
+                    "default_document_grade": DocumentGrade.PROJECT_PRIVATE.value,
+                    "new_document": {"document_id": None, "base_version_id": None},
+                    "existing_document_options": [
+                        {
+                            "document_id": item.documentId,
+                            "base_version_id": item.headVersionId,
+                            "project_team_id": item.projectTeamId,
+                            "name": item.name,
+                            "approval_policy": item.approvalPolicy,
+                            "self_approval_allowed": approvers.self_approval
+                            or item.approvalPolicy == "SKIP",
+                        }
+                        for item in documents
+                        if not item.pending
+                        and project_service.can_upload(
+                            project, member, item.projectTeamId
+                        )
+                    ],
+                    "existing_documents_require_scope": None
+                    if readable
+                    else "documents:read",
+                    "optional_fields": ["name", "document_grade"],
+                },
+                "approval_submission": {
+                    "tool": "request_document_approval",
+                    "required_scope": MCPScope.DOCUMENTS_SUBMIT.value,
+                    "required_fields": ["analysis_id", "teams"],
+                    "optional_fields": ["exclude_reason", "summary_override"],
+                    "approver_source": "분석 시 선택한 to_user_id (project_member_id)",
+                    "policy": "사용자가 승인 요청을 지시한 경우 호출합니다. 자기 승인·승인 생략·경미한 변경은 기존 정책에 따라 즉시 반영됩니다.",
+                },
+                "selection_policy": "ID를 추측하지 않습니다. missing_fields의 질문을 사용자에게 전달하고 같은 upload_id로 재개합니다. processing이면 get_document_analysis로 이어서 조회하고 completed일 때만 전체 분석 완료를 안내합니다. 승인 요청 지시가 있으면 결과를 확인하고 request_document_approval로 이어갑니다.",
+            }
+        )
+
+
+@_errors
+async def list_documents(ctx: Context, project_id: PositiveId) -> CallToolResult:
+    """프로젝트에서 열람 가능한 승인된 HEAD 문서와 다운로드용 headVersionId를 조회한다."""
+    async with _document_context(ctx, MCPScope.DOCUMENTS_READ) as (_, db, user):
+        documents = await service.list_documents(db, user, project_id)
+        return _result(
+            {"documents": [item.model_dump(mode="json") for item in documents]}
+        )
+
+
+@_errors
+async def upload_document(
+    ctx: Context,
+    project_id: PositiveId,
+    file: AttachedFile,
+    filename: Annotated[str, Field(max_length=255)] = "",
+    analysis: AnalysisParameters | None = None,
+) -> CallToolResult:
+    """첨부 원본의 가드레일 검사·저장부터 문서 분석·영향 팀 판정·3줄 요약까지 시작한다.
+
+    file은 AI 클라이언트의 첨부파일 입력이다. 클라이언트가 이 인자를 절대 로컬 파일 경로로
+    표시하면 사용자가 첨부한 실제 파일의 경로를 전달한다. openai/fileParams 전송 계층이
+    원본을 업로드하고 서버용 download_url/file_id 객체로 변환한다. 모델이 HTTPS 링크를
+    만들거나 서버에서 클라이언트 경로를 열 필요는 없다. 경로 형식이 다르다는 이유만으로
+    호출을 생략하거나 웹 업로드로 우회하지 않는다. 임의 URL·서버 파일 경로·추출 텍스트로
+    원본을 대체하지 않는다. filename은 file_name이 생략된 경우의 원본 파일명이다.
+    analysis는 get_document_upload_options로 확인한 웹 분석 API의 선택값이다. document_mode는
+    new 또는 existing이며 의도가 모호하면 묻는다. 필요한 선택이 없으면 workflow_status=needs_input과
+    missing_fields를 반환한다. 사용자 답변 후 analyze_uploaded_document로 재개하고 파일을 다시 올리지 않는다.
+    status=processing이면 get_document_analysis를 반복 호출해 실제 결과와 실패 사유를 안내한다.
+    최대 50MB다. completed는 분석 결과 준비 상태이며 승인 요청·자동 반영은 하지 않는다.
+    프로젝트 ID가 불명확하면 list_upload_projects와 get_document_upload_options로 조회하고
+    대상이 모호하면 사용자에게 물어본다. file 참조를 추측하거나 만들어내지 않는다.
+    """
+    # 외부 파일을 받는 동안 DB 연결을 점유하지 않는다.
+    async with _document_context(ctx, MCPScope.DOCUMENTS_UPLOAD) as (_, db, user):
+        await service.validate_document_upload(db, project_id, user)
+    stage = "attachment"
+    try:
+        async with (
+            attached_upload(file, filename) as uploaded_file,
+            _document_context(ctx, MCPScope.DOCUMENTS_UPLOAD) as (request, db, _),
+        ):
+            identity = await _live_identity(request, db)
+            await db.commit()
+            stage = "upload"
+            result = await service.upload_document_file(
+                db, uploaded_file, project_id, identity.user
+            )
+    except AppError as exc:
+        if isinstance(exc, FileRejectedError):
+            stage = "guardrail"
+        diagnostics = (
+            {"error_code": exc.error_code, "received_host": exc.received_host}
+            if isinstance(exc, AttachmentURLRejected)
+            else {}
+        )
+        return _result(
+            {
+                "status": "failed",
+                "stage": stage,
+                "status_code": exc.status_code,
+                "message": exc.detail,
+                "approval_requested": False,
+                **diagnostics,
+            },
+            is_error=True,
+        )
+    return await _analyze_uploaded(ctx, project_id, result.upload_id, analysis)
+
+
+async def _live_identity(request, db, scope=MCPScope.DOCUMENTS_UPLOAD):
+    from app.mcp.server import mcp_app
+
+    return await authenticate_mcp_transfer(
+        db,
+        request.state.mcp_identity.token_id,
+        required_scope=scope,
+        policy=mcp_app.policy,
+    )
+
+
+async def _analyze_uploaded(ctx, project_id, upload_id, analysis):
+    try:
+        async with _document_context(ctx, MCPScope.DOCUMENTS_UPLOAD) as (
+            request,
+            db,
+            _,
+        ):
+            identity = await _live_identity(request, db)
+            data = await document_analysis.analyze_upload(
+                db,
+                identity.user,
+                project_id,
+                upload_id,
+                analysis,
+                can_read=MCPScope.DOCUMENTS_READ in identity.scopes,
+            )
+            return _result(
+                {"project_id": project_id, **data}, is_error=data["status"] == "failed"
+            )
+    except AppError as exc:
+        return _result(
+            {
+                "status": "failed",
+                "stage": "analysis_parameters",
+                "upload_id": upload_id,
+                "status_code": exc.status_code,
+                "message": exc.detail,
+                "approval_requested": False,
+            },
+            is_error=True,
+        )
+    except Exception:
+        logger.exception("MCP 업로드 후 분석 시작 실패")
+        return _result(
+            {
+                "status": "failed",
+                "stage": "analysis_start",
+                "upload_id": upload_id,
+                "status_code": 503,
+                "message": "파일은 저장했지만 분석을 시작하지 못했습니다. 같은 upload_id로 잠시 후 다시 시도해주세요.",
+                "approval_requested": False,
+            },
+            is_error=True,
+        )
+
+
+@_errors
+async def analyze_uploaded_document(
+    ctx: Context,
+    project_id: PositiveId,
+    upload_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")],
+    analysis: AnalysisParameters | None = None,
+) -> CallToolResult:
+    """파일 재업로드 없이 누락한 선택을 보완하여 분석을 시작하거나 기존 분석을 조회한다.
+
+    upload_document의 upload_id를 사용한다. analysis에는 new/existing, 팀·승인 후보·문서 ID를
+    전달한다. 같은 파일의 같은 조건은 기존 분석을 재사용한다. 승인 요청은 보내지 않는다.
+    processing이면 get_document_analysis로 이어가며, 실패·누락 정보를 사용자에게 안내한다.
+    """
+    return await _analyze_uploaded(ctx, project_id, upload_id, analysis)
+
+
+@_errors
+async def get_document_analysis(
+    ctx: Context,
+    analysis_id: Annotated[int, Field(gt=0, le=2**52 - 1)],
+    wait_seconds: Annotated[int, Field(ge=0, le=20)] = 10,
+) -> CallToolResult:
+    """본인의 문서 검사·변경 분석·영향 팀·3줄 요약 진행 상태와 결과를 조회한다.
+
+    processing이면 next_action에 따라 다시 호출한다. completed일 때 결과를 보여주고,
+    completed_with_errors는 성공한 부분과 issues를 함께 안내한다. failed의 message는
+    실제 검사·분석 실패 사유다. 결과를 만들어내지 않는다. 조회 자체는 승인 요청을 보내지 않는다.
+    사용자가 승인 요청을 지시했다면 결과 확인 후 request_document_approval로 이어간다.
+    조회는 분석을 다시 등록하지 않으며 최대 wait_seconds 동안만 기다린다.
+    """
+    deadline = anyio.current_time() + wait_seconds
+    while True:
+        async with _document_context(ctx, MCPScope.DOCUMENTS_UPLOAD) as (
+            request,
+            db,
+            _,
+        ):
+            identity = await _live_identity(request, db)
+            data = await document_analysis.review_progress(
+                db,
+                identity.user,
+                analysis_id,
+                can_read=MCPScope.DOCUMENTS_READ in identity.scopes,
+            )
+        remaining = deadline - anyio.current_time()
+        if data["status"] != "processing" or remaining <= 0:
+            return _result(data, is_error=data["status"] == "failed")
+        # 워커를 기다리는 동안 DB 연결은 보유하지 않는다. 매 조회 때 권한을 다시 검사한다.
+        await anyio.sleep(min(2, remaining))
+
+
+@_errors
+async def request_document_approval(
+    ctx: Context,
+    analysis_id: Annotated[int, Field(gt=0, le=2**52 - 1)],
+    teams: list[str],
+    exclude_reason: str = "",
+    summary_override: Annotated[str, Field(max_length=500)] = "",
+) -> CallToolResult:
+    """분석한 제출본을 지정 승인권자에게 보내고 기존 헤디 승인 요청 알림을 생성한다.
+
+    documents:submit 권한과 사용자의 승인 요청 지시가 필요하다. analysis_id는 업로드/분석
+    결과의 임시 ID이며 DB version_id가 아니다. 승인권자는 분석 시 선택한 to_user_id를 사용한다.
+    먼저 get_document_analysis로 결과를 확인한다. teams에는 사용자가 선택한 프로젝트 영향 팀
+    이름을 중복 없이 전달한다 (대상 없음은 []). 제외 사유는 선택이며 summary_override가 비어
+    있으면 기존 AI 요약을 사용한다. 부분 실패 시 issues를 안내하고 필요한 요약을 직접 입력한다.
+    자기 승인·승인 생략·경미한 변경은 웹과 동일하게 즉시 HEAD에 반영될 수 있다.
+    같은 analysis_id와 같은 인자의 재시도는 기존 승인 요청을 반환하며 알림을 중복 생성하지 않는다.
+    """
+    async with _document_context(ctx, MCPScope.DOCUMENTS_SUBMIT) as (request, db, _):
+        identity = await _live_identity(request, db, MCPScope.DOCUMENTS_SUBMIT)
+        # 업로드 권한과 제출 권한은 별개다. 기존 문서 결과의 열람 권한도 유지한다.
+        await document_analysis.review_progress(
+            db,
+            identity.user,
+            analysis_id,
+            can_read=MCPScope.DOCUMENTS_READ in identity.scopes,
+        )
+        response = await service.request_document_approval(
+            db,
+            analysis_id,
+            ApprovalRequest(
+                teams=teams,
+                excludeReason=exclude_reason,
+                summaryOverride=summary_override,
+            ),
+            identity.user,
+        )
+        await record_upload(db, identity.user, {}, response, channel=AuditChannel.MCP)
+        message = {
+            ApprovalStatus.PENDING: "지정 승인권자에게 승인 요청을 보내고 알림을 생성했습니다.",
+            ApprovalStatus.APPROVED: "문서가 승인되어 HEAD에 반영되었습니다. approval_mode를 확인해주세요.",
+        }.get(response.status, "기존 승인 요청의 현재 상태를 반환합니다.")
+        return _result(
+            {
+                **response.model_dump(mode="json"),
+                "approval_requested": True,
+                "message": message,
+            }
+        )
+
+
+@_errors
+async def download_document(ctx: Context, version_id: PositiveId) -> CallToolResult:
+    """열람 가능한 문서 버전의 5분 다운로드 링크를 반환한다.
+
+    version_id는 list_documents 결과의 headVersionId 등을 사용한다.
+    클라이언트가 download_url을 GET하거나 사용자에게 링크를 제공한다. OAuth 토큰을
+    링크에 추가하지 않는다. GET 시에도 토큰과 문서 권한을 재검증한다.
+    """
+    async with _document_context(ctx, MCPScope.DOCUMENTS_READ) as (request, db, user):
+        version, _ = await service.resolve_document_download(
+            db, user, version_id=version_id
+        )
+        ticket, expires_at = await issue_transfer(
+            "download", request.state.mcp_identity, version_id
+        )
+        url = str(request.url_for("mcp_file_download", ticket=ticket))
+        return _result(
+            {
+                "version_id": version_id,
+                "filename": version.name,
+                "download_url": url,
+                "method": "GET",
+                "expires_at": expires_at.isoformat(),
+                "authorization_required": False,
+            },
+            link=ResourceLink(
+                name=version.name,
+                uri=url,
+                mime_type="application/octet-stream",
+                description="5분간 유효한 문서 다운로드 링크",
+            ),
+        )
+
+
+def register_tools(server: MCPServer) -> None:
+    for function, read_only in (
+        (list_upload_projects, True),
+        (get_document_upload_options, True),
+        (list_documents, True),
+        (upload_document, False),
+        (analyze_uploaded_document, False),
+        (get_document_analysis, True),
+        (request_document_approval, False),
+        (download_document, True),
+    ):
+        server.add_tool(
+            function,
+            annotations=ToolAnnotations(
+                read_only_hint=read_only,
+                destructive_hint=False,
+                idempotent_hint=read_only or function is request_document_approval,
+                open_world_hint=function is upload_document,
+            ),
+            meta={"openai/fileParams": ["file"]}
+            if function is upload_document
+            else None,
+        )

@@ -119,6 +119,45 @@ def test_prepare_upload_unsupported_format(env):
     assert tasks.prepare_upload.apply(args=[f"{COMPANY}/temp/a.exe"]).get() == "FAILED"
 
 
+def crashed(redis, key, times):
+    """워커가 파싱 도중 times번 죽어 메시지가 돌아온 상태 (시작만 세고 끝나지 못함)."""
+    redis.set(tasks.PREPARE_STARTS.format(key), times)
+
+
+def test_prepare_upload_is_tried_once_more_after_worker_crash(env):
+    storage, redis = env
+    key = f"{COMPANY}/temp/a.md"
+    put(storage, key, TEXT)
+    crashed(redis, key, 1)
+
+    assert tasks.prepare_upload.apply(args=[key]).get() == "COMPLETED"
+    assert redis.get(tasks.PREPARE_STARTS.format(key)) is None  # 끝났으면 횟수를 지운다
+
+
+def test_prepare_upload_gives_up_after_repeated_worker_crashes(env, monkeypatch):
+    storage, redis = env
+    key = f"{COMPANY}/temp/poison.md"
+    put(storage, key, TEXT)
+    crashed(redis, key, 1 + tasks.MAX_REDELIVERIES)
+    # 파싱 안의 예외는 prepare_upload가 삼키므로, 막는 대신 불렸는지를 기록한다
+    parsed = []
+    monkeypatch.setattr(tasks, "get_prepared", lambda *args, **kwargs: parsed.append(args))
+
+    # 다시 파싱하지 않고 끝낸다 → 메시지가 ack되어 큐로 돌아오지 않는다. 분석 때 다시 파싱한다
+    assert tasks.prepare_upload.apply(args=[key]).get() == "FAILED"
+    assert parsed == []
+
+
+def test_prepare_upload_storage_retries_are_not_counted_as_crashes(env):
+    storage, redis = env
+    key = f"{COMPANY}/temp/a.md"
+    put(storage, key, TEXT)
+    # 저장소 오류로 두 번 다시 시도했다 (self.retry → retries=2). 죽은 것이 아니므로 계속 파싱한다
+    crashed(redis, key, 2)
+
+    assert tasks.prepare_upload.apply(args=[key], retries=2).get() == "COMPLETED"
+
+
 # ---- 분석 ----
 
 
@@ -299,10 +338,50 @@ def test_cache_fingerprint_covers_prepare_imports():
         " | {p.resolve() for p in analyze._FINGERPRINT_FILES}\n"
         "skip = ('__init__.py',)\n"
         # analyze.py가 import하지만 analyze() 단계(캐시 밖)에서만 쓰는 모듈
-        "after_cache = {'three_way.py', 'view.py', 'extract.py'}\n"
+        "after_cache = {'three_way.py', 'view.py', 'extract.py', 'minor.py'}\n"
         "missing = sorted(str(f) for f in files - covered if f.name not in skip"
         " and f.name not in after_cache and '/app/core/' not in str(f) and '/app/storage/' not in str(f))\n"
         "print('\\n'.join(missing))\n"
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "", out.stdout
+
+
+def test_chunking_fingerprint_covers_build_chunks_imports():
+    """build_chunks가 쓰는 app 모듈이 모두 임베딩 서명(청킹 지문 + 파싱 지문) 범위 안에 있다.
+
+    빠지면 청크가 바뀌어도 서명이 그대로라 낡은 벡터를 계속 쓴다. 반대로 범위를 넓게 잡으면(entities/ 폴더 전체)
+    청크와 상관없는 파일을 고쳐도 모든 문서를 다시 임베딩한다 → 실제로 import하는 파일만 넣고 여기서 빠뜨림을 잡는다.
+    """
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; from pathlib import Path\n"
+        "before = set(sys.modules)\n"
+        "from app.pipeline import analyze\n"
+        "import app.pipeline.chunking.chunk\n"
+        "files = {Path(m.__file__).resolve() for n, m in list(sys.modules.items())"
+        " if n.startswith('app.') and getattr(m, '__file__', None)}\n"
+        "covered = {p.resolve() for d in analyze._CHUNKING_DIRS for p in d.rglob('*.py')}"
+        " | {p.resolve() for p in analyze._CHUNKING_FILES}"
+        " | {p.resolve() for d in analyze._FINGERPRINT_DIRS for p in d.rglob('*.py')}"
+        " | {p.resolve() for p in analyze._FINGERPRINT_FILES}\n"
+        # analyze.py 자신이 import하는 것 중 청크에 들어가지 않는 모듈 (diff 보기·3자 비교)
+        "after_cache = {'three_way.py', 'view.py', 'minor.py'}\n"
+        "missing = sorted(str(f) for f in files - covered if f.name != '__init__.py'"
+        " and f.name not in after_cache and '/app/core/' not in str(f) and '/app/storage/' not in str(f))\n"
+        "print('\\n'.join(missing))\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "", out.stdout
+
+
+def test_references_py_is_outside_chunking_fingerprint():
+    """판정용 참조 경로(references.py)를 고쳐도 임베딩 서명은 그대로다 (전체 재임베딩 방지)."""
+    from app.pipeline import analyze
+
+    covered = {p.resolve() for d in analyze._CHUNKING_DIRS for p in d.rglob("*.py")}
+    covered |= {p.resolve() for p in analyze._CHUNKING_FILES}
+    assert (analyze._PIPELINE_DIR / "entities" / "references.py").resolve() not in covered
+    assert (analyze._PIPELINE_DIR / "entities" / "extract.py").resolve() in covered

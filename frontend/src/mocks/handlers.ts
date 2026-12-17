@@ -2,9 +2,9 @@ import { delay, http, HttpResponse } from 'msw'
 
 import type { LoginRequest } from '../api/auth'
 import type {
+  DocumentAccessLog,
   AnalysisStatus,
   ApprovalPolicy,
-  ChangeRequest,
   TeamResponse,
   VersionAnalysis,
 } from '../api/documents'
@@ -12,14 +12,12 @@ import type { TeamCreateFromInvitation } from '../api/project'
 import {
   accounts,
   auditLogs,
-  changeRequests,
   invitations,
   projectOverview,
   analysisChanges,
   analysisPiiChange,
   assistantFallback,
   assistantKnowledge,
-  confirmedChanges,
   documentReview,
   documents,
   impactCandidates,
@@ -31,6 +29,8 @@ import {
   receivedNotifications,
   sentChanges,
 } from './data'
+
+import type { AskAssistantRequest } from '../api/assistant'
 
 const API = '/api/v1'
 // 분석 목업: 업로드 뒤 이 시간이 지나면 다음 상태로 넘어간다
@@ -130,8 +130,25 @@ async function uploadDocumentFile(request: Request) {
   }
   const uploadId = crypto.randomUUID()
   preparedFiles.set(uploadId, { fileName: file.name, size: file.size })
+  // 실서버는 파일 해시도 비교한다. 목업은 이름만 (확장자 제외, NFC·대소문자 무시)
+  const stem = (name: string) =>
+    name
+      .normalize('NFC')
+      .replace(/\.[^.]+$/, '')
+      .toLowerCase()
+  const duplicates = documents
+    .filter((d) => stem(d.name) === stem(file.name))
+    .map((d) => ({
+      document_id: d.documentId,
+      name: d.name,
+      team: d.team,
+      project_team_id: d.projectTeamId,
+      version_number: d.version,
+      pending: d.pending,
+      reasons: ['SAME_NAME'],
+    }))
   return HttpResponse.json(
-    { upload_id: uploadId, original_filename: file.name, file_size: file.size },
+    { upload_id: uploadId, original_filename: file.name, file_size: file.size, duplicates },
     { status: 202 },
   )
 }
@@ -265,6 +282,37 @@ function toAnalysis(versionId: number): VersionAnalysis {
 }
 
 // 백엔드에 이미 구현된 API 의 목업. 백엔드를 띄우지 않고 개발할 때만 쓴다
+// 문서 이력 목업: 문서 목록 값으로 HEAD 버전의 열람·다운로드 기록을 만든다 (최신순)
+function mockAccessLogs(documentId: number): DocumentAccessLog[] {
+  // 부분 목업 모드에서는 문서 목록이 실서버 값이라 목업 목록에 없을 수 있다. 그때는 기본값으로 만든다
+  const doc = documents.find((d) => d.documentId === documentId) ?? {
+    name: '문서',
+    version: 3,
+    headVersionId: documentId * 10,
+    size: '48,213 B',
+  }
+  const base = Date.parse('2026-12-15T09:00:00+09:00')
+  const logs = ['박서연', '홍길동', '이도윤', '최유진', '김민준'].flatMap((actor, i) => {
+    const at = base + i * 47 * 60 * 1000
+    const common = {
+      actor,
+      version_id: doc.headVersionId,
+      version_number: doc.version,
+      channel: 'WEB' as const,
+    }
+    const view = { ...common, at: new Date(at).toISOString(), action: 'VIEW' as const, file: null }
+    if (i % 2) return [view]
+    const download = {
+      ...common,
+      at: new Date(at + 3 * 60 * 1000).toISOString(),
+      action: 'DOWNLOAD' as const,
+      file: `${doc.name} (${doc.size})`,
+    }
+    return [view, download]
+  })
+  return logs.map((log, i) => ({ ...log, id: String(documentId * 100 + i + 1) })).reverse()
+}
+
 export const implementedHandlers = [
   http.post<never, LoginRequest>(`${API}/auth/login`, async ({ request }) => {
     const { email, password } = await request.json()
@@ -411,6 +459,10 @@ export const implementedHandlers = [
   }),
 
   http.get(`${API}/documents`, () => HttpResponse.json(documents)),
+
+  // AI 도구(MCP) 연결: 전체 목업에서는 연결이 없는 상태로 보여 준다
+  http.get(`${API}/mcp-auth`, () => HttpResponse.json([])),
+  http.delete(`${API}/mcp-auth/:tokenId`, () => new HttpResponse(null, { status: 204 })),
 
   // 초대: PM 은 PL 만 초대하고, PL 이 수락하면서 팀을 만든다
   http.get(`${API}/invitations`, ({ request }) => {
@@ -824,6 +876,7 @@ export const implementedHandlers = [
         approval_id: versionId,
         version_number: direct ? (doc?.version ?? 0) + 1 : null,
         status: direct ? 'APPROVED' : 'PENDING',
+        approval_mode: started?.mode === 'self' ? 'SELF' : started?.mode === 'skip' ? 'SKIP' : 'NORMAL',
       })
     },
   ),
@@ -856,7 +909,7 @@ export const implementedHandlers = [
       if (!doc) return notFound()
       doc.approvalPolicy = policy
       if (documentReview.id === params.docId) documentReview.approvalPolicy = policy
-      const row = projectOverview.documents.find((d) => d.id === params.docId)
+      const row = projectOverview.documents.find((d) => String(d.document_id) === params.docId)
       if (row) row.approval_policy = policy
       return noContent()
     },
@@ -926,36 +979,8 @@ export const implementedHandlers = [
       })
     },
   ),
-]
 
-// 백엔드에 아직 없는 API 의 목업
-export const pendingHandlers = [
-  http.get(`${API}/projects/:projectId/metrics`, () => HttpResponse.json(metrics)),
-
-  // 상세 목업은 요구사항정의서 한 건만 있어 모든 문서에 같은 검토 데이터를 돌려준다
-  http.get(`${API}/documents/:docId/review`, () => HttpResponse.json(documentReview)),
-  http.post<never, { team: string; response: TeamResponse }>(
-    `${API}/documents/:docId/responses`,
-    async ({ request }) => {
-      const member = getMockMember(request)
-      const { team, response } = await request.json()
-      if (member && member.team !== team) return forbidden()
-      documentReview.teams = documentReview.teams.map((t) =>
-        t.name === team
-          ? {
-              ...t,
-              state: 'done',
-              by: member?.name ?? '',
-              response,
-              read: Math.min(t.total, t.read + 1),
-            }
-          : t,
-      )
-      return noContent()
-    },
-  ),
-
-  http.get(`${API}/changes`, () => HttpResponse.json(confirmedChanges)),
+  // 알림 API 는 백엔드에 있다. partial 모드에서 목업이 실제 응답을 가리지 않도록 여기에 둔다
   http.get(`${API}/notifications`, ({ request }) => {
     const member = getMockMember(request)
     const mine = member
@@ -963,31 +988,16 @@ export const pendingHandlers = [
           n.mockToUserId ? n.mockToUserId === member.user_id : n.mockTeam === member.team,
         )
       : receivedNotifications
-    return HttpResponse.json(mine.map(withoutMockFields))
+    // backend 와 같이 unread_only 면 안 읽은 알림만 (배지 수)
+    const unreadOnly = new URL(request.url).searchParams.get('unread_only') === 'true'
+    return HttpResponse.json(
+      mine.filter((n) => !unreadOnly || n.is_read === 'N').map(withoutMockFields),
+    )
   }),
   http.get(`${API}/notifications/sent`, ({ request }) => {
     const member = getMockMember(request)
-    // 목업의 보낸 변경은 모두 홍길동이 제출한 건. 화면용 목업을 backend SentChangeResponse 형태로 바꿔 보낸다
-    const mine = !member || member.name === '홍길동' ? sentChanges : []
-    return HttpResponse.json(
-      mine.map((change, index) => ({
-        approval_id: index + 1,
-        document_id: Number(change.docId),
-        version_id: index + 1,
-        version_number: Number(change.version.replace('v', '')) || null,
-        document_name: change.doc,
-        decided_at: new Date().toISOString(),
-        summary: change.summary.join('\n'),
-        teams: change.targetTeams.map((team, teamIndex) => ({
-          team_id: teamIndex + 1,
-          team_name: team.name,
-          recipient_count: 2,
-          responded_count: team.state === 'done' ? 1 : 0,
-          need_work_count: 0,
-          responders: team.by ? [team.by] : [],
-        })),
-      })),
-    )
+    // 목업의 보낸 변경은 모두 홍길동이 제출한 건
+    return HttpResponse.json(!member || member.name === '홍길동' ? sentChanges : [])
   }),
   // backend: 승인 결과 알림만 읽음 처리 가능. 남의 알림·다른 종류는 404
   http.post<{ id: string }>(`${API}/notifications/:id/read`, ({ params, request }) => {
@@ -1022,8 +1032,69 @@ export const pendingHandlers = [
     },
   ),
 
+  // 문서 이력: 열람·다운로드 기록. 실서버처럼 action·before_id 커서로 거른다
+  http.get<{ docId: string }>(`${API}/documents/:docId/history`, async ({ params, request }) => {
+    await delay(300)
+    const search = new URL(request.url).searchParams
+    const action = search.get('action')
+    const beforeId = search.get('before_id')
+    const limit = Number(search.get('limit') ?? 50)
+    const rows = mockAccessLogs(Number(params.docId)).filter(
+      (log) =>
+        (!action || log.action === action) && (!beforeId || Number(log.id) < Number(beforeId)),
+    )
+    return HttpResponse.json(rows.slice(0, limit))
+  }),
+
+  // 감사 로그 (백엔드 구현됨)
+  http.get(`${API}/projects/:projectId/audit-logs`, ({ request }) => {
+    // 백엔드처럼 분류·검색·before_id 커서로 거른다
+    const params = new URL(request.url).searchParams
+    const category = params.get('category')
+    const q = params.get('q') ?? ''
+    const beforeId = params.get('before_id')
+    const limit = Number(params.get('limit') ?? 50)
+    const start = beforeId ? auditLogs.findIndex((log) => log.id === beforeId) + 1 : 0
+    const rows = auditLogs
+      .slice(start)
+      .filter(
+        (log) =>
+          (!category || log.category === category) &&
+          (!q || log.actor.includes(q) || log.target.includes(q) || log.detail.includes(q)),
+      )
+    return HttpResponse.json(rows.slice(0, limit))
+  }),
   http.get(`${API}/projects/:projectId/overview`, () => HttpResponse.json(projectOverview)),
-  http.get(`${API}/projects/:projectId/audit-logs`, () => HttpResponse.json(auditLogs)),
+]
+
+// 백엔드에 아직 없는 API 의 목업
+export const pendingHandlers = [
+
+  http.get(`${API}/projects/:projectId/metrics`, () => HttpResponse.json(metrics)),
+
+  // 상세 목업은 요구사항정의서 한 건만 있어 모든 문서에 같은 검토 데이터를 돌려준다
+  http.get(`${API}/documents/:docId/review`, () => HttpResponse.json(documentReview)),
+  http.post<never, { team: string; response: TeamResponse }>(
+    `${API}/documents/:docId/responses`,
+    async ({ request }) => {
+      const member = getMockMember(request)
+      const { team, response } = await request.json()
+      if (member && member.team !== team) return forbidden()
+      documentReview.teams = documentReview.teams.map((t) =>
+        t.name === team
+          ? {
+              ...t,
+              state: 'done',
+              by: member?.name ?? '',
+              response,
+              read: Math.min(t.total, t.read + 1),
+            }
+          : t,
+      )
+      return noContent()
+    },
+  ),
+
 
   http.put<{ docId: string }, { teams: string[]; reason: string }>(
     `${API}/documents/:docId/impact-teams`,
@@ -1068,45 +1139,43 @@ export const pendingHandlers = [
     },
   ),
 
-  http.get<{ docId: string }>(`${API}/documents/:docId/change-requests`, ({ params }) =>
-    HttpResponse.json(changeRequests.filter((r) => r.doc_id === params.docId)),
-  ),
-  http.post<{ docId: string }, { paragraph: string | null; message: string }>(
-    `${API}/documents/:docId/change-requests`,
-    async ({ params, request }) => {
-      const member = getMockMember(request)
-      const { paragraph, message } = await request.json()
-      if (!message?.trim()) {
-        return HttpResponse.json({ detail: '요청 내용을 입력해 주세요.' }, { status: 400 })
-      }
-      const created: ChangeRequest = {
-        id: `cr-${Date.now()}`,
-        doc_id: params.docId,
-        paragraph,
-        message: message.trim(),
-        requester: member?.name ?? '',
-        requester_team: member?.team ?? '',
-        status: '요청됨',
-        created_at: new Date().toISOString(),
-      }
-      changeRequests.unshift(created)
-      return HttpResponse.json(created, { status: 201 })
-    },
-  ),
-  http.patch<{ docId: string; requestId: string }>(
-    `${API}/documents/:docId/change-requests/:requestId`,
-    ({ params }) => {
-      const target = changeRequests.find((r) => r.id === params.requestId)
-      if (!target) return notFound()
-      target.status = '닫힘'
-      return noContent()
-    },
-  ),
-
-  http.post<never, { question: string }>(`${API}/assistant/ask`, async ({ request }) => {
+  http.post<never, AskAssistantRequest>(`${API}/assistant/ask`, async ({ request }) => {
     const { question } = await request.json()
     await delay(650)
     const matched = assistantKnowledge.find((k) => k.keywords.some((w) => question.includes(w)))
     return HttpResponse.json(matched?.answer ?? assistantFallback)
   }),
+
+  // 실제 백엔드처럼 단계(step) → 검증 전 글자(delta) → 확정 답(final)을 SSE 로 보낸다
+  http.post<never, AskAssistantRequest>(
+    `${API}/assistant/ask/stream`,
+    async ({ request }) => {
+      const { question } = await request.json()
+      const matched = assistantKnowledge.find((k) => k.keywords.some((w) => question.includes(w)))
+      const answer = matched?.answer ?? assistantFallback
+      const encoder = new TextEncoder()
+      const sse = (event: string, data: object) =>
+        encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+
+      const stream = new ReadableStream({
+        async start(controller) {
+          for (const label of ['질문 이해 중', '문서 검색 중', '답변 작성 중']) {
+            controller.enqueue(sse('step', { step: label, label }))
+            await delay(300)
+          }
+          if (matched) {
+            for (let i = 0; i < answer.text.length; i += 6) {
+              controller.enqueue(sse('delta', { text: answer.text.slice(i, i + 6) }))
+              await delay(40)
+            }
+            controller.enqueue(sse('step', { step: 'verify', label: '근거 확인 중' }))
+            await delay(300)
+          }
+          controller.enqueue(sse('final', answer))
+          controller.close()
+        },
+      })
+      return new HttpResponse(stream, { headers: { 'Content-Type': 'text/event-stream' } })
+    },
+  ),
 ]

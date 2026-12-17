@@ -35,6 +35,7 @@ class ApprovalMode(str, enum.Enum):
     SKIP = "SKIP"
     SELF = "SELF"
     NORMAL = "NORMAL"
+    MINOR = "MINOR"     # 경미한 변경 자동 반영 (승인·영향 팀 알림 없음, 기록에 '자동 반영(경미)')
 
 
 class ProjectMemberRole(str, enum.Enum):
@@ -51,3 +52,17 @@ class DocumentGrade(str, enum.Enum):
 class VerificationPurpose(str, enum.Enum):
     COMPANY_REGISTER = "COMPANY_REGISTER"
     EMPLOYEE_SIGNUP = "EMPLOYEE_SIGNUP"
+
+
+class AuditAction(str, enum.Enum):
+    """감사 로그에 남기는 사용자 행위"""
+    VIEW = "VIEW"            # HEAD 문서 열람
+    DOWNLOAD = "DOWNLOAD"    # 원본 다운로드
+    UPLOAD = "UPLOAD"        # 승인 요청 (버전 생성)
+    APPROVE = "APPROVE"      # 승인 (자기 승인·승인 생략 포함, 경미 자동 반영 제외)
+    REJECT = "REJECT"        # 반려
+
+
+class AuditChannel(str, enum.Enum):
+    WEB = "WEB"
+    MCP = "MCP"

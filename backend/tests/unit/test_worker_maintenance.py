@@ -72,6 +72,7 @@ def test_stuck_impact_is_filled_with_fallback(env):
     assert impact["placeholder"] is False and impact["summaryReady"] and impact["teamsReady"]
     assert [(t["name"], t["checked"], t["confidence"]) for t in impact["impactTeams"]] == [("주문", True, "낮음")]
     assert load(redis, 5)["impact"]["placeholder"] is True  # 승인 요청이 끝난 기록은 건드리지 않는다
+    assert load(redis, 4)["impact_log"] == {"summary_error": "worker_timeout", "judge_error": "worker_timeout"}
 
 
 def test_stuck_judgment_keeps_finished_summary(env):
@@ -87,6 +88,7 @@ def test_stuck_judgment_keeps_finished_summary(env):
     impact = load(redis, 6)["impact"]
     assert impact["summary"] == ["요약"] and impact["placeholder"] is False
     assert [t["name"] for t in impact["impactTeams"]] == ["주문"]
+    assert load(redis, 6)["impact_log"] == {"judge_error": "worker_timeout"}
 
 
 # ---- 버려진 업로드 ----
@@ -155,6 +157,7 @@ def test_beat_schedule_and_queue():
     names = {
         "maintenance.expire_stuck_analyses", "maintenance.cleanup_abandoned_uploads",
         "maintenance.cleanup_stale_parsed_cache", "documents.embed_missing",
+        "notifications.send_due_reminders",
     }
     assert {entry["task"] for entry in schedule.values()} == names
     for name in names - {"documents.embed_missing"}:

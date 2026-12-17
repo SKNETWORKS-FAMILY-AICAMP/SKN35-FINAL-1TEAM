@@ -45,9 +45,6 @@ function ImpactTeamEditor({ review, onNotify }: ImpactTeamEditorProps) {
         <p className="text-subtitle text-foreground-100">영향 팀 확인</p>
         <span className="text-caption text-foreground-500">알림 대상 {selected.length}팀</span>
       </div>
-      <p className="mt-1 text-small text-foreground-500">
-        AI 판정과 제출자 확인을 거친 팀입니다. 빠진 팀은 추가하고 관련 없는 팀은 제외하세요.
-      </p>
 
       <ul className="mt-3 flex flex-wrap gap-1.5">
         {allTeams.map((name) => {

@@ -11,14 +11,13 @@ from __future__ import (
 import logging  # 경고 남기기 (파일 하나 때문에 전체가 멈추지 않게)
 import re  # 정규식
 import zipfile  # HWPX(zip) 열기
-from collections import Counter  # 본문 글자 크기(가장 많이 쓴 크기)
 from collections.abc import Callable  # 타입 힌트 (아무값, 함수)
 from pathlib import Path  # 파일 경로를 운영체제와 상관없이 다루기 (Mac·Windows 공통)
 from typing import Any
 
 from lxml import etree  # XML 읽기
 
-from app.pipeline.parsing.hwp.hwp_headings import apply_headings
+from app.pipeline.parsing.hwp.hwp_headings import apply_headings, keep_prominent
 
 logger = logging.getLogger(__name__)
 
@@ -322,18 +321,5 @@ def parse_hwpx(path: str | Path) -> list[Block]:
                     add({"type": "table", "cells": parse_table(tbl), "locator": dict(locator)})
                 for kind, sub in subs:
                     add_embedded(kind, sub, locator)
-    _keep_prominent(blocks)
+    keep_prominent(blocks)
     return apply_headings(blocks)
-
-
-def _keep_prominent(blocks: list[Block]) -> None:
-    """굵고 본문보다 작지 않은 문단에 emphasis(글자 크기)를 붙인다 → apply_headings가 제목 후보로 본다.
-
-    본문 크기 = 굵지 않은 문단에서 가장 많이 쓴 크기. 굵지 않은 문단이 없으면 단서가 없어 붙이지 않는다.
-    """
-    plain = Counter(b["_size"] for b in blocks if "_size" in b and not b["_bold"])
-    body = plain.most_common(1)[0][0] if plain else None
-    for b in blocks:
-        size, bold = b.pop("_size", None), b.pop("_bold", False)
-        if body is not None and bold and size is not None and size >= body:
-            b["emphasis"] = size

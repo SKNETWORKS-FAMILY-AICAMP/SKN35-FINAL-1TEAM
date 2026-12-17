@@ -10,6 +10,7 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict, dataclass, replace
 from difflib import SequenceMatcher
+from itertools import pairwise
 
 # 유니코드 문자 묶음을 찾고 모델별 토크나이저를 불러온다.
 import regex
@@ -43,6 +44,10 @@ _REFERENCE_COLUMN = re.compile(r"관련|참조|연관|대응|추적|출처|refer
 
 # 취소선은 내용까지 제거하고 red 태그는 태그만 제거한다.
 _CHANGE_MARKUP = re.compile(r"~~.*?~~|</?red>", re.DOTALL)
+
+# 표 앞 라벨 문단의 최대 길이와, 라벨이 아니라 문장으로 보는 끝맺음 ("…한다.", "…입니다", "…함.").
+_LABEL_MAX_CHARS = 30
+_LABEL_SENTENCE_END = re.compile(r"다\.?$|[.!?。]$")
 
 # 이름 필드의 라벨을 정의한다.
 _NAME_LABEL = r"(?:이름|성명|(?:고객|담당자|계약자)\s*(?:명|이름|성명))"
@@ -91,6 +96,11 @@ class Chunk:
     heading: str | None = None  # 상위 제목 경로 (text 맨 앞에도 붙어 있다)
 
 
+def _is_label(text: str) -> bool:
+    """표 앞 라벨로 볼 짧은 한 줄 ("요청 항목", "오류·예외 처리:"). 문장으로 끝나면 본문이다."""
+    return 0 < len(text) <= _LABEL_MAX_CHARS and "\n" not in text and not _LABEL_SENTENCE_END.search(text)
+
+
 def _clean(text: str) -> str:
     # 변경 표시를 제거한 후 프로젝트 공용 규칙으로 정규화한다.
     return normalize_text(_CHANGE_MARKUP.sub("", text))
@@ -112,6 +122,34 @@ def _rows(
                 cells.append(((row_index, column_index), label, value))
         if cells:
             yield cells
+
+
+def _parent_row_label(
+    parent: ParagraphRef, document: ParsedDocument, address: str, row_number: int,
+    mask_text: Callable[[str, str], str],
+) -> str:
+    block = document.blocks[parent.order]
+    if block.table_cells:
+        # 셀 주소는 원본 격자 기준이고, 행 번호는 파서가 투영한 번호일 수 있다.
+        anchor = next((cell for cell in block.table_cells if cell.range.split(":")[0] == address), None)
+        if anchor is not None:
+            values = (
+                mask_text(cell.value, " ".join(
+                    block.table_columns[i] for i in cell.column_indexes if i < len(block.table_columns)
+                ))
+                for cell in block.table_cells if cell.row <= anchor.row <= cell.end_row
+            )
+            return " ".join(value for value in values if value)
+
+    first = parent.location.table_row or parent.location.row
+    if first is None or not 0 <= row_number - first < len(parent.table_rows):
+        return ""
+    row = parent.table_rows[row_number - first]
+    values = (
+        mask_text(value or "", parent.table_columns[i] if i < len(parent.table_columns) else "")
+        for i, value in enumerate(row)
+    )
+    return " ".join(value for value in values if value)
 
 
 def _name_pattern(document: ParsedDocument) -> re.Pattern[str] | None:
@@ -263,6 +301,30 @@ def build_chunks(
     document, _ = mask_document(document, mask_key)
     all_refs = paragraph_refs(document)
     refs = [ref for ref in all_refs if not ref.meta]
+    table_rows = {}
+    for ref in refs:
+        if document.blocks[ref.order].kind in (BlockKind.TABLE_ROW, BlockKind.TABLE_ROW_GROUP):
+            table_rows.setdefault(ref.location.table_key, []).append(ref)
+
+    def parent_context(location: Location) -> list[str]:
+        parts = []
+        visited = {location.table_key}
+        while location.parent_table_index is not None:
+            address = (location.parent_table_cell or "").upper()
+            match = re.fullmatch(r"[A-Z]+([1-9][0-9]*)", address)
+            key = (*location.table_key[:3], location.parent_table_index)
+            if match is None or key in visited:
+                break
+            visited.add(key)
+            for parent in table_rows.get(key, ()):
+                label = _parent_row_label(parent, document, address, int(match[1]), mask_text)
+                if label:
+                    parts.append(label)
+                    location = parent.location
+                    break
+            else:
+                break
+        return parts[::-1]
     # 항목 정의 블록을 미리 찾아 청크를 끊는 데 사용한다.
     item_starts = {
         entity.block_order for entity in extract_entities(document)
@@ -274,6 +336,19 @@ def build_chunks(
         block = document.blocks[ref.order]
         if block.kind is BlockKind.TABLE_TITLE and block.table_number is not None and (title := mask_text(ref.text)):
             titles.setdefault(block.table_number, title)
+    # 표 바로 앞의 짧은 라벨 문단("요청 항목", "오류·예외 처리")은 그 표의 제목으로 쓴다.
+    # 따로 두면 본문 없는 청크가 되고, 표 청크는 무엇에 대한 표인지 잃는다.
+    # 같은 절(시트·슬라이드·제목 경로)의 바로 다음 블록이 제목 없는 표일 때만. 항목 정의(ID로 시작하는 문단)는 그대로 둔다.
+    labels: set[int] = set()
+    for ref, following in pairwise(refs):
+        block, table = document.blocks[ref.order], document.blocks[following.order]
+        if (block.kind is BlockKind.PARAGRAPH and table.kind.is_table and table.table_number is not None
+                and table.table_number not in titles and ref.order not in item_starts
+                and (ref.location.sheet, ref.location.slide, ref.heading_path)
+                == (following.location.sheet, following.location.slide, following.heading_path)
+                and _is_label(text := mask_text(ref.text))):
+            titles[table.table_number] = text.rstrip(":：").strip()
+            labels.add(ref.order)
     # 본문이나 하위 제목이 있는 제목 경로를 시트와 슬라이드별로 찾는다.
     # 제목 블록의 경로는 자기 자신으로 끝나므로 상위까지만 센다.
     # 표지·개정 이력만 있는 제목도 빼야 해서 meta 문단까지 본다.
@@ -319,8 +394,8 @@ def build_chunks(
     # 파일명은 청크에 넣지 않는다. 파일명(예: _v2)이 바뀌어도 같은 내용의 청크가 같은 해시를 갖게 하려는 것이다.
     for ref in refs:
         block = document.blocks[ref.order]
-        # 표 제목과 헤더는 단독 청크 본문에서 제외한다.
-        if block.kind in (BlockKind.TABLE_HEADER, BlockKind.TABLE_TITLE):
+        # 표 제목과 헤더, 표 제목으로 옮긴 라벨 문단은 단독 청크 본문에서 제외한다.
+        if block.kind in (BlockKind.TABLE_HEADER, BlockKind.TABLE_TITLE) or ref.order in labels:
             continue
         path = ref.heading_path
         # 제목에 도달하면 청크를 확정하고 하위 본문에 포함될 상위 제목은 건너뛴다.
@@ -345,6 +420,7 @@ def build_chunks(
             # 시트부터 표 제목까지 제목 접두어 후보를 순서대로 모은다.
             parts = [mask_text(ref.location.sheet or ""),
                      *(mask_text(title) for title in path),
+                     *parent_context(ref.location),
                      titles.get(block.table_number, "")]
             # 빈 제목과 앞서 나온 중복 제목을 제거한다.
             parts = [part for index, part in enumerate(parts) if part and part not in parts[:index]]

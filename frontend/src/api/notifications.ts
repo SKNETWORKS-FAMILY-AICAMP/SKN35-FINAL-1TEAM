@@ -5,21 +5,9 @@ import { formatDateTime, type TeamResponse } from './documents'
 
 export interface TeamCheck {
   name: string
-  state: 'pending' | 'done'
+  state: 'pending' | 'done' | 'none' // none = 알림 받을 팀원이 없음
   by: string
   note?: string
-}
-
-export interface ConfirmedChange {
-  id: string
-  docId: string
-  doc: string
-  from: string
-  to: string
-  time: string
-  unread: boolean
-  summary: string[]
-  teams: TeamCheck[]
 }
 
 // 기획서 5-2 알림 종류. PM·PMO 는 승인권자일 때만 알림을 받는다 (업데이트는 대시보드 최근 업데이트)
@@ -28,14 +16,12 @@ export type NotificationKind =
   | 'NEW_DOCUMENT'
   | 'APPROVAL_REQUEST'
   | 'APPROVAL_RESULT'
-  | 'CHANGE_REQUEST'
 
 export const NOTIFICATION_KIND_LABEL: Record<NotificationKind, string> = {
   CHANGE: '변경 알림',
   NEW_DOCUMENT: '새 문서',
   APPROVAL_REQUEST: '승인 요청',
   APPROVAL_RESULT: '승인 결과',
-  CHANGE_REQUEST: '변경 요청',
 }
 
 // GET /notifications 한 줄 = backend NotificationResponse
@@ -56,6 +42,7 @@ export interface NotificationResponse {
   content: string | null
   is_read: 'Y' | 'N'
   created_at: string
+  reminded_at: string | null // 2일 미응답으로 리마인드한 시각 (이 시각 기준으로 목록 맨 위에 온다)
 }
 
 // 웹소켓으로 오는 실시간 알림 (backend NotificationEvent)
@@ -75,11 +62,12 @@ export interface ReceivedNotification {
   id: string
   kind: NotificationKind
   href: string // 알림이 가리키는 제출 버전 화면
-  docId?: string // 백엔드 알림에는 document_id 가 없다 (변경 요청 대화상자용)
+  versionId: number
   title: string
   time: string
   unread: boolean
   overdue: boolean
+  reminded: boolean
   summary: string[]
   response: TeamResponse | null
 }
@@ -110,10 +98,12 @@ export function toReceived(n: NotificationResponse): ReceivedNotification {
     id: String(n.notification_id),
     kind: KIND_BY_TYPE[n.type],
     href: `/versions/${n.version_id}`,
+    versionId: n.version_id,
     title: n.title,
     time: formatDateTime(n.created_at),
     unread,
     overdue: unread && n.type === 'DOCUMENT_CHANGE' && Date.now() - createdAt > OVERDUE_MS,
+    reminded: unread && n.reminded_at != null,
     // 영향 팀 알림 본문은 "'문서' 문서가 승인되었습니다.\n요약 줄..." 형태다
     summary: (n.content ?? '').split('\n').filter((line) => line.trim()),
     response: n.response ? RESPONSE_LABEL[n.response] : null,
@@ -144,7 +134,7 @@ export interface SentChangeResponse {
 // 팀원 1명 이상이 응답하면 그 팀은 확인 완료로 본다. 인원은 note 로 같이 보여 준다
 function toTeamCheck(team: SentTeamStatusResponse): TeamCheck {
   if (team.recipient_count === 0) {
-    return { name: team.team_name, state: 'pending', by: '', note: '수신자 없음' }
+    return { name: team.team_name, state: 'none', by: '', note: '수신자 없음' }
   }
   const needWork = team.need_work_count > 0 ? ` · 작업 필요 ${team.need_work_count}명` : ''
   return {
@@ -157,15 +147,23 @@ function toTeamCheck(team: SentTeamStatusResponse): TeamCheck {
 
 export function toSent(change: SentChangeResponse): SentChange {
   const targetTeams = change.teams.map(toTeamCheck)
-  // 수신자 없는 팀은 응답할 사람이 없으니 완료 판단에서 뺀다
-  const answerable = change.teams.filter((t) => t.recipient_count > 0)
+  // 수신자 없는 팀은 응답할 사람이 없으니 완료 판단에서 뺀다.
+  // 모두 수신자 없음이면 every() 가 빈 배열에서 true 가 되므로 따로 표시한다
+  const answerable = targetTeams.filter((t) => t.state !== 'none')
+  const status: SentChange['status'] =
+    answerable.length === 0
+      ? '수신자 없음'
+      : answerable.every((t) => t.state === 'done')
+        ? '확인 완료'
+        : '확인 진행'
   return {
     id: String(change.approval_id),
     docId: String(change.document_id),
+    versionId: change.version_id,
     doc: change.document_name,
     version: change.version_number ? `v${change.version_number}` : '-',
     time: change.decided_at ? formatDateTime(change.decided_at) : '',
-    status: answerable.every((t) => t.responded_count > 0) ? '확인 완료' : '확인 진행',
+    status,
     summary: change.summary.split('\n').filter((line) => line.trim()),
     targetTeams,
   }
@@ -174,19 +172,33 @@ export function toSent(change: SentChangeResponse): SentChange {
 export interface SentChange {
   id: string
   docId: string
+  versionId: number // 링크는 실서버에서 열리는 /versions/:versionId 로 간다
   doc: string
   version: string
   time: string
-  status: '확인 진행' | '확인 완료'
+  status: '확인 진행' | '확인 완료' | '수신자 없음'
   summary: string[]
   targetTeams: TeamCheck[]
 }
 
+// 안 읽은 알림은 최대 이만큼 불러온다. 이 수에 닿으면 배지를 '99+' 로 보인다
+const UNREAD_LIMIT = 100
+
+export function formatUnreadCount(count: number) {
+  return count >= UNREAD_LIMIT ? '99+' : String(count)
+}
+
 export const notificationQueries = {
-  confirmedChanges: () =>
+  // 배지·미확인 수 전용. 전체 목록(received)은 최근 100건이라 오래된 미확인이 빠질 수 있다
+  unread: () =>
     queryOptions({
-      queryKey: ['changes', 'confirmed'],
-      queryFn: () => request<ConfirmedChange[]>('/changes?status=confirmed'),
+      queryKey: ['notifications', 'unread'],
+      queryFn: async () =>
+        (
+          await request<NotificationResponse[]>(
+            `/notifications?unread_only=true&limit=${UNREAD_LIMIT}`,
+          )
+        ).map(toReceived),
     }),
   received: () =>
     queryOptions({

@@ -15,7 +15,7 @@ from typing import Any
 
 from lxml import etree
 
-from app.pipeline.parsing.hwp.hwp_headings import apply_headings
+from app.pipeline.parsing.hwp.hwp_headings import apply_headings, keep_prominent
 
 Block = dict[str, Any]
 
@@ -120,6 +120,21 @@ def _cells(table: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _shape(b: dict[str, Any]) -> tuple[int, bool] | None:
+    """kordoc 문단의 (글자 크기(1/100pt), 모두 굵은가). 크기를 모르면 None.
+
+    style은 문단에서 가장 많이 쓴 글자 모양이다 (HWP·HWPX 모두). 일부만 굵은 문단은 spans로 걸러낸다
+    ("배송비는 **무료**" 같은 문단이 제목이 되지 않게).
+    """
+    style = b.get("style") or {}
+    size = style.get("fontSize")
+    if not size:
+        return None
+    spans = [s for s in b.get("spans") or [] if (s.get("text") or "").strip()]
+    bold = bool(style.get("bold")) and all(s.get("bold") for s in spans)
+    return round(float(size) * 100), bold
+
+
 def kordoc_to_blocks(raw_blocks: list[dict[str, Any]], drop_texts: set[str] = frozenset()) -> list[Block]:
     """kordoc 블록 → 우리 블록. drop_texts(공백 뺀 글자)와 같은 문단은 뺀다(머리말·꼬리말)."""
     blocks: list[Block] = []
@@ -139,9 +154,14 @@ def kordoc_to_blocks(raw_blocks: list[dict[str, Any]], drop_texts: set[str] = fr
                 continue  # 쪽마다 반복되는 머리말·꼬리말 (kordoc이 role로 표시, 수정판 kordoc)
             if t in ("paragraph", "heading"):
                 # kordoc 제목도 일단 문단으로 → apply_headings가 다시 판단
+                # 글자 모양(크기·굵게)을 넘겨, 번호 없는 굵은 소제목("IF-025 ERP 자재 마스터 수신")도 제목 후보가 되게 한다
+                # (hwpx_parser.parse_hwpx와 같은 규칙: hwp_headings.keep_prominent)
                 text = clean_text(b.get("text") or "").strip()
                 if text and not _IMAGE_PARA_RE.match(text) and _ws(text) not in drop_texts:
-                    add({"type": "paragraph", "text": text, "locator": locator})
+                    block = {"type": "paragraph", "text": text, "locator": locator}
+                    if (shape := _shape(b)) is not None:
+                        block["_size"], block["_bold"] = shape
+                    add(block)
             elif t == "table" and b.get("table"):
                 cells = _cells(b["table"])
                 filled = [_ws(c["text"]) for c in cells if _ws(c["text"])]
@@ -165,6 +185,7 @@ def kordoc_to_blocks(raw_blocks: list[dict[str, Any]], drop_texts: set[str] = fr
                     add({"type": "paragraph", "text": note, "locator": {**locator, "kind": "footnote"}})
 
     walk(raw_blocks)
+    keep_prominent(blocks)
     return apply_headings(blocks)
 
 

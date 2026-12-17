@@ -1,8 +1,8 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 
 import { BASE_URL, refreshAccessToken, tokenStorage } from '../api/client'
-import type { NotificationEvent } from '../api/notifications'
+import type { NotificationEvent, NotificationResponse } from '../api/notifications'
 
 // 백엔드 웹소켓이 토큰 검증에 실패하면 1008 로 닫는다
 const POLICY_VIOLATION = 1008
@@ -17,8 +17,18 @@ function socketUrl() {
 
 // 로그인한 동안 알림 웹소켓을 유지하고, 새 알림이 오면 알림 목록을 다시 불러온다.
 // 연결이 없을 때 놓친 알림도 DB 에 저장돼 있어 목록 조회로 보인다 (웹소켓은 즉시 표시용)
-export function useNotificationSocket() {
+// onReminder: 2일 미응답 변경 알림이 리마인드되면 건수와 함께 부른다 (워커 → Redis → 웹소켓)
+// onNotification: 새 알림이 오면 알림 내용과 함께 부른다 (오른쪽 위 토스트용)
+export function useNotificationSocket(handlers: {
+  onReminder?: (count: number) => void
+  onNotification?: (notification: NotificationResponse) => void
+}) {
   const queryClient = useQueryClient()
+  // 콜백이 바뀌어도 웹소켓을 다시 연결하지 않도록 ref 로 최신 값만 들고 있는다
+  const handlersRef = useRef(handlers)
+  useEffect(() => {
+    handlersRef.current = handlers
+  }, [handlers])
 
   useEffect(() => {
     // 목업 모드에는 백엔드 웹소켓이 없다
@@ -59,9 +69,15 @@ export function useNotificationSocket() {
           queryClient.invalidateQueries({ queryKey: ['notifications'] })
           queryClient.invalidateQueries({ predicate: (q) => q.queryKey.includes('approvals') })
         }
+        if (event.type === 'notification_reminder') {
+          // 리마인드된 알림은 목록 맨 위로 올라온다
+          queryClient.invalidateQueries({ queryKey: ['notifications'] })
+          handlersRef.current.onReminder?.((event as { count?: number }).count ?? 1)
+        }
         if (event.type === 'notification') {
           const { data } = event as NotificationEvent
           queryClient.invalidateQueries({ queryKey: ['notifications'] })
+          handlersRef.current.onNotification?.(data)
           // 승인 요청·결과는 승인 대기 목록·문서 상태도 바뀐다
           if (data.type !== 'DOCUMENT_CHANGE') {
             queryClient.invalidateQueries({ queryKey: ['documents'] })

@@ -1,6 +1,7 @@
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.core.enums import VerificationPurpose
+from app.core.types import Id
 from app.organizations.models import UserLevel
 from app.organizations.schemas import DepartmentResponse
 
@@ -54,7 +55,7 @@ class SignupRequest(BaseModel):
     verification_token: str
     password: str = Field(min_length=8, max_length=128)
     name: str = Field(min_length=1, max_length=50)
-    dept_id: int = Field(gt=0)
+    dept_id: Id
 
     @field_validator("name")
     @classmethod

@@ -100,7 +100,7 @@ class DocumentApproval(Base):
             name='ck_approval_self_flag',
         ),
         CheckConstraint(
-            "approval_mode IN ('NORMAL', 'SELF', 'SKIP')",
+            "approval_mode IN ('NORMAL', 'SELF', 'SKIP', 'MINOR')",
             name='ck_approval_mode',
         ),
         CheckConstraint(

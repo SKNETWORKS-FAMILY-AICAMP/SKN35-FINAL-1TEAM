@@ -16,7 +16,7 @@ analyze_version(analysis_id)
     워커가 기록에 더하는 값:
         result   DocumentAnalysisResult 형식 (app/documents/schemas.py)
         content  {"hash", "version", "paragraph_count"}  본문 해시 → 승인 요청 때 analysis_metadata에 저장
-        new_document_rows  새 문서(head 없음)만. 판정·요약용 변경 행 (앞쪽 NEW_DOCUMENT_ROWS개, 모두 '추가')
+        new_document_rows  새 문서(head 없음)만. 판정·요약용 변경 행 (문서 전체, 모두 '추가')
     COMPLETED면 3줄 요약(impact.summarize)과 영향 팀 판정(impact.judge)을 이 순서로 default 큐에 등록한다.
     요약이 몇 초면 끝나서 판정(~30초)보다 먼저 화면에 뜬다.
 
@@ -61,8 +61,9 @@ SUMMARY_TASK = "impact.summarize"
 IMPACT_TASK = "impact.judge"
 # 업로드 원본 정리 목록 (sorted set: 저장 키 → 업로드 시각). Beat가 오래된 것 중 제출되지 않은 원본을 지운다
 UPLOAD_REGISTRY = "documents:temp_uploads"
-# 새 문서는 비교할 HEAD가 없어 내용 전체가 '추가'다. 판정·요약 입력이 너무 커지지 않게 앞쪽만 쓴다
-NEW_DOCUMENT_ROWS = 80
+# 미리 파싱 시작 횟수 (저장 키별). 워커를 죽이는 파일이 끝없이 재전달되지 않게 센다
+PREPARE_STARTS = "documents:prepare_starts:{}"
+PREPARE_STARTS_TTL = 24 * 60 * 60
 
 
 
@@ -72,20 +73,54 @@ def get_sync_redis() -> Redis:
     return Redis.from_url(settings.REDIS_URL, decode_responses=True)
 
 
+def _prepare_redelivered(storage_key: str, retries: int) -> bool:
+    """이번 시작이 워커가 죽어 돌아온 재전달 한도를 넘었는지. Redis를 못 쓰면 막지 않는다 (선택 작업)."""
+    key = PREPARE_STARTS.format(storage_key)
+    try:
+        redis = get_sync_redis()
+        starts = redis.incr(key)
+        redis.expire(key, PREPARE_STARTS_TTL)
+    except RedisError:
+        logger.warning("미리 파싱 시작 횟수를 세지 못했습니다: %s", storage_key)
+        return False
+    # 우리가 부른 재시도(저장소 오류)는 retries만큼 정상적으로 다시 시작한다. 그보다 많으면 워커가 죽어 돌아온 것이다
+    if starts > retries + 1 + MAX_REDELIVERIES:
+        logger.error("미리 파싱이 반복해서 중단되어 건너뜁니다 (분석 때 다시 파싱): %s starts=%s", storage_key, starts)
+        return True
+    return False
+
+
+def _clear_prepare_starts(storage_key: str) -> None:
+    try:
+        get_sync_redis().delete(PREPARE_STARTS.format(storage_key))
+    except RedisError:
+        pass  # TTL이 지나면 사라진다
+
+
 @celery_app.task(
+    bind=True,
     name="documents.prepare_upload",
     autoretry_for=(StorageError,),
     retry_backoff=True,
     max_retries=STORAGE_RETRIES,
 )
-def prepare_upload(storage_key: str, file_hash: str | None = None) -> str:
+def prepare_upload(self, storage_key: str, file_hash: str | None = None) -> str:
     """미리 파싱해 캐시에 둔다. 이미 있으면 바로 끝난다. 실패해도 분석 작업이 다시 해서 사용자에게 알린다.
-    업로드 원본은 버려진 업로드 정리 목록(UPLOAD_REGISTRY)에 올린다 (app/worker/tasks/maintenance.py)."""
+    업로드 원본은 버려진 업로드 정리 목록(UPLOAD_REGISTRY)에 올린다 (app/worker/tasks/maintenance.py).
+    acks_late라 워커가 죽으면 메시지가 돌아온다. 한 번만 더 해 보고 그다음엔 건너뛴다 (F1)."""
     try:
         # 처음 올린 시각만 남긴다 (재시도해도 시각이 늦춰지지 않게 nx)
         get_sync_redis().zadd(UPLOAD_REGISTRY, {storage_key: time.time()}, nx=True)
     except RedisError:
         logger.warning("업로드 정리 목록에 올리지 못했습니다: %s", storage_key)
+    if _prepare_redelivered(storage_key, self.request.retries):
+        return "FAILED"
+    result = _prepare(storage_key, file_hash)
+    _clear_prepare_starts(storage_key)  # 끝까지 왔다 (저장소 오류로 다시 시도할 때는 여기 오지 않는다)
+    return result
+
+
+def _prepare(storage_key: str, file_hash: str | None) -> str:
     try:
         get_prepared(get_storage(), SourceFile(storage_key, file_hash), submitted=True, redis=get_sync_redis())
         return "COMPLETED"
@@ -139,9 +174,13 @@ def _failed(analysis_id: int, message: str) -> dict:
 
 
 def new_document_rows(document: ParsedDocument) -> list[dict]:
-    """새 문서(HEAD 없음)의 판정·요약용 변경 행: 빈 문서와 비교해 앞쪽 NEW_DOCUMENT_ROWS개를 '추가'로."""
+    """새 문서(HEAD 없음)의 판정·요약용 변경 행: 빈 문서와 비교해 문서 전체를 '추가'로.
+
+    자르지 않는다. 앞부분만 넘기면 뒤에만 관련된 팀을 '영향 없음'으로 조용히 놓친다. 판정은 상한을 넘으면 나눠서 보고
+    (judge/split.py), 요약은 자체로 앞쪽 일부만 쓴다 (summary/llm.py MAX_CHANGES).
+    """
     empty = ParsedDocument(blocks=(), source_format=document.source_format)
-    return to_rows(diff_documents(empty, document), include_meta=False)[:NEW_DOCUMENT_ROWS]
+    return to_rows(diff_documents(empty, document), include_meta=False)
 
 
 def _new_rows_extra(analysis_id: int, record: dict, document: ParsedDocument) -> dict:

@@ -2,6 +2,7 @@ import hashlib
 import json
 import logging
 import secrets
+import unicodedata
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -48,9 +49,12 @@ from app.documents.schemas import (
     DocumentApproveResponse,
     DocumentImpactResult,
     DocumentRejectResponse,
+    DocumentReviewIssue,
+    DocumentReviewResult,
     DocumentSummary,
     DocumentUploadResponse,
     DocumentVersionAnalysisResult,
+    DuplicateDocument,
     PendingApprovalRequest,
 )
 from app.notifications import service as notification_service
@@ -58,14 +62,17 @@ from app.notifications.schemas import ImpactNotificationTargets
 from app.organizations.models import User
 from app.projects import repository as project_repo
 from app.projects.service import can_approve, can_upload, get_my_project
-from app.safety.guardrails.doc_guard.file_guard import check_file
+from app.safety.guardrails.doc_guard.file_guard import (
+    MAX_FILE_SIZE,
+    check_file,
+    check_filename,
+)
 from app.safety.guardrails.virus import make_scanner
 from app.storage import InvalidStorageKey, get_storage
 from app.storage.keys import company_key, document_key
 from app.worker.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
-MAX_FILE_SIZE = 50 * 1024 * 1024
 CHUNK_SIZE = 1024 * 1024
 UPLOAD_TTL = 24 * 60 * 60
 # 승인 요청 전 분석 기록. 승인 요청하면 DB(document_version)에 옮겨지므로 업로드와 같은 수명
@@ -122,7 +129,9 @@ async def _validate_submission(
         raise NotFoundError("프로젝트를 찾을 수 없습니다.")
     member = await project_repo.get_project_member(db, project_id, current_user.user_id)
     if member is None or not can_upload(project, member, team_id):
-        raise ForbiddenError("소속 프로젝트 팀의 문서만 제출할 수 있습니다.")
+        raise ForbiddenError(
+            "소유 팀 문서만 새 버전을 올릴 수 있습니다. 다른 팀 문서는 소유 팀 PL에게 요청하세요."
+        )
     if team_id is not None:
         team = await project_repo.get_project_team(db, project_id, team_id)
         if team is None:
@@ -163,6 +172,63 @@ async def _validate_submission(
         raise ForbiddenError("선택한 멤버에게 이 제출의 승인 권한이 없습니다.")
 
     return document, member, approver
+
+
+def _nfc(name: str) -> str:
+    # macOS는 파일명을 자모가 풀린 NFD로 보내 같은 이름도 다른 문자열이 된다. 저장·비교는 NFC로 맞춘다
+    return unicodedata.normalize("NFC", name)
+
+
+def _name_key(name: str) -> str:
+    # 같은 이름 판정: 확장자를 빼고(docx를 pdf로 바꿔 올리는 경우) NFC·대소문자를 맞춘다
+    return _nfc(Path(name).stem).casefold().strip()
+
+
+async def _find_duplicates(
+    db: AsyncSession, project_id: int, current_user: User, filename: str, file_hash: str
+) -> list[DuplicateDocument]:
+    """같은 파일(바이트 해시)이나 같은 이름의 문서를 찾는다. 경고용이라 막지 않는다."""
+    target = _name_key(filename)
+    found: dict[int, DuplicateDocument] = {}
+    rows = await doc_repo.list_duplicate_candidates(db, current_user, project_id)
+    for document, version, team_name, is_pending in rows:
+        reasons = []
+        if version.file_hash and version.file_hash == file_hash:
+            reasons.append("SAME_FILE")
+        # 이름은 문서의 현재 이름으로 본다: HEAD가 있으면 HEAD, 첫 승인 전이면 승인 대기 버전
+        is_head = document.head_version_id == version.version_id
+        if (is_head or document.head_version_id is None) and _name_key(version.name) == target:
+            reasons.append("SAME_NAME")
+        if not reasons:
+            continue
+        item = found.get(document.document_id)
+        if item is None:
+            found[document.document_id] = DuplicateDocument(
+                document_id=document.document_id,
+                name=version.name,
+                team=team_name or "PM 문서",
+                project_team_id=version.project_team_id,
+                version_number=version.version_number if is_head else None,
+                pending=bool(is_pending),
+                reasons=reasons,
+            )
+            continue
+        # 같은 문서의 HEAD와 승인 대기 버전이 둘 다 걸리면 하나로 합친다
+        item.reasons = sorted(set(item.reasons) | set(reasons))
+        item.pending = item.pending or bool(is_pending)
+        if is_head:
+            item.name = version.name
+            item.version_number = version.version_number
+    return list(found.values())
+
+
+async def _safe_duplicates(*args) -> list[DuplicateDocument]:
+    # 경고용 조회라 실패해도 업로드는 그대로 성공시킨다
+    try:
+        return await _find_duplicates(*args)
+    except Exception:
+        logger.exception("중복 문서 조회 실패")
+        return []
 
 
 def _document_key(key: str, company_id: int, *, area: str | None = None) -> str:
@@ -231,7 +297,7 @@ async def _save_uploaded_file(
             scanner = make_scanner(
                 settings.CLAMAV_ENABLED, settings.CLAMAV_HOST, settings.CLAMAV_PORT
             )
-            check_file(path, filename, scanner)
+            check_file(path, filename, scanner, max_size=MAX_FILE_SIZE)
             with path.open("rb") as stream:
                 get_storage().save(key, stream)
             return size, digest.hexdigest()
@@ -373,33 +439,45 @@ async def _judge_document_impact(record: dict) -> DocumentImpactResult:
     return DocumentImpactResult(placeholder=True)
 
 
+async def validate_document_upload(
+    db: AsyncSession, project_id: int, current_user: User
+) -> None:
+    """파일 수신 전 준비 단계와 실제 저장 단계에서 같은 업로드 권한을 검사한다."""
+    project = await project_repo.get_company_project(
+        db, project_id, current_user.company_id
+    )
+    if project is None:
+        raise NotFoundError("프로젝트를 찾을 수 없습니다.")
+    if await project_repo.get_project_member(db, project_id, current_user.user_id) is None:
+        raise ForbiddenError("프로젝트 멤버만 문서를 업로드할 수 있습니다.")
+
+
 async def upload_document_file(
     db: AsyncSession,
     file: UploadFile,
     project_id: int,
     current_user: User,
+    *,
+    upload_id: str | None = None,
 ) -> DocumentUploadResponse:
-    """파일 검증 후 회사별 temp에 최초 저장하고 upload_id를 발급한다."""
+    """웹·MCP 공통 업로드. temp 저장을 확인한 뒤에만 업로드 ID와 파싱 작업을 등록한다."""
     saved_key = None
     try:
-        project = await project_repo.get_company_project(db, project_id, current_user.company_id)
-        if project is None:
-            raise NotFoundError("프로젝트를 찾을 수 없습니다.")
-        if await project_repo.get_project_member(db, project_id, current_user.user_id) is None:
-            raise ForbiddenError("프로젝트 멤버만 문서를 업로드할 수 있습니다.")
-        filename = file.filename
-        if (
-            not filename
-            or filename in {".", ".."}
-            or Path(filename).name != filename
-            or any(char in filename for char in ("\\", "/", ":", "\x00"))
-        ):
-            raise AppError("올바르지 않은 파일명입니다.")
-        upload_id = uuid4().hex
+        await validate_document_upload(db, project_id, current_user)
+        filename = check_filename(_nfc(file.filename or ""))
+        upload_id = upload_id or uuid4().hex
         stored_filename = f"{upload_id}{Path(filename).suffix.lower()}"
         key = company_key(current_user.company_id, "temp", stored_filename)
         size, file_hash = await _save_uploaded_file(file, key, filename)
         saved_key = key
+        # attached_upload의 임시 스트림이 닫힌 뒤에도 워커가 같은 저장 키로 원본을 읽어야 한다.
+        # S3 모드에서는 put_object 완료 후 head_object로 확인하며, 저장 실패 시 작업을 보내지 않는다.
+        if not await _storage_call("exists", key):
+            raise ServiceUnavailableError("업로드 원본의 저장을 확인하지 못했습니다. 다시 업로드해주세요.")
+        logger.info(
+            "문서 업로드 저장 완료: backend=%s upload_id=%s storage_key=%s bytes=%s",
+            get_storage().name, upload_id, key, size,
+        )
         record = {
             "user_id": current_user.user_id,
             "company_id": current_user.company_id,
@@ -419,7 +497,12 @@ async def upload_document_file(
         # 사용자가 문서·승인자를 고르는 동안 미리 파싱한다. 최적화라 등록에 실패해도 분석 때 워커가 다시 한다
         await _send_task(PREPARE_TASK, key, file_hash)
         return DocumentUploadResponse(
-            upload_id=upload_id, original_filename=filename, file_size=size
+            upload_id=upload_id,
+            original_filename=filename,
+            file_size=size,
+            duplicates=await _safe_duplicates(
+                db, project_id, current_user, filename, file_hash
+            ),
         )
     except Exception:
         if saved_key is not None:
@@ -458,7 +541,7 @@ async def start_document_analysis(
     body: DocumentAnalysisRequest,
     current_user: User,
 ):
-    """원본을 temp에 저장한 뒤 분석 정보를 등록한다. 파이프라인 연결은 TODO다."""
+    """업로드 원본으로 분석 기록을 만들고 기존 분석·요약·영향 팀 워커를 시작한다."""
     try:
         if body.name is not None and not body.name.strip():
             raise AppError("문서명은 1자 이상 255자 이하여야 합니다.")
@@ -488,7 +571,7 @@ async def start_document_analysis(
                 "이미 승인 요청에 사용한 파일입니다. 새 파일을 업로드해주세요."
             )
         original_filename = upload["filename"]
-        name = body.name.strip() if body.name is not None else original_filename
+        name = _nfc(body.name.strip() if body.name is not None else original_filename)
         if not name or len(name) > 255:
             raise AppError("문서명은 1자 이상 255자 이하여야 합니다.")
         stored_filename = upload["stored_filename"]
@@ -635,6 +718,9 @@ async def get_version_analysis(
     original_filename = metadata.get("original_filename")
     if original_filename is None and version.s3_path:
         original_filename = PurePosixPath(version.s3_path).name
+    impact_teams, my_change_notification = await notification_service.get_version_impact(
+        db, approval, version, document.project_id, current_user
+    )
 
     return DocumentVersionAnalysisResult.model_validate(
         {
@@ -669,9 +755,26 @@ async def get_version_analysis(
             "overwrite": metadata.get("overwrite"),
             "warnings": metadata.get("warnings", []),
             "pii": metadata.get("pii"),
+            "minor": metadata.get("minor"),
             "placeholder": metadata.get("placeholder", False),
+            "impact_teams": impact_teams,
+            "my_change_notification": my_change_notification,
         }
     )
+
+
+def _is_minor(record: dict) -> bool:
+    """워커가 저장한 경미 판단. 예전 기록(판단 없음)·새 문서는 경미가 아니다.
+    기준 버전 = 현재 HEAD는 _validate_submission이 승인 요청 시점에 다시 확인한다 (분석 뒤 HEAD가 바뀌면 거절)."""
+    minor = record["result"].get("minor") or {}
+    return minor.get("is_minor") is True and record.get("base_version_id") is not None
+
+
+def _impact_ready(record: dict) -> tuple[bool, bool]:
+    """(요약 완료, 판정 완료). 나누기 전 기록(플래그 없음)은 placeholder=False면 둘 다 끝난 것으로 본다."""
+    impact = record.get("impact") or {}
+    done = impact.get("placeholder") is False
+    return impact.get("summaryReady", done) is True, impact.get("teamsReady", done) is True
 
 
 def _final_summary(record: dict, body: ApprovalRequest) -> list[str]:
@@ -694,6 +797,52 @@ async def get_document_impact_result(db: AsyncSession, version_id: int, current_
     if record["result"]["status"] != AnalysisStatus.COMPLETED:
         raise ConflictError("문서 분석이 완료된 후 영향 팀 결과를 조회해주세요.")
     return DocumentImpactResult.model_validate(record["impact"])
+
+
+async def get_uploaded_document_info(
+    db: AsyncSession, upload_id: str, project_id: int, current_user: User
+) -> DocumentUploadResponse:
+    """분석 재개 시 현재 프로젝트 권한과 업로드 소유권 및 원본 존재 여부를 검사한다."""
+    await validate_document_upload(db, project_id, current_user)
+    record = await _load_uploaded_file(upload_id, project_id, current_user)
+    if not await _storage_call("exists", record["storage_key"]):
+        raise NotFoundError("분석할 업로드 파일을 찾을 수 없습니다. 다시 업로드해주세요.")
+    return DocumentUploadResponse(
+        upload_id=upload_id,
+        original_filename=record["filename"],
+        file_size=record["file_size"],
+    )
+
+
+async def get_document_review_result(
+    db: AsyncSession, version_id: int, current_user: User
+) -> DocumentReviewResult:
+    """웹 워커의 진행 상태와 사용자용 실패 정보를 승인 요청 없이 조회한다."""
+    record = await _load_owned_analysis(version_id, current_user)
+    await get_my_project(db, current_user, record["project_id"])
+    result = DocumentReviewResult(
+        analysis=DocumentAnalysisResult.model_validate(record["result"]),
+        approval_requested="approval_response" in record,
+        requires_document_read=record.get("document_id") is not None,
+    )
+    if result.analysis.status != AnalysisStatus.COMPLETED:
+        return result
+    result.impact = DocumentImpactResult.model_validate(record["impact"])
+    log = record.get("impact_log") or {}
+    for key, stage, label in (
+        ("summary_error", "summary", "3줄 요약"),
+        ("judge_error", "impact", "영향 팀 판정"),
+    ):
+        if not log.get(key):
+            continue
+        code = "not_configured" if log[key] == "no_api_key" else "generation_failed"
+        message = (
+            f"{label} 서비스가 설정되지 않았습니다. 관리자에게 설정을 확인해주세요."
+            if code == "not_configured"
+            else f"{label}을 완료하지 못했습니다. 대체 결과가 있으면 직접 확인해주세요."
+        )
+        result.issues.append(DocumentReviewIssue(stage=stage, code=code, message=message))
+    return result
 
 
 async def request_document_approval(
@@ -736,6 +885,16 @@ async def request_document_approval(
                 approval_mode=approval.approval_mode,
             )
         else:
+            # 판정·요약이 끝나기 전에 보내면 영향 팀 0개·빈 요약으로 확정된다. 경미한 변경은 둘 다 쓰지 않는다.
+            # 요약은 제출자가 직접 작성했으면 기다리지 않는다 (재시도 경로는 이미 확정된 제출이라 검사하지 않는다)
+            if not _is_minor(record):
+                summary_ready, teams_ready = _impact_ready(record)
+                if not teams_ready:
+                    raise ConflictError("영향 팀 판정이 끝난 뒤 승인 요청을 보내주세요.")
+                if not summary_ready and not body.summaryOverride.strip():
+                    raise ConflictError(
+                        "요약이 만들어진 뒤 승인 요청을 보내거나 요약을 직접 작성해주세요."
+                    )
             upload_id = record.get("upload_id")
             if upload_id is not None:
                 await doc_repo.lock_upload_submission(db, upload_id)
@@ -811,6 +970,7 @@ async def request_document_approval(
                             "overwrite",
                             "warnings",
                             "pii",
+                            "minor",
                             "placeholder",
                         )
                     },
@@ -821,8 +981,12 @@ async def request_document_approval(
             )
             skip = document.need_approval == YN.N
             self_approval = approver.project_member_id == member.project_member_id
+            # 경미한 변경은 문서 설정·승인권자와 관계없이 바로 반영한다. 클라이언트 값이 아니라 워커가 저장한 분석 결과로 판단한다
+            minor = _is_minor(record)
             mode = (
-                ApprovalMode.SKIP
+                ApprovalMode.MINOR
+                if minor
+                else ApprovalMode.SKIP
                 if skip
                 else ApprovalMode.SELF
                 if self_approval
@@ -832,7 +996,7 @@ async def request_document_approval(
                 db,
                 version_id=version.version_id,
                 to_user_id=member.project_member_id
-                if skip
+                if skip or minor
                 else approver.project_member_id,
                 from_user_id=member.project_member_id,
                 approval_mode=mode,
@@ -843,11 +1007,13 @@ async def request_document_approval(
                 )
                 file_moves.append((moved_from, moved_to))
                 await _complete_approval(db, document, version, approval)
-                deliveries.extend(
-                    await notification_service.create_impact_notifications(
-                        db, approval, version.name, targets
+                # 경미한 변경은 영향 팀 알림을 보내지 않는다 (오타마다 알림이 가면 알림 피로). 기록에는 '자동 반영(경미)'로 남는다
+                if mode != ApprovalMode.MINOR:
+                    deliveries.extend(
+                        await notification_service.create_impact_notifications(
+                            db, approval, version.name, targets
+                        )
                     )
-                )
             else:
                 deliveries.append(
                     await notification_service.create_approval_notification(
@@ -971,6 +1137,9 @@ async def update_approval_request_approver(
             raise NotFoundError("프로젝트 승인자를 찾을 수 없습니다.")
         if not can_approve(project, approver, submitter):
             raise ForbiddenError("선택한 멤버에게 이 제출의 승인 권한이 없습니다.")
+        if approver.project_member_id == approval.to_user_id:
+            # 같은 사람을 다시 지정하면 기존 요청 알림을 닫고 똑같은 알림을 또 만들게 된다.
+            raise ConflictError("이미 지정된 승인권자입니다.")
 
         self_approval = approver.project_member_id == submitter.project_member_id
         # 이전 승인권자의 요청 알림은 더 처리할 수 없으니 새 알림을 만들기 전에 닫는다.
@@ -1200,7 +1369,7 @@ async def list_documents(db: AsyncSession, current_user: User, project_id: int):
     return documents
 
 
-async def download_document(
+async def resolve_document_download(
     db: AsyncSession,
     current_user: User,
     filename: str | None = None,
@@ -1229,6 +1398,18 @@ async def download_document(
     if not version.s3_path:
         raise NotFoundError("제출 파일을 찾을 수 없습니다.")
     key = _document_key(version.s3_path, current_user.company_id)
+    return version, key
+
+
+async def download_document(
+    db: AsyncSession,
+    current_user: User,
+    filename: str | None = None,
+    version_id: int | None = None,
+):
+    version, key = await resolve_document_download(
+        db, current_user, filename=filename, version_id=version_id
+    )
     context = _open_storage(key)
     path = await context.__aenter__()
     try:
@@ -1264,7 +1445,9 @@ async def _get_pending_approval(db: AsyncSession, approval_id: int, current_user
     approver = await project_repo.get_project_member(
         db, document.project_id, current_user.user_id
     )
-    submitter = await project_repo.get_project_member_by_id(
+    # 제출자가 프로젝트에서 빠졌어도(멤버·팀 삭제, 퇴사) 대기 중인 요청은 승인권자가 처리한다.
+    # 삭제된 제출자를 거르면 아무도 승인·반려·취소하지 못해 문서가 승인 대기로 잠긴다 (N1)
+    submitter = await project_repo.get_project_member_by_id_including_deleted(
         db, document.project_id, version.upload_user
     )
     approval = await doc_repo.get_approval_for_version(db, version.version_id)
@@ -1326,11 +1509,11 @@ async def approve_document(
             db, approval.approval_id
         )
 
-        deliveries = [
-            await notification_service.create_decision_notification(
-                db, approval, document.project_id, version.name
-            )
-        ]
+        # 제출자가 빠졌으면 결과 알림은 None → 영향 팀 알림만 보낸다
+        decision = await notification_service.create_decision_notification(
+            db, approval, document.project_id, version.name
+        )
+        deliveries = [decision] if decision else []
         deliveries.extend(
             await notification_service.create_impact_notifications(
                 db,
@@ -1430,7 +1613,8 @@ async def reject_document(
         raise
 
     # DB에서 반려가 확정된 뒤 실제 파일을 삭제한다.
-    await notification_service.send_notifications([delivery])
+    # 제출자가 빠졌으면 delivery가 None이다 (알림 없이 반려만 확정)
+    await notification_service.send_notifications([delivery] if delivery else [])
     await notification_service.send_updates(refresh_user_ids)
     # 삭제 실패를 승인 상태 rollback으로 취급하지 않고, 잔여 경로를 로그로 남긴다.
     if staged_path is not None:

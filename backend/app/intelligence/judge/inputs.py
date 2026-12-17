@@ -17,6 +17,7 @@ LLM이 "이 변경 때문에 어느 팀이 산출물·코드를 고쳐야 하나
 1. 후보를 미리 좁히지 않는다. 근거가 하나도 없는 팀도 넣는다 (재현율 보호, 기획서 6-3).
 2. 소유 팀은 규칙상 항상 알림을 받으므로 판정 대상에서 빼고 document.owner_team 에만 적는다.
    팀이 없는 PM이 올린 문서는 소유 팀이 없다(None) → 모든 팀이 판정 대상.
+   판정 제외 팀(Team.judge_excluded, PMO)도 뺀다. 팀 이름이 아니라 이 표시로 고른다 (규칙 7).
 3. '팀 내부' 문서는 다른 팀 판정에 쓰지 않는다: 요약·공유 엔티티·참조 경로·관련 문단·과거 기록 모두.
    근거는 화면에 그대로 보이므로, 여기서 섞이면 내용이 새어 나간다.
 4. 바뀐 문서 자체가 '팀 내부'면 알림은 소유 팀 안에서만 → 판정할 팀이 없다 (IMP-06).
@@ -104,6 +105,7 @@ class Team:
     description: str = ""              # 팀이 하는 일
     keywords: tuple[str, ...] = ()     # 팀이 하는 일·올리는 문서 종류(예: 주문·결제, 인터페이스정의서). 팀 생성 때 넣고 도중에 고칠 수 있다
     documents: tuple[TeamDocument, ...] = ()
+    judge_excluded: bool = False       # 판정 제외 팀 (PMO: 모든 변경의 업데이트 알림을 받아 판정할 필요가 없다)
 
 
 # ───────────── 재료 5~7: 이번 변경에 대해 DB에서 구해 오는 것 ─────────────
@@ -194,7 +196,7 @@ def build_judge_input(
     judged_teams = [] if document_team_private else [
         _team_entry(team, change_nos_by_id, signals.get(team.team_id, TeamSignals()), private_documents)
         for team in teams
-        if team.team_id != owner_team_id
+        if team.team_id != owner_team_id and not team.judge_excluded
     ]
 
     return {

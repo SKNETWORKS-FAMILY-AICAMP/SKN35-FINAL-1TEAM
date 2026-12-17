@@ -43,6 +43,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from app.pipeline.diff.diff import DocumentDiff, diff_documents, to_rows
+from app.pipeline.diff.minor import NEW_DOCUMENT, MinorCheck, classify_minor
 from app.pipeline.diff.three_way import OverwriteCheck, check_overwrite
 from app.pipeline.diff.view import ChangeView, change_view
 from app.pipeline.models import (
@@ -93,8 +94,12 @@ _FINGERPRINT_FILES = (
     _PIPELINE_DIR / "models.py",      # Block·ParsedDocument 형식
     _PIPELINE_DIR / "diff" / "diff.py",  # mask.find_injections가 쓰는 paragraph_refs·location_label
 )
-# 청크만 바꾸는 코드 (파싱 지문에 더해 임베딩 서명에 넣는다)
-_CHUNKING_DIRS = (_PIPELINE_DIR / "chunking", _PIPELINE_DIR / "entities")
+# 청크만 바꾸는 코드 (파싱 지문에 더해 임베딩 서명에 넣는다). 바뀌면 모든 HEAD 문서를 다시 임베딩하므로
+# build_chunks가 실제로 쓰는 것만 넣는다. entities/ 폴더 전체를 넣으면 청크와 상관없는 references.py(판정 참조 경로)를
+# 고쳐도 전부 다시 임베딩된다. build_chunks가 새 모듈을 import하면 여기에 더한다
+# (test_chunking_fingerprint_covers_build_chunks_imports가 잡는다).
+_CHUNKING_DIRS = (_PIPELINE_DIR / "chunking",)
+_CHUNKING_FILES = (_PIPELINE_DIR / "entities" / "extract.py",)   # chunk.py가 ID를 찾을 때 쓴다
 _NO_KEY_MESSAGE = "개인정보 마스킹 키가 설정되지 않아 분석할 수 없습니다. 관리자에게 알려 주세요."
 
 _HWP_EXTENSIONS = {"hwp", "hwpx"}
@@ -180,6 +185,7 @@ class AnalysisResult:
     # 산출물 ID(엔티티)는 여기서 뽑지 않는다. 판정(worker/tasks/impact.py)·청킹이 필요할 때 extract_entities를 부른다
     pii: MaskReport = field(default_factory=lambda: MaskReport({}))          # 새 파일에서 가린 개인정보 건수 (승인 화면 APV-07)
     view: ChangeView | None = None              # 변경 보기 묶음 (CHG-06): 바뀐 문단 + 앞뒤 1문단. 새 문서면 None
+    minor: MinorCheck = NEW_DOCUMENT            # 경미한 변경 판단 (승인·알림 없이 바로 반영할지)
 
     @property
     def rows(self) -> list[dict[str, str]]:
@@ -201,6 +207,7 @@ class AnalysisResult:
             "warnings": list(self.warnings),
             "pii": {"total": self.pii.total, "by_type": dict(self.pii.by_type)},
             "view": self.view.as_dict() if self.view else None,
+            "minor": self.minor.as_dict(),
         }
 
 
@@ -311,6 +318,7 @@ def analyze(
         diff=diff,
         view=change_view(head, mine, diff) if diff else None,
         overwrite=overwrite,
+        minor=classify_minor(head, mine, diff, overwrite),
         head_label=head_label,
         warnings=tuple(warnings),
         pii=prepared.pii,
@@ -350,7 +358,7 @@ def pipeline_fingerprint() -> str:
 @lru_cache(maxsize=1)
 def chunking_fingerprint() -> str:
     """청크를 바꾸는 코드의 해시. 파싱 캐시는 그대로 두고 임베딩만 다시 만들 때 쓴다."""
-    return _code_hash({p for d in _CHUNKING_DIRS for p in d.rglob("*.py")})
+    return _code_hash({p for d in _CHUNKING_DIRS for p in d.rglob("*.py")} | set(_CHUNKING_FILES))
 
 
 def _code_hash(files: set[Path]) -> str:
@@ -392,7 +400,9 @@ def load_document(text: str) -> ParsedDocument:
     try:
         data = json.loads(text)
         blocks = tuple(_load_block(b) for b in data["blocks"])
-        return ParsedDocument(blocks=blocks, source_format=data["source_format"], warnings=tuple(data["warnings"]))
+        hidden = tuple(_load_block(b) for b in data.get("hidden_blocks", ()))
+        return ParsedDocument(blocks=blocks, source_format=data["source_format"], warnings=tuple(data["warnings"]),
+                              hidden_blocks=hidden)
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError(f"저장된 파싱 결과 형식이 맞지 않음: {exc}") from exc
 

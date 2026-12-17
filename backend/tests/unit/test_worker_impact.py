@@ -19,6 +19,7 @@ from app.intelligence.summary.llm import (
 )
 from app.storage.local import LocalStorage
 from app.worker import parsed_cache
+from app.worker import reference_signals as reference_module
 from app.worker.tasks import documents as doc_tasks
 from app.worker.tasks import impact as tasks
 
@@ -59,12 +60,14 @@ def judgment(team_id, affected, confidence="중간"):
 def env(tmp_path, monkeypatch):
     storage = LocalStorage(tmp_path)
     redis = fakeredis.FakeRedis(decode_responses=True)
-    for module in (doc_tasks, tasks):
+    for module in (doc_tasks, tasks, reference_module):
         monkeypatch.setattr(module, "get_storage", lambda: storage)
         monkeypatch.setattr(module, "get_sync_redis", lambda: redis)
     monkeypatch.setattr(doc_tasks.settings, "PII_MASK_KEY", "test-only-fixed-key")
     sent = []
     monkeypatch.setattr(doc_tasks.celery_app, "send_task", lambda name, args: sent.append((name, args)))
+    # 관련 문단 검색(DB·임베딩 모델)은 tests/unit/test_related_paragraphs.py에서 따로 본다
+    monkeypatch.setattr(tasks, "related_signals", lambda record, rows: ({}, {"skipped": "test"}))
     return SimpleNamespace(storage=storage, redis=redis, sent=sent, monkeypatch=monkeypatch)
 
 
@@ -143,7 +146,9 @@ def test_summary_shows_before_judgment_finishes(env):
     impact, record = impact_of(env, 11)
     assert impact.summaryReady and impact.teamsReady and not impact.placeholder
     assert impact.summary == ["무료배송 기준 50,000원 → 70,000원"]  # 판정이 요약을 덮어쓰지 않는다
-    assert set(record["impact_log"]) == {"summary", "judge"}
+    # related: 관련 문단 검색 기록, references: 참조 경로 계산 기록
+    assert set(record["impact_log"]) == {"summary", "related", "references", "judge"}
+    assert "error" not in record["impact_log"]["references"]
     assert tasks.summarize_impact.apply(args=[11]).get() == "SKIPPED"  # 다시 돌려도 그대로
 
 
@@ -230,15 +235,18 @@ def test_llm_timeout_is_not_retried(env):
     assert record["impact_log"]["judge_error"] == "APITimeoutError"
 
 
-def test_reasoning_effort_is_low_for_judge_and_minimal_for_summary(env):
+def test_reasoning_effort_is_low_for_judge_and_none_for_summary(env):
     client = FakeLLM(judge=JudgeOutput(teams=[]), summary=SummaryOutput(lines=["요약"]))
     use_llm(env, client)
-    env.monkeypatch.setattr(tasks.settings, "LLM_FLAGSHIP_MODEL", "gpt-5-mini")
-    env.monkeypatch.setattr(tasks.settings, "LLM_SUMMARY_MODEL", "gpt-5-mini")
+    env.monkeypatch.setattr(tasks.settings, "LLM_FLAGSHIP_MODEL", "gpt-6.1-terra")
+    env.monkeypatch.setattr(tasks.settings, "LLM_SUMMARY_MODEL", "gpt-6-luna")
+    env.monkeypatch.setattr(tasks.settings, "LLM_JUDGE_REASONING_EFFORT", "")
+    env.monkeypatch.setattr(tasks.settings, "LLM_SUMMARY_REASONING_EFFORT", "")
     analyzed(env, 16)
 
     assert run(16) == "COMPLETED"
-    assert client.reasoning == {"JudgeOutput": {"effort": "low"}, "SummaryOutput": {"effort": "minimal"}}
+    # gpt-6도 추론 모델이다 (빠지면 모델 기본값으로 돈다). 새 모델은 minimal을 받지 않는다
+    assert client.reasoning == {"JudgeOutput": {"effort": "low"}, "SummaryOutput": {"effort": "none"}}
 
 
 def test_non_reasoning_model_gets_no_reasoning_option():
@@ -256,14 +264,44 @@ def test_without_api_key_all_teams_are_flagged_and_summary_is_empty(env):
     assert {t.reason for t in impact.impactTeams} == {tasks.NO_KEY_REASON}
 
 
+def no_team_document_loading(env):
+    def fail(info):
+        raise AssertionError("후보 팀이 없으면 팀 문서를 읽지 않는다")
+
+    env.monkeypatch.setattr(tasks, "_load_team_documents", fail)
+
+
 def test_team_private_document_has_no_candidate_teams(env):
     client = FakeLLM(judge=JudgeOutput(teams=[]), summary=SummaryOutput(lines=["요약"]))
     use_llm(env, client)
     analyzed(env, 7, team_private=True)
+    no_team_document_loading(env)
 
     assert run(7) == "COMPLETED"
-    impact, _ = impact_of(env, 7)
+    impact, record = impact_of(env, 7)
     assert impact.impactTeams == []
+    assert "JudgeOutput" not in client.calls
+    assert record["impact_log"]["judge"] == {"calls": 0, "skipped": "no_candidates"}
+
+
+def test_all_other_teams_excluded_skips_parsing_and_llm(env):
+    client = FakeLLM(judge=JudgeOutput(teams=[]), summary=SummaryOutput(lines=["요약"]))
+    use_llm(env, client)
+    analyzed(env, 17)
+    key = doc_tasks.analysis_key(17)
+    record = json.loads(env.redis.get(key))
+    for team in record["impact_input"]["teams"]:
+        if team["team_id"] != record["impact_input"]["owner_team_id"]:
+            team["judge_excluded"] = True
+    env.redis.set(key, json.dumps(record), ex=3600)
+    no_team_document_loading(env)
+
+    assert run(17) == "COMPLETED"
+    impact, record = impact_of(env, 17)
+    assert impact.impactTeams == []
+    assert "JudgeOutput" not in client.calls
+    # 판정 안의 예외는 fallback으로 삼켜지므로 로그로 '읽지 않고 건너뜀'을 확인한다
+    assert record["impact_log"]["judge"] == {"calls": 0, "skipped": "no_candidates"}
 
 
 def test_unreadable_team_document_is_skipped(env):
@@ -306,10 +344,27 @@ def test_impact_task_goes_to_default_queue():
     assert parsed_cache  # 같은 캐시를 쓴다 (import 확인)
 
 
-def test_api_key_in_model_setting_is_not_used_as_model_name():
-    assert tasks.model_name("sk-proj-abc") == tasks.DEFAULT_MODEL
-    assert tasks.model_name("") == tasks.DEFAULT_MODEL
-    assert tasks.model_name(" gpt-5-mini ") == "gpt-5-mini"
+def test_model_comes_from_env_and_falls_back_to_config_default(monkeypatch):
+    monkeypatch.setattr(tasks.settings, "LLM_FLAGSHIP_MODEL", "")
+    monkeypatch.setattr(tasks.settings, "LLM_SUMMARY_MODEL", " gpt-6-luna ")
+    assert tasks.model_name() == "gpt-6.1-terra"  # .env가 비면 config.py 기본값
+    assert tasks.model_name(setting="LLM_SUMMARY_MODEL") == "gpt-6-luna"
+    assert tasks.model_name(" gpt-5.4-nano ") == "gpt-5.4-nano"  # 평가 스크립트 --model이 우선
+
+
+def test_api_key_in_model_setting_is_not_used_as_model_name(monkeypatch):
+    monkeypatch.setattr(tasks.settings, "LLM_FLAGSHIP_MODEL", "sk-proj-abc")
+    assert tasks.model_name() == "gpt-6.1-terra"
+    assert tasks.model_name("sk-proj-abc") == "gpt-6.1-terra"
+
+
+def test_reasoning_effort_comes_from_env_and_rejects_typos(monkeypatch):
+    monkeypatch.setattr(tasks.settings, "LLM_JUDGE_REASONING_EFFORT", "Medium")
+    monkeypatch.setattr(tasks.settings, "LLM_SUMMARY_REASONING_EFFORT", "")
+    assert tasks.reasoning_effort("LLM_JUDGE_REASONING_EFFORT") == "medium"
+    assert tasks.reasoning_effort("LLM_SUMMARY_REASONING_EFFORT") == "none"  # 비면 기본값
+    monkeypatch.setattr(tasks.settings, "LLM_JUDGE_REASONING_EFFORT", "lwo")
+    assert tasks.reasoning_effort("LLM_JUDGE_REASONING_EFFORT") == "low"  # 오타면 기본값 (400으로 판정이 무너지지 않게)
 
 
 def test_unchanged_document_skips_llm_and_marks_teams_unaffected(env):
@@ -326,6 +381,36 @@ def test_unchanged_document_skips_llm_and_marks_teams_unaffected(env):
     ]
     assert impact.impactTeams[0].reason == tasks.NO_CHANGE_REASON
     assert record["impact_log"]["judge"]["skipped"] == "no_changes"
+
+
+def test_minor_change_skips_llm_and_marks_teams_unaffected(env):
+    """경미한 변경(받침 오타·문장 부호)은 승인·알림 없이 반영되므로 요약·판정 LLM을 부르지 않는다."""
+    client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, True), judgment(6, True)]),
+                     summary=SummaryOutput(lines=["요약"]))
+    use_llm(env, client)
+    analyzed(env, 22, new=HEAD.replace("기준은", "기준은,"))
+
+    assert run(22) == "COMPLETED"
+    impact, record = impact_of(env, 22)
+    assert record["result"]["minor"]["is_minor"] is True
+    assert client.calls == {}
+    assert impact.summary == [] and impact.summaryReady and impact.teamsReady and not impact.placeholder
+    assert [(t.name, t.checked) for t in impact.impactTeams] == [("주문·결제", False), ("QA", False)]
+    assert impact.impactTeams[0].reason == tasks.MINOR_REASON
+    assert record["impact_log"]["judge"]["skipped"] == "minor"
+    assert record["impact_log"]["summary"]["skipped"] == "minor"
+
+
+def test_value_change_is_not_minor_and_calls_llm(env):
+    client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, True), judgment(6, False)]),
+                     summary=SummaryOutput(lines=["요약"]))
+    use_llm(env, client)
+    analyzed(env, 23)  # 50,000원 → 70,000원
+
+    run(23)
+    _, record = impact_of(env, 23)
+    assert record["result"]["minor"]["is_minor"] is False
+    assert client.calls == {"SummaryOutput": 1, "JudgeOutput": 1}
 
 
 def test_rows_failure_falls_back_to_all_teams_affected_not_unaffected(env):
@@ -350,16 +435,19 @@ def test_rows_failure_falls_back_to_all_teams_affected_not_unaffected(env):
 
 
 
-def test_long_new_document_is_cut_to_first_rows(env):
-    # 새 문서는 비교할 HEAD가 없어 전체가 '추가'다. 판정·요약 입력이 너무 커지지 않게 앞쪽만 넘긴다
-    body = "\n\n".join(f"일반 문단 {i}번 설명입니다." for i in range(doc_tasks.NEW_DOCUMENT_ROWS + 20))
+def test_long_new_document_is_judged_whole_not_cut(env):
+    # 새 문서는 비교할 HEAD가 없어 전체가 '추가'다. 앞쪽만 자르면 뒤에만 관련된 팀을 놓치므로 전체를 넘긴다
+    # (상한을 넘으면 판정 쪽에서 나눈다: judge/split.py, test_judge_split.py)
+    body = "\n\n".join(f"일반 문단 {i}번 설명입니다." for i in range(100))
     client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, True), judgment(6, False)]),
                      summary=SummaryOutput(lines=["요약"]))
     use_llm(env, client)
     analyzed(env, 23, head=None, new=f"요구사항\n====\n\n{body}\n")
 
     assert run(23) == "COMPLETED"
-    assert len(client.inputs["JudgeOutput"]["changes"]) == doc_tasks.NEW_DOCUMENT_ROWS
+    assert len(client.inputs["JudgeOutput"]["changes"]) == 101   # 제목 1 + 문단 100
+    _, record = impact_of(env, 23)
+    assert (record["impact_log"]["judge"]["chunks"], record["impact_log"]["judge"]["unseen_changes"]) == (1, 0)
 
 
 def spy_prepared(env):
@@ -411,3 +499,24 @@ def test_record_without_stored_rows_still_builds_new_document_rows(env):
     assert run(26) == "COMPLETED"
     assert record["file_path"] in keys
     assert len(client.inputs["JudgeOutput"]["changes"]) == len(expected)
+
+
+def test_related_paragraphs_reach_the_judge_problem(env):
+    from app.intelligence.judge.inputs import RelatedParagraph, TeamSignals
+
+    paragraph = RelatedParagraph("인터페이스정의서_주문결제", "IF-008 주문 생성", "배송비 계산 규칙", 0.61)
+    env.monkeypatch.setattr(
+        tasks, "related_signals",
+        lambda record, rows: ({4: TeamSignals(related_paragraphs=(paragraph,))}, {"paragraphs": 1}),
+    )
+    client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, True, "높음"), judgment(6, False)]))
+    use_llm(env, client)
+    analyzed(env, 21)
+
+    assert run(21) == "COMPLETED"
+    teams = {t["team_id"]: t for t in client.inputs["JudgeOutput"]["teams"]}
+    assert teams[4]["related_paragraphs"] == [{
+        "document": "인터페이스정의서_주문결제", "location": "IF-008 주문 생성", "text": "배송비 계산 규칙", "score": 0.61,
+    }]
+    assert teams[6]["related_paragraphs"] == []
+    assert impact_of(env, 21)[1]["impact_log"]["related"] == {"paragraphs": 1}

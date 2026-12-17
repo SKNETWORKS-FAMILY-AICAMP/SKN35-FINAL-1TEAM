@@ -100,6 +100,8 @@
 
   --animate-fade-up: fade-up 0.45s ease-out both;
   --animate-pulse-dot: pulse-dot 1.8s ease-in-out infinite;
+  --animate-drawer-in: drawer-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-overlay-in: overlay-in 0.18s ease-out both;
 
   @keyframes fade-up {
     0% {
@@ -109,6 +111,26 @@
     to {
       opacity: 1;
       transform: translateY(0);
+    }
+  }
+
+  @keyframes drawer-in {
+    0% {
+      transform: translateX(24px);
+      opacity: 0;
+    }
+    to {
+      transform: translateX(0);
+      opacity: 1;
+    }
+  }
+
+  @keyframes overlay-in {
+    0% {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
     }
   }
 
@@ -312,6 +334,24 @@
     border-radius: 16px;
   }
 
+  /* 로그인 뒤 작업 화면 배경: 랜딩의 격자무늬는 빼고 위쪽 은은한 빛만 남긴다 (카드 뒤 선이 글자와 겹치지 않게) */
+  .app-bg {
+    background-color: var(--color-background-950);
+    background-image: radial-gradient(
+      ellipse 80% 40% at 50% 0%,
+      color-mix(in oklab, var(--bg-deep-teal) 70%, transparent) 0%,
+      transparent 70%
+    );
+    background-attachment: fixed;
+  }
+
+  /* 떠 있는 레이어(드롭다운·사이드 패널·모달) 공통 면: 반투명 대신 불투명 배경 */
+  .layer {
+    background-color: var(--color-background-900);
+    border: 1px solid var(--border-default);
+    box-shadow: var(--shadow-panel);
+  }
+
   .panel-flat {
     background-color: color-mix(in oklab, var(--color-background-900) 62%, transparent);
     border: 1px solid var(--border-subtle);
@@ -331,44 +371,25 @@
     letter-spacing: -0.03em;
   }
 
-  .diff-row {
-    position: relative;
-    padding: 12px 14px 12px 16px;
-    border-left: 3px solid transparent;
-    border-radius: 10px;
-  }
-
-  .diff-added {
+  /* 줄 단위 diff (문서 업로드 변경 목록·변경 보기) (줄 전체 옅은 바탕 + 왼쪽 −/+ 기호) */
+  .diff-line-add {
     background: var(--diff-added-bg);
-    border-left-color: var(--diff-added);
   }
 
-  .diff-added .diff-text {
+  .diff-line-del {
+    background: var(--diff-removed-bg);
+  }
+
+  .diff-sign-add {
     color: var(--diff-added);
   }
 
-  .diff-removed {
-    background: var(--diff-removed-bg);
-    border-left-color: var(--diff-removed);
-  }
-
-  .diff-removed .diff-text {
+  .diff-sign-del {
     color: var(--diff-removed);
-    text-decoration: line-through color-mix(in oklab, var(--diff-removed) 50%, transparent);
   }
 
-  .diff-same {
-    background: color-mix(in oklab, var(--color-background-800) 30%, transparent);
-    border-left-color: var(--color-background-600);
-  }
-
-  .diff-modified {
-    background: var(--diff-modified-bg);
-    border-left-color: var(--diff-modified);
-  }
-
-  .diff-modified .diff-text {
-    color: var(--diff-modified-text);
+  .diff-sign-mod {
+    color: var(--diff-modified);
   }
 
   /* 문단 안 바뀐 구간 (변경 보기 CHG-06) */
@@ -395,6 +416,99 @@
     color: var(--color-foreground-500);
   }
 
+  /* ── 랜딩 하단 글자 규칙: 섹션마다 크기를 직접 적지 말고 이 클래스를 쓴다 ── */
+
+  /* 한글은 단어 중간에서 끊지 않는다. 공백 없는 긴 글(파일명 등)만 넘칠 때 끊는다 */
+  .landing-root {
+    word-break: keep-all;
+    overflow-wrap: break-word;
+  }
+
+  /* 인쇄·PDF 저장 때는 스크롤 등장 효과와 상관없이 모두 보이게 (Reveal) */
+  @media print {
+    .reveal {
+      opacity: 1 !important;
+      transform: none !important;
+    }
+  }
+
+  /* 줄 끝에 단어 하나만 남지 않게: 문단은 마지막 줄을 채우고, 제목은 줄 길이를 고르게 */
+  .landing-lead,
+  .landing-body {
+    text-wrap: pretty;
+  }
+  .landing-display,
+  .landing-h2,
+  .landing-h3-lg,
+  .landing-h3 {
+    text-wrap: balance;
+  }
+
+  /* 섹션 라벨 (한글용). 히어로의 영문 라벨은 .landing-kicker */
+  .landing-label {
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    color: var(--color-foreground-500);
+  }
+
+  /* 마무리 CTA 제목 */
+  .landing-display {
+    font-size: clamp(2rem, 4.4vw, 3.4rem);
+    font-weight: 300;
+    line-height: 1.14;
+    letter-spacing: -0.04em;
+    color: var(--color-foreground-50);
+  }
+
+  /* 모든 섹션 제목 */
+  .landing-h2 {
+    font-size: clamp(1.9rem, 3.8vw, 3.1rem);
+    font-weight: 300;
+    line-height: 1.14;
+    letter-spacing: -0.04em;
+    color: var(--color-foreground-50);
+  }
+
+  /* 실제 화면 섹션의 기능 행 제목 */
+  .landing-h3-lg {
+    font-size: clamp(1.5rem, 2.4vw, 2rem);
+    font-weight: 300;
+    line-height: 1.2;
+    letter-spacing: -0.03em;
+    color: var(--color-foreground-50);
+  }
+
+  /* 카드 제목 (문제·작동 흐름·원칙) */
+  .landing-h3 {
+    font-size: 19px;
+    font-weight: 400;
+    line-height: 1.4;
+    letter-spacing: -0.02em;
+    color: var(--color-foreground-50);
+  }
+
+  /* 섹션 설명 문단 */
+  .landing-lead {
+    font-size: 16px;
+    line-height: 1.8;
+    color: var(--color-foreground-300);
+  }
+
+  /* 카드·FAQ 본문 */
+  .landing-body {
+    font-size: 15px;
+    line-height: 1.8;
+    color: var(--color-foreground-400);
+  }
+
+  /* 번호·담당·출처 같은 보조 정보 */
+  .landing-meta {
+    font-size: 13px;
+    line-height: 1.6;
+    color: var(--color-foreground-500);
+  }
+
   .landing-veil {
     background-image: linear-gradient(
       to top,
@@ -411,5 +525,79 @@
       color-mix(in oklab, var(--color-primary-500) 16%, transparent) 0%,
       transparent 72%
     );
+  }
+
+  /* 첫 화면 큐브 무대. --p(0~1)는 HeroSection 이 스크롤에 맞춰 넣는다 */
+  .hero-vignette {
+    background-image:
+      radial-gradient(
+        60% 55% at 50% 48%,
+        color-mix(in oklab, var(--color-background-950) 55%, transparent) 0%,
+        transparent 70%
+      ),
+      linear-gradient(to top, var(--color-background-950) 0%, transparent 22%);
+  }
+
+  /* 옅은 격자 배경 (가운데에서 가장자리로 사라진다) */
+  .hero-stage {
+    background-image:
+      linear-gradient(
+        color-mix(in oklab, var(--color-foreground-50) 4%, transparent) 1px,
+        transparent 1px
+      ),
+      linear-gradient(
+        90deg,
+        color-mix(in oklab, var(--color-foreground-50) 4%, transparent) 1px,
+        transparent 1px
+      );
+    background-size: 64px 64px;
+    background-position: center;
+  }
+
+  .hero-stage::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -30;
+    background: radial-gradient(
+      70% 60% at 50% 45%,
+      color-mix(in oklab, var(--color-primary-900) 35%, transparent) 0%,
+      var(--color-background-950) 80%
+    );
+    opacity: 0.85;
+  }
+
+  /* 큐브가 글자 앞을 지나가는 동안 글자는 흐려지며 사라진다 */
+  /* 첫 문구: 큐브가 한창 모이는 동안(진행률 0.32 ~ 0.66) 위로 살짝 뜨며 흐려진다 */
+  .hero-intro {
+    --k: clamp(0, calc((var(--p, 0) - 0.32) * 2.94), 1);
+    opacity: calc(1 - var(--k));
+    filter: blur(calc(var(--k) * 6px));
+    transform: translate3d(0, calc(var(--k) * -28px), 0) scale(calc(1 - var(--k) * 0.05));
+  }
+
+  .hero-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  .hero-outro {
+    opacity: clamp(0, calc((var(--p, 0) - 0.8) * 12), 1);
+    transform: translateY(calc((1 - var(--p, 0)) * 24px));
+  }
+
+  .hero-scroll-hint {
+    opacity: clamp(0, calc(1 - var(--p, 0) * 8), 1);
+  }
+
+  /* 보이지 않는 문구는 키보드로도 닿지 않게 숨긴다 */
+  .hero-stage:not([data-phase='intro']) .hero-intro,
+  .hero-stage:not([data-phase='done']) .hero-outro {
+    visibility: hidden;
+  }
+
+  .hero-stage[data-phase='done'] .hero-outro-cta {
+    pointer-events: auto;
   }
 }

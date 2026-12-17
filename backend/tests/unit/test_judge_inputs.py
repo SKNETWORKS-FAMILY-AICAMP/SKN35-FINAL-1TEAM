@@ -119,6 +119,12 @@ def test_DB에서_구한_재료는_팀별로_붙는다():
     ]
 
 
+def test_판정_제외_팀은_이름이_아니라_표시로_뺀다():
+    pmo = Team(9, "PMO", "프로젝트 관리", judge_excluded=True)
+
+    assert "PMO" not in [t["name"] for t in build(teams=[*ALL_TEAMS, pmo])["teams"]]
+
+
 def test_팀_없는_PM이_올린_문서는_모든_팀이_판정_대상이다():
     result = build(owner_team=None)
 

@@ -11,11 +11,41 @@ from app.pipeline.chunking.chunk import (
     document_input,
 )
 from app.pipeline.chunking.hashing import embedding_input_hash
-from app.pipeline.models import Block, BlockKind, Location, ParsedDocument
+from app.pipeline.models import Block, BlockKind, Location, ParsedDocument, TableCell
 from app.pipeline.normalizing.mask import mask_document
 
 DOC = Path(__file__).parents[4] / "data/docset/1_문서세트/26.11.19쇼핑몰A/00_프로젝트개요_팀구성.md"
 KEY = "test-only-fixed-key"
+
+
+@pytest.mark.parametrize("source_format", ["pdf", "docx", "xlsx"])
+@pytest.mark.parametrize("has_anchor_cell", [True, False])
+def test_nested_table_chunk_keeps_its_merged_parent_row_context(source_format, has_anchor_cell):
+    parent = Block(
+        BlockKind.TABLE_ROW_GROUP,
+        Location(index=0, table_row=5),
+        "ITEM-04 | 처리 단계",
+        table_columns=("항목 ID", "이름", "담당"),
+        table_rows=(("ITEM-04", "처리 단계", None),),
+        table_cells=(
+            TableCell(5, 5, "A5", (0,), "ITEM-04"),
+            *((TableCell(5, 5, "B5:C5", (1, 2), "처리 단계"),) if has_anchor_cell else ()),
+        ),
+    )
+    nested = Block(
+        BlockKind.TABLE_ROW,
+        Location(index=1, table_row=2, parent_table_index=0,
+                 parent_table_cell="B5", parent_table_cell_end="C5"),
+        "입력 확인",
+        table_columns=("조건",),
+        table_rows=(("입력 확인",),),
+    )
+
+    chunks = build_chunks(ParsedDocument((parent, nested), source_format), len, mask_key=KEY)
+
+    assert len(chunks) == 2
+    assert chunks[1].heading == "ITEM-04 처리 단계"
+    assert "조건: 입력 확인" in chunks[1].text
 
 
 @pytest.fixture(scope="module")
@@ -137,3 +167,28 @@ def test_original_source_maps_back_to_approved_file_without_exposing_sheet_name(
     assert source.location.sheet_number == 2
     assert source.original_span == (0, len(sheet["A1"].value))
     assert source.masked_span[1] > source.original_span[1]
+
+
+def test_short_label_before_table_becomes_table_title():
+    """표 앞 '요청 항목' 같은 라벨은 따로 청크가 되지 않고 그 표 청크의 제목 접두어가 된다."""
+    path = ("3. 인터페이스 상세", "IF-001 회원가입")
+
+    def row(number, *values):  # 표 번호는 위치(table_key)로 매겨진다 → 표마다 위치를 달리한다
+        return Block(BlockKind.TABLE_ROW, Location(index=number * 10), " | ".join(values), heading_path=path,
+                     table_columns=("항목명", "타입"), table_rows=(values,))
+
+    blocks = (
+        Block(BlockKind.PARAGRAPH, Location(index=0), "요청 항목", heading_path=path),
+        row(1, "email", "String"),
+        Block(BlockKind.PARAGRAPH, Location(index=1), "응답 항목:", heading_path=path),
+        row(2, "memberId", "Long"),
+        # 문장으로 끝나는 문단은 라벨이 아니라 본문이다
+        Block(BlockKind.PARAGRAPH, Location(index=2), "오류는 아래 표를 따른다.", heading_path=path),
+        row(3, "E101", "필수 누락"),
+    )
+    chunks = build_chunks(ParsedDocument(blocks, "docx"), len, mask_key=KEY)
+    texts = [c.text for c in chunks]
+    assert not any(t.endswith(("\n요청 항목", "\n응답 항목:")) for t in texts)
+    assert chunks[0].heading == "3. 인터페이스 상세 > IF-001 회원가입 > 요청 항목"
+    assert chunks[1].heading == "3. 인터페이스 상세 > IF-001 회원가입 > 응답 항목"
+    assert any("오류는 아래 표를 따른다." in t for t in texts)

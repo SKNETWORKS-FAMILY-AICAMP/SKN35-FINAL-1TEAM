@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 from urllib.parse import quote_plus
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
@@ -24,6 +25,20 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1
     REFRESH_TOKEN_EXPIRE_DAYS: int = 14
+
+    # MCP OAuth. 웹 로그인 JWT와 별도로 관리한다. 배포 시 공개 HTTPS origin을 지정한다.
+    MCP_PUBLIC_BASE_URL: str = "http://127.0.0.1:8000"
+    # 쉼표로 구분한다. 미설정 시 MCP 서버의 로컬 개발용 허용 목록을 사용한다.
+    MCP_ALLOWED_HOSTS: str | None = None
+    MCP_ALLOWED_ORIGINS: str | None = None
+    MCP_OAUTH_ACCESS_SECONDS: int = Field(default=3600, ge=60, le=86400)
+    MCP_OAUTH_REFRESH_DAYS: int = Field(default=30, ge=1, le=365)
+    MCP_OAUTH_REDIRECT_HOSTS: list[str] = ["chatgpt.com", "chat.openai.com", "claude.ai", "localhost", "127.0.0.1", "::1"]
+    
+    # 정확한 DNS 이름 또는 *.domain의 하위 도메인. 지역별 OpenAI 파일 호스트를 함께 허용한다.
+    # HTTPS/443·공개 IP·TLS 검사와 리다이렉트 거절은 첨부 어댑터에서 별도로 수행한다.
+    MCP_ATTACHMENT_DOWNLOAD_HOSTS: list[str] = ["*.oaiusercontent.com"]
+    MCP_ATTACHMENT_DOWNLOAD_TIMEOUT_SECONDS: int = Field(default=90, ge=5, le=300)
 
     # 쿠키 및 CORS 관련
 
@@ -74,9 +89,22 @@ class Settings(BaseSettings):
     # LLM (영향 팀 판정·요약, app/intelligence). 이름은 .env.example의 LLM 구간과 같다.
     # 키가 없으면 판정은 "모든 팀 영향 있음·확신도 낮음", 요약은 빈칸으로 둔다 (app/worker/tasks/impact.py)
     OPENAI_API_KEY: str = ""
-    # 모델은 비교 실험(EXP-01) 후 확정. 비어 있으면 app/worker/tasks/impact.py의 DEFAULT_MODEL
-    LLM_FLAGSHIP_MODEL: str = ""
-    LLM_SUMMARY_MODEL: str = ""
+    LLM_PROVIDER: str = "openai"
+    LLM_API_KEY: str = ""
+    # 모델·추론 정도의 기본값은 여기 한 곳에만 둔다. .env 값이 비어 있어도 이 값을 쓴다 (impact.llm_setting)
+    # 12/13 A 평가셋 6개 모델 비교(재현율 우선)로 정함. 바꾸면 tools/eval_judge.py로 다시 잰다
+    LLM_FLAGSHIP_MODEL: str = "gpt-6.1-terra"   # 영향 팀 판정
+    LLM_SUMMARY_MODEL: str = "gpt-6-luna"       # 3줄 요약
+    LLM_ASSISTANT_MODEL: str = ""                # 챗봇 의도 분류. 비면 LLM_SUMMARY_MODEL (app/assistant/llm.py)
+
+    # 챗봇 추적 (LangSmith, app/assistant/tracing.py). 켜면 질문·근거 문단·답변 본문이 LangSmith로 전송된다
+    LANGSMITH_TRACING: bool = False
+    LANGSMITH_API_KEY: str = ""
+    LANGSMITH_PROJECT: str = "heady-assistant"
+    # 추론 정도: none | low | medium | high (gpt-5.1 이후·gpt-6은 minimal 없음). 추론 모델(impact.REASONING_MODEL)에만 보낸다
+    # 판정 low: terra 재현율 0.914·평균 7초 / luna 0.730·4초 (luna는 모델 기본값일 때 0.810·8초)
+    LLM_JUDGE_REASONING_EFFORT: str = "low"
+    LLM_SUMMARY_REASONING_EFFORT: str = "none"
     LLM_TIMEOUT_SECONDS: str = ""  # 초. .env.example처럼 빈 값이어도 서버가 뜨도록 문자열로 받는다 (비면 60)
 
     # 임베딩 모델

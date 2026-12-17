@@ -1,84 +1,73 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 
 import type { TeamResponse } from '../api/documents'
 import {
+  formatUnreadCount,
   NOTIFICATION_KIND_LABEL,
-  markNotificationRead,
   notificationQueries,
   respondToNotification,
   type NotificationKind,
   type ReceivedNotification,
   type SentChange,
+  type TeamCheck,
 } from '../api/notifications'
 import Badge, { type BadgeTone } from '../components/Badge'
-import ChangeRequestDialog from '../components/ChangeRequestDialog'
+import Drawer from '../components/Drawer'
+import Page from '../components/Page'
+import { QueryError, SkeletonRows } from '../components/QueryState'
+import SegmentedTabs, { type SegmentedTabItem } from '../components/SegmentedTabs'
 import Toast from '../components/Toast'
 import { useCurrentUser } from '../hooks/useAuth'
+import { useMarkNotificationRead } from '../hooks/useNotificationRead'
 import { useToast } from '../hooks/useToast'
 
+// 받은 알림 = 처리해야 할 일(처리함), 보낸 변경 = 내가 보낸 변경의 확인 추적.
+// 성격이 달라 화면 구성도 다르게 둔다: 받은 알림은 줄마다 바로 처리하는 목록, 보낸 변경은 진행 추적표 + 상세 사이드 패널
 type Tab = 'received' | 'sent'
+type ReceivedFilter = 'todo' | 'overdue' | 'done' | 'all'
+type SentFilter = 'progress' | 'done' | 'all'
 
 // 변경·새 문서 알림만 확인 응답(작업 필요 / 작업 불필요)을 받는다 (기획서 5-2)
 const NEEDS_RESPONSE: NotificationKind[] = ['CHANGE', 'NEW_DOCUMENT']
 
-const KIND_TONE: Record<NotificationKind, BadgeTone> = {
-  CHANGE: 'primary',
-  NEW_DOCUMENT: 'primary',
-  APPROVAL_REQUEST: 'warning',
-  APPROVAL_RESULT: 'accent',
-  CHANGE_REQUEST: 'warning',
+const KIND_ICON: Record<NotificationKind, { icon: string; className: string }> = {
+  APPROVAL_REQUEST: {
+    icon: 'ri-shield-check-line',
+    className: 'bg-primary-500/10 text-primary-200',
+  },
+  APPROVAL_RESULT: {
+    icon: 'ri-checkbox-circle-line',
+    className: 'bg-accent-500/10 text-accent-300',
+  },
+  CHANGE: { icon: 'ri-git-commit-line', className: 'bg-background-800 text-foreground-300' },
+  NEW_DOCUMENT: { icon: 'ri-file-add-line', className: 'bg-background-800 text-foreground-300' },
 }
 
-interface Stat {
-  label: string
-  value: number
-  tone: string
-  hint: string
+// 영향 팀 칩 모양. none = 알림 받을 팀원이 없어 응답할 수 없는 팀
+const TEAM_CHIP: Record<TeamCheck['state'], { className: string; icon: string; label: string }> = {
+  done: {
+    className: 'border-accent-500/30 bg-accent-500/10 text-accent-300',
+    icon: 'ri-check-line',
+    label: '확인완료',
+  },
+  pending: {
+    className: 'border-amber-400/30 bg-amber-400/10 text-amber-300',
+    icon: 'ri-time-line',
+    label: '미확인',
+  },
+  none: {
+    className: 'border-background-600/70 bg-background-800/60 text-foreground-500',
+    icon: 'ri-user-unfollow-line',
+    label: '수신자 없음',
+  },
 }
 
-function receivedStats(items: ReceivedNotification[]): Stat[] {
-  return [
-    {
-      label: '미확인',
-      value: items.filter((n) => n.unread).length,
-      tone: 'text-red-300',
-      hint: '빨간 점으로 표시',
-    },
-    {
-      label: '2일 경과',
-      value: items.filter((n) => n.overdue).length,
-      tone: 'text-amber-300',
-      hint: '자동 리마인드 대상',
-    },
-    {
-      label: '확인 완료',
-      value: items.filter((n) => !n.unread).length,
-      tone: 'text-accent-400',
-      hint: '누가 눌렀는지 기록',
-    },
-  ]
-}
-
-function sentStats(items: SentChange[]): Stat[] {
-  const teams = items.flatMap((c) => c.targetTeams)
-  const done = teams.filter((t) => t.state === 'done').length
-  return [
-    { label: '확인 완료 팀', value: done, tone: 'text-accent-400', hint: '영향 팀 응답 기준' },
-    {
-      label: '미확인 팀',
-      value: teams.length - done,
-      tone: 'text-amber-300',
-      hint: '아직 응답 없음',
-    },
-    {
-      label: '확인 완료한 변경',
-      value: items.filter((c) => c.status === '확인 완료').length,
-      tone: 'text-primary-300',
-      hint: '모든 팀 확인',
-    },
-  ]
+const SENT_TONE: Record<SentChange['status'], BadgeTone> = {
+  '확인 완료': 'accent',
+  '확인 진행': 'warning',
+  '수신자 없음': 'warning',
 }
 
 function SummaryLines({ lines }: { lines: string[] }) {
@@ -103,7 +92,7 @@ function EmptyState({
   message: string
 }) {
   return (
-    <div className="panel flex flex-col items-center gap-2 py-16 text-center">
+    <div className="flex flex-col items-center gap-2 py-16 text-center">
       <span
         className={`flex h-10 w-10 items-center justify-center rounded-full border border-background-600/70 ${iconColor}`}
       >
@@ -114,15 +103,88 @@ function EmptyState({
   )
 }
 
+// 보낸 변경 한 건의 팀별 확인 현황. 목록에서 줄을 누르면 오른쪽에서 열린다
+function SentDetailDrawer({ change, onClose }: { change: SentChange; onClose: () => void }) {
+  const answerable = change.targetTeams.filter((t) => t.state !== 'none')
+  const doneCount = answerable.filter((t) => t.state === 'done').length
+  return (
+    <Drawer
+      title={change.doc}
+      onClose={onClose}
+      headerExtra={<Badge tone={SENT_TONE[change.status]}>{change.status}</Badge>}
+      footer={
+        <Link
+          to={`/versions/${change.versionId}`}
+          onClick={onClose}
+          className="flex h-10 cursor-pointer items-center justify-center gap-1 rounded-md bg-foreground-50 text-body font-medium text-background-950 transition hover:bg-foreground-100"
+        >
+          변경 내용 보기 <i className="ri-arrow-right-s-line" />
+        </Link>
+      }
+    >
+      <div className="space-y-6 px-5 py-5">
+        <div className="flex items-center gap-2 text-small text-foreground-500">
+          <span className="text-primary-300">{change.version}</span>
+          <span>· {change.time} 승인</span>
+        </div>
+
+        {change.summary.length > 0 && (
+          <section>
+            <h3 className="text-small font-medium text-foreground-400">변경 요약</h3>
+            <SummaryLines lines={change.summary} />
+          </section>
+        )}
+
+        <section>
+          <div className="flex items-center justify-between">
+            <h3 className="text-small font-medium text-foreground-400">영향 팀 확인</h3>
+            <span className="text-small tabular-nums text-foreground-300">
+              {doneCount} / {answerable.length}
+            </span>
+          </div>
+          <ul className="mt-2 divide-y divide-background-700/60">
+            {change.targetTeams.map((team) => (
+              <li key={team.name} className="flex items-start justify-between gap-3 py-3">
+                <span className="min-w-0">
+                  <span className="block text-body text-foreground-100">{team.name}</span>
+                  {(team.by || team.note) && team.state !== 'none' && (
+                    <span className="mt-0.5 block text-small text-foreground-500">
+                      {[team.by, team.note].filter(Boolean).join(' · ')}
+                    </span>
+                  )}
+                </span>
+                <span
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-caption ${TEAM_CHIP[team.state].className}`}
+                >
+                  <i className={`${TEAM_CHIP[team.state].icon} text-small`} />
+                  {TEAM_CHIP[team.state].label}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      </div>
+    </Drawer>
+  )
+}
+
 function NotificationsPage() {
   const queryClient = useQueryClient()
   const toast = useToast()
   const { can } = useCurrentUser()
-  const [tab, setTab] = useState<Tab>('received')
-  const [requestTarget, setRequestTarget] = useState<ReceivedNotification | null>(null)
+  // 대시보드 "내가 보낸 변경 → 전체 보기"가 ?tab=sent 로 바로 연다
+  const [params, setParams] = useSearchParams()
+  const tab: Tab = params.get('tab') === 'sent' ? 'sent' : 'received'
+  const setTab = (next: Tab) => setParams(next === 'sent' ? { tab: 'sent' } : {}, { replace: true })
+  const [receivedFilter, setReceivedFilter] = useState<ReceivedFilter>('todo')
+  const [sentFilter, setSentFilter] = useState<SentFilter>('progress')
+  const [openChange, setOpenChange] = useState<SentChange | null>(null)
 
-  const { data: received = [] } = useQuery(notificationQueries.received())
-  const { data: sent = [] } = useQuery(notificationQueries.sent())
+  const receivedQuery = useQuery(notificationQueries.received())
+  const received = receivedQuery.data ?? []
+  const { data: unread = [] } = useQuery(notificationQueries.unread())
+  const sentQuery = useQuery(notificationQueries.sent())
+  const sent = sentQuery.data ?? []
 
   const respond = useMutation({
     mutationFn: ({ id, response }: { id: string; response: TeamResponse }) =>
@@ -130,269 +192,315 @@ function NotificationsPage() {
     onSuccess: (_, { response }) => {
       // 종 아이콘·사이드바·대시보드가 같은 ['notifications', ...] 키를 쓴다
       queryClient.invalidateQueries({ queryKey: ['notifications'] })
-      toast.show(`'${response}'로 응답했습니다. 제출자 화면의 읽음 카운트에 반영됩니다.`)
+      toast.show(`'${response}'로 응답했습니다.`)
     },
   })
 
-  // 승인 결과 알림은 열어 보거나 확인을 누르면 읽음이 된다
-  const markRead = useMutation({
-    mutationFn: (id: string) => markNotificationRead(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] }),
-  })
-  const readOnOpen = (n: ReceivedNotification) => {
-    if (n.kind === 'APPROVAL_RESULT' && n.unread) markRead.mutate(n.id)
-  }
+  // 승인 결과 알림은 확인을 누르거나 버전 화면을 열면(useReadResultsOnVisit) 읽음이 된다
+  const markRead = useMarkNotificationRead()
 
-  const unreadCount = received.filter((n) => n.unread).length
-  const stats = tab === 'received' ? receivedStats(received) : sentStats(sent)
-  const tabs: { key: Tab; label: string }[] = [
-    { key: 'received', label: `받은 알림 ${unreadCount}` },
-    { key: 'sent', label: `보낸 변경 ${sent.length}` },
+  const tabs: SegmentedTabItem<Tab>[] = [
+    { id: 'received', label: '받은 알림', count: formatUnreadCount(unread.length) },
+    { id: 'sent', label: '보낸 변경', count: sent.length },
   ]
 
+  // 받은 알림: 처리할 것부터 본다. 미확인 수는 목록(최근 100건)이 아니라 unread 조회로 센다
+  const receivedFilters: SegmentedTabItem<ReceivedFilter>[] = [
+    { id: 'todo', label: '처리 필요', count: formatUnreadCount(unread.length) },
+    { id: 'overdue', label: '2일 경과', count: received.filter((n) => n.overdue).length },
+    { id: 'done', label: '처리 완료', count: received.filter((n) => !n.unread).length },
+    { id: 'all', label: '전체', count: received.length },
+  ]
+  const receivedItems = received.filter((n) =>
+    receivedFilter === 'todo'
+      ? n.unread
+      : receivedFilter === 'overdue'
+        ? n.overdue
+        : receivedFilter === 'done'
+          ? !n.unread
+          : true,
+  )
+
+  const sentFilters: SegmentedTabItem<SentFilter>[] = [
+    {
+      id: 'progress',
+      label: '확인 진행',
+      count: sent.filter((c) => c.status !== '확인 완료').length,
+    },
+    { id: 'done', label: '확인 완료', count: sent.filter((c) => c.status === '확인 완료').length },
+    { id: 'all', label: '전체', count: sent.length },
+  ]
+  const sentItems = sent.filter((c) =>
+    sentFilter === 'progress'
+      ? c.status !== '확인 완료'
+      : sentFilter === 'done'
+        ? c.status === '확인 완료'
+        : true,
+  )
+
+  // 줄 오른쪽 처리 버튼. 알림 종류·상태마다 할 수 있는 일이 하나로 정해진다
+  const renderAction = (n: ReceivedNotification) => {
+    if (n.kind === 'APPROVAL_REQUEST') {
+      // 승인·반려·취소·승인권자 변경으로 처리된 요청은 백엔드가 읽음으로 닫는다
+      return n.unread ? (
+        <Link
+          to={n.href}
+          className="flex h-8 cursor-pointer items-center whitespace-nowrap rounded-md bg-foreground-50 px-3 text-small font-medium text-background-950 transition hover:bg-foreground-100"
+        >
+          승인하러 가기
+        </Link>
+      ) : (
+        <DoneLabel text="처리됨" />
+      )
+    }
+    if (n.kind === 'APPROVAL_RESULT') {
+      return n.unread ? (
+        <button
+          type="button"
+          disabled={markRead.isPending}
+          onClick={() => markRead.mutate(n.id)}
+          className="h-8 cursor-pointer whitespace-nowrap rounded-md border border-background-600/80 px-3 text-small text-foreground-200 transition hover:border-background-500 hover:text-foreground-50 disabled:cursor-wait disabled:opacity-60"
+        >
+          확인
+        </button>
+      ) : (
+        <DoneLabel text="확인함" />
+      )
+    }
+    if (!NEEDS_RESPONSE.includes(n.kind)) return <DoneLabel text="확인함" />
+    if (n.unread && can.respond) {
+      return (
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            disabled={respond.isPending}
+            onClick={() => respond.mutate({ id: n.id, response: '작업 필요' })}
+            className="h-8 cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 px-3 text-small font-medium text-background-950 transition hover:bg-foreground-100 disabled:opacity-60"
+          >
+            작업 필요
+          </button>
+          <button
+            type="button"
+            disabled={respond.isPending}
+            onClick={() => respond.mutate({ id: n.id, response: '작업 불필요' })}
+            className="h-8 cursor-pointer whitespace-nowrap rounded-md border border-background-600/80 px-3 text-small text-foreground-200 transition hover:border-background-500 hover:text-foreground-50 disabled:opacity-60"
+          >
+            작업 불필요
+          </button>
+        </div>
+      )
+    }
+    return <DoneLabel text={`${n.response ?? '응답'} 완료`} tone="text-accent-400" />
+  }
+
   return (
-    <div className="space-y-5 pb-16">
-      <section className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-        <div>
-          <p className="overline">SHOP · 쇼핑몰 구축 · 알림</p>
-          <h1 className="mt-3 text-[28px] leading-tight text-foreground-50 md:text-[34px]">
-            <span className="font-semibold">변경</span>{' '}
-            <span className="font-light text-foreground-200">알림</span>
-          </h1>
-          <p className="mt-2 max-w-2xl text-lead leading-relaxed text-foreground-400">
-            확정된 변경만 발송됩니다. 내가 받은 변경과 내가 보낸 변경의 확인 상태를 탭으로 나눠
-            봅니다.
-          </p>
-        </div>
-        <div className="flex h-9 w-fit items-center rounded-md border border-background-600/70 bg-background-900/60 p-1">
-          {tabs.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              onClick={() => setTab(item.key)}
-              className={`h-7 cursor-pointer whitespace-nowrap rounded-full px-3.5 text-small transition ${tab === item.key ? 'bg-foreground-50 text-background-950' : 'text-foreground-400 hover:text-foreground-100'}`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-      </section>
-
-      <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        {stats.map((stat) => (
-          <div key={stat.label} className="panel-flat px-4 py-3.5">
-            <p className="text-small text-foreground-400">{stat.label}</p>
-            <p className={`stat-value mt-2 text-[24px] leading-none ${stat.tone}`}>{stat.value}</p>
-            <p className="mt-1.5 text-caption text-foreground-600">{stat.hint}</p>
-          </div>
-        ))}
-      </section>
-
+    <Page
+      title="변경 알림"
+      actions={<SegmentedTabs items={tabs} value={tab} onChange={setTab} label="알림 구분" />}
+    >
       {tab === 'received' && (
-        <section className="space-y-3">
-          {received.map((n) => (
-            <article
-              key={n.id}
-              className={`panel p-4 transition md:p-5 ${n.unread ? 'border-background-600/90' : 'opacity-90 hover:opacity-100'}`}
-            >
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="flex min-w-0 items-start gap-2.5">
-                  <span
-                    className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${n.unread ? 'animate-pulse-dot bg-red-400' : 'bg-background-600'}`}
-                  />
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge tone={KIND_TONE[n.kind]}>{NOTIFICATION_KIND_LABEL[n.kind]}</Badge>
-                      <Link
-                        to={n.href}
-                        onClick={() => readOnOpen(n)}
-                        className="cursor-pointer text-subtitle font-medium text-foreground-50 transition hover:text-primary-300"
-                      >
-                        {n.title}
-                      </Link>
-                      {n.overdue && (
-                        <Badge tone="warning" icon="ri-alarm-warning-line">
-                          2일 경과
-                        </Badge>
-                      )}
-                    </div>
-                    <p className="mt-1 text-caption text-foreground-500">{n.time}</p>
-                  </div>
-                </div>
-              </div>
-
-              <SummaryLines lines={n.summary} />
-
-              <div className="mt-3.5 flex flex-wrap items-center gap-2 border-t border-background-700/60 pt-3">
-                <Link
-                  to={n.href}
-                  onClick={() => readOnOpen(n)}
-                  className="flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-background-600/80 px-2.5 py-1.5 text-small text-foreground-200 transition hover:border-primary-500/40 hover:text-primary-200"
-                >
-                  <i className="ri-contrast-drop-2-line text-lead" /> 변경 보기
-                </Link>
-                {/* 변경 요청 대화상자는 문서 ID 가 필요하다. 백엔드 알림에 document_id 가 오면 열린다 */}
-                {NEEDS_RESPONSE.includes(n.kind) && n.docId && (
-                  <button
-                    type="button"
-                    onClick={() => setRequestTarget(n)}
-                    className="cursor-pointer whitespace-nowrap px-1 text-small text-foreground-400 underline-offset-2 transition hover:text-primary-200 hover:underline"
-                  >
-                    변경 요청
-                  </button>
-                )}
-                {n.kind === 'APPROVAL_REQUEST' && !n.unread ? (
-                  // 승인·반려·취소·승인권자 변경으로 처리된 요청은 백엔드가 읽음으로 닫는다
-                  <p className="ml-auto flex items-center gap-1 text-caption text-foreground-500">
-                    <i className="ri-check-double-line" /> 처리된 요청
-                  </p>
-                ) : n.kind === 'APPROVAL_REQUEST' ? (
-                  <Link
-                    to={n.href}
-                    className="ml-auto h-7 cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 px-3 py-1 text-small font-medium text-background-950 transition hover:bg-foreground-100"
-                  >
-                    승인하러 가기
-                  </Link>
-                ) : n.kind === 'APPROVAL_RESULT' && n.unread ? (
-                  <button
-                    type="button"
-                    disabled={markRead.isPending}
-                    onClick={() => markRead.mutate(n.id)}
-                    className="ml-auto h-7 cursor-pointer whitespace-nowrap rounded-md border border-background-600/80 px-3 text-small text-foreground-200 transition hover:border-background-500 hover:text-foreground-50 disabled:cursor-wait disabled:opacity-60"
-                  >
-                    확인
-                  </button>
-                ) : !NEEDS_RESPONSE.includes(n.kind) ? (
-                  <p className="ml-auto flex items-center gap-1 text-caption text-foreground-500">
-                    <i className="ri-check-double-line" /> 확인함
-                  </p>
-                ) : n.unread && can.respond ? (
-                  <div className="ml-auto flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => respond.mutate({ id: n.id, response: '작업 필요' })}
-                      className="h-7 cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 px-3 text-small font-medium text-background-950 transition hover:bg-foreground-100"
-                    >
-                      작업 필요
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => respond.mutate({ id: n.id, response: '작업 불필요' })}
-                      className="h-7 cursor-pointer whitespace-nowrap rounded-md border border-background-600/80 px-3 text-small text-foreground-200 transition hover:border-background-500 hover:text-foreground-50"
-                    >
-                      작업 불필요
-                    </button>
-                  </div>
-                ) : (
-                  <p className="ml-auto flex items-center gap-1 text-caption text-accent-400">
-                    <i className="ri-check-double-line" /> {n.response ?? '응답'} 완료
-                  </p>
-                )}
-              </div>
-            </article>
-          ))}
-          {received.length === 0 && (
-            <EmptyState
-              icon="ri-check-double-line"
-              iconColor="text-accent-400"
-              message="받은 변경 알림이 없습니다."
+        <>
+          <SegmentedTabs
+            items={receivedFilters}
+            value={receivedFilter}
+            onChange={setReceivedFilter}
+            label="받은 알림 거르기"
+          />
+          {receivedQuery.isLoading && <SkeletonRows rows={5} />}
+          {receivedQuery.isError && (
+            <QueryError
+              message="받은 알림을 불러오지 못했습니다."
+              onRetry={() => receivedQuery.refetch()}
             />
           )}
-        </section>
+          {receivedQuery.isSuccess && (
+            <section className="panel overflow-hidden">
+              {receivedItems.length === 0 ? (
+                <EmptyState
+                  icon="ri-check-double-line"
+                  iconColor="text-accent-400"
+                  message={
+                    receivedFilter === 'todo'
+                      ? '처리할 알림이 없습니다.'
+                      : '해당하는 알림이 없습니다.'
+                  }
+                />
+              ) : (
+                <ul className="divide-y divide-background-700/60">
+                  {receivedItems.map((n) => {
+                    const kind = KIND_ICON[n.kind]
+                    return (
+                      <li
+                        key={n.id}
+                        className={`flex flex-col gap-3 px-5 py-4 md:flex-row md:items-start md:gap-4 ${n.unread ? '' : 'opacity-70 transition hover:opacity-100'}`}
+                      >
+                        <span className="relative hidden shrink-0 md:block">
+                          <span
+                            aria-hidden
+                            className={`flex h-9 w-9 items-center justify-center rounded-sm ${kind.className}`}
+                          >
+                            <i className={`${kind.icon} text-lead`} />
+                          </span>
+                          {n.unread && (
+                            <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full border border-background-900 bg-red-400" />
+                          )}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-small">
+                            <span className="text-foreground-400">
+                              {NOTIFICATION_KIND_LABEL[n.kind]}
+                            </span>
+                            <span className="text-foreground-600">· {n.time}</span>
+                            {n.overdue && (
+                              <Badge tone="warning" icon="ri-alarm-warning-line">
+                                {n.reminded ? '2일 경과 · 리마인드' : '2일 경과'}
+                              </Badge>
+                            )}
+                          </div>
+                          <Link
+                            to={n.href}
+                            className="mt-1 block cursor-pointer truncate text-subtitle font-medium text-foreground-50 transition hover:text-primary-300"
+                          >
+                            {n.title}
+                          </Link>
+                          {n.summary.length > 0 && <SummaryLines lines={n.summary} />}
+                          <div className="mt-2.5 flex flex-wrap items-center gap-3 text-small">
+                            <Link
+                              to={n.href}
+                              className="flex cursor-pointer items-center gap-0.5 text-foreground-400 transition hover:text-primary-200"
+                            >
+                              변경 보기 <i className="ri-arrow-right-s-line" />
+                            </Link>
+                          </div>
+                        </div>
+                        <div className="shrink-0 md:pt-6">{renderAction(n)}</div>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </section>
+          )}
+        </>
       )}
 
       {tab === 'sent' && (
-        <section className="space-y-3">
-          {sent.map((change) => {
-            const doneCount = change.targetTeams.filter((t) => t.state === 'done').length
-            return (
-              <article key={change.id} className="panel p-4 md:p-5">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Link
-                        to={`/documents/${change.docId}`}
-                        className="cursor-pointer text-subtitle font-medium text-foreground-50 transition hover:text-primary-300"
-                      >
-                        {change.doc}
-                      </Link>
-                      <span className="rounded-sm border border-primary-500/30 bg-primary-500/10 px-1.5 py-0.5 text-caption text-primary-300">
-                        검토 {change.version}
-                      </span>
-                      <Badge tone={change.status === '확인 완료' ? 'accent' : 'warning'}>
-                        {change.status}
-                      </Badge>
-                    </div>
-                    <p className="mt-1 flex items-center gap-1.5 text-caption text-foreground-500">
-                      <i className="ri-upload-cloud-2-line text-small" /> 내가 제출 · {change.time}
-                    </p>
-                  </div>
-                  <span className="shrink-0 text-small text-foreground-400">
-                    확인 {doneCount} / {change.targetTeams.length}
-                  </span>
-                </div>
-
-                <SummaryLines lines={change.summary} />
-
-                <div className="mt-3.5 flex flex-wrap items-center gap-1.5 border-t border-background-700/60 pt-3">
-                  <span className="mr-1 text-caption uppercase tracking-[0.14em] text-foreground-600">
-                    영향 팀
-                  </span>
-                  {change.targetTeams.map((team) => (
-                    <span key={team.name} className="inline-flex flex-col gap-0.5">
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-caption ${team.state === 'done' ? 'border-accent-500/30 bg-accent-500/10 text-accent-300' : 'border-amber-400/30 bg-amber-400/10 text-amber-300'}`}
-                      >
-                        <i
-                          className={`${team.state === 'done' ? 'ri-check-line' : 'ri-time-line'} text-small`}
-                        />
-                        {team.name} {team.state === 'done' ? '확인완료' : '미확인'}
-                      </span>
-                      {team.note && (
-                        <span
-                          className={`pl-1 text-caption leading-tight ${team.state === 'done' ? 'text-foreground-500' : 'text-amber-400'}`}
-                          title={team.by ? `응답: ${team.by}` : undefined}
-                        >
-                          {team.note}
-                        </span>
-                      )}
-                    </span>
-                  ))}
-                  <Link
-                    to={`/documents/${change.docId}`}
-                    className="ml-auto flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-background-600/80 px-2.5 py-1.5 text-small text-foreground-200 transition hover:border-primary-500/40 hover:text-primary-200"
-                  >
-                    변경 보기 <i className="ri-arrow-right-s-line text-small" />
-                  </Link>
-                </div>
-              </article>
-            )
-          })}
-          {sent.length === 0 && (
-            <EmptyState
-              icon="ri-upload-cloud-2-line"
-              iconColor="text-foreground-500"
-              message="보낸 변경이 없습니다."
+        <>
+          <SegmentedTabs
+            items={sentFilters}
+            value={sentFilter}
+            onChange={setSentFilter}
+            label="보낸 변경 거르기"
+          />
+          {sentQuery.isLoading && <SkeletonRows rows={5} />}
+          {sentQuery.isError && (
+            <QueryError
+              message="보낸 변경을 불러오지 못했습니다."
+              onRetry={() => sentQuery.refetch()}
             />
           )}
-        </section>
+          {sentQuery.isSuccess && (
+            <section className="panel overflow-hidden">
+              <div className="hidden grid-cols-[minmax(0,1fr)_200px_220px_24px] gap-6 border-b border-background-700/60 px-5 py-2.5 text-caption text-foreground-500 lg:grid">
+                <span>변경</span>
+                <span>영향 팀 확인</span>
+                <span>미확인 팀</span>
+                <span />
+              </div>
+              {sentItems.length === 0 ? (
+                <EmptyState
+                  icon="ri-upload-cloud-2-line"
+                  iconColor="text-foreground-500"
+                  message={
+                    sentFilter === 'progress'
+                      ? '확인을 기다리는 변경이 없습니다.'
+                      : '보낸 변경이 없습니다.'
+                  }
+                />
+              ) : (
+                <ul className="divide-y divide-background-700/60">
+                  {sentItems.map((change) => {
+                    // 수신자 없는 팀은 응답할 사람이 없어 분모에서 뺀다
+                    const answerable = change.targetTeams.filter((t) => t.state !== 'none')
+                    const doneCount = answerable.filter((t) => t.state === 'done').length
+                    const pendingTeams = answerable.filter((t) => t.state === 'pending')
+                    const allDone = change.status === '확인 완료'
+                    const ratio = answerable.length > 0 ? doneCount / answerable.length : 0
+                    return (
+                      <li key={change.id}>
+                        <button
+                          type="button"
+                          onClick={() => setOpenChange(change)}
+                          aria-haspopup="dialog"
+                          className="group grid w-full cursor-pointer grid-cols-1 gap-3 px-5 py-4 text-left transition hover:bg-background-800/50 lg:grid-cols-[minmax(0,1fr)_200px_220px_24px] lg:items-center lg:gap-6"
+                        >
+                          <span className="min-w-0">
+                            <span className="flex items-baseline gap-2">
+                              <span className="truncate text-body font-medium text-foreground-100 transition group-hover:text-primary-200">
+                                {change.doc}
+                              </span>
+                              <span className="shrink-0 text-small text-primary-300">
+                                {change.version}
+                              </span>
+                              <span className="shrink-0 text-small text-foreground-600">
+                                {change.time}
+                              </span>
+                            </span>
+                            <span className="mt-0.5 block truncate text-small text-foreground-500">
+                              {change.summary[0]}
+                            </span>
+                          </span>
+                          <span className="flex items-center gap-3">
+                            {change.status === '수신자 없음' ? (
+                              <span className="text-small text-foreground-500">수신자 없음</span>
+                            ) : (
+                              <>
+                                <span
+                                  aria-hidden
+                                  className="h-1.5 flex-1 overflow-hidden rounded-full bg-background-800"
+                                >
+                                  <span
+                                    className={`block h-full rounded-full ${allDone ? 'bg-accent-400' : 'bg-primary-500'}`}
+                                    style={{ width: `${Math.round(ratio * 100)}%` }}
+                                  />
+                                </span>
+                                <span
+                                  className={`w-12 text-right text-small tabular-nums ${allDone ? 'text-accent-400' : 'text-foreground-300'}`}
+                                >
+                                  {doneCount}/{answerable.length}
+                                </span>
+                              </>
+                            )}
+                          </span>
+                          <span className="truncate text-small text-foreground-400">
+                            {pendingTeams.length === 0
+                              ? '—'
+                              : pendingTeams.map((t) => t.name).join(', ')}
+                          </span>
+                          <i className="ri-arrow-right-s-line hidden text-subtitle text-foreground-600 transition group-hover:text-foreground-300 lg:block" />
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </section>
+          )}
+        </>
       )}
 
-      {requestTarget && (
-        <ChangeRequestDialog
-          docId={requestTarget.docId ?? ''}
-          docName={requestTarget.title}
-          paragraphs={[]}
-          onClose={() => setRequestTarget(null)}
-          onSent={() => {
-            setRequestTarget(null)
-            toast.show('변경 요청을 보냈습니다. 문서 제출자와 그 팀 PL에게 알림이 갑니다.')
-          }}
-        />
-      )}
+      {openChange && <SentDetailDrawer change={openChange} onClose={() => setOpenChange(null)} />}
 
       <Toast message={toast.message} textSize="text-small" />
-    </div>
+    </Page>
+  )
+}
+
+function DoneLabel({ text, tone = 'text-foreground-500' }: { text: string; tone?: string }) {
+  return (
+    <span className={`flex items-center gap-1 whitespace-nowrap text-small ${tone}`}>
+      <i className="ri-check-double-line" /> {text}
+    </span>
   )
 }
 

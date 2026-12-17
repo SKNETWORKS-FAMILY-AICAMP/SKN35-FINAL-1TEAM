@@ -5,7 +5,7 @@ import { approveDocument, rejectDocument, type DocumentReview } from '../../api/
 import Badge from '../../components/Badge'
 import ImpactTeamEditor from './ImpactTeamEditor'
 
-export type ApprovalStatus = 'pending' | 'approved' | 'rejected'
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'canceled'
 
 const REJECT_REASON_MAX = 500
 
@@ -62,10 +62,9 @@ function ApprovalPanel({
     <section className="panel p-5 md:p-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-title font-medium text-foreground-50">승인 처리</h2>
+          <h2 className="text-subtitle font-semibold text-foreground-50">승인 처리</h2>
           <p className="mt-1 text-small text-foreground-500">
-            승인권자로 처리합니다. 승인하면 {review.candidateVersion}이 HEAD가 되고 영향 팀에 요약이
-            발송됩니다.
+            승인하면 {review.candidateVersion}이 HEAD가 되고 영향 팀에 요약이 발송됩니다.
           </p>
         </div>
         <Badge tone="warning" icon="ri-checkbox-circle-line">
@@ -116,7 +115,7 @@ function ApprovalPanel({
       )}
 
       {rejectOpen && status === 'pending' && (
-        <div className="mt-4 rounded-md border border-background-700/70 bg-background-900/60 p-3.5">
+        <div className="mt-4 border-t border-background-700/60 pt-4">
           <label className="block">
             <span className="mb-1.5 block text-small text-foreground-400">반려 사유</span>
             <textarea
@@ -151,9 +150,7 @@ function ApprovalPanel({
             aria-modal="true"
             className="w-full max-w-md rounded-lg border border-background-600/80 bg-background-900 p-5 shadow-panel"
           >
-            <h3 className="text-title text-foreground-50">
-              승인하면 바로 알림이 발송됩니다
-            </h3>
+            <h3 className="text-title text-foreground-50">승인하면 바로 알림이 발송됩니다</h3>
             <ul className="mt-3 space-y-2 text-small leading-relaxed text-foreground-300">
               <li className="flex gap-2">
                 <i className="ri-arrow-right-s-line text-primary-400" />

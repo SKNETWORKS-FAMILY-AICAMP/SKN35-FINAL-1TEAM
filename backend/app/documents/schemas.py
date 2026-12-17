@@ -11,6 +11,7 @@ from app.core.enums import (
     ApprovalStatus,
     DocumentGrade,
 )
+from app.notifications.schemas import MyChangeNotification, SentTeamStatus
 from app.pipeline.models import ROW_AFTER, ROW_BEFORE, ROW_ITEM, ROW_LOCATION, ROW_TYPE
 
 
@@ -68,10 +69,25 @@ class DocumentAnalysisRequest(BaseModel):
             raise RequestValidationError(exc.errors()) from exc
 
 
+class DuplicateDocument(BaseModel):
+    """업로드한 파일과 겹치는 기존 문서. 막지 않고 화면이 경고만 한다."""
+
+    document_id: int
+    name: str
+    team: str  # 팀 없는 문서는 "PM 문서"
+    project_team_id: int | None
+    version_number: int | None  # 승인된 HEAD 버전. 첫 승인 전의 새 문서면 None
+    pending: bool  # 승인 대기 중인 버전이 있음
+    # SAME_FILE: HEAD나 승인 대기 버전과 파일 바이트가 같음
+    # SAME_NAME: 문서명이 같음 (확장자 제외, NFC·대소문자 무시). 첫 승인 전의 새 문서도 포함
+    reasons: list[Literal["SAME_FILE", "SAME_NAME"]]
+
+
 class DocumentUploadResponse(BaseModel):
     upload_id: str
     original_filename: str
     file_size: int
+    duplicates: list[DuplicateDocument] = []
 
 
 class DocumentAnalysisStartResponse(BaseModel):
@@ -120,6 +136,7 @@ class CellChange(BaseModel):
     column: str
     old: str
     new: str
+    row: str = ""   # 묶음 행 안의 실제 행('3.10')·소계 행 이름. 보통 행은 빈 글자 (예전 저장분도 빈 글자)
 
 
 class ViewParagraph(BaseModel):
@@ -149,6 +166,14 @@ class PiiSummary(BaseModel):
     by_type: dict[str, int] = Field(default_factory=dict)
 
 
+class MinorInfo(BaseModel):
+    """경미한 변경 판단 (규칙, AI 아님). is_minor면 승인·영향 팀 알림 없이 바로 HEAD에 반영된다."""
+
+    is_minor: bool = False
+    reason: str = ""
+    typos: int = Field(default=0, ge=0)
+
+
 class DocumentAnalysisResult(BaseModel):
     version_id: int
     status: AnalysisStatus
@@ -159,6 +184,7 @@ class DocumentAnalysisResult(BaseModel):
     view: ChangeView | None = None
     warnings: list[str] = Field(default_factory=list)
     pii: PiiSummary | None = None
+    minor: MinorInfo | None = Field(default=None, description="경미한 변경 판단. 분석 전·예전 기록은 null")
     placeholder: bool = True
 
 
@@ -186,6 +212,13 @@ class DocumentVersionAnalysisResult(DocumentAnalysisResult):
     is_self_approval: YN | None
     approval_mode: ApprovalMode | None
     reject_reason: str | None
+    impact_teams: list[SentTeamStatus] = Field(
+        default_factory=list,
+        description="승인 후 영향 팀별 응답 현황 (GET /notifications/sent와 같은 집계). 승인 전·대상 팀 없음이면 빈 목록",
+    )
+    my_change_notification: MyChangeNotification | None = Field(
+        default=None, description="조회자가 받은 이 버전의 변경 알림. 받지 않았으면 null"
+    )
 
 
 class ImpactCandidate(BaseModel):
@@ -211,6 +244,22 @@ class DocumentImpactResult(BaseModel):
         if isinstance(data, dict) and data.get("placeholder") is False:
             data = {"summaryReady": True, "teamsReady": True, **data}
         return data
+
+
+class DocumentReviewIssue(BaseModel):
+    stage: Literal["summary", "impact"]
+    code: str
+    message: str
+
+
+class DocumentReviewResult(BaseModel):
+    """승인 요청 전 분석 결과. 원본 경로·본문·내부 추론 로그를 노출하지 않는다."""
+
+    analysis: DocumentAnalysisResult
+    impact: DocumentImpactResult | None = None
+    issues: list[DocumentReviewIssue] = Field(default_factory=list)
+    approval_requested: bool = False
+    requires_document_read: bool = False
 
 
 class ApprovalRequest(BaseModel):

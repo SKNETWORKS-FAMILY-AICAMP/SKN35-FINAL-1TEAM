@@ -1,5 +1,8 @@
 import asyncio
 import logging
+from collections import Counter, defaultdict
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,8 +14,10 @@ from app.notifications import repository
 from app.notifications.manager import manager
 from app.notifications.schemas import (
     ImpactNotificationTargets,
+    MyChangeNotification,
     NotificationCreate,
     NotificationEvent,
+    NotificationReminderEvent,
     NotificationResponse,
     NotificationResponseRequest,
     NotificationUpdateEvent,
@@ -74,14 +79,19 @@ async def create_approval_notification(
 # 승인자의 문서 승인/반려 결과 알림 전송
 async def create_decision_notification(
     db: AsyncSession, approval: DocumentApproval, project_id: int, document_name: str
-) -> Delivery:
-    """승인/반려 결과는 제출자에게, 발신자는 승인자로 기록한다."""
+) -> Delivery | None:
+    """승인/반려 결과는 제출자에게, 발신자는 승인자로 기록한다.
+    제출자가 프로젝트에서 빠졌으면(멤버·팀 삭제, 퇴사) 알림만 건너뛴다 (None). 결정은 그대로 커밋된다 (N1)."""
     if approval.status not in (ApprovalStatus.APPROVED, ApprovalStatus.REJECTED):
         raise ConflictError("승인 또는 반려된 요청만 결과 알림을 생성할 수 있습니다.")
 
     recipient = await repository.get_recipient_user_id(db, approval.from_user_id)
     if recipient is None:
-        raise NotFoundError("알림을 받을 제출자를 찾을 수 없습니다.")
+        logger.info(
+            "제출자가 프로젝트에 없어 결과 알림을 건너뜁니다: approval_id=%s",
+            approval.approval_id,
+        )
+        return None
 
     approved = approval.status == ApprovalStatus.APPROVED
     content = f"'{document_name}' 문서가 {'승인' if approved else '반려'}되었습니다."
@@ -224,10 +234,8 @@ async def respond_to_notification(
 
 async def get_submitter_user_ids(db: AsyncSession, approval_id: int) -> list[int]:
     """영향 팀 응답 현황이 바뀌었을 때 갱신 신호를 받을 제출자."""
-    submitter = await repository.get_submitter_member_id(db, approval_id)
-    if submitter is None:
-        return []
-    return await repository.get_member_user_ids(db, [submitter])
+    user_id = await repository.get_submitter_user_id(db, approval_id)
+    return [] if user_id is None else [user_id]
 
 
 async def mark_notification_read(
@@ -269,32 +277,10 @@ async def list_sent_changes(
         if targets.team_ids:
             changes.append((approval, version, targets))
 
-    responses = await repository.list_change_responses(
-        db, [approval.approval_id for approval, _, _ in changes]
-    )
-    team_names = await repository.get_team_names(
-        db, {team_id for _, _, targets in changes for team_id in targets.team_ids}
-    )
-
+    team_statuses = await _team_statuses(db, changes)
     result = []
     for approval, version, targets in changes:
-        teams = []
-        for team_id in dict.fromkeys(targets.team_ids):
-            members = [
-                (name, response)
-                for approval_id, member_team_id, name, response in responses
-                if approval_id == approval.approval_id and member_team_id == team_id
-            ]
-            teams.append(
-                SentTeamStatus(
-                    team_id=team_id,
-                    team_name=team_names.get(team_id, f"팀 {team_id}"),
-                    recipient_count=len(members),
-                    responded_count=sum(1 for _, r in members if r is not None),
-                    need_work_count=sum(1 for _, r in members if r == "NEED_WORK"),
-                    responders=[name for name, r in members if r is not None],
-                )
-            )
+        teams = team_statuses[approval.approval_id]
         result.append(
             SentChangeResponse(
                 approval_id=approval.approval_id,
@@ -309,3 +295,100 @@ async def list_sent_changes(
         )
     return result
 
+
+
+async def _team_statuses(
+    db: AsyncSession,
+    changes: list[tuple[DocumentApproval, DocumentVersion, ImpactNotificationTargets]],
+) -> dict[int, list[SentTeamStatus]]:
+    """승인 건별 영향 팀 응답 현황. 분모는 notification_targets의 팀이고 수신자 0명인 팀도 넣는다."""
+    responses = await repository.list_change_responses(
+        db, [approval.approval_id for approval, _, _ in changes]
+    )
+    team_names = await repository.get_team_names(
+        db, {team_id for _, _, targets in changes for team_id in targets.team_ids}
+    )
+
+    # 응답 목록을 (승인, 팀) 기준으로 한 번만 묶는다.
+    by_team: dict[tuple[int, int | None], list[tuple[str, str | None]]] = defaultdict(list)
+    for approval_id, team_id, name, response in responses:
+        by_team[(approval_id, team_id)].append((name, response))
+
+    result: dict[int, list[SentTeamStatus]] = {}
+    for approval, _, targets in changes:
+        teams = []
+        for team_id in dict.fromkeys(targets.team_ids):
+            members = by_team.get((approval.approval_id, team_id), [])
+            teams.append(
+                SentTeamStatus(
+                    team_id=team_id,
+                    team_name=team_names.get(team_id, f"팀 {team_id}"),
+                    recipient_count=len(members),
+                    responded_count=sum(1 for _, r in members if r is not None),
+                    need_work_count=sum(1 for _, r in members if r == "NEED_WORK"),
+                    responders=[name for name, r in members if r is not None],
+                )
+            )
+        result[approval.approval_id] = teams
+    return result
+
+
+async def get_version_impact(
+    db: AsyncSession,
+    approval: DocumentApproval | None,
+    version: DocumentVersion,
+    project_id: int,
+    current_user: User,
+) -> tuple[list[SentTeamStatus], MyChangeNotification | None]:
+    """버전 상세의 영향 팀별 응답 현황(보낸 변경과 같은 집계)과 조회자가 받은 변경 알림.
+
+    변경 알림은 승인 시점에 나가므로 승인 전·반려·취소 버전은 빈 값이다.
+    """
+    if approval is None or approval.status != ApprovalStatus.APPROVED:
+        return [], None
+    try:
+        targets = load_impact_targets(version, project_id)
+    except ConflictError:
+        logger.warning("영향 팀 대상이 잘못된 승인: approval_id=%s", approval.approval_id)
+        return [], None
+    if not targets.team_ids:
+        return [], None
+    teams = (await _team_statuses(db, [(approval, version, targets)]))[approval.approval_id]
+    mine = await repository.get_my_change_notification(
+        db,
+        approval_id=approval.approval_id,
+        user_id=current_user.user_id,
+        company_id=current_user.company_id,
+    )
+    return teams, (
+        MyChangeNotification(notification_id=mine[0], response=mine[1]) if mine else None
+    )
+
+
+# 변경 알림을 받고 이 시간이 지나도 응답이 없으면 한 번 리마인드한다 (기획: 2일 리마인드)
+REMINDER_AFTER = timedelta(hours=48)
+REMINDER_BATCH = 200
+
+Publish = Callable[[int, dict], Awaitable[None]]
+
+
+async def send_due_reminders(
+    db: AsyncSession, publish: Publish, now: datetime | None = None
+) -> dict[str, int]:
+    """Celery Beat(매시 정각)가 부른다. reminded_at 표시를 커밋한 뒤 사용자별 건수를 publish로 보낸다.
+
+    워커에는 웹소켓 연결이 없어 publish는 Redis 채널로 보내고, API 프로세스가 받아 웹소켓으로 전달한다
+    (notifications/relay.py). 실시간 전송을 놓쳐도 목록에서 리마인드 시각 순으로 맨 위에 보이므로 되돌리지 않는다.
+    """
+    now = now or datetime.now(UTC)
+    user_ids = await repository.claim_due_reminders(db, now - REMINDER_AFTER, now, REMINDER_BATCH)
+    await db.commit()
+
+    counts = Counter(user_ids)
+    for user_id, count in counts.items():
+        event = NotificationReminderEvent(count=count).model_dump(mode="json")
+        try:
+            await publish(user_id, event)
+        except Exception:
+            logger.exception("리마인드 실시간 전송 실패: user_id=%s", user_id)
+    return {"reminded": len(user_ids), "users": len(counts)}

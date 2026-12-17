@@ -8,7 +8,8 @@ import { request } from './client'
 export type SubmissionMode = 'existing' | 'new'
 
 // approver: 승인권자 1명 선택 / self: PM·PL 자기 승인 / skip: 승인 생략 문서 (기획서 4-2)
-export type ApprovalMode = 'approver' | 'self' | 'skip'
+// minor: 분석 결과 경미한 변경 → 승인·영향 팀 알림 없이 바로 반영 (서버가 분석 결과로 다시 판단한다)
+export type ApprovalMode = 'approver' | 'self' | 'skip' | 'minor'
 
 export interface ImpactCandidate {
   name: string
@@ -41,6 +42,7 @@ export interface ApprovalRequestResponse {
   approval_id: number
   version_number: number | null
   status: 'PENDING' | 'APPROVED' | 'REJECTED'
+  approval_mode: 'SKIP' | 'SELF' | 'NORMAL' | 'MINOR'
 }
 
 export function requestApproval(versionId: number, body: ApprovalRequestBody) {

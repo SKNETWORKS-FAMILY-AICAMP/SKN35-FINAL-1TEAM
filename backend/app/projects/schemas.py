@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
+from app.core.types import Id
 from app.projects.models import InvitationKind, ProjectMemberRole, ProjectStatus
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -51,7 +52,7 @@ class ProjectUpdateRequest(BaseModel):
 
 # PM 재지정 api request: 새 PM이 될 같은 회사 직원
 class ProjectPMUpdateRequest(BaseModel):
-    user_id: int = Field(gt=0)
+    user_id: Id
 
 
 # 프로젝트 생성 api response
@@ -97,7 +98,7 @@ class ProjectTeamCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=50)
     description: str | None = Field(default=None, max_length=300)
     keywords: list[str] = Field(min_length=1, max_length=MAX_TEAM_KEYWORDS)
-    member_user_ids: list[int] = Field(
+    member_user_ids: list[Id] = Field(
         default_factory=list, max_length=MAX_MEMBERS_PER_REQUEST
     )
 
@@ -119,8 +120,6 @@ class ProjectTeamCreateRequest(BaseModel):
     @field_validator("member_user_ids")
     @classmethod
     def unique_members(cls, v: list[int]) -> list[int]:
-        if any(user_id <= 0 for user_id in v):
-            raise ValueError("올바르지 않은 사용자입니다.")
         if len(v) != len(set(v)):
             raise ValueError("같은 사용자를 중복으로 초대할 수 없습니다.")
         return v
@@ -185,8 +184,8 @@ class ProjectTeamListResponse(BaseModel):
 
 # 프로젝트 멤버 추가 대상 1명
 class ProjectMemberCreateItem(BaseModel):
-    user_id: int = Field(gt=0)
-    project_team_id: int = Field(gt=0)
+    user_id: Id
+    project_team_id: Id
     role: ProjectMemberRole = ProjectMemberRole.MEMBER
 
     @field_validator("role")
@@ -300,13 +299,11 @@ class ApproverListResponse(BaseModel):
 
 # PL 초대 api request: 같은 회사 직원 여러 명을 PL로 초대
 class ProjectInvitationCreateRequest(BaseModel):
-    user_ids: list[int] = Field(min_length=1, max_length=MAX_INVITATIONS_PER_REQUEST)
+    user_ids: list[Id] = Field(min_length=1, max_length=MAX_INVITATIONS_PER_REQUEST)
 
     @field_validator("user_ids")
     @classmethod
     def unique_users(cls, v: list[int]) -> list[int]:
-        if any(user_id <= 0 for user_id in v):
-            raise ValueError("올바르지 않은 사용자입니다.")
         if len(v) != len(set(v)):
             raise ValueError("같은 사용자를 중복으로 초대할 수 없습니다.")
         return v
@@ -328,3 +325,63 @@ class InvitationResponse(BaseModel):
     invitee_name: str
     created_at: datetime
     excluded_user_ids: list[int] = []
+
+
+# ---------- PM·PMO 전체 현황 (GET /projects/{project_id}/overview) ----------
+
+
+class OverviewStats(BaseModel):
+    head_documents: int
+    pending_approvals: int
+    avg_approval_days: float | None = Field(
+        description="승인권자가 따로 처리한 승인·반려의 평균 소요 일수. 처리한 건이 없으면 null"
+    )
+    decided_today: int = Field(description="오늘(KST) 승인권자가 처리한 승인·반려 수")
+    unread_alerts: int = Field(description="아직 응답하지 않은 변경 알림 수")
+    overdue_alerts: int = Field(description="그중 2일이 지나 리마인드가 나간 알림 수")
+    member_count: int = Field(description="참여 인원 (PM 포함)")
+
+
+class OverviewTeam(BaseModel):
+    project_team_id: int
+    name: str
+    leader_names: list[str]
+    member_count: int
+    document_count: int
+    unread_alerts: int
+    overdue_alerts: int = Field(description="미응답 중 리마인드가 나간 수")
+
+
+class OverviewTeamResponse(BaseModel):
+    """마지막 변경 알림을 받은 팀 하나의 응답 현황 (작업 필요/불필요를 누른 사람 수)."""
+
+    team: str
+    responded: int
+    total: int
+
+
+class OverviewDocument(BaseModel):
+    document_id: int
+    name: str
+    team: str
+    head_version: int | None = Field(default=None, description="HEAD가 없는 첫 제출이면 null")
+    head_version_id: int | None = None
+    submitter: str | None = Field(
+        default=None, description="승인 대기면 대기 중인 제출자, 아니면 HEAD 버전 제출자"
+    )
+    approved_at: datetime | None = Field(default=None, description="HEAD 버전이 승인된 시각")
+    approval_policy: Literal["REQUIRED", "SKIP"]
+    state: Literal["HEAD", "PENDING_APPROVAL"]
+    pending_version_id: int | None = None
+    approver: str | None = None
+    requested_at: datetime | None = None
+    updated_at: datetime
+    read_counts: list[OverviewTeamResponse] = Field(
+        description="마지막 변경 알림의 수신 팀별 응답. 알림이 나간 적 없으면 빈 배열"
+    )
+
+
+class ProjectOverviewResponse(BaseModel):
+    stats: OverviewStats
+    teams: list[OverviewTeam]
+    documents: list[OverviewDocument]

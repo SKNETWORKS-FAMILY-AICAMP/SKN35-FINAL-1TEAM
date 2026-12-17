@@ -6,15 +6,31 @@
     PYTHONPATH=. uv run python tools/eval_judge.py --project A --effort minimal --label minimal
     PYTHONPATH=. uv run python tools/eval_judge.py --project B --repeat 3         # 같은 입력 3번 → 일치율
     PYTHONPATH=. uv run python tools/eval_judge.py --project A --sets 대조셋 --gold-diff   # 5단계: 대조셋만
+    PYTHONPATH=. uv run python tools/eval_judge.py --project A --method rule      # 규칙 기준선 (LLM 없음, 0단계 10번)
+    PYTHONPATH=. uv run python tools/eval_judge.py --project A --method all       # 전체 발송 기준선
+    PYTHONPATH=. uv run python tools/eval_judge.py --project A --signals ref --dry-run   # 참조 거리 신호 확인 (0단계 10번)
+    PYTHONPATH=. uv run python tools/eval_judge.py --project A --signals related --label G2   # ablation G2 (5단계)
+    PYTHONPATH=. uv run python tools/eval_judge.py --project A --signals related --min-similarity 0.45 --label G2_045
 
 무엇을 판정하나 (로더: load_teams·load_scenarios, 테스트계획 0단계 2번)
     기존   라벨 엑셀(3_변경시나리오/…_라벨.xlsx)의 시나리오 TR-                  ┐ 조정용 (기본값)
     보강   영향판정_보완.xlsx '보강' 시트의 드문 유형 SA-·SB- (제출본 파일 있음)  ┘
     대조셋 영향판정_보완.xlsx '대조셋' 시트의 CA-·CB- (제출본 없음 → --gold-diff만, 5단계 측정용)
     변경마다 그룹 ID(같은 사건으로 묶인 변경, 보완 엑셀 '그룹 ID')가 붙는다. 대응표에 없으면 혼자서 한 그룹.
+    실제   1_문서세트/<프로젝트>/변경이력_정답.xlsx의 실제 변경 CHG- (승인·반려·승인 대기)        ← 조정용 (기본값)
     읽을 때 시트끼리 맞는지 확인하고, 틀리면 조용히 빼지 않고 DataError로 멈춘다
     (팀 이름·판정 값·중복 라벨·소유 팀·기준 버전=HEAD 버전·제출본 파일·'영향 있음 팀 수'·그룹 ID).
-    실제 변경(CHG-)과 새 문서(v1)는 아직 읽지 않는다 (0단계 5번 시점 맞추기, 13번 분할 판정 뒤).
+    새 문서 영향판정_보완.xlsx '새 문서 v1 라벨'의 V1-<프로젝트>-<문서> 26건 (--sets 새 문서, 일반 변경과 따로 채점)
+           제출본 = v1 파일 전체를 '추가' 행으로. 다른 팀 문서는 그 v1이 올라온 날 '전에' HEAD였던 것만 (0단계 13번)
+
+조각 나누기 (app/intelligence/judge/split.py, 테스트계획 2장 '입력 크기 상한과 분할')
+    LLM 판정은 모두 plan_chunks → judge_plan을 거친다. 수정본은 거의 1조각(= judge 한 번), 새 문서는 여러 조각.
+    --dry-run이 조각 수·못 보는 행·잘린 칸과 실제 토큰(o200k)을 출력한다
+
+시점 맞추기 (테스트계획 0단계 5번)
+    시나리오는 지금 HEAD 위의 가상 제출이라 팀 문서도 지금 HEAD를 쓴다.
+    실제 변경은 요청일 시점의 팀 문서를 쓴다: 요청일 '전에' 반영된 버전 중 마지막 것 (v1 날짜 = v1 파일의 개정 이력,
+    v2 이후 = 문서이력 '변경 요청'의 처리일). 같은 날 반영된 버전은 못 본 것으로 본다. 그때 v1도 없던 문서는 뺀다.
 
 무엇을 재나 (판정 쌍 = 시나리오 × 소유 팀이 아닌 팀, 라벨 '영향 팀 라벨' 시트)
     재현율(1순위 지표, 놓친 팀이 가장 위험) · 정밀도 · F1 · 정확도
@@ -27,6 +43,13 @@
     → build_judge_input → judge(추론 정도 --effort)
     --gold-diff: 파이프라인 diff 대신 라벨 파일의 '변경 상세(diff)' 행을 쓴다 (diff 오류와 판정 오류를 나눠 볼 때)
 
+재료 5·6 (--signals, 테스트계획 ablation G1 ref / G2 related / G3 ref related, 만드는 법은 judge_signals.py)
+    ref      참조 경로: 보이는 문서들의 엔티티(정의·참조)로 참조 관계를 만들고 바뀐 문서에서 팀 문서까지 가장 짧은 경로.
+             바뀐 문서는 기준 버전 + 제출본의 엔티티를 합쳐 쓴다 (새로 생기는 연결과 끊기는 연결 모두. 대조셋은 기준 버전만)
+    related  유사 문단: 팀 HEAD를 운영과 같은 청크·임베딩으로 캐시(tools/.embed_cache)하고 바뀐 행으로 검색.
+             처음 한 번은 임베딩 모델을 올리고 문서마다 임베딩해서 느리다
+    --signals를 주면 LLM 없이 구간별 '영향 있음' 비율(신호 확인, 0단계 10·15번)을 먼저 출력하고 summary.json에도 남긴다
+
 주의
     A·B는 조정용이다. 여기서 나온 점수는 발표·보고 수치로 쓰지 않는다 (data/docset/README.md, 최종 점수는 C 테스트셋).
     실제 판정은 OpenAI API를 부른다 (A 75건 ≈ 판정 75번). 먼저 --dry-run·--limit으로 확인한다.
@@ -38,34 +61,55 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import random
+import re
 import statistics
 import sys
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 import openpyxl
+from judge_signals import (
+    EmbeddingCache,
+    merge_signals,
+    reference_signals,
+    related_signals,
+    signal_report,
+)
 
 from app.core.config import settings
+from app.intelligence.judge import split
 from app.intelligence.judge.inputs import Team, TeamDocument, build_judge_input
-from app.intelligence.judge.llm import judge
 from app.intelligence.judge.outline import outline
+from app.intelligence.judge.split import Plan, judge_plan, plan_chunks
 from app.intelligence.prompts.judge import PROMPT_VERSION
 from app.pipeline.analyze import (
+    AnalysisResult,
+    InjectionBlocked,
     ParseError,
     PreparedDocument,
     analyze,
+    cache_signature,
     prepare,
     prepare_stored,
 )
+from app.pipeline.diff.diff import paragraph_refs
+from app.pipeline.diff.minor import MinorCheck
+from app.pipeline.entities.extract import extract_entities
+from app.worker import related_paragraphs
+from app.worker.parsed_cache import file_sha256, signature_id
+from app.worker.related_paragraphs import MIN_SIMILARITY
+from app.worker.tasks.documents import new_document_rows
 from app.worker.tasks.impact import (
-    JUDGE_REASONING_EFFORT,
     entity_refs,
     model_name,
+    reasoning_effort,
     with_reasoning,
 )
 
@@ -75,17 +119,32 @@ DOC_DIR = DOCSET / "1_문서세트"
 SCENARIO_DIR = DOCSET / "3_변경시나리오"
 SUPPLEMENT = SCENARIO_DIR / "영향판정_보완.xlsx"   # 보강·대조셋·그룹 ID (테스트계획 2장 '데이터 보완')
 RUNS = Path(__file__).resolve().parent / "eval_runs"
+# 승인 원본(HEAD·이전 버전) 파싱 캐시. 키는 운영 parsed_cache와 같다: {파일 sha256}/{서명 ID}.json (마스킹본만, 원문 없음)
+PARSE_CACHE = Path(__file__).resolve().parent / ".parse_cache"
 PROJECTS = {
     "A": ("26.11.19쇼핑몰A", "26.11.19쇼핑몰A_변경시나리오_라벨.xlsx"),
     "B": ("26.11.20구매B", "26.11.20구매B_변경시나리오_라벨.xlsx"),
 }
 HEADER_ROW = 3  # 엑셀 시트마다 제목·빈 줄 뒤 3번째 줄이 열 이름
 AFFECTED, NOT_AFFECTED = "영향 있음", "영향 없음"
+# 판정 제외 팀. 운영은 DB 팀 정보의 판정 제외 표시를 쓰는데, 인원풀 엑셀에는 그 열이 없어 여기서 표시를 채운다 (테스트계획 1장)
+JUDGE_EXCLUDED_TEAMS = {"PMO"}
 
 # 변경 묶음. 기존·보강은 조정(1~4단계)에 쓰고, 대조셋은 5단계 측정에만 쓴다 (조정에 쓰면 답에 맞춰 프롬프트를 고치게 된다)
-BASE, SUPPLEMENTED, CONTRAST = "기존", "보강", "대조셋"
-SETS = (BASE, SUPPLEMENTED, CONTRAST)
-TUNING_SETS = (BASE, SUPPLEMENTED)
+BASE, SUPPLEMENTED, CONTRAST, REAL, NEW = "기존", "보강", "대조셋", "실제", "새 문서"
+SETS = (BASE, SUPPLEMENTED, CONTRAST, REAL, NEW)
+# 새 문서는 일반 변경과 따로 채점한다 (입력이 전부 '추가'고 양·'영향 있음' 비율이 달라 섞으면 오답 출처를 못 나눈다, 테스트계획 2장)
+TUNING_SETS = (BASE, SUPPLEMENTED, REAL)
+OWNER_VERDICTS = {"소유 팀", "소유 팀(영향 있음)"}  # 실제 변경 라벨의 소유 팀 행 (판정 대상 아님)
+DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# calls.jsonl의 상태 (테스트계획 12장). 대상 불일치는 로더 오류라 한 건이라도 있으면 실행 전체를 멈춘다 (check_targets)
+OK, API_ERROR, INJECTION, PARSE_FAIL, INPUT_FAIL = "성공", "API 오류", "인젝션 차단", "파싱 실패", "입력 실패"
+NO_ROWS = "변경 행 0건"   # 실패는 아니고 경고: 판정은 그대로 한다
+REFERENCE, RELATED = "ref", "related"   # --signals: 재료 5 참조 경로, 재료 6 유사 문단
+# --method: 판정 방식. 모두 '문제지 → 팀별 예측' 같은 모양이라 같은 실행 틀로 잰다 (테스트계획 8장)
+LLM, RULE, ALL = "llm", "rule", "all"   # LLM / 규칙 기준선(공유 엔티티·참조 거리) / 전체 발송 기준선
+QA_TEAM = "QA"   # QA 문서(TC)는 요구사항 ID를 거의 다 담아 규칙이 쉽게 맞힌다 → QA를 뺀 점수도 따로 본다 (0단계 10번)
+RULE_DISTANCES = {"엔티티만": 0, "거리 1": 1, "거리 2": 2, "거리 3": 3, "연결만 있으면": None}   # 참조 거리 기준 후보
 
 
 class DataError(ValueError):
@@ -101,6 +160,7 @@ class TeamInfo:
     name: str
     description: str
     keywords: tuple[str, ...]
+    judge_excluded: bool = False
 
 
 @dataclass(frozen=True)
@@ -121,17 +181,20 @@ class Label:
 
 @dataclass(frozen=True)
 class Scenario:
-    """변경 1건과 그 정답. 시나리오는 모두 '지금 HEAD에 이 변경을 올렸다면'이라는 가상 제출이다."""
+    """변경 1건과 그 정답. 시나리오는 '지금 HEAD에 이 변경을 올렸다면'이라는 가상 제출, 실제 변경은 그 요청일의 제출이다."""
     id: str
-    set: str               # 기존 | 보강 | 대조셋
+    set: str               # 기존 | 보강 | 대조셋 | 실제
     document: str
     owner_team: str
-    kind: str              # 변경 유형 (값 변경·항목 삭제 …). 대조셋 시트에는 유형 열이 없어 ""
-    base_version: str      # 기준 버전 = 지금 HEAD 버전이어야 한다
+    kind: str              # 변경 유형 (값 변경·항목 삭제 …). 대조셋 시트에는 유형 열이 없어 "", 실제 변경은 '실제 변경(상태)'
+    base_version: str      # 기준 버전. 시나리오는 지금 HEAD 버전, 실제 변경은 요청일 시점의 버전이어야 한다
     file: Path | None      # 제출본 파일. 대조셋은 없다 → 정답 diff(--gold-diff)로만 판정한다
     group: str             # 그룹 ID. 대응표에 없으면 자기 ID (혼자서 한 그룹)
     gold_rows: tuple[dict, ...]       # 정답 diff 행 (build_judge_input이 읽는 열 이름 그대로)
     labels: dict[str, Label]          # 팀 이름 → 정답 (소유 팀은 없다)
+    # 판정기에 보여 줄 문서 (문서 이름 → 그때의 버전). None이면 지금 HEAD (시나리오). 실제 변경은 요청일 시점 (0단계 5번)
+    docs: dict[str, HeadDoc] | None = None
+    as_of: str = ""                   # 실제 변경의 요청일
 
 
 @dataclass
@@ -156,9 +219,14 @@ def _text(value: object) -> str:
     return "" if value is None else str(value).strip()
 
 
-def load_dataset(project: str) -> Dataset:
+def load_dataset(project: str, parsed: Parsed | None = None) -> Dataset:
+    """parsed를 주면 실제 변경·새 문서도 읽는다 (v1 날짜를 v1 파일의 개정 이력에서 읽어야 해서 파싱이 필요하다)."""
     teams, heads = load_teams(project)
-    return Dataset(project, teams, heads, load_scenarios(project, teams, heads))
+    scenarios = load_scenarios(project, teams, heads)
+    if parsed is not None:
+        scenarios += load_real_changes(project, teams, heads, parsed)
+        scenarios += load_new_documents(project, teams, heads, parsed)
+    return Dataset(project, teams, heads, scenarios)
 
 
 def load_teams(project: str) -> tuple[list[TeamInfo], dict[str, HeadDoc]]:
@@ -170,6 +238,7 @@ def load_teams(project: str) -> tuple[list[TeamInfo], dict[str, HeadDoc]]:
             name=_text(r["팀"]),
             description=_text(r.get("하는 일")),
             keywords=tuple(k.strip() for k in _text(r.get("키워드")).split(",") if k.strip()),
+            judge_excluded=_text(r["팀"]) in JUDGE_EXCLUDED_TEAMS,
         )
         for i, r in enumerate(roster, start=1)
     ]
@@ -190,8 +259,7 @@ def load_teams(project: str) -> tuple[list[TeamInfo], dict[str, HeadDoc]]:
 def load_scenarios(project: str, teams: list[TeamInfo], heads: dict[str, HeadDoc]) -> list[Scenario]:
     """기존(라벨 엑셀) + 보강·대조셋(보완 엑셀) 변경과 정답. 데이터가 서로 맞지 않으면 DataError.
 
-    실제 변경(CHG-)과 새 문서(v1)는 아직 읽지 않는다. 실제 변경은 변경마다 그 직전 버전의 팀 문서를 맞춰야 하고
-    (0단계 5번), 새 문서는 분할 판정이 먼저 있어야 한다 (0단계 13번).
+    실제 변경(CHG-)은 load_real_changes, 새 문서(v1)는 load_new_documents가 읽는다.
     """
     label_book = SCENARIO_DIR / PROJECTS[project][1]
     headers = _base_headers(label_book) + _supplement_headers(project) + _contrast_headers(project)
@@ -368,80 +436,455 @@ def _scenario_issues(
     return issues
 
 
-# ───────────── 파싱 (실행 안에서 한 번만) ─────────────
+# ───────────── 실제 변경 (시점 맞추기, 0단계 5번) ─────────────
+
+def load_real_changes(
+    project: str, teams: list[TeamInfo], heads: dict[str, HeadDoc], parsed: Parsed,
+) -> list[Scenario]:
+    """문서이력 '변경 요청'(요청일·버전·파일) + 변경이력_정답(정답 diff·영향 팀 라벨). 맞지 않으면 DataError.
+
+    변경마다 요청일 시점의 문서(docs)를 붙인다. 현재 HEAD를 쓰면 그 변경 뒤에 다른 팀이 고친 내용이 보여 답이 샌다.
+    """
+    doc_dir = DOC_DIR / PROJECTS[project][0]
+    requests = [r for r in _sheet(doc_dir / "문서이력.xlsx", "변경 요청") if r.get("변경 ID")]
+    answer = doc_dir / "변경이력_정답.xlsx"
+    ids = {_text(r["변경 ID"]) for r in requests}
+    gold_rows = _gold_rows(answer, "변경 상세(diff)", "변경 ID", ids, known=ids)
+    history = _version_history(doc_dir, requests, heads, parsed)
+    groups = _group_map()
+    team_names = {t.name for t in teams}
+
+    changes, problems = [], []
+    label_rows: dict[str, list[dict]] = defaultdict(list)
+    for cid, r in _rows_of(answer, "영향 팀 라벨", "변경 ID", ids, ids):
+        label_rows[cid].append(r)
+    for r in requests:
+        cid, name, status = _text(r["변경 ID"]), _text(r["문서"]), _text(r["상태"])
+        as_of, head = _text(r["요청일"]), heads.get(name)
+        if head is None:
+            problems.append(f"{cid}: 문서 '{name}'가 HEAD 현황에 없습니다")
+            continue
+        docs = _docs_at(history, as_of)
+        labels, issues = _real_labels(label_rows[cid], head.owner, status, team_names)
+        base = docs.get(name)
+        if base is None or base.version != _text(r["기준 버전"]):
+            issues.append(f"기준 버전 {_text(r['기준 버전'])}이 요청일({as_of}) 시점 버전"
+                          f" {base.version if base else '(문서 없음)'}과 다릅니다")
+        file = doc_dir / _text(r["파일"])
+        if not file.is_file():
+            issues.append(f"제출본 파일이 없습니다: {file}")
+        if not gold_rows.get(cid):
+            issues.append("정답 diff 행이 없습니다")
+        problems += [f"{cid}: {i}" for i in issues]
+        changes.append(Scenario(
+            id=cid, set=REAL, document=name, owner_team=head.owner, kind=f"실제 변경({status})",
+            base_version=_text(r["기준 버전"]), file=file, group=groups.get(cid, cid),
+            gold_rows=tuple(gold_rows.get(cid, ())), labels=labels, docs=docs, as_of=as_of,
+        ))
+    if problems:
+        raise DataError(f"[{project}] 실제 변경 데이터 {len(problems)}건이 맞지 않습니다:\n  " + "\n  ".join(problems))
+    return changes
+
+
+def load_new_documents(
+    project: str, teams: list[TeamInfo], heads: dict[str, HeadDoc], parsed: Parsed,
+) -> list[Scenario]:
+    """새 문서(v1)가 처음 올라왔을 때의 판정 (보완 엑셀 '새 문서 v1 라벨', 테스트계획 2장 '새 문서(v1) 판정').
+
+    제출본 = v1 파일. 다른 팀 문서는 그 v1이 올라온 날 '전에' HEAD였던 것만 보여 준다 (같은 날은 못 본 것으로).
+    시트의 '올라온 날'·'그때 이미 있던 문서'가 버전 이력으로 계산한 값과 다르면 DataError.
+    """
+    doc_dir = DOC_DIR / PROJECTS[project][0]
+    requests = [r for r in _sheet(doc_dir / "문서이력.xlsx", "변경 요청") if r.get("변경 ID")]
+    history = _version_history(doc_dir, requests, heads, parsed)
+    team_names = {t.name for t in teams}
+    rows: dict[str, list[dict]] = defaultdict(list)
+    for r in _sheet(SUPPLEMENT, "새 문서 v1 라벨"):
+        if r["프로젝트"] == project:
+            rows[_text(r["새 문서"])].append(r)
+
+    changes, problems = [], []
+    for name, label_rows in rows.items():
+        first, head, cid = label_rows[0], heads.get(name), f"V1-{project}-{name}"
+        if head is None:
+            problems.append(f"{cid}: 문서 '{name}'가 HEAD 현황에 없습니다")
+            continue
+        as_of = _text(first["올라온 날"])
+        v1_date, v1 = history[name][0]
+        docs = _docs_at(history, as_of)
+        # 시트 값: "요구사항정의서 v2, WBS_일정표 v1" (문서 이름 + 그때 버전), 없으면 "(없음)"
+        listed = {d.strip() for d in _text(first["그때 이미 있던 문서(같은 날 올라온 것 제외)"]).split(",")} - {"", "(없음)"}
+        history_docs = {f"{doc_name} {doc.version}" for doc_name, doc in docs.items()}
+        issues = []
+        if as_of != v1_date:
+            issues.append(f"올라온 날 {as_of}이 v1 파일 개정 이력({v1_date})과 다릅니다")
+        if listed != history_docs:
+            issues.append(f"'그때 이미 있던 문서'가 버전 이력과 다릅니다: 시트에만 {sorted(listed - history_docs)},"
+                          f" 이력에만 {sorted(history_docs - listed)}")
+        labels: dict[str, Label] = {}
+        for r in label_rows:
+            team, verdict = _text(r["팀"]), _text(r["영향"])
+            if _text(r["소유 팀"]) != head.owner:
+                issues.append(f"소유 팀 '{_text(r['소유 팀'])}'이 HEAD 현황('{head.owner}')과 다릅니다")
+            if team not in team_names:
+                issues.append(f"인원풀에 없는 팀 이름: {team}")
+            elif team == head.owner:
+                issues.append("소유 팀에 라벨이 있습니다")
+            elif verdict not in (AFFECTED, NOT_AFFECTED):
+                issues.append(f"{team}: 영향 칸 값 '{verdict}'을(를) 알 수 없습니다")
+            elif team in labels:
+                issues.append(f"{team}: 같은 쌍의 라벨이 두 번 있습니다")
+            else:
+                labels[team] = Label(affected=verdict == AFFECTED, boundary=_text(r.get("경계")) == "Y")
+        problems += [f"{cid}: {i}" for i in sorted(set(issues))]
+        changes.append(Scenario(
+            id=cid, set=NEW, document=name, owner_team=head.owner, kind=NEW, base_version="",
+            file=v1.path, group=cid, gold_rows=(), labels=labels, docs=docs, as_of=as_of,
+        ))
+    if problems:
+        raise DataError(f"[{project}] 새 문서 데이터 {len(problems)}건이 맞지 않습니다:\n  " + "\n  ".join(problems))
+    return changes
+
+
+def _version_history(
+    doc_dir: Path, requests: list[dict], heads: dict[str, HeadDoc], parsed: Parsed,
+) -> dict[str, list[tuple[str, HeadDoc]]]:
+    """문서 이름 → [(반영일, 그 버전)] 날짜 순. v1은 v1 파일의 개정 이력, v2 이후는 승인된 변경의 처리일.
+
+    마지막 버전이 HEAD 현황과 다르면 DataError (변경 요청 시트와 HEAD 현황이 서로 맞는지 확인).
+    """
+    history: dict[str, list[tuple[str, HeadDoc]]] = {}
+    for name, head in heads.items():
+        v1 = doc_dir / "v1" / head.path.name
+        history[name] = [(_v1_date(v1, parsed), replace(head, path=v1, version="v1"))]
+    for r in requests:
+        if _text(r["상태"]) == "승인":
+            name = _text(r["문서"])
+            version = replace(heads[name], path=doc_dir / _text(r["파일"]), version=_text(r["요청 버전"]))
+            history[name].append((_text(r["처리일"]), version))
+    problems = []
+    for name, versions in history.items():
+        versions.sort(key=lambda v: v[0])
+        last = versions[-1][1]
+        if (last.version, last.path.resolve()) != (heads[name].version, heads[name].path.resolve()):
+            problems.append(f"{name}: 승인된 마지막 버전 {last.version}이 HEAD 현황({heads[name].version})과 다릅니다")
+    if problems:
+        raise DataError("버전 이력이 HEAD 현황과 맞지 않습니다:\n  " + "\n  ".join(problems))
+    return history
+
+
+def _v1_date(path: Path, parsed: Parsed) -> str:
+    """v1 파일 개정 이력 표의 'v1' 행 날짜. 하나로 정해지지 않으면 DataError."""
+    try:
+        refs = paragraph_refs(parsed.stored(path).document)
+    except ParseError as exc:
+        raise DataError(f"v1 파일을 읽지 못했습니다: {path} ({exc})") from exc
+    dates = {c.strip() for r in refs if r.meta for row in (r.table_rows or ())
+             if row and row[0].strip() == "v1" for c in row if DATE.fullmatch(c.strip())}
+    if len(dates) != 1:
+        raise DataError(f"{path.name}: 개정 이력의 v1 날짜가 하나가 아닙니다 {sorted(dates)}")
+    return dates.pop()
+
+
+def _docs_at(history: dict[str, list[tuple[str, HeadDoc]]], as_of: str) -> dict[str, HeadDoc]:
+    """as_of(요청일) 시점의 문서: as_of '전에' 반영된 마지막 버전. 같은 날은 순서를 몰라 못 본 것으로 본다. 아직 없던 문서는 뺀다."""
+    out = {}
+    for name, versions in history.items():
+        seen = [v for date, v in versions if date < as_of]
+        if seen:
+            out[name] = seen[-1]
+    return out
+
+
+def _real_labels(
+    rows: list[dict], owner: str, status: str, team_names: set[str],
+) -> tuple[dict[str, Label], list[str]]:
+    """실제 변경 라벨 행 → {팀 → 정답}. 소유 팀 행은 뺀다. 경계 열이 없어 근거가 '경계'로 시작하면 경계 사례로 본다."""
+    labels: dict[str, Label] = {}
+    issues: list[str] = []
+    for r in rows:
+        team, verdict = _text(r.get("팀")), _text(r.get("판정"))
+        if _text(r.get("상태")) != status:
+            issues.append(f"{team}: 라벨 상태 '{_text(r.get('상태'))}'가 변경 요청 상태 '{status}'와 다릅니다")
+        if team not in team_names:
+            issues.append(f"인원풀에 없는 팀 이름: {team}")
+        if verdict in OWNER_VERDICTS:
+            if team != owner:
+                issues.append(f"'{team}'이 소유 팀 행인데 HEAD 현황 소유 팀은 '{owner}'입니다")
+            continue
+        if verdict not in (AFFECTED, NOT_AFFECTED):
+            issues.append(f"{team}: 판정 칸 값 '{verdict}'을(를) 알 수 없습니다")
+        elif team in labels:
+            issues.append(f"{team}: 같은 쌍의 라벨이 두 번 있습니다")
+        else:
+            labels[team] = Label(affected=verdict == AFFECTED, boundary=_text(r.get("근거")).startswith("경계"))
+    if not labels:
+        issues.append("영향 라벨이 없습니다")
+    return labels, issues
+
+
+# ───────────── 파싱 (승인 원본은 파일 캐시, 실행 안에서는 메모리) ─────────────
 
 class Parsed:
-    def __init__(self) -> None:
+    def __init__(self, cache_dir: Path | None = PARSE_CACHE) -> None:
         self.mask_key = settings.PII_MASK_KEY or "eval-only-mask-key"
+        self.cache_dir = cache_dir   # None이면 파일 캐시를 쓰지 않는다
         self._stored: dict[Path, PreparedDocument] = {}
+        self._material: dict[Path, tuple[str, tuple]] = {}
+        self._entities: dict[Path, tuple] = {}
+        self._submitted: dict[Path, PreparedDocument] = {}
+        self._analysis: dict[tuple[Path, Path], AnalysisResult] = {}
+
+    def team_material(self, path: Path) -> tuple[str, tuple]:
+        """팀 문서의 (outline, 엔티티). 변경마다 같은 파일을 다시 뽑지 않게 파일당 한 번만 만든다."""
+        if path not in self._material:
+            doc = self.stored(path).document
+            self._material[path] = (outline(doc), tuple(entity_refs(doc)))
+        return self._material[path]
+
+    def entities(self, path: Path) -> tuple:
+        """문서의 엔티티(정의·참조 구분 포함). 참조 관계(재료 5)를 만들 때 쓴다. 파일당 한 번만 뽑는다."""
+        if path not in self._entities:
+            self._entities[path] = tuple(extract_entities(self.stored(path).document))
+        return self._entities[path]
 
     def stored(self, path: Path) -> PreparedDocument:
+        """승인 원본(HEAD·이전 버전) 파싱 → 마스킹. 파일이 같고 코드·마스킹 키가 같으면 캐시를 쓴다 (테스트계획 0단계 6번)."""
         if path not in self._stored:
-            self._stored[path] = prepare_stored(
-                path, label=path.name, kordoc_cli=settings.KORDOC_CLI, mask_key=self.mask_key,
-            )
+            self._stored[path] = self._cached(path)
         return self._stored[path]
 
+    def _cached(self, path: Path) -> PreparedDocument:
+        def parse() -> PreparedDocument:
+            return prepare_stored(path, label=path.name, kordoc_cli=settings.KORDOC_CLI, mask_key=self.mask_key)
+
+        if self.cache_dir is None:
+            return parse()
+        # 운영(app/worker/parsed_cache.py)과 같은 키: 파일 내용 해시 + 서명(파서 버전·pipeline 코드 해시·마스킹 키 식별자)
+        signature = cache_signature(path, kordoc_cli=settings.KORDOC_CLI, mask_key=self.mask_key)
+        key = self.cache_dir / file_sha256(path) / f"{signature_id(signature)}.json"
+        if key.is_file():
+            try:
+                return PreparedDocument.loads(key.read_text(encoding="utf-8"))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                print(f"  ! 파싱 캐시 형식이 맞지 않아 다시 만듭니다: {key}", file=sys.stderr)
+        prepared = parse()
+        key.parent.mkdir(parents=True, exist_ok=True)
+        tmp = key.with_suffix(".tmp")
+        tmp.write_text(prepared.dumps(), encoding="utf-8")
+        tmp.replace(key)   # 쓰다 멈춰도 깨진 캐시가 남지 않게
+        return prepared
+
+    def submitted(self, path: Path) -> PreparedDocument:
+        """제출본(승인 전) 파싱 → 마스킹 → 인젝션 검사. 실행 안에서만 기억한다 (diff와 참조 경로가 같이 쓴다)."""
+        if path not in self._submitted:
+            self._submitted[path] = prepare(path, kordoc_cli=settings.KORDOC_CLI, mask_key=self.mask_key)
+        return self._submitted[path]
+
+    def analysis(self, scenario: Scenario, head_path: Path) -> AnalysisResult:
+        """제출본 vs 기준 버전 분석 (diff 행 + 경미 판단). 행과 경미 판단이 같이 쓰므로 한 번만 만든다."""
+        key = (scenario.file, head_path)
+        if key not in self._analysis:
+            new = self.submitted(scenario.file)
+            self._analysis[key] = analyze(prepared=new, head_document=self.stored(head_path).document,
+                                          mask_key=self.mask_key)
+        return self._analysis[key]
+
     def rows(self, scenario: Scenario, head_path: Path) -> list[dict]:
-        new = prepare(scenario.file, kordoc_cli=settings.KORDOC_CLI, mask_key=self.mask_key)
-        result = analyze(prepared=new, head_document=self.stored(head_path).document, mask_key=self.mask_key)
-        return result.rows
+        return self.analysis(scenario, head_path).rows
 
 
-def team_objects(data: Dataset, parsed: Parsed, changed_document: str) -> dict[int, Team]:
-    """팀 양식(Team·TeamDocument)을 채운다. 팀 문서는 마스킹을 거친 HEAD에서 outline·엔티티를 뽑는다."""
+def team_objects(
+    data: Dataset, parsed: Parsed, changed_document: str, shown: dict[str, HeadDoc] | None = None,
+) -> dict[int, Team]:
+    """팀 양식(Team·TeamDocument)을 채운다. 팀 문서는 마스킹을 거친 파일에서 outline·엔티티를 뽑는다.
+
+    shown: 보여 줄 문서 (문서 이름 → 그때의 버전). None이면 지금 HEAD (시나리오). 실제 변경은 요청일 시점 (0단계 5번)
+    """
     docs: dict[str, list[TeamDocument]] = defaultdict(list)
-    for name, head in data.heads.items():
+    for name, head in (data.heads if shown is None else shown).items():
         if name == changed_document:
             continue  # 운영도 바뀌는 문서 자신은 뺀다 (documents/service._impact_input)
         try:
-            doc = parsed.stored(head.path).document
+            doc_outline, entities = parsed.team_material(head.path)
         except ParseError as exc:
             print(f"  ! 팀 문서를 읽지 못해 뺍니다: {name} ({exc})", file=sys.stderr)
             continue
-        docs[head.owner].append(TeamDocument(name, outline(doc), entity_refs(doc), head.private))
+        docs[head.owner].append(TeamDocument(name, doc_outline, entities, head.private))
     return {
-        t.team_id: Team(t.team_id, t.name, t.description, t.keywords, tuple(docs[t.name]))
+        t.team_id: Team(t.team_id, t.name, t.description, t.keywords, tuple(docs[t.name]), t.judge_excluded)
         for t in data.teams
     }
 
 
 # ───────────── 판정 1건 ─────────────
 
-def build_problem(data: Dataset, parsed: Parsed, scenario: Scenario, *, gold_diff: bool) -> tuple[dict, dict[int, Team]]:
-    head = data.heads[scenario.document]
-    if gold_diff:
+def build_problem(
+    data: Dataset, parsed: Parsed, scenario: Scenario, *, gold_diff: bool,
+    signals: tuple[str, ...] = (), embeddings: EmbeddingCache | None = None,
+    min_similarity: float = MIN_SIMILARITY, hub_min_references: int | None = None,
+) -> tuple[dict, dict[int, Team], Plan]:
+    """(문제지 전체, 팀, 조각 계획). 문제지 전체는 규칙 기준선·대상 검증·신호 확인에, 조각 계획은 LLM 판정에 쓴다."""
+    shown = scenario.docs or data.heads
+    if scenario.set == NEW:
+        # 새 문서: 비교할 HEAD가 없어 문서 전체가 '추가' 행이다 (gold_diff여도 같다). 운영과 같은 함수.
+        # 상한을 넘으면 나눠서 판정한다 (judge/split.py)
+        rows = new_document_rows(parsed.submitted(scenario.file).document)
+    elif gold_diff:
         rows = list(scenario.gold_rows)
     elif scenario.file is None:
         raise ValueError(f"{scenario.id}: 제출본 파일이 없어 파이프라인 diff를 만들 수 없습니다 (--gold-diff로 돌린다)")
     else:
-        rows = parsed.rows(scenario, head.path)
-    teams = team_objects(data, parsed, scenario.document)
+        rows = parsed.rows(scenario, shown[scenario.document].path)   # 실제 변경은 기준 버전 파일과 비교한다
+    teams = team_objects(data, parsed, scenario.document, scenario.docs)
     owner = next((t for t in teams.values() if t.name == scenario.owner_team), None)
-    problem = build_judge_input(
-        document_name=scenario.document, owner_team=owner, rows=rows, teams=teams.values(),
-        document_team_private=head.private,
+    build = partial(
+        build_judge_input,
+        document_name=scenario.document, owner_team=owner, teams=list(teams.values()),
+        signals=team_signals(parsed, scenario, shown, teams, rows, signals, embeddings, min_similarity,
+                             hub_min_references),
+        document_team_private=data.heads[scenario.document].private,
     )
-    return problem, teams
+    return build(rows=rows), teams, plan_chunks(rows, lambda part: build(rows=part))
 
 
-def judge_once(problem: dict, teams: dict[int, Team], client, model: str, effort: str) -> dict:
+def team_signals(
+    parsed: Parsed, scenario: Scenario, shown: dict[str, HeadDoc], teams: dict[int, Team],
+    rows: list[dict], signals: tuple[str, ...], embeddings: EmbeddingCache | None,
+    min_similarity: float = MIN_SIMILARITY, hub_min_references: int | None = None,
+) -> dict:
+    """--signals로 고른 재료 5·6을 팀별로 만든다. 고르지 않은 재료는 빈 값 (ablation: 칸을 비워 재료를 뺀다)."""
+    paths, paragraphs = {}, {}
+    if REFERENCE in signals:
+        entities = {}
+        for name, doc in shown.items():   # 바뀐 문서도 넣는다: 경로의 출발점이다
+            try:
+                entities[name] = parsed.entities(doc.path)
+            except ParseError:
+                continue   # team_objects가 이미 경고를 출력했다
+        # 바뀐 문서는 기준 버전 + 제출본의 엔티티를 합친다 (판정은 승인 전에 '이번 변경으로' 영향받는 팀을 찾는 일)
+        #   제출본에서 새로 생긴 ID → 이번 변경으로 새로 생기는 연결
+        #   제출본에서 지운 ID    → 기준 버전 쪽에 남아 있어 '끊기는 연결'의 팀도 잡힌다 (제출본만 쓰면 놓친다)
+        entities[scenario.document] = (*entities.get(scenario.document, ()), *submitted_entities(parsed, scenario))
+        team_docs = {tid: [doc.name for doc in team.documents] for tid, team in teams.items()}
+        private = [name for name, doc in shown.items() if doc.private]
+        paths = reference_signals(entities, scenario.document, team_docs, private, hub_min_references)
+    if RELATED in signals:
+        # team_objects가 바뀐 문서와 읽지 못한 문서를 이미 뺐다. '팀 내부' 문서는 운영처럼 검색에서부터 뺀다
+        team_docs = {
+            tid: [
+                embeddings.document(doc.name, shown[doc.name].path) for doc in team.documents if not doc.team_private
+            ]
+            for tid, team in teams.items()
+        }
+        paragraphs = related_signals(rows, team_docs, embeddings, min_similarity)
+    return merge_signals(paths, paragraphs)
+
+
+def submitted_entities(parsed: Parsed, scenario: Scenario) -> tuple:
+    """제출본의 엔티티. 제출본 파일이 없거나(대조셋) 읽지 못하면 빈 값 → 기준 버전만으로 경로를 그린다."""
+    if scenario.file is None:
+        return ()
+    try:
+        return tuple(extract_entities(parsed.submitted(scenario.file).document))
+    except (ParseError, InjectionBlocked) as exc:
+        # --gold-diff는 제출본을 읽지 않아도 판정할 수 있으니 멈추지 않는다
+        print(f"  ! {scenario.id} 제출본을 읽지 못해 참조 경로는 기준 버전만 봅니다: {exc}", file=sys.stderr)
+        return ()
+
+
+def signal_pairs(problems: list[tuple[Scenario, dict, dict[int, Team]]], excluded: set[str]) -> list[dict]:
+    """신호 확인용 판정 쌍: 정답 + 문제지에 실제로 들어간 참조 거리·최고 유사도 ('팀 내부' 거름을 거친 뒤 값)."""
+    pairs = []
+    for scenario, problem, _ in problems:
+        for team in problem["teams"]:
+            label = scenario.labels.get(team["name"])
+            if label is None or team["name"] in excluded:
+                continue
+            scores = [paragraph["score"] for paragraph in team["related_paragraphs"]]
+            pairs.append({"label": label.affected, "distance": team["reference_distance"],
+                          "score": max(scores) if scores else None})
+    return pairs
+
+
+def minor_check(data: Dataset, parsed: Parsed, scenario: Scenario) -> MinorCheck | None:
+    """경미한 변경 판단 → 경미면 서비스에서 판정 없이 바로 반영된다 (기획서 4-2, 규칙: app/pipeline/diff/minor.py).
+
+    운영과 같은 값: analyze()가 낸 result.minor (= classify_minor(HEAD, 제출본, diff)).
+    판단은 제출 단위라 문서 두 개가 있어야 한다 → 제출본 파일이 없는 변경(대조셋)은 None (판단 안 함).
+    --gold-diff여도 판단한다: 경미 여부는 판정에 쓰는 diff 행이 아니라 제출본 파일로 정해지고, 서비스에서 판정기에 오지 않는 변경이다.
+    실험은 늘 기준 버전 = HEAD라 덮어쓰기(경미 아님) 경우는 없다.
+    """
+    if scenario.file is None or scenario.set == NEW:   # 새 문서는 경미 아님 (minor.NEW_DOCUMENT)
+        return None
+    head = (scenario.docs or data.heads)[scenario.document]
+    return parsed.analysis(scenario, head.path).minor
+
+
+def check_targets(problems: list[tuple[Scenario, dict]], excluded: set[str]) -> None:
+    """문제지의 판정 대상 팀 = 라벨의 팀 (소유 팀·판정 제외 팀 빼고)인지 변경마다 본다 (테스트계획 0단계 3번).
+
+    excluded: 판정 제외 팀 이름 (라벨 엑셀에는 PMO 쌍이 남아 있어 라벨 쪽에서만 뺀다. 문제지에 있으면 남는 팀으로 걸린다)
+    누락·남는 팀·중복 팀이 하나라도 있으면 모두 모아 DataError. 바뀐 문서가 '팀 내부'·경미한 변경은 호출하는 쪽이 먼저 뺀다.
+    """
+    problems_found = []
+    for s, problem in problems:
+        got = [t["name"] for t in problem["teams"]]
+        expected = set(s.labels) - {s.owner_team} - excluded
+        if dup := sorted({n for n in got if got.count(n) > 1}):
+            problems_found.append(f"{s.id}: 중복 팀 {dup}")
+        if missing := sorted(expected - set(got)):
+            problems_found.append(f"{s.id}: 라벨엔 있는데 문제지에 없는 팀 {missing}")
+        if extra := sorted(set(got) - expected):
+            problems_found.append(f"{s.id}: 문제지엔 있는데 라벨에 없는 팀 {extra}")
+    if problems_found:
+        raise DataError(f"대상 불일치 {len(problems_found)}건:\n  " + "\n  ".join(problems_found))
+
+
+def judge_once(plan: Plan, teams: dict[int, Team], client, model: str, effort: str) -> dict:
+    """조각 계획을 판정한다. 수정본은 대부분 1조각 = judge() 한 번과 같다 (judge/split.py)."""
     started = time.perf_counter()
     try:
-        result = judge(problem, client=with_reasoning(client, model, effort), model=model)
-    except Exception as exc:  # noqa: BLE001 — 운영은 이때 모든 후보 팀을 영향 있음으로 둔다 (impact.fallback_teams)
-        return {"error": f"{type(exc).__name__}: {exc}"[:300], "latency_ms": round((time.perf_counter() - started) * 1000),
-                "verdicts": {t["name"]: (True, "낮음") for t in problem["teams"]}}
+        result = judge_plan(plan, client=with_reasoning(client, model, effort), model=model)
+    except Exception as exc:  # noqa: BLE001 — LLM이 답을 못 했으니 채점하지 않고 실패로만 남긴다 (summary의 failed)
+        return {"status": API_ERROR, "error": f"{type(exc).__name__}: {exc}"[:300],
+                "latency_ms": round((time.perf_counter() - started) * 1000)}
     return {
+        "status": OK,
         "error": None,
+        "prompt_hash": result.prompt_hash,
         "latency_ms": result.latency_ms,
         "calls": result.calls,
         "input_tokens": result.input_tokens,
         "output_tokens": result.output_tokens,
         "fallback": [teams[i].name for i in result.fallback_team_ids],
+        "chunks": result.chunks,
+        "unseen_changes": result.unseen_changes,
+        "truncated_teams": [teams[i].name for i in result.truncated_team_ids],   # 못 본 부분 때문에 '있음·낮음'으로 바꾼 팀
         "verdicts": {teams[j.team_id].name: (j.affected, j.confidence) for j in result.output.teams},
         "reasons": {teams[j.team_id].name: j.reason for j in result.output.teams},
+        # LLM이 답한 그대로 (코드 검증·조각 합치기 전, 호출·조각마다 하나). 근거 칸(evidence)은 여기에만 남는다 (테스트계획 12장, 4단계부터)
+        "raw_outputs": [o.model_dump(mode="json") for o in result.raw_outputs],
     }
+
+
+def rule_verdict(shared: bool, distance: int | None, max_distance: int | None) -> bool:
+    """규칙 기준선 (기획서 7-2 ①): 공유 엔티티가 있거나, 참조 거리가 max_distance 이내면 영향 있음.
+
+    max_distance 0 = 공유 엔티티만, None = 거리와 상관없이 참조 경로만 있으면.
+    """
+    return shared or (distance is not None and (max_distance is None or distance <= max_distance))
+
+
+def baseline_once(problem: dict, method: str, max_distance: int | None) -> dict:
+    """LLM 없는 방식(규칙·전체 발송). judge_once와 같은 모양으로 돌려준다."""
+    started = time.perf_counter()
+    verdicts = {
+        t["name"]: (method == ALL or rule_verdict(bool(t["shared_entities"]), t["reference_distance"], max_distance), None)
+        for t in problem["teams"]
+    }
+    return {"status": OK, "error": None, "prompt_hash": None, "calls": 0, "input_tokens": 0, "output_tokens": 0,
+            "fallback": [], "chunks": 0, "unseen_changes": 0, "truncated_teams": [], "verdicts": verdicts, "latency_ms": round((time.perf_counter() - started) * 1000)}
 
 
 # ───────────── 지표 ─────────────
@@ -463,6 +906,75 @@ def metrics(pairs: list[dict]) -> dict:
     return {"all": score(pairs), "boundary": score([p for p in pairs if p["boundary"]])}
 
 
+def breakdown(pairs: list[dict]) -> dict:
+    """어디서 맞히고 어디서 놓치나: 변경 유형별·팀별·QA 제외 (0단계 10번 "LLM이 어디서 값을 더해야 하는지")."""
+    def by(key: str) -> dict:
+        return {value: metrics([p for p in pairs if p[key] == value])["all"] for value in sorted({p[key] for p in pairs})}
+
+    return {"by_kind": by("kind"), "by_team": by("team"),
+            "no_qa": metrics([p for p in pairs if p["team"] != QA_TEAM])["all"]}
+
+
+def rule_by_distance(pairs: list[dict]) -> dict:
+    """참조 거리 기준 후보마다 규칙 점수 (기준은 A·B로 정한다, 테스트계획 0단계 10번). 쌍의 shared·distance로 다시 계산한다."""
+    return {
+        name: metrics([{**p, "pred": rule_verdict(p["shared"], p["distance"], cut)} for p in pairs])["all"]
+        for name, cut in RULE_DISTANCES.items()
+    }
+
+
+def majority_cv(pairs: list[dict], folds: int = 5) -> dict:
+    """메타데이터 지름길 (0단계 11번): 변경 내용을 안 읽고 (팀, 바뀐 문서, 변경 유형) 다수결로 찍으면 얼마나 맞나.
+
+    프로젝트 안 그룹 단위 교차검증: 같은 그룹은 한 겹에만 둔다. 나머지 겹의 라벨로 표를 만들어 떼어 둔 겹을 찍는다.
+    표에 없는 조합은 그 팀의 다수결, 그것도 없으면 '영향 있음' (대체 답). 동률도 '영향 있음'.
+    라벨만 쓰므로 판정 방식과 상관없이 같은 값이 나온다.
+    """
+    pairs = [p for p in pairs if p["repeat"] == 0]
+    groups = sorted({p["group"] for p in pairs})
+    random.Random(0).shuffle(groups)
+    fold_of = {g: i % folds for i, g in enumerate(groups)}
+
+    def vote(items: list[dict]) -> dict:
+        votes: dict = defaultdict(lambda: [0, 0])
+        for p in items:
+            votes[p["key"]][p["label"]] += 1
+        return {key: yes >= no for key, (no, yes) in votes.items()}
+
+    predicted, fallback = [], 0
+    for f in range(folds):
+        train = [p for p in pairs if fold_of[p["group"]] != f]
+        full = vote([{**p, "key": (p["team"], p["document"], p["kind"])} for p in train])
+        by_team = vote([{**p, "key": p["team"]} for p in train])
+        for p in pairs:
+            if fold_of[p["group"]] != f:
+                continue
+            key = (p["team"], p["document"], p["kind"])
+            if key not in full:
+                fallback += 1
+            predicted.append({**p, "pred": full[key] if key in full else by_team.get(p["team"], True)})
+    return {"folds": folds, "groups": len(groups), "metrics": metrics(predicted),
+            "fallback_rate": round(fallback / len(predicted), 4) if predicted else None,   # 대체 답으로 채운 쌍 비율
+            **breakdown(predicted)}
+
+
+def token_report(plans: dict[str, Plan]) -> str:
+    """조각 문제지의 실제 토큰 (o200k_base). split.CHARS_PER_TOKEN 어림이 맞는지, 조각이 상한 안인지 본다 (--dry-run)."""
+    import tiktoken
+
+    from app.intelligence.judge.split import CHARS_PER_TOKEN, CHUNK_TOKENS
+
+    encoding = tiktoken.get_encoding("o200k_base")
+    texts = [json.dumps(c.problem, ensure_ascii=False) for plan in plans.values() for c in plan.chunks]
+    tokens = [len(encoding.encode(t)) for t in texts]
+    if not tokens:
+        return "토큰: 조각 없음"
+    ratio = sum(map(len, texts)) / sum(tokens)
+    return (f"토큰(o200k): 조각 {len(tokens)}개, 최대 {max(tokens)} / 중간 {statistics.median(tokens):.0f}"
+            f" (상한 {CHUNK_TOKENS}, 넘은 조각 {sum(t > CHUNK_TOKENS for t in tokens)}개),"
+            f" 글자/토큰 {ratio:.2f} (어림값 {CHARS_PER_TOKEN})")
+
+
 def consistency(pairs: list[dict]) -> float | None:
     by_pair: dict[tuple[str, str], set[bool]] = defaultdict(set)
     for p in pairs:
@@ -476,118 +988,232 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--project", choices=sorted(PROJECTS), default="A")
     ap.add_argument("--limit", type=int, help="앞에서부터 N건만")
-    ap.add_argument("--only", nargs="*", help="이 시나리오 ID만 (예: TR-A-001 TR-A-071)")
+    ap.add_argument("--only", nargs="*", help="이 변경 ID만 (예: TR-A-001 CHG-001)")
     ap.add_argument("--sets", nargs="+", choices=SETS, default=list(TUNING_SETS),
                     help="판정할 변경 묶음. 기본은 조정용(기존·보강). 대조셋은 5단계 측정용이고 --gold-diff로만 돈다")
-    ap.add_argument("--model", default="", help="비우면 운영 설정(LLM_FLAGSHIP_MODEL, 없으면 gpt-5-mini)")
-    ap.add_argument("--effort", default=JUDGE_REASONING_EFFORT, help="추론 정도 (운영 기본값과 같게 시작)")
+    ap.add_argument("--model", default="", help="비우면 운영 설정(.env LLM_FLAGSHIP_MODEL, 없으면 core/config.py 기본값)")
+    ap.add_argument("--effort", default="", help="추론 정도. 비우면 운영 설정(LLM_JUDGE_REASONING_EFFORT)")
     ap.add_argument("--repeat", type=int, default=1, help="같은 입력을 N번 판정 (일치율)")
     ap.add_argument("--concurrency", type=int, default=4)
     ap.add_argument("--gold-diff", action="store_true", help="파이프라인 diff 대신 정답 diff 행으로 판정")
     ap.add_argument("--dry-run", action="store_true", help="LLM을 부르지 않고 입력 크기만 본다")
+    ap.add_argument("--signals", nargs="*", choices=(REFERENCE, RELATED), default=[],
+                    help="문제지에 넣을 재료 5·6 (ref 참조 경로, related 유사 문단). ablation G1·G2·G3 (5단계)")
+    # 유사 문단 문턱: 운영 파일(related_paragraphs.MIN_SIMILARITY)을 고치지 않고 후보값을 바꿔 보려고 옵션으로 뺐다.
+    # 최종값은 신호 확인이 아니라 LLM 판정 결과(G2 재현율·정밀도·입력 길이)로 A·B에서 정하고, C 전에 운영 파일에 확정한다
+    ap.add_argument("--min-similarity", type=float, default=MIN_SIMILARITY,
+                    help=f"유사 문단 문턱 (기본 {MIN_SIMILARITY}, 운영값). 이보다 낮은 문단은 문제지에 넣지 않는다")
+    ap.add_argument("--method", choices=(LLM, RULE, ALL), default=LLM,
+                    help="판정 방식: llm / rule 규칙 기준선(공유 엔티티·참조 거리, LLM 없음) / all 전체 발송 기준선")
+    ap.add_argument("--rule-distance", type=int, default=2,
+                    help="rule: 참조 거리가 이 값 이내면 영향 있음 (0 = 공유 엔티티만). summary의 rule_by_distance에 다른 기준도 나온다")
+    ap.add_argument("--hub-min-refs", type=int, default=None,
+                    help="ref: 다른 문서를 N개 이상 참조하는 문서(허브)는 참조 경로의 중간 경유지로 쓰지 않는다")
+    ap.add_argument("--per-team", type=int, default=None,
+                    help="related: 팀마다 넣는 유사 문단 수 (비우면 운영값 related_paragraphs.PER_TEAM)")
+    ap.add_argument("--text-chars", type=int, default=None,
+                    help="related: 문단 하나 글자 수 (0 = 청크 전체, 비우면 운영값 related_paragraphs.TEXT_CHARS)")
+    ap.add_argument("--chunk-tokens", type=int, default=None,
+                    help="조각 하나의 토큰 상한 (비우면 운영값 judge/split.CHUNK_TOKENS). 1단계 조각 크기 확정용")
     ap.add_argument("--label", default="", help="결과 폴더 이름에 붙일 말")
     args = ap.parse_args()
+    # 운영 파일은 고치지 않고 이 실행에서만 바꾼다 (top_paragraphs·_paragraph가 부를 때마다 모듈 값을 읽는다)
+    if args.per_team is not None:
+        related_paragraphs.PER_TEAM = args.per_team
+    if args.text_chars is not None:
+        related_paragraphs.TEXT_CHARS = args.text_chars or sys.maxsize
+    if args.chunk_tokens is not None:
+        split.CHUNK_TOKENS = args.chunk_tokens   # plan_chunks가 부를 때마다 모듈 값을 읽는다
     if CONTRAST in args.sets and not args.gold_diff:
         ap.error("대조셋은 제출본 파일이 없어 --gold-diff로만 판정할 수 있습니다")
+    if args.method == RULE and REFERENCE not in args.signals:
+        args.signals.append(REFERENCE)   # 규칙은 참조 거리가 있어야 계산된다
 
-    data = load_dataset(args.project)
+    parsed = Parsed()
+    data = load_dataset(args.project, parsed if {REAL, NEW} & set(args.sets) else None)
     scenarios = [
         s for s in data.scenarios
         if s.set in args.sets and (not args.only or s.id in args.only)
     ][: args.limit]
-    parsed = Parsed()
-    model = model_name(args.model or settings.LLM_FLAGSHIP_MODEL)
+    signals = tuple(args.signals)
+    embeddings = EmbeddingCache(parsed.mask_key) if RELATED in signals else None
+    model = model_name(args.model)
+    args.effort = args.effort or reasoning_effort("LLM_JUDGE_REASONING_EFFORT")
 
     by_set = ", ".join(f"{name} {sum(s.set == name for s in scenarios)}" for name in args.sets)
     print(f"[{args.project}] 시나리오 {len(scenarios)}건({by_set}) 입력을 만듭니다"
-          f" (diff: {'정답' if args.gold_diff else '파이프라인'})")
+          f" (diff: {'정답' if args.gold_diff else '파이프라인'}, 재료 5·6: {list(signals) or '없음'}{f', 유사 문단 문턱 {args.min_similarity}' if RELATED in signals else ''})")
     problems: list[tuple[Scenario, dict, dict[int, Team]]] = []
+    plans: dict[str, Plan] = {}   # 변경 ID → 조각 계획 (LLM 판정용)
     input_errors = []
+    # 바뀐 문서가 '팀 내부'면 판정할 팀이 없다 (IMP-06). 라벨엔 '영향 없음'이 남아 있지만 판정·채점에서 빼고 건수만 적는다
+    private = [s for s in scenarios if data.heads[s.document].private]
+    scenarios = [s for s in scenarios if not data.heads[s.document].private]
+    minor: list[tuple[Scenario, str]] = []   # (변경, 경미 사유)
+    excluded = {t.name for t in data.teams if t.judge_excluded}
     for s in scenarios:
         try:
-            problem, teams = build_problem(data, parsed, s, gold_diff=args.gold_diff)
+            problem, teams, plans[s.id] = build_problem(data, parsed, s, gold_diff=args.gold_diff,
+                                           signals=signals, embeddings=embeddings,
+                                           min_similarity=args.min_similarity,
+                                           hub_min_references=args.hub_min_refs)
         except Exception as exc:  # noqa: BLE001 — 한 건이 실패해도 나머지는 평가한다
-            input_errors.append({"scenario": s.id, "error": f"{type(exc).__name__}: {exc}"[:300]})
-            print(f"  ! {s.id} 입력 실패: {exc}", file=sys.stderr)
+            status = INJECTION if isinstance(exc, InjectionBlocked) else PARSE_FAIL if isinstance(exc, ParseError) else INPUT_FAIL
+            input_errors.append({"scenario": s.id, "status": status, "error": f"{type(exc).__name__}: {exc}"[:300]})
+            print(f"  ! {s.id} {status}: {exc}", file=sys.stderr)
             continue
         if not problem["changes"]:
-            input_errors.append({"scenario": s.id, "error": "변경 행 0건 (diff가 변경을 못 찾음)"})
+            input_errors.append({"scenario": s.id, "status": NO_ROWS, "error": "diff가 변경을 못 찾음"})
             print(f"  ! {s.id} 변경 행 0건", file=sys.stderr)
+        check = minor_check(data, parsed, s)
+        if check is not None and check.is_minor:   # 서비스에서 판정기에 오지 않는다 → 판정·채점에서 빼고 건수만 적는다
+            minor.append((s, check.reason))
+            continue
         problems.append((s, problem, teams))
 
     sizes = [len(json.dumps(p, ensure_ascii=False)) for _, p, _ in problems]
     print(f"  입력 {len(problems)}건, 실패 {len(input_errors)}건, 입력 글자 수 평균 {statistics.mean(sizes or [0]):.0f}"
-          f" / 최대 {max(sizes or [0])}, 잘린 입력 {sum(bool(p.get('truncated')) for _, p, _ in problems)}건")
-    asked = {(s.id, t["name"]) for s, p, _ in problems for t in p["teams"]}
-    wanted = {(s.id, team) for s, _, _ in problems for team in s.labels}
-    print(f"  판정 쌍 {len(asked)}개, 라벨 없는 쌍 {len(asked - wanted)}개, 규칙으로 영향 없음인 라벨 {len(wanted - asked)}개 (팀 내부 문서)")
+          f" / 최대 {max(sizes or [0])}")
+    chunked = {s.id: plans[s.id] for s, _, _ in problems}
+    print(f"  조각: 나눈 변경 {sum(len(c.chunks) > 1 for c in chunked.values())}건,"
+          f" 조각 수 {dict(sorted(Counter(len(c.chunks) for c in chunked.values()).items()))} (조각 수: 변경 수),"
+          f" 조각 수 상한 초과로 못 보는 행 {sum(c.omitted_changes for c in chunked.values())},"
+          f" 잘린 칸 {sum(c.truncated_cells for c in chunked.values())}")
+    if args.dry_run:
+        print("  " + token_report(chunked))
+    check_targets([(s, p) for s, p, _ in problems], excluded)
+    # 경미로 빠졌는데 영향 있음 라벨이 있는 변경: 판정기가 아니라 경미 규칙의 실수 → 경미 규칙 담당에게 넘길 목록
+    minor_misses = [s.id for s, _ in minor
+                    if any(label.affected for team, label in s.labels.items() if team not in excluded)]
+    print(f"  대상 일치 검증 통과: 판정 쌍 {sum(len(p['teams']) for _, p, _ in problems)}개"
+          f" (판정 제외 팀 {sorted(excluded)})\n"
+          f"  뺀 변경: 팀 내부 문서 {len(private)}건 {[s.id for s in private]},"
+          f" 경미 {len(minor)}건 {[s.id for s, _ in minor]} (그중 영향 있음 라벨 있음 {minor_misses})"
+          + ("" if not args.gold_diff else " — 경미 판단은 --gold-diff여도 제출본 파일로 한다 (대조셋은 파일이 없어 안 함)"))
+    for s, reason in minor:
+        print(f"    경미 {s.id}: {reason}")
+    report = signal_report(signal_pairs(problems, excluded)) if signals else None
+    if report:
+        print("  신호 확인 (구간별 '영향 있음' 비율, 구간끼리 비슷하면 판정에 도움이 안 되는 재료):\n"
+              + json.dumps(report, ensure_ascii=False, indent=2))
     if args.dry_run:
         return 0 if not input_errors else 1
 
-    from app.worker.tasks.impact import get_llm_client
+    if args.method == LLM:
+        from app.worker.tasks.impact import get_llm_client
 
-    client = get_llm_client()
-    if client is None:
-        print("OPENAI_API_KEY가 없습니다. --dry-run만 할 수 있습니다.", file=sys.stderr)
-        return 2
+        client = get_llm_client()
+        if client is None:
+            print("OPENAI_API_KEY가 없습니다. --dry-run만 할 수 있습니다.", file=sys.stderr)
+            return 2
 
-    out_dir = RUNS / f"{datetime.now():%Y%m%d_%H%M%S}_{args.project}_{args.effort}{'_' + args.label if args.label else ''}"
+        def predict(s: Scenario, p: dict, t: dict[int, Team]) -> dict:
+            return judge_once(plans[s.id], t, client, model, args.effort)
+        run_name, how = args.effort, f"모델 {model}, 추론 {args.effort}"
+    else:
+        def predict(s: Scenario, p: dict, t: dict[int, Team]) -> dict:
+            return baseline_once(p, args.method, args.rule_distance)
+        model = args.effort = None   # LLM을 쓰지 않는다
+        run_name = f"rule_d{args.rule_distance}" if args.method == RULE else ALL
+        if args.hub_min_refs:
+            run_name += f"_hub{args.hub_min_refs}"
+        how = f"규칙: 공유 엔티티 또는 참조 거리 {args.rule_distance} 이내" if args.method == RULE else "전체 발송"
+
+    out_dir = RUNS / f"{datetime.now():%Y%m%d_%H%M%S}_{args.project}_{run_name}{'_' + args.label if args.label else ''}"
     out_dir.mkdir(parents=True)
     jobs = [(s, p, t, k) for s, p, t in problems for k in range(args.repeat)]
-    print(f"  판정 {len(jobs)}번 (모델 {model}, 추론 {args.effort}, 동시 {args.concurrency}) → {out_dir}")
+    print(f"  판정 {len(jobs)}번 ({how}, 동시 {args.concurrency}) → {out_dir}")
 
     pairs, calls = [], []
     with ThreadPoolExecutor(args.concurrency) as pool, \
             (out_dir / "pairs.jsonl").open("w", encoding="utf-8") as pf, \
             (out_dir / "calls.jsonl").open("w", encoding="utf-8") as cf:
-        futures = {pool.submit(judge_once, p, t, client, model, args.effort): (s, p, k) for s, p, t, k in jobs}
+        # 판정 전에 빠진 변경(인젝션 차단·파싱 실패·입력 실패)도 호출 기록에 한 줄씩 남긴다
+        for e in input_errors:
+            if e["status"] != NO_ROWS:
+                call = {"scenario": e["scenario"], "repeat": None, "status": e["status"], "error": e["error"]}
+                calls.append(call)
+                cf.write(json.dumps(call, ensure_ascii=False) + "\n")
+        futures = {pool.submit(predict, s, p, t): (s, p, k) for s, p, t, k in jobs}
         for done, fut in enumerate(as_completed(futures), start=1):
             s, problem, k = futures[fut]
             r = fut.result()
             call = {"scenario": s.id, "repeat": k, "kind": s.kind, "changes": len(problem["changes"]),
-                    "truncated": bool(problem.get("truncated")), **{x: r.get(x) for x in
-                    ("error", "latency_ms", "calls", "input_tokens", "output_tokens", "fallback")}}
+                    **{x: r.get(x) for x in
+                    ("status", "error", "latency_ms", "calls", "input_tokens", "output_tokens", "fallback",
+                     "chunks", "unseen_changes", "truncated_teams", "prompt_hash", "raw_outputs")}}
             calls.append(call)
             cf.write(json.dumps(call, ensure_ascii=False) + "\n")
-            asked = {t["name"] for t in problem["teams"]}
-            for team_name, label in s.labels.items():
-                if team_name in asked:
-                    affected, confidence = r["verdicts"].get(team_name, (True, "낮음"))
-                else:  # 판정 대상이 아님 ('팀 내부' 문서, IMP-06) → 알림 없음
-                    affected, confidence = False, "규칙"
-                pair = {"scenario": s.id, "set": s.set, "group": s.group, "kind": s.kind, "repeat": k,
-                        "team": team_name, "label": label.affected, "boundary": label.boundary,
-                        "pred": affected, "confidence": confidence,
-                        "reason": (r.get("reasons") or {}).get(team_name, r.get("error"))}
-                pairs.append(pair)
-                pf.write(json.dumps(pair, ensure_ascii=False) + "\n")
             if r["error"]:
                 print(f"  ! {s.id}#{k} {r['error']}", file=sys.stderr)
+                continue   # API 오류: 쌍을 만들지 않아 채점에서 빠진다. 건수·ID는 summary의 failed에 남는다
+            asked = {t["name"]: t for t in problem["teams"]}
+            for team_name, label in s.labels.items():
+                if team_name in excluded:   # 라벨 엑셀에 남은 PMO 쌍은 채점에서 뺀다 (테스트계획 1장)
+                    continue
+                # check_targets를 통과했으니 나머지 라벨 팀은 모두 판정 대상이다
+                affected, confidence = r["verdicts"].get(team_name, (True, "낮음"))
+                pair = {"scenario": s.id, "set": s.set, "group": s.group, "kind": s.kind, "document": s.document, "repeat": k,
+                        "team": team_name, "label": label.affected, "boundary": label.boundary,
+                        "pred": affected, "confidence": confidence,
+                        "reason": (r.get("reasons") or {}).get(team_name, r.get("error")),
+                        # 규칙 재료: 방식과 상관없이 남긴다 (rule_by_distance, 나중에 규칙·LLM 겹쳐 읽기)
+                        "shared": bool(asked[team_name]["shared_entities"]),
+                        "distance": asked[team_name]["reference_distance"],
+                        "path": asked[team_name]["reference_path"]}
+                pairs.append(pair)
+                pf.write(json.dumps(pair, ensure_ascii=False) + "\n")
             print(f"  {done}/{len(jobs)} {s.id} {r['latency_ms'] / 1000:.1f}s", flush=True)
 
-    latencies = sorted(c["latency_ms"] for c in calls if c["latency_ms"] is not None)
+    judged = [c for c in calls if c["status"] == OK]
+    latencies = sorted(c["latency_ms"] for c in judged)
     judged_pairs = {(s.id, t["name"]) for s, p, _ in problems for t in p["teams"]}
     labeled_pairs = {(s.id, team) for s, _, _ in problems for team in s.labels}
     summary = {
-        "project": args.project, "model": model, "effort": args.effort, "prompt_version": PROMPT_VERSION,
-        "gold_diff": args.gold_diff, "repeat": args.repeat, "sets": args.sets, "scenarios": len(problems),
+        "project": args.project, "method": args.method,
+        "rule_distance": args.rule_distance if args.method == RULE else None,
+        "hub_min_refs": args.hub_min_refs,
+        "model": model, "effort": args.effort, "prompt_version": PROMPT_VERSION if args.method == LLM else None,
+        "prompt_hash": sorted({c["prompt_hash"] for c in judged if c["prompt_hash"]}),   # 한 실행 안에서는 1개여야 정상
+        "status_counts": dict(Counter(c["status"] for c in calls)),
+        "gold_diff": args.gold_diff, "signals": list(signals), "min_similarity": args.min_similarity,
+        "chunk_tokens": split.CHUNK_TOKENS, "per_team": related_paragraphs.PER_TEAM, "text_chars": "전체" if related_paragraphs.TEXT_CHARS == sys.maxsize else related_paragraphs.TEXT_CHARS,
+        "signal_report": report, "repeat": args.repeat, "sets": args.sets, "scenarios": len(problems),
         "input_errors": input_errors,
         "unlabeled_pairs": len(judged_pairs - labeled_pairs),
-        "rule_pairs": sum(p["confidence"] == "규칙" for p in pairs),  # 판정 대상 아님 (팀 내부 문서)
-        "call_errors": sum(bool(c["error"]) for c in calls),
-        "fallback_teams": sum(len(c["fallback"] or []) for c in calls),
+        "private_skipped": [s.id for s in private],  # 팀 내부 문서라 판정·채점에서 뺀 변경
+        "minor_skipped": {s.id: reason for s, reason in minor},   # 경미한 변경이라 판정·채점에서 뺀 변경 → 사유
+        "minor_misses": minor_misses,                # 그중 영향 있음 라벨이 있는 변경 → 경미 규칙 담당에게
+        "call_errors": sum(c["status"] == API_ERROR for c in calls),
+        # API 오류로 채점에서 뺀 변경 (--only로 다시 돌린다)
+        "failed": sorted({c["scenario"] for c in calls if c["status"] == API_ERROR}),
+        "fallback_teams": sum(len(c["fallback"] or []) for c in judged),
+        # 분할 판정 (테스트계획 2장 '입력 크기 상한과 분할'): 나눈 호출 수, 못 본 행, 그 때문에 '있음·낮음'으로 바꾼 팀
+        "split": {"chunked_calls": sum((c.get("chunks") or 0) > 1 for c in judged),
+                  "chunks": sum(c.get("chunks") or 0 for c in judged),
+                  "unseen_changes": sum(c.get("unseen_changes") or 0 for c in judged),
+                  "truncated_teams": sum(len(c.get("truncated_teams") or []) for c in judged)},
+        # 성공한 호출만 (오류는 바로 끝나 시간이 짧게 잡힌다)
         "latency_ms": {"mean": round(statistics.mean(latencies)) if latencies else None,
+                       "p50": round(statistics.median(latencies)) if latencies else None,
                        "p95": latencies[max(0, math.ceil(len(latencies) * 0.95) - 1)] if latencies else None},
-        "tokens": {"input": sum(c["input_tokens"] or 0 for c in calls),
-                   "output": sum(c["output_tokens"] or 0 for c in calls)},
+        "tokens": {"input": sum(c["input_tokens"] for c in judged),
+                   "output": sum(c["output_tokens"] for c in judged)},
         "metrics": metrics(pairs),
         # 묶음별로도 본다: 대조셋만의 점수는 전체 점수에 묻히지 않게 따로 낸다 (테스트계획 2장 ②)
         "metrics_by_set": {name: metrics([p for p in pairs if p["set"] == name]) for name in args.sets},
         "consistency": consistency(pairs) if args.repeat > 1 else None,
+        **breakdown(pairs),
+        # 참조 거리가 문제지에 있을 때만 (--signals ref). 방식과 상관없이 쌍의 재료로 다시 계산한다
+        "rule_by_distance": rule_by_distance(pairs) if REFERENCE in signals else None,
+        # 참고 기준선: 메타데이터 다수결 (프로젝트 안 그룹 단위 교차검증, 0단계 11번). 라벨만 써서 방식과 상관없다
+        "meta_majority": majority_cv(pairs),
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps({k: summary[k] for k in ("metrics", "metrics_by_set", "consistency", "latency_ms", "call_errors",
-                                               "fallback_teams", "unlabeled_pairs", "rule_pairs")},
+    print(json.dumps({k: summary[k] for k in ("metrics", "no_qa", "by_kind", "rule_by_distance", "consistency",
+                                               "meta_majority", "latency_ms", "status_counts", "prompt_hash", "call_errors", "failed",
+                                               "fallback_teams", "split", "unlabeled_pairs", "private_skipped",
+                                               "minor_skipped", "minor_misses")},
                      ensure_ascii=False, indent=2))
     return 0
 

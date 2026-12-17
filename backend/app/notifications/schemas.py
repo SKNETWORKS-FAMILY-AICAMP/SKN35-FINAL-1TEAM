@@ -39,11 +39,19 @@ class NotificationResponse(BaseModel):
     content: str | None
     is_read: YN
     created_at: datetime
+    reminded_at: datetime | None = None
 
 
 class NotificationEvent(BaseModel):
     type: Literal["notification"] = "notification"
     data: NotificationResponse
+
+
+class NotificationReminderEvent(BaseModel):
+    """응답하지 않은 변경 알림이 2일 지나 리마인드됐다는 신호. 워커가 Redis로 보내고 API가 웹소켓으로 전달한다."""
+
+    type: Literal["notification_reminder"] = "notification_reminder"
+    count: int = Field(gt=0)
 
 
 class NotificationUpdateEvent(BaseModel):
@@ -59,6 +67,13 @@ class SentTeamStatus(BaseModel):
     responded_count: int
     need_work_count: int
     responders: list[str] = Field(description="응답한 팀원 이름")
+
+
+class MyChangeNotification(BaseModel):
+    """조회자가 받은 변경 알림. 응답은 POST /notifications/response/{notification_id}."""
+
+    notification_id: int
+    response: NotificationResponseValue | None
 
 
 class SentChangeResponse(BaseModel):

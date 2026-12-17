@@ -2,6 +2,7 @@
 
 import io
 import json
+import unicodedata
 from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock
@@ -48,6 +49,7 @@ from app.documents.schemas import (
     ApprovalRequest,
     DocumentAnalysisRequest,
     DocumentAnalysisResult,
+    DocumentImpactResult,
 )
 from app.notifications import repository as notification_repo
 from app.notifications import service as notification_service
@@ -162,6 +164,12 @@ async def env(sqlite_schema, monkeypatch, tmp_path, request):
             })
 
         monkeypatch.setattr(service, "_run_document_analysis", completed_analysis)
+
+        async def finished_impact(record):
+            """워커가 판정·요약을 다 채운 상태. 판정 중 거절은 해당 테스트에서 record["impact"]를 되돌려 확인한다."""
+            return DocumentImpactResult(summaryReady=True, teamsReady=True, placeholder=False)
+
+        monkeypatch.setattr(service, "_judge_document_impact", finished_impact)
         yield SimpleNamespace(session=session, db=AsyncSessionAdapter(session), redis=redis,
                               user=lambda i: session.get(User, i), root=tmp_path, storage=storage,
                               unconnected_analysis=unconnected_analysis, sent=sent)
@@ -317,27 +325,132 @@ async def test_immediate_approval_notifies_impact_team_without_request_or_result
     assert event["data"]["type"] == NotificationType.DOCUMENT_CHANGE.value
 
 
+async def mark_minor(env, analysis_id, is_minor=True):
+    """워커가 저장한 경미 판단을 흉내 낸다 (판단 규칙 자체는 test_minor_change.py)."""
+    record = json.loads(await env.redis.get(service._analysis_key(analysis_id)))
+    record["result"]["minor"] = {"is_minor": is_minor, "reason": "테스트", "typos": 0}
+    await service._save_analysis(analysis_id, record)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("skip", [False, True])
+async def test_minor_change_goes_to_head_without_approval_or_notification(env, monkeypatch, skip):
+    """경미한 변경: 문서 설정·승인권자와 관계없이 바로 HEAD, 승인 요청·영향 팀 알림 없음."""
+    document = existing_document(env, skip=skip)
+    started = await analyzed(env, 3, 103 if skip else 101, 10, document)
+    await mark_minor(env, started.version_id)
+    sender = AsyncMock(return_value=1)
+    monkeypatch.setattr(notification_service.manager, "send_to_user", sender)
+    response = await service.request_document_approval(
+        env.db, started.version_id,
+        ApprovalRequest(teams=["team 20"], excludeReason="", summaryOverride=""), env.user(3)
+    )
+    assert (response.status, response.version_number, response.approval_mode) == (
+        ApprovalStatus.APPROVED, 2, ApprovalMode.MINOR,
+    )
+    sender.assert_not_awaited()
+    assert env.session.scalar(select(func.count()).select_from(Notification)) == 0
+    assert env.session.get(Document, response.document_id).head_version_id == response.version_id
+    detail = await service.get_version_analysis(env.db, response.version_id, env.user(3))
+    assert detail.approval_mode == ApprovalMode.MINOR and detail.minor.is_minor
+
+
+async def start_named(env, user_id, approver_id, team_id, filename):
+    return await service.start_document_analysis(env.db, DocumentAnalysisRequest(
+        file=UploadFile(file=io.BytesIO(b"Updated document content\n"), filename=filename),
+        project_id=1, project_team_id=team_id, to_user_id=approver_id,
+    ), env.user(user_id))
+
+
+@pytest.mark.asyncio
+async def test_new_document_with_same_name_is_allowed(env):
+    # 같은 이름 문서가 있어도 새 문서로 받는다. 화면이 경고하고 새 버전으로 올릴지는 사용자가 고른다
+    name = "요구사항정의서.txt"
+    nfd = unicodedata.normalize("NFD", name)
+    assert nfd != name
+    first = await start_named(env, 3, 102, 10, name)
+    second = await start_named(env, 3, 102, 10, nfd)
+    await service.request_document_approval(env.db, first.version_id, BODY, env.user(3))
+    await service.request_document_approval(env.db, second.version_id, BODY, env.user(3))
+    await start_named(env, 3, 102, 10, name.replace(".txt", ".TXT"))
+    names = env.session.scalars(select(DocumentVersion.name)).all()
+    assert len(names) == 2
+    # macOS 파일명(NFD)도 NFC로 저장한다
+    assert all(saved == unicodedata.normalize("NFC", saved) for saved in names)
+
+
+async def upload_named(env, user_id, filename, content=b"Updated document content\n"):
+    return await service.upload_document_file(
+        env.db, UploadFile(file=io.BytesIO(content), filename=filename), 1, env.user(user_id)
+    )
+
+
+@pytest.mark.asyncio
+async def test_upload_reports_same_file_and_same_name_documents(env):
+    # 첫 승인 전(승인 대기)의 새 문서도 같은 이름으로 잡는다. 확장자는 비교하지 않는다
+    first = await start_named(env, 3, 102, 10, "요구사항정의서.txt")
+    await service.request_document_approval(env.db, first.version_id, BODY, env.user(3))
+
+    same_name = await upload_named(env, 3, unicodedata.normalize("NFD", "요구사항정의서.MD"), b"other\n")
+    [dup] = same_name.duplicates
+    assert (dup.name, dup.reasons, dup.version_number, dup.pending, dup.project_team_id) == (
+        "요구사항정의서.txt", ["SAME_NAME"], None, True, 10,
+    )
+
+    same_file = await upload_named(env, 3, "다른이름.txt")
+    assert [d.reasons for d in same_file.duplicates] == [["SAME_FILE"]]
+
+    both = await upload_named(env, 3, "요구사항정의서.txt")
+    assert [d.reasons for d in both.duplicates] == [["SAME_FILE", "SAME_NAME"]]
+
+    unrelated = await upload_named(env, 3, "회의록.txt", b"other\n")
+    assert unrelated.duplicates == []
+
+
+@pytest.mark.asyncio
+async def test_upload_duplicates_hide_other_teams_private_documents(env):
+    started = await service.start_document_analysis(env.db, DocumentAnalysisRequest(
+        file=UploadFile(file=io.BytesIO(b"secret\n"), filename="내부계획.txt"),
+        project_id=1, project_team_id=10, to_user_id=102,
+        document_grade=DocumentGrade.TEAM_PRIVATE,
+    ), env.user(3))
+    await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
+    # 같은 팀 PL은 보이고, 다른 팀 PL은 이름·내용이 같아도 알 수 없다
+    assert len((await upload_named(env, 2, "내부계획.txt", b"secret\n")).duplicates) == 1
+    assert (await upload_named(env, 4, "내부계획.txt", b"secret\n")).duplicates == []
+
+
+@pytest.mark.asyncio
+async def test_new_document_is_never_minor_even_if_record_says_so(env):
+    started = await analyzed(env, 3, 101, 10)
+    await mark_minor(env, started.version_id)
+    response = await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
+    assert response.status == ApprovalStatus.PENDING and response.approval_mode == ApprovalMode.NORMAL
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("self_approval", [True, False])
 async def test_changing_approver_delivers_request_or_immediate_impact(env, monkeypatch, self_approval):
-    # PL의 제출을 PM에게 요청한 뒤 본인 또는 원래 PM으로 승인자를 지정한다.
-    started = await analyzed(env, 2, 101, 10)
+    # 자기 승인: PL이 PM에게 요청한 뒤 본인으로 변경 → 즉시 승인·영향 팀 알림.
+    # 일반: 팀원이 PM에게 요청한 뒤 같은 팀 PL로 변경 → 새 승인권자에게 요청 알림.
+    submitter, new_approver = (2, 2) if self_approval else (3, 2)
+    started = await analyzed(env, submitter, 101, 10)
     response = await service.request_document_approval(
         env.db, started.version_id,
-        ApprovalRequest(teams=["team 20"], excludeReason="", summaryOverride="요약"), env.user(2)
+        ApprovalRequest(teams=["team 20"], excludeReason="", summaryOverride="요약"), env.user(submitter)
     )
     sender = AsyncMock(return_value=1)
     monkeypatch.setattr(notification_service.manager, "send_to_user", sender)
     result = await service.update_approval_request_approver(
         env.db, response.approval_id,
-        ApprovalApproverUpdateRequest(user_id=2 if self_approval else 1), env.user(2)
+        ApprovalApproverUpdateRequest(user_id=new_approver), env.user(submitter)
     )
     calls = [call.args for call in sender.await_args_list]
     notifications = [(user, event) for user, event in calls if event["type"] == "notification"]
     updates = [user for user, event in calls if event["type"] == "notification_update"]
     assert len(notifications) == 1
     recipient, event = notifications[0]
-    assert recipient == (4 if self_approval else 1)
+    assert recipient == (4 if self_approval else 2)
     assert event["data"]["type"] == ("DOCUMENT_CHANGE" if self_approval else "APPROVAL_REQUEST")
     assert result.status == (ApprovalStatus.APPROVED if self_approval else ApprovalStatus.PENDING)
     # 이전 승인권자(PM, user 1)의 요청 알림은 닫히고 목록 갱신 신호를 받는다.
@@ -349,8 +462,24 @@ async def test_changing_approver_delivers_request_or_immediate_impact(env, monke
             Notification.type == NotificationType.APPROVAL_REQUEST,
         )
     ).all()
-    unread = [n for n in requests if n.is_read == YN.N]
-    assert len(unread) == (0 if self_approval else 1)
+    unread = [n.to_user_id for n in requests if n.is_read == YN.N]
+    assert unread == ([] if self_approval else [102])
+
+
+@pytest.mark.asyncio
+async def test_changing_to_same_approver_is_rejected(env, monkeypatch):
+    started = await analyzed(env, 3, 101, 10)
+    response = await service.request_document_approval(
+        env.db, started.version_id,
+        ApprovalRequest(teams=["team 20"], excludeReason="", summaryOverride="요약"), env.user(3)
+    )
+    sender = AsyncMock(return_value=1)
+    monkeypatch.setattr(notification_service.manager, "send_to_user", sender)
+    with pytest.raises(ConflictError, match="이미 지정된 승인권자"):
+        await service.update_approval_request_approver(
+            env.db, response.approval_id, ApprovalApproverUpdateRequest(user_id=1), env.user(3)
+        )
+    sender.assert_not_awaited()
 
 
 def existing_document(env, *, team_id=10, skip=False):
@@ -593,7 +722,7 @@ async def test_analysis_snapshot_is_saved_with_submission(env, mode, override):
         "upload_id": record["upload_id"],
         "file_size": record["file_size"],
         "original_filename": record["original_filename"],
-        **{key: record["result"][key] for key in ("parser", "overwrite", "warnings", "pii", "placeholder")},
+        **{key: record["result"][key] for key in ("parser", "overwrite", "warnings", "pii", "minor", "placeholder")},
         "content": None,
         "notification_targets": {
             "project_id": 1, "team_ids": [20], "summary": "\n".join(expected_summary)
@@ -986,3 +1115,54 @@ async def test_exclude_reason_is_optional_even_when_ai_checked_team_is_dropped(e
         ApprovalRequest(teams=[], excludeReason="", summaryOverride="요약"), env.user(3),
     )
     assert response.approval_id is not None
+
+
+async def _set_impact(env, analysis_id, **impact):
+    key = service._analysis_key(analysis_id)
+    record = json.loads(await env.redis.get(key))
+    record["impact"] = {"summary": [], "impactTeams": [], **impact}
+    await env.redis.set(key, json.dumps(record, ensure_ascii=False))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("override", ["", "직접 쓴 요약"])
+async def test_approval_is_rejected_while_impact_teams_are_being_judged(env, override):
+    # 판정 중에 보내면 영향 팀 0개로 확정되므로, 요약을 직접 썼어도 판정은 기다린다
+    started = await analyzed(env, 3, 102, 10, existing_document(env))
+    await _set_impact(env, started.version_id, summaryReady=True, teamsReady=False, placeholder=True)
+    before = env.session.query(DocumentApproval).count()
+
+    with pytest.raises(ConflictError, match="영향 팀 판정"):
+        await service.request_document_approval(
+            env.db, started.version_id,
+            ApprovalRequest(teams=[], excludeReason="", summaryOverride=override), env.user(3),
+        )
+    assert env.session.query(DocumentApproval).count() == before
+
+
+@pytest.mark.asyncio
+async def test_approval_waits_for_summary_unless_submitter_wrote_one(env):
+    started = await analyzed(env, 3, 102, 10, existing_document(env))
+    await _set_impact(env, started.version_id, summaryReady=False, teamsReady=True, placeholder=True)
+
+    with pytest.raises(ConflictError, match="요약"):
+        await service.request_document_approval(
+            env.db, started.version_id,
+            ApprovalRequest(teams=[], excludeReason="", summaryOverride="  \n "), env.user(3),
+        )
+    response = await service.request_document_approval(
+        env.db, started.version_id,
+        ApprovalRequest(teams=[], excludeReason="", summaryOverride="직접 쓴 요약"), env.user(3),
+    )
+    assert response.approval_id is not None
+
+
+@pytest.mark.asyncio
+async def test_minor_change_does_not_wait_for_impact(env):
+    # 경미한 변경은 팀·요약을 쓰지 않으므로 판정 상태와 관계없이 바로 반영된다
+    started = await analyzed(env, 3, 102, 10, existing_document(env))
+    await mark_minor(env, started.version_id)
+    await _set_impact(env, started.version_id, placeholder=True)
+
+    response = await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
+    assert response.approval_mode == "MINOR"

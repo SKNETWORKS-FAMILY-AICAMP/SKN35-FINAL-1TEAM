@@ -33,12 +33,7 @@ interface AnalyzingStepProps {
   analysis: VersionAnalysis | undefined
 }
 
-function AnalyzingStep({
-  fileName,
-  compareLabel,
-  isNewDocument,
-  analysis,
-}: AnalyzingStepProps) {
+function AnalyzingStep({ fileName, compareLabel, isNewDocument, analysis }: AnalyzingStepProps) {
   const status = analysis?.status ?? 'PENDING'
   const reached = STATUS_ORDER[status]
 
@@ -66,7 +61,7 @@ function AnalyzingStep({
           <i className="ri-loader-4-line animate-spin text-lg" />
         </span>
         <div className="min-w-0">
-          <h2 className="text-title text-foreground-50">
+          <h2 className="text-subtitle font-semibold text-foreground-50">
             변경 내용을 분석하고 있어요
           </h2>
           <p className="mt-0.5 text-small text-foreground-500">

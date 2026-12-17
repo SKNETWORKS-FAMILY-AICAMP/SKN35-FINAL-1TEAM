@@ -157,7 +157,7 @@ flowchart TB
     end
 
     subgraph Ops["Ops — 전 레이어 관측"]
-        LF[Langfuse]
+        LF[LangSmith<br/>챗봇 추적]
         AUD[감사·추론 로그]
         ADM[어드민]
         BEAT[Celery Beat]
@@ -203,7 +203,7 @@ flowchart TB
 | 에이전트    | LangGraph                                                                          |
 | 임베딩      | EmbeddingGemma (자체 서버 실행)                                                   |
 | AI 판정     | 플래그십 LLM, 경량 LLM(GPT-6 Luna · Decisions API), scikit-learn 경량 ML           |
-| AI 추적     | Langfuse (자체 호스팅)                                                             |
+| AI 추적     | LangSmith (챗봇 그래프·LLM·검색, 개발·시연용) · 판정은 실험 기록 파일 (12/10 결정) |
 | MCP         | Python MCP SDK                                                                     |
 
 ---

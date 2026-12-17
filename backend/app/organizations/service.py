@@ -130,23 +130,49 @@ async def get_company_users(
     )
 
 
-# 직원 권한 변경: ADMIN만 가능. ADMIN으로 지정할 수 있고, 본인과 다른 ADMIN은 바꿀 수 없음
+# ADMIN을 강등·삭제한 뒤에도 회사에 ADMIN이 1명 이상 남는지 확인
+# 회사 행을 잠가 두 ADMIN을 동시에 처리해도 ADMIN이 0명이 되지 않게 함
+async def _ensure_other_admin(db: AsyncSession, target: User) -> None:
+    await org_repo.get_company_for_update(db, target.company_id)
+
+    if await org_repo.count_active_admins(db, target.company_id, target.user_id) == 0:
+        raise ConflictError("회사에는 ADMIN이 최소 1명 있어야 합니다.")
+
+
+# 직원 권한 변경: ADMIN만 가능. 본인·다른 ADMIN도 변경 가능 (ADMIN은 최소 1명 유지)
+# 프로젝트 PM은 LIMITED로 내릴 수 없음 (PM은 MANAGER·ADMIN만)
 async def update_user_type(
     db: AsyncSession, current_user: User, user_id: int, user_type: UserLevel
 ) -> User:
     if current_user.user_type != UserLevel.ADMIN:
         raise ForbiddenError("직원 권한을 변경할 권한이 없습니다.")
 
-    if user_id == current_user.user_id:
-        raise ForbiddenError("본인 권한은 변경할 수 없습니다.")
-
     target = await org_repo.get_active_user_by_id(db, user_id)
 
     if target is None or target.company_id != current_user.company_id:
         raise NotFoundError("사용자를 찾을 수 없습니다.")
 
+    if target.user_type == user_type:
+        return target
+
     if target.user_type == UserLevel.ADMIN:
-        raise ForbiddenError("ADMIN 권한은 변경할 수 없습니다.")
+        await _ensure_other_admin(db, target)
+
+    if user_type == UserLevel.LIMITED:
+        # 종료된 프로젝트 포함, PM인 프로젝트를 한 번에 알려줌
+        pm_projects = [
+            project_name
+            for member, project_name, _ in await project_repo.get_user_memberships(
+                db, target.user_id
+            )
+            if member.role == ProjectMemberRole.PM
+        ]
+
+        if pm_projects:
+            raise ConflictError(
+                f"{target.name} 님은 다음 프로젝트의 PM이라 일반 권한으로 바꿀 수 없습니다: "
+                f"{', '.join(pm_projects)}. PM을 먼저 넘겨주세요."
+            )
 
     target.user_type = user_type
     await db.flush()
@@ -311,14 +337,11 @@ async def update_user_department(
     return target
 
 
-# 직원 삭제(비활성화): ADMIN만 가능. 본인과 다른 ADMIN은 삭제할 수 없음
+# 직원 삭제(비활성화): ADMIN만 가능. 본인·다른 ADMIN도 삭제 가능 (ADMIN은 최소 1명 유지)
 # 프로젝트 PM·팀의 마지막 PL이면 불가, 그 외에는 프로젝트 멤버에서 빼고 대기 중 초대 삭제
 async def delete_user(db: AsyncSession, current_user: User, user_id: int) -> None:
     if current_user.user_type != UserLevel.ADMIN:
         raise ForbiddenError("직원을 삭제할 권한이 없습니다.")
-
-    if user_id == current_user.user_id:
-        raise ForbiddenError("본인 계정은 삭제할 수 없습니다.")
 
     target = await org_repo.get_active_user_by_id(db, user_id)
 
@@ -326,7 +349,7 @@ async def delete_user(db: AsyncSession, current_user: User, user_id: int) -> Non
         raise NotFoundError("사용자를 찾을 수 없습니다.")
 
     if target.user_type == UserLevel.ADMIN:
-        raise ForbiddenError("ADMIN 계정은 삭제할 수 없습니다.")
+        await _ensure_other_admin(db, target)
 
     # PM이거나 팀의 마지막 PL이면 삭제 불가 (프로젝트에 PM·PL 없는 상태가 생기지 않게)
     # 직원 삭제는 모든 프로젝트에서 빼므로, 막히는 프로젝트를 한 번에 모두 알려줌
@@ -336,10 +359,13 @@ async def delete_user(db: AsyncSession, current_user: User, user_id: int) -> Non
     for member, project_name, team_name in memberships:
         if member.role == ProjectMemberRole.PM:
             blockers.append(f"{project_name}(PM)")
-        elif (
-            member.role == ProjectMemberRole.PL
-            and await project_repo.count_team_pls(db, member.project_team_id) <= 1
-        ):
+        elif member.role == ProjectMemberRole.PL:
+            # 같은 팀의 PL 강등·삭제와 동시에 실행돼도 마지막 PL이 빠지지 않게 팀을 잠금
+            await project_repo.lock_project_team(db, member.project_team_id)
+
+            if await project_repo.count_team_pls(db, member.project_team_id) > 1:
+                continue
+
             blockers.append(f"{project_name} - {team_name}(마지막 PL)")
 
     if blockers:

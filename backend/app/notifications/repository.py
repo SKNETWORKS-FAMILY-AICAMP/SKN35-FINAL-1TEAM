@@ -1,12 +1,14 @@
-from sqlalchemy import select, update
+from datetime import datetime
+
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.enums import YN, ApprovalStatus, NotificationType
 from app.documents.models import Document, DocumentApproval, DocumentVersion
 from app.notifications.models import Notification
 from app.notifications.schemas import NotificationCreate, NotificationResponseValue
-from app.organizations.models import User
-from app.projects.models import Project, ProjectMember, ProjectTeam
+from app.organizations.models import User, UserStatus
+from app.projects.models import Project, ProjectMember, ProjectStatus, ProjectTeam
 
 
 async def create_notification(
@@ -136,6 +138,16 @@ def _recipient_member_ids(user_id: int, company_id: int):
     )
 
 
+def _live_approval_ids():
+    """숨긴(삭제한) 문서의 승인 ID는 뺀다. 그 문서의 버전 화면은 404라 알림을 열어도 갈 곳이 없다."""
+    return (
+        select(DocumentApproval.approval_id)
+        .join(DocumentVersion, DocumentVersion.version_id == DocumentApproval.version_id)
+        .join(Document, Document.document_id == DocumentVersion.document_id)
+        .where(Document.is_deleted == YN.N)
+    )
+
+
 async def list_notifications(
     db: AsyncSession,
     *,
@@ -146,18 +158,52 @@ async def list_notifications(
     offset: int,
 ) -> list[Notification]:
     statement = select(Notification).where(
-        Notification.to_user_id.in_(_recipient_member_ids(user_id, company_id))
+        Notification.to_user_id.in_(_recipient_member_ids(user_id, company_id)),
+        Notification.approval_id.in_(_live_approval_ids()),
     )
     if unread_only:
         statement = statement.where(Notification.is_read == YN.N)
     result = await db.scalars(
+        # 리마인드된 알림은 리마인드 시각 기준으로 다시 맨 위에 올라온다.
         statement.order_by(
-            Notification.created_at.desc(), Notification.notification_id.desc()
+            func.coalesce(Notification.reminded_at, Notification.created_at).desc(),
+            Notification.notification_id.desc(),
         )
         .limit(limit)
         .offset(offset)
     )
     return list(result)
+
+
+async def _update_own_notification(
+    db: AsyncSession,
+    *,
+    notification_id: int,
+    user_id: int,
+    company_id: int,
+    kind: NotificationType,
+    values: dict,
+) -> Notification | None:
+    """내 알림이면서 지정한 종류일 때만 갱신한다. 소유권·유형 확인과 갱신을 한 쿼리로 처리한다."""
+    updated_id = await db.scalar(
+        update(Notification)
+        .where(
+            Notification.notification_id == notification_id,
+            Notification.to_user_id.in_(_recipient_member_ids(user_id, company_id)),
+            Notification.type == kind,
+            Notification.approval_id.in_(_live_approval_ids()),
+        )
+        .values(**values)
+        .returning(Notification.notification_id)
+    )
+    if updated_id is None:
+        return None
+    # column_property(version_id)까지 다시 읽는다.
+    return await db.scalar(
+        select(Notification)
+        .where(Notification.notification_id == updated_id)
+        .execution_options(populate_existing=True)
+    )
 
 
 async def respond_to_notification(
@@ -168,23 +214,14 @@ async def respond_to_notification(
     company_id: int,
     response: NotificationResponseValue,
 ) -> Notification | None:
-    # 소유권·유형 확인과 응답/읽음 갱신을 한 쿼리로 처리한다.
-    updated_id = await db.scalar(
-        update(Notification)
-        .where(
-            Notification.notification_id == notification_id,
-            Notification.to_user_id.in_(_recipient_member_ids(user_id, company_id)),
-            Notification.type == NotificationType.DOCUMENT_CHANGE,
-        )
-        .values(response=response, is_read=YN.Y)
-        .returning(Notification.notification_id)
-    )
-    if updated_id is None:
-        return None
-    return await db.scalar(
-        select(Notification)
-        .where(Notification.notification_id == updated_id)
-        .execution_options(populate_existing=True)
+    """영향 팀 알림만 응답할 수 있고, 응답하면 읽음이 된다."""
+    return await _update_own_notification(
+        db,
+        notification_id=notification_id,
+        user_id=user_id,
+        company_id=company_id,
+        kind=NotificationType.DOCUMENT_CHANGE,
+        values={"response": response, "is_read": YN.Y},
     )
 
 
@@ -192,29 +229,29 @@ async def mark_notification_read(
     db: AsyncSession, *, notification_id: int, user_id: int, company_id: int
 ) -> Notification | None:
     """승인 결과 알림만 열람으로 읽음 처리한다. 변경 알림은 응답 버튼으로만 읽음이 된다."""
-    updated_id = await db.scalar(
-        update(Notification)
-        .where(
-            Notification.notification_id == notification_id,
-            Notification.to_user_id.in_(_recipient_member_ids(user_id, company_id)),
-            Notification.type == NotificationType.APPROVAL_RESULT,
+    return await _update_own_notification(
+        db,
+        notification_id=notification_id,
+        user_id=user_id,
+        company_id=company_id,
+        kind=NotificationType.APPROVAL_RESULT,
+        values={"is_read": YN.Y},
+    )
+
+
+async def get_submitter_user_id(db: AsyncSession, approval_id: int) -> int | None:
+    """승인 건 제출자의 활성 user_id (웹소켓 전송용)."""
+    return await db.scalar(
+        select(ProjectMember.user_id)
+        .join(
+            DocumentApproval,
+            DocumentApproval.from_user_id == ProjectMember.project_member_id,
         )
-        .values(is_read=YN.Y)
-        .returning(Notification.notification_id)
-    )
-    if updated_id is None:
-        return None
-    return await db.scalar(
-        select(Notification)
-        .where(Notification.notification_id == updated_id)
-        .execution_options(populate_existing=True)
-    )
-
-
-async def get_submitter_member_id(db: AsyncSession, approval_id: int) -> int | None:
-    return await db.scalar(
-        select(DocumentApproval.from_user_id).where(
-            DocumentApproval.approval_id == approval_id
+        .join(User, User.user_id == ProjectMember.user_id)
+        .where(
+            DocumentApproval.approval_id == approval_id,
+            ProjectMember.is_deleted == YN.N,
+            User.is_deleted == YN.N,
         )
     )
 
@@ -237,6 +274,12 @@ async def list_sent_approvals(
                 ),
                 DocumentApproval.status == ApprovalStatus.APPROVED,
                 Document.is_deleted == YN.N,
+                # 영향 팀이 1개 이상인 건만. 페이지 크기가 맞도록 limit 전에 DB에서 거른다.
+                DocumentVersion.analysis_metadata[
+                    ("notification_targets", "team_ids", 0)
+                ]
+                .as_integer()
+                .is_not(None),
             )
             .order_by(
                 DocumentApproval.decided_at.desc(), DocumentApproval.approval_id.desc()
@@ -273,6 +316,24 @@ async def list_change_responses(db: AsyncSession, approval_ids: list[int]):
     ).all()
 
 
+async def get_my_change_notification(
+    db: AsyncSession, *, approval_id: int, user_id: int, company_id: int
+):
+    """이 승인 건에서 조회자가 받은 변경 알림 (notification_id, response). 없으면 None."""
+    return (
+        await db.execute(
+            select(Notification.notification_id, Notification.response)
+            .where(
+                Notification.approval_id == approval_id,
+                Notification.type == NotificationType.DOCUMENT_CHANGE,
+                Notification.to_user_id.in_(_recipient_member_ids(user_id, company_id)),
+            )
+            .order_by(Notification.notification_id.desc())
+            .limit(1)
+        )
+    ).first()
+
+
 async def get_team_names(db: AsyncSession, team_ids: set[int]) -> dict[int, str]:
     if not team_ids:
         return {}
@@ -282,3 +343,60 @@ async def get_team_names(db: AsyncSession, team_ids: set[int]) -> dict[int, str]
         )
     )
     return {team_id: name for team_id, name in rows.all()}
+
+
+async def claim_due_reminders(
+    db: AsyncSession, created_before: datetime, now: datetime, limit: int
+):
+    """응답 없이 created_before 전에 만든 변경 알림을 골라 reminded_at=now로 표시하고 수신자 user_id를 돌려준다.
+
+    UPDATE 조건에 reminded_at IS NULL을 다시 걸어, 작업이 겹쳐 돌아도 같은 알림을 두 번 보내지 않는다.
+    끝난 프로젝트·삭제된 멤버·비활성 사용자, 그리고 같은 문서에 더 새 버전이 승인돼
+    HEAD가 아니게 된 버전의 알림은 보내지 않는다 (알림은 남아 응답은 할 수 있다).
+    """
+    due = (
+        select(Notification.notification_id)
+        .join(ProjectMember, ProjectMember.project_member_id == Notification.to_user_id)
+        .join(User, User.user_id == ProjectMember.user_id)
+        .join(Project, Project.project_id == Notification.project_id)
+        .join(DocumentApproval, DocumentApproval.approval_id == Notification.approval_id)
+        .join(
+            Document,
+            (Document.head_version_id == DocumentApproval.version_id)
+            & (Document.project_id == Notification.project_id),
+        )
+        .where(
+            Notification.type == NotificationType.DOCUMENT_CHANGE,
+            Notification.response.is_(None),
+            Notification.reminded_at.is_(None),
+            Notification.created_at <= created_before,
+            ProjectMember.is_deleted == YN.N,
+            User.is_deleted == YN.N,
+            User.status == UserStatus.ACTIVE,
+            Project.status == ProjectStatus.START,
+            Document.is_deleted == YN.N,
+        )
+        .order_by(Notification.notification_id)
+        .limit(limit)
+    )
+    ids = list(await db.scalars(due))
+    if not ids:
+        return []
+    claimed = list(
+        await db.scalars(
+            update(Notification)
+            .where(Notification.notification_id.in_(ids), Notification.reminded_at.is_(None))
+            .values(reminded_at=now)
+            .returning(Notification.notification_id)
+        )
+    )
+    if not claimed:
+        return []
+    # 리마인드는 사용자별 건수로 한 번만 알린다: user_id 목록(알림 수만큼 중복)을 돌려준다.
+    return list(
+        await db.scalars(
+            select(ProjectMember.user_id)
+            .join(Notification, Notification.to_user_id == ProjectMember.project_member_id)
+            .where(Notification.notification_id.in_(claimed))
+        )
+    )

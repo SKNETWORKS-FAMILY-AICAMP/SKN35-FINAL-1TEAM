@@ -1,5 +1,6 @@
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.core.types import INT4_MAX, Id
 from app.organizations.models import UserLevel, UserStatus
 
 
@@ -31,13 +32,22 @@ NO_DEPARTMENT = "none"
 
 # 회사 직원 목록 query: 페이지 + 검색 조건 (보낸 조건만 적용)
 class CompanyUsersQuery(BaseModel):
-    page: int = Field(default=1, ge=1)
+    page: int = Field(default=1, ge=1, le=INT4_MAX)
     size: int = Field(default=DEFAULT_USER_PAGE_SIZE, ge=1, le=MAX_USER_PAGE_SIZE)
     # 부서 id, 또는 "none"(부서 없음)
     dept_id: str | None = Field(default=None, pattern=r"^([1-9][0-9]*|none)$")
     # 이름·이메일 부분 일치
     q: str | None = Field(default=None, max_length=100)
     user_type: list[UserLevel] = Field(default_factory=list)
+
+    # DB id 범위(INTEGER)를 넘는 부서 id는 조회 전에 막음
+    @field_validator("dept_id")
+    @classmethod
+    def check_dept_id_range(cls, v: str | None) -> str | None:
+        if v is not None and v != NO_DEPARTMENT and int(v) > INT4_MAX:
+            raise ValueError("올바르지 않은 부서입니다.")
+
+        return v
 
     @field_validator("q")
     @classmethod
@@ -159,7 +169,7 @@ class CompanyUpdateRequest(BaseModel):
 
 # 직원 부서 이동 api request
 class UserDepartmentUpdateRequest(BaseModel):
-    dept_id: int = Field(gt=0)
+    dept_id: Id
 
 
 # 엑셀 일괄 등록: 행 하나의 검증 결과 (errors가 비어 있으면 등록 가능)

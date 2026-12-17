@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router'
 
-import { documentQueries } from '../api/documents'
+import { documentPath, documentQueries } from '../api/documents'
 
 interface RecentUpdatesProps {
   projectId: number
@@ -13,33 +13,34 @@ interface RecentUpdatesProps {
 // PM·PMO 는 승인권자로 지정된 건만 알림을 받고, 나머지 변경은 여기서 본다 (알림 피로 방지)
 function RecentUpdates({ projectId, limit = 5, className = '' }: RecentUpdatesProps) {
   const { data: documents = [] } = useQuery(documentQueries.list(projectId))
-  const recent = [...documents]
-    .sort((a, b) => b.updatedAtTime - a.updatedAtTime)
-    .slice(0, limit)
+  const recent = [...documents].sort((a, b) => b.updatedAtTime - a.updatedAtTime).slice(0, limit)
 
   return (
     <section className={className}>
-      <div className="flex items-baseline justify-between gap-3">
-        <h2 className="text-title font-normal tracking-[-0.02em] text-foreground-50">
-          최근 업데이트
-        </h2>
-        <span className="text-small text-foreground-500">최근 {recent.length}건</span>
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="text-subtitle font-semibold text-foreground-50">최근 업데이트</h2>
+        <Link
+          to="/documents"
+          className="flex cursor-pointer items-center gap-0.5 whitespace-nowrap text-small text-foreground-400 transition hover:text-primary-300"
+        >
+          전체 보기 <i className="ri-arrow-right-s-line" />
+        </Link>
       </div>
       {recent.length === 0 ? (
-        <p className="mt-3 text-body text-foreground-500">아직 승인된 문서가 없습니다.</p>
+        <p className="mt-4 text-body text-foreground-500">승인된 문서가 없습니다.</p>
       ) : (
-        <ul className="mt-3">
+        <ul className="mt-2">
           {recent.map((doc) => (
             <li key={doc.id} className="border-b border-background-800/70 last:border-0">
               <Link
-                to={`/documents/${doc.id}`}
-                className="flex cursor-pointer items-center justify-between gap-4 py-4 transition hover:text-primary-200"
+                to={documentPath(doc)}
+                className="group flex cursor-pointer items-center justify-between gap-4 py-3"
               >
                 <span className="min-w-0">
-                  <span className="block truncate text-lead text-foreground-200">
+                  <span className="block truncate text-body text-foreground-100 transition group-hover:text-primary-200">
                     {doc.name} <span className="text-foreground-600">v{doc.version}</span>
                   </span>
-                  <span className="mt-1 block truncate text-small text-foreground-600">
+                  <span className="mt-0.5 block truncate text-small text-foreground-500">
                     {doc.team} · {doc.updatedAt}
                     {doc.summary && ` · ${doc.summary}`}
                   </span>

@@ -122,7 +122,12 @@ async def refresh(db: AsyncSession, refresh_token: str | None) -> tuple[str, str
     access_token = create_access_token(user.user_id)
     new_refresh_token = create_refresh_token(user.user_id)
 
-    await user_repo.update_refresh_token(db, user, hash_token(new_refresh_token))
+    # 확인과 교체 사이에 다른 요청이 먼저 바꿨으면 실패 처리
+    # (둘 다 성공하면 DB에는 하나만 남아 쿠키와 어긋나고, 다음 재발급에서 로그아웃됨)
+    if not await user_repo.rotate_refresh_token(
+        db, user.user_id, hash_token(refresh_token), hash_token(new_refresh_token)
+    ):
+        raise UnauthorizedError("다시 로그인 해주세요.")
 
     return access_token, new_refresh_token
 
