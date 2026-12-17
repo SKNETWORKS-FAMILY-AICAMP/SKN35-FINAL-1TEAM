@@ -432,6 +432,32 @@ export const reviewView: ChangeView = {
     },
   ],
   skipped_after: 9,
+  meta: [
+    {
+      id: 'n1',
+      type: 'modified',
+      before: '항목: 작성자  |  내용: 김기획',
+      after: '항목: 작성자  |  내용: 홍길동',
+      location: '1쪽 > 표 1',
+      moved_from: null,
+      trivial: false,
+      segments: [],
+      cells: [{ column: '작성자', old: '김기획', new: '홍길동' }],
+      ...changedBy,
+    },
+    {
+      id: 'n2',
+      type: 'added',
+      before: null,
+      after: '버전: v2  |  일자: 2026-11-23  |  변경 내용: 무료배송 기준 금액 상향  |  작성자: 홍길동',
+      location: '2쪽 > 개정 이력',
+      moved_from: null,
+      trivial: false,
+      segments: [],
+      cells: [],
+      ...changedBy,
+    },
+  ],
 }
 
 export const documentReview: DocumentReview = {

@@ -59,6 +59,8 @@ export interface DiffHunk {
 export interface ChangeView {
   hunks: DiffHunk[]
   skipped_after: number
+  // 표지·개정 이력 변경 (문서 정보). 문맥 없이 바뀐 것만. 변경 요약·건수에는 넣지 않는다
+  meta?: ParagraphDiff[]
 }
 
 // 기획서 5-1: 읽음 표시 용도. 어느 쪽을 눌러도 팀별 읽음 카운트가 올라간다

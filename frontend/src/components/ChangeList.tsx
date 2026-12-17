@@ -3,7 +3,14 @@ import { useState } from 'react'
 import type { ChangeRow } from '../api/documents'
 import { MarkedParts, MarkedPlain } from './ChangeMarks'
 import { parseMarks } from './markedText'
-import Line, { DiffHeader, SplitLegend, SplitRow } from './DiffLine'
+import Line, {
+  ChangeBadge,
+  ChangeHeader,
+  type ChangeTone,
+  DIFF_CARD,
+  SplitLegend,
+  SplitRow,
+} from './DiffLine'
 import { wordDiff } from './wordDiff'
 
 // 문서 업로드 화면의 변경 목록. 코드 리뷰 diff 처럼 위치별 머리줄 + 왼쪽 이전 / 오른쪽 이후로 나란히 보여 준다.
@@ -107,14 +114,36 @@ function groupByLocation(rows: ChangeRow[]): Group[] {
   return groups
 }
 
-function groupLabel(rows: ChangeRow[]) {
-  const counts = new Map<string, number>()
+const KIND_TONE: Record<string, ChangeTone> = { 추가: 'add', 삭제: 'del', 수정: 'mod' }
+
+// 묶음 안 유형별 건수 ('삭제 2', '수정'). 값이 그대로인 칸은 세지 않는다
+function groupLabels(rows: ChangeRow[]) {
+  const counts = new Map<string, { n: number; tone: ChangeTone }>()
   for (const row of rows) {
     if (isSameValue(row)) continue
     const label = row.유형
-    counts.set(label, (counts.get(label) ?? 0) + 1)
+    const tone = KIND_TONE[changeKind(row)] ?? 'neutral' // 이동은 중립색
+    counts.set(label, { n: (counts.get(label)?.n ?? 0) + 1, tone })
   }
-  return [...counts].map(([label, n]) => (n > 1 ? `${label} ${n}` : label)).join(' · ')
+  return [...counts].map(([label, { n, tone }]) => ({
+    text: n > 1 ? `${label} ${n}` : label,
+    tone,
+  }))
+}
+
+// 묶음 머리줄: 유형별 배지 + 위치
+function GroupHeader({ group }: { group: Group }) {
+  const labels = groupLabels(group.rows)
+  return (
+    <ChangeHeader
+      location={group.location}
+      badges={labels.map((l) => (
+        <ChangeBadge key={l.text} tone={l.tone}>
+          {l.text}
+        </ChangeBadge>
+      ))}
+    />
+  )
 }
 
 const INITIAL_GROUPS = 12
@@ -152,27 +181,28 @@ function ChangeList({ rows }: { rows: ChangeRow[] }) {
   return (
     <div className="@container border-t border-background-700/60">
       <SplitLegend oldLabel="이전" newLabel="올린 파일" hint="바뀐 글자만 색으로 표시" />
-      {visible.map((group, i) => (
-        <section key={`${group.location}-${i}`} aria-label={group.location}>
-          <DiffHeader location={group.location} extra={groupLabel(group.rows)} />
-          <div className="divide-y divide-background-700/40 border-b border-background-700/60">
+      {/* 위치 묶음마다 카드로 나누고 사이를 띄운다 (묶음이 많아도 경계가 보이게) */}
+      <div className="space-y-3 p-4">
+        {visible.map((group, i) => (
+          <section key={`${group.location}-${i}`} aria-label={group.location} className={DIFF_CARD}>
+            <GroupHeader group={group} />
             {group.rows.map((row, j) => (
               <div key={`${row.항목}-${j}`}>
                 <ChangeLines row={row} />
               </div>
             ))}
-          </div>
-        </section>
-      ))}
-      {hidden > 0 && (
-        <button
-          type="button"
-          onClick={() => setExpanded(true)}
-          className="flex w-full cursor-pointer items-center justify-center gap-1 py-3 text-small text-foreground-400 transition hover:bg-background-800/40 hover:text-foreground-100"
-        >
-          <i className="ri-arrow-down-s-line text-body" /> 나머지 {hidden}곳 더 보기
-        </button>
-      )}
+          </section>
+        ))}
+        {hidden > 0 && (
+          <button
+            type="button"
+            onClick={() => setExpanded(true)}
+            className="flex w-full cursor-pointer items-center justify-center gap-1 rounded-lg border border-dashed border-background-600/70 py-2.5 text-small text-foreground-400 transition hover:bg-background-800/40 hover:text-foreground-100"
+          >
+            <i className="ri-arrow-down-s-line text-body" /> 나머지 {hidden}곳 더 보기
+          </button>
+        )}
+      </div>
     </div>
   )
 }
