@@ -170,7 +170,7 @@ async def review_progress(db, user, analysis_id, *, can_read):
                 "analysis_id": analysis_id,
                 "teams": [team.name for team in review.impact.impactTeams if team.checked],
             },
-            "optional_fields": ["exclude_reason", "summary_override"],
+            "optional_fields": ["exclude_reason", "summary_override", "confirm_no_impact"],
             "policy": "사용자가 승인 요청을 지시한 경우 호출합니다. 제안된 영향 팀을 확인하고 부분 실패가 있으면 issues를 안내합니다. 자기 승인·승인 생략·경미한 변경은 즉시 반영될 수 있습니다.",
         }
     return data

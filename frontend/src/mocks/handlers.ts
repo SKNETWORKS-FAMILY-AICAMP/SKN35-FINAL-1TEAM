@@ -873,6 +873,49 @@ export const implementedHandlers = [
       placeholder: true,
     })
   }),
+  // 승인권자의 영향 팀 수정 (승인 대기 중)
+  http.put<{ approvalId: string }, { teams: string[]; reason: string }>(
+    `${API}/documents/approval-request/:approvalId/impact-teams`,
+    async ({ request }) => {
+      const member = getMockMember(request)
+      if (member && !canApproveAsMock(member)) return forbidden()
+      const { teams, reason } = await request.json()
+      const before = documentReview.teams.map((t) => t.name)
+      documentReview.teams = teams.map(
+        (name) =>
+          documentReview.teams.find((t) => t.name === name) ?? {
+            name,
+            reason: '승인권자가 추가',
+            confidence: '보통',
+            state: 'pending',
+            by: '',
+            response: null,
+            read: 0,
+            total: membersOf(1).filter(
+              (m) => projectTeams.find((t) => t.project_team_id === m.project_team_id)?.name === name,
+            ).length,
+          },
+      )
+      // 사람이 고친 기록은 추론 로그에 남는다
+      auditLogs.unshift({
+        id: `a-${Date.now()}`,
+        at: new Date().toISOString(),
+        actor: member?.name ?? '승인권자',
+        category: 'AI',
+        action: '영향 팀 수정 (승인권자)',
+        target: `${documentReview.name} ${documentReview.candidateVersion}`,
+        detail: reason || '사유 없음',
+        flag: null,
+        ai: {
+          suggested: before,
+          added: teams.filter((t) => !before.includes(t)),
+          removed: before.filter((t) => !teams.includes(t)),
+          reason,
+        },
+      })
+      return HttpResponse.json({ approval_id: 0, version_id: 0, teams, added: [], removed: [] })
+    },
+  ),
   http.post<{ versionId: string }>(
     `${API}/documents/approval-request/:versionId`,
     async ({ params }) => {
@@ -1108,49 +1151,6 @@ export const pendingHandlers = [
     },
   ),
 
-
-  http.put<{ docId: string }, { teams: string[]; reason: string }>(
-    `${API}/documents/:docId/impact-teams`,
-    async ({ request }) => {
-      const member = getMockMember(request)
-      if (member && !canApproveAsMock(member)) return forbidden()
-      const { teams, reason } = await request.json()
-      const before = documentReview.teams.map((t) => t.name)
-      documentReview.teams = teams.map(
-        (name) =>
-          documentReview.teams.find((t) => t.name === name) ?? {
-            name,
-            reason: '승인권자가 추가',
-            confidence: '보통',
-            state: 'pending',
-            by: '',
-            response: null,
-            read: 0,
-            total: membersOf(1).filter(
-              (m) => projectTeams.find((t) => t.project_team_id === m.project_team_id)?.name === name,
-            ).length,
-          },
-      )
-      // 사람이 고친 기록은 추론 로그에 남는다
-      auditLogs.unshift({
-        id: `a-${Date.now()}`,
-        at: new Date().toISOString(),
-        actor: member?.name ?? '승인권자',
-        category: 'AI',
-        action: '영향 팀 수정 (승인권자)',
-        target: `${documentReview.name} ${documentReview.candidateVersion}`,
-        detail: reason || '사유 없음',
-        flag: null,
-        ai: {
-          suggested: before,
-          added: teams.filter((t) => !before.includes(t)),
-          removed: before.filter((t) => !teams.includes(t)),
-          reason,
-        },
-      })
-      return noContent()
-    },
-  ),
 
   http.post<never, AskAssistantRequest>(`${API}/assistant/ask`, async ({ request }) => {
     const { question } = await request.json()

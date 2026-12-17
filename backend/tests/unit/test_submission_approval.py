@@ -42,6 +42,7 @@ from app.documents.models import (
     Document,
     DocumentApproval,
     DocumentVersion,
+    VersionTeamImpact,
 )
 from app.documents.router import router
 from app.documents.schemas import (
@@ -50,6 +51,7 @@ from app.documents.schemas import (
     DocumentAnalysisRequest,
     DocumentAnalysisResult,
     DocumentImpactResult,
+    ImpactTeamsUpdateRequest,
 )
 from app.notifications import repository as notification_repo
 from app.notifications import service as notification_service
@@ -1155,6 +1157,219 @@ async def test_approval_waits_for_summary_unless_submitter_wrote_one(env):
         ApprovalRequest(teams=[], excludeReason="", summaryOverride="직접 쓴 요약"), env.user(3),
     )
     assert response.approval_id is not None
+
+
+FAILED_IMPACT = {
+    "summary": ["요약"], "summaryReady": True, "teamsReady": True, "teamsError": "failed", "placeholder": False,
+    "impactTeams": [{"name": "team 20", "checked": False, "confidence": None, "reason": ""}],
+}
+
+
+@pytest.mark.asyncio
+async def test_failed_judgment_needs_teams_or_explicit_no_impact(env):
+    # 판정이 실패하면 AI 제안이 없다. 팀 0개로 보내려면 '영향 팀 없음'을 직접 확인해야 한다
+    started = await analyzed(env, 3, 102, 10, existing_document(env))
+    await _set_impact(env, started.version_id, **FAILED_IMPACT)
+
+    with pytest.raises(ConflictError, match="영향 팀 없음"):
+        await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
+    response = await service.request_document_approval(
+        env.db, started.version_id,
+        ApprovalRequest(teams=[], excludeReason="", summaryOverride="", confirmNoImpact=True), env.user(3),
+    )
+    assert response.approval_id is not None
+
+
+@pytest.mark.asyncio
+async def test_failed_judgment_accepts_teams_chosen_by_submitter(env):
+    started = await analyzed(env, 3, 102, 10, existing_document(env))
+    await _set_impact(env, started.version_id, **FAILED_IMPACT)
+
+    response = await service.request_document_approval(
+        env.db, started.version_id,
+        ApprovalRequest(teams=["team 20"], excludeReason="", summaryOverride=""), env.user(3),
+    )
+    assert response.approval_id is not None
+
+
+@pytest.mark.asyncio
+async def test_retry_failed_judgment_requeues_and_is_limited(env):
+    started = await analyzed(env, 3, 102, 10, existing_document(env))
+    key = service._analysis_key(started.version_id)
+    await _set_impact(env, started.version_id, **FAILED_IMPACT)
+    record = json.loads(await env.redis.get(key))
+    record["impact_log"] = {"judge_error": "ValueError", "summary": {"calls": 1}}
+    await env.redis.set(key, json.dumps(record, ensure_ascii=False))
+    env.sent.clear()
+
+    impact = await service.retry_document_impact(env.db, started.version_id, env.user(3))
+
+    assert impact.teamsReady is False and impact.teamsError is None and impact.impactTeams == []
+    assert impact.summary == ["요약"]  # 요약은 그대로 둔다
+    assert env.sent == [("impact.judge", (started.version_id,))]
+    record = json.loads(await env.redis.get(key))
+    assert record["impact_retries"] == 1 and record["impact_retried_at"]
+    assert record["impact_log"] == {"summary": {"calls": 1}}  # 지난 실패 표시는 지운다
+
+    # 판정 중에는 다시 시도할 실패가 없다
+    with pytest.raises(ConflictError, match="실패가 없습니다"):
+        await service.retry_document_impact(env.db, started.version_id, env.user(3))
+
+    # 상한(2번)을 넘으면 직접 고르게 한다
+    await _set_impact(env, started.version_id, **FAILED_IMPACT)
+    record = json.loads(await env.redis.get(key))
+    record["impact_retries"] = service.IMPACT_RETRY_LIMIT
+    await env.redis.set(key, json.dumps(record, ensure_ascii=False))
+    with pytest.raises(ConflictError, match="직접 선택"):
+        await service.retry_document_impact(env.db, started.version_id, env.user(3))
+
+
+@pytest.mark.asyncio
+async def test_retry_is_refused_when_llm_is_not_configured_or_after_request(env):
+    started = await analyzed(env, 3, 102, 10, existing_document(env))
+    await _set_impact(env, started.version_id, **{**FAILED_IMPACT, "teamsError": "not_configured"})
+    with pytest.raises(ConflictError, match="설정되지 않아"):
+        await service.retry_document_impact(env.db, started.version_id, env.user(3))
+
+    await _set_impact(env, started.version_id, **FAILED_IMPACT)
+    await service.request_document_approval(
+        env.db, started.version_id,
+        ApprovalRequest(teams=["team 20"], excludeReason="", summaryOverride=""), env.user(3),
+    )
+    with pytest.raises(ConflictError, match="이미 승인 요청"):
+        await service.retry_document_impact(env.db, started.version_id, env.user(3))
+
+
+@pytest.mark.asyncio
+async def test_retry_restores_failure_when_task_cannot_be_queued(env, monkeypatch):
+    started = await analyzed(env, 3, 102, 10, existing_document(env))
+    await _set_impact(env, started.version_id, **FAILED_IMPACT)
+
+    async def broker_down(name, *args):
+        return False
+
+    monkeypatch.setattr(service, "_send_task", broker_down)
+    with pytest.raises(ServiceUnavailableError):
+        await service.retry_document_impact(env.db, started.version_id, env.user(3))
+    record = json.loads(await env.redis.get(service._analysis_key(started.version_id)))
+    assert record["impact"]["teamsError"] == "failed" and "impact_retries" not in record
+
+
+@pytest.mark.asyncio
+async def test_retry_is_only_for_the_submitter(env):
+    started = await analyzed(env, 3, 102, 10, existing_document(env))
+    await _set_impact(env, started.version_id, **FAILED_IMPACT)
+    with pytest.raises(ForbiddenError):
+        await service.retry_document_impact(env.db, started.version_id, env.user(4))
+
+
+async def _set_judged(env, analysis_id, *, affected=True):
+    """워커가 team 20을 판정해 둔 상태 (impact + impact_log.judge.teams)."""
+    await _set_impact(
+        env, analysis_id, summary=["요약"], summaryReady=True, teamsReady=True, placeholder=False,
+        impactTeams=[{"name": "team 20", "checked": affected, "confidence": "보통", "reason": "주문 API 영향"}],
+    )
+    key = service._analysis_key(analysis_id)
+    record = json.loads(await env.redis.get(key))
+    record["impact_log"] = {"judge": {
+        "model": "gpt-test", "prompt_version": "judge_v1", "prompt_hash": "abcd1234",
+        "judged_at": "2026-12-17T01:00:00+00:00", "change_locations": {"1": "4장 3번째 문단"},
+        "teams": [{"team_id": 20, "affected": affected, "confidence": "보통", "reason": "주문 API 영향",
+                   "evidence": {"change_nos": [1], "shared_entities": ["IF-008"], "reference_path": []},
+                   "source": "llm"}],
+    }}
+    await env.redis.set(key, json.dumps(record, ensure_ascii=False))
+
+
+def impact_rows(env, version_id):
+    return env.session.scalars(
+        select(VersionTeamImpact).where(VersionTeamImpact.version_id == version_id)
+        .order_by(VersionTeamImpact.impact_id)
+    ).all()
+
+
+@pytest.mark.asyncio
+async def test_approval_request_records_ai_judgment_and_submitter_choice(env):
+    started = await analyzed(env, 3, 102, 10, existing_document(env))
+    await _set_judged(env, started.version_id, affected=True)
+
+    # AI는 team 20 '있음'인데 제출자가 뺐다 → 제외 기록
+    response = await service.request_document_approval(
+        env.db, started.version_id,
+        ApprovalRequest(teams=[], excludeReason="이번엔 문구만 바뀜", summaryOverride=""), env.user(3),
+    )
+    [row] = impact_rows(env, response.version_id)
+    assert (row.project_team_id, row.ai_affected, row.ai_confidence, row.final_affected) == (20, YN.Y, "보통", YN.N)
+    assert row.decided_by == 103 and row.decided_at is not None
+    assert row.exclude_reason == "이번엔 문구만 바뀜"
+    assert (row.ai_model, row.ai_prompt_version, row.ai_prompt_hash, row.ai_source) == (
+        "gpt-test", "judge_v1", "abcd1234", "llm",
+    )
+    assert row.ai_evidence["shared_entities"] == ["IF-008"]
+    assert row.ai_evidence["change_locations"] == {"1": "4장 3번째 문단"}
+
+
+@pytest.mark.asyncio
+async def test_failed_or_minor_judgment_records_no_impact_rows(env):
+    started = await analyzed(env, 3, 102, 10, existing_document(env))
+    await _set_impact(env, started.version_id, **FAILED_IMPACT)
+    response = await service.request_document_approval(
+        env.db, started.version_id,
+        ApprovalRequest(teams=["team 20"], excludeReason="", summaryOverride=""), env.user(3),
+    )
+    assert impact_rows(env, response.version_id) == []  # 비교할 AI 제안이 없다
+
+
+@pytest.mark.asyncio
+async def test_approver_changes_impact_teams_before_approval(env, monkeypatch):
+    sender = AsyncMock(return_value=1)
+    monkeypatch.setattr(notification_service.manager, "send_to_user", sender)
+    started = await analyzed(env, 3, 102, 10, existing_document(env))
+    await _set_judged(env, started.version_id, affected=True)
+    response = await service.request_document_approval(
+        env.db, started.version_id,
+        ApprovalRequest(teams=[], excludeReason="", summaryOverride=""), env.user(3),
+    )
+
+    # 제출자·다른 사람은 못 바꾼다 (지정 승인권자만)
+    for user_id in (3, 4):
+        with pytest.raises(ForbiddenError):
+            await service.update_approval_impact_teams(
+                env.db, response.approval_id, ImpactTeamsUpdateRequest(teams=["team 20"]), env.user(user_id),
+            )
+    with pytest.raises(AppError):
+        await service.update_approval_impact_teams(
+            env.db, response.approval_id, ImpactTeamsUpdateRequest(teams=["없는 팀"]), env.user(2),
+        )
+
+    # 승인 전에도 승인권자 화면은 제출자가 고른 대상을 본다 (지금은 없음)
+    detail = await service.get_version_analysis(env.db, response.version_id, env.user(2))
+    assert detail.impact_target_teams == [] and detail.impact_teams == []
+
+    changed = await service.update_approval_impact_teams(
+        env.db, response.approval_id, ImpactTeamsUpdateRequest(teams=["team 20"]), env.user(2),
+    )
+    assert (changed.added, changed.removed) == (["team 20"], [])
+    detail = await service.get_version_analysis(env.db, response.version_id, env.user(2))
+    assert detail.impact_target_teams == ["team 20"]
+    # 제출자의 선택(제외)은 남기고, 승인권자의 추가를 새 줄로 쌓는다
+    submitter_row, approver_row = impact_rows(env, response.version_id)
+    assert (submitter_row.final_affected, submitter_row.decided_by) == (YN.N, 103)
+    assert (approver_row.final_affected, approver_row.decided_by) == (YN.Y, 102)
+    assert approver_row.ai_affected == YN.Y and approver_row.ai_model == "gpt-test"
+
+    # 승인하면 바뀐 대상(team 20 = user 4)에게 알림이 간다
+    sender.reset_mock()
+    await service.approve_document(env.db, response.approval_id, env.user(2))
+    recipients = {call.args[0] for call in sender.call_args_list
+                  if (call.args[1].get("data") or {}).get("type") == NotificationType.DOCUMENT_CHANGE.value}
+    assert recipients == {4}
+
+    # 승인 뒤에는 바꿀 수 없다
+    with pytest.raises(ConflictError):
+        await service.update_approval_impact_teams(
+            env.db, response.approval_id, ImpactTeamsUpdateRequest(teams=[]), env.user(2),
+        )
 
 
 @pytest.mark.asyncio

@@ -42,6 +42,8 @@ from app.documents.schemas import (
     DocumentSummary,
     DocumentUploadResponse,
     DocumentVersionAnalysisResult,
+    ImpactTeamsUpdateRequest,
+    ImpactTeamsUpdateResponse,
     PendingApprovalRequest,
 )
 
@@ -115,7 +117,7 @@ async def get_version_analysis(
     return await service.get_version_analysis(db, version_id, current_user)
 
 
-# 영향 팀 판정 조회 api (LLM 파이프라인 개발 후 구현 예정)
+# 영향 팀 판정 조회 api
 @router.get(
     "/document-analysis/impact/{version_id}", response_model=DocumentImpactResult
 )
@@ -123,6 +125,16 @@ async def get_document_impact_result(
     version_id: AnalysisId, db: SessionDep, current_user: CurrentUser
 ):
     return await service.get_document_impact_result(db, version_id, current_user)
+
+
+# 실패한 영향 팀 판정 다시 시도 api (제출자 본인, 승인 요청 전, 2번까지)
+@router.post(
+    "/document-analysis/impact/{version_id}/retry", response_model=DocumentImpactResult
+)
+async def retry_document_impact(
+    version_id: AnalysisId, db: SessionDep, current_user: CurrentUser
+):
+    return await service.retry_document_impact(db, version_id, current_user)
 
 
 # 문서 승인 요청 전송 api
@@ -157,6 +169,19 @@ async def update_approval_request_approver(
     body: ApprovalApproverUpdateRequest,
 ):
     return await service.update_approval_request_approver(db, approval_id, body, current_user)
+
+
+# 승인권자의 영향 팀 수정 api (승인 대기 중, 지정 승인권자만)
+@router.put(
+    "/approval-request/{approval_id}/impact-teams", response_model=ImpactTeamsUpdateResponse
+)
+async def update_approval_impact_teams(
+    approval_id: Annotated[int, Path(gt=0)],
+    db: SessionDep,
+    current_user: CurrentUser,
+    body: ImpactTeamsUpdateRequest,
+):
+    return await service.update_approval_impact_teams(db, approval_id, body, current_user)
 
 
 # 문서 승인 요청 취소 api (DB approval_id 기준)

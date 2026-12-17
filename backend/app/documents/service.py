@@ -37,6 +37,7 @@ from app.core.redis_keys import analysis_key as _analysis_key
 from app.core.redis_keys import upload_key
 from app.db.redis import redis_client
 from app.documents import repository as doc_repo
+from app.documents.models import VersionTeamImpact
 from app.documents.schemas import (
     ApprovalApproverUpdateRequest,
     ApprovalApproverUpdateResponse,
@@ -55,6 +56,8 @@ from app.documents.schemas import (
     DocumentUploadResponse,
     DocumentVersionAnalysisResult,
     DuplicateDocument,
+    ImpactTeamsUpdateRequest,
+    ImpactTeamsUpdateResponse,
     PendingApprovalRequest,
 )
 from app.notifications import service as notification_service
@@ -337,6 +340,10 @@ def _submitted_temp_key(record: dict, company_id: int) -> str:
 # 문서 파이프라인 Celery 작업 (app/worker/tasks/documents.py). 이름으로 보내서 API 프로세스는 파서·모델을 불러오지 않는다.
 PREPARE_TASK = "documents.prepare_upload"
 ANALYZE_TASK = "documents.analyze_version"
+# 영향 팀 판정 작업 (app/worker/tasks/impact.py). 판정이 실패했을 때 제출자가 다시 시도하면 다시 등록한다
+IMPACT_TASK = "impact.judge"
+# 판정 다시 시도 횟수 상한. 시간 초과는 같은 입력이면 또 넘기 쉬워서 많이 열어 두지 않는다
+IMPACT_RETRY_LIMIT = 2
 EMBED_TASK = "documents.embed_version"
 ENQUEUE_FAILED_MESSAGE = "분석을 시작하지 못했습니다. 잠시 후 다시 시도해주세요."
 
@@ -721,6 +728,9 @@ async def get_version_analysis(
     impact_teams, my_change_notification = await notification_service.get_version_impact(
         db, approval, version, document.project_id, current_user
     )
+    impact_target_teams = await notification_service.get_impact_target_names(
+        db, version, document.project_id
+    )
 
     return DocumentVersionAnalysisResult.model_validate(
         {
@@ -759,6 +769,7 @@ async def get_version_analysis(
             "placeholder": metadata.get("placeholder", False),
             "impact_teams": impact_teams,
             "my_change_notification": my_change_notification,
+            "impact_target_teams": impact_target_teams,
         }
     )
 
@@ -775,6 +786,55 @@ def _impact_ready(record: dict) -> tuple[bool, bool]:
     impact = record.get("impact") or {}
     done = impact.get("placeholder") is False
     return impact.get("summaryReady", done) is True, impact.get("teamsReady", done) is True
+
+
+def _team_impact_rows(
+    record: dict,
+    version_id: int,
+    team_ids: set[int],
+    selected_ids: set[int],
+    decided_by: int,
+    exclude_reason: str = "",
+) -> list[VersionTeamImpact]:
+    """AI 판정(워커가 impact_log.judge.teams에 남긴 팀별 원본)과 사람이 확정한 값을 팀마다 한 줄로 만든다.
+    판정이 실패했거나 LLM을 부르지 않았으면(바뀐 내용 없음 등) AI 제안이 없으므로 만들지 않는다.
+    team_ids: 지금 프로젝트의 팀 (삭제된 팀은 빼고 쓴다). exclude_reason은 AI가 '있음'인데 사람이 뺀 팀에만 둔다."""
+    if (record.get("impact") or {}).get("teamsError"):
+        return []
+    judge = (record.get("impact_log") or {}).get("judge") or {}
+    if not judge.get("teams") or not judge.get("model"):
+        return []
+    locations = judge.get("change_locations") or {}
+    judged_at = judge.get("judged_at")
+    now = datetime.now(UTC)
+    rows = []
+    for item in judge["teams"]:
+        team_id = item["team_id"]
+        if team_id not in team_ids:
+            continue
+        final = team_id in selected_ids
+        evidence = dict(item.get("evidence") or {})
+        evidence["change_locations"] = {
+            str(no): locations[str(no)] for no in evidence.get("change_nos", []) if str(no) in locations
+        }
+        rows.append(VersionTeamImpact(
+            version_id=version_id,
+            project_team_id=team_id,
+            ai_affected=YN.Y if item["affected"] else YN.N,
+            ai_confidence=item["confidence"],
+            ai_reason=item.get("reason") or None,
+            ai_evidence=evidence,
+            ai_source=item.get("source") or "llm",
+            ai_model=str(judge["model"])[:100],
+            ai_prompt_version=str(judge.get("prompt_version") or "")[:50],
+            ai_prompt_hash=str(judge.get("prompt_hash") or "")[:8],
+            ai_judged_at=datetime.fromisoformat(judged_at) if judged_at else now,
+            final_affected=YN.Y if final else YN.N,
+            decided_by=decided_by,
+            decided_at=now,
+            exclude_reason=(exclude_reason.strip() or None) if item["affected"] and not final else None,
+        ))
+    return rows
 
 
 def _final_summary(record: dict, body: ApprovalRequest) -> list[str]:
@@ -796,6 +856,52 @@ async def get_document_impact_result(db: AsyncSession, version_id: int, current_
     await get_my_project(db, current_user, record["project_id"])
     if record["result"]["status"] != AnalysisStatus.COMPLETED:
         raise ConflictError("문서 분석이 완료된 후 영향 팀 결과를 조회해주세요.")
+    return DocumentImpactResult.model_validate(record["impact"])
+
+
+async def retry_document_impact(db: AsyncSession, version_id: int, current_user: User) -> DocumentImpactResult:
+    """실패한 영향 팀 판정을 다시 등록한다. 제출자 본인만, 승인 요청 전에만, IMPACT_RETRY_LIMIT번까지.
+    LLM이 설정되지 않은 실패(not_configured)는 다시 해도 같으므로 받지 않는다."""
+    record = await _load_owned_analysis(version_id, current_user)
+    await get_my_project(db, current_user, record["project_id"])
+    # 승인 요청과 같은 잠금: 다시 시도와 승인 요청이 겹치지 않게 하고, 연속 클릭도 한 번만 등록한다
+    await doc_repo.lock_analysis_submission(db, version_id)
+    record = await _load_owned_analysis(version_id, current_user)
+    if record["result"]["status"] != AnalysisStatus.COMPLETED:
+        raise ConflictError("문서 분석이 완료된 후 영향 팀 판정을 다시 시도해주세요.")
+    if "approval_request" in record:
+        raise ConflictError("이미 승인 요청을 보낸 제출입니다.")
+    impact = record.get("impact") or {}
+    error = impact.get("teamsError")
+    if not impact.get("teamsReady") or error is None:
+        raise ConflictError("다시 시도할 영향 팀 판정 실패가 없습니다.")
+    if not impact.get("summaryReady"):
+        # 요약 작업이 아직 이 기록을 쓰는 중이면 겹쳐 쓸 수 있다. 요약(수 초)이 끝난 뒤 받는다
+        raise ConflictError("요약이 만들어진 뒤 다시 시도해주세요.")
+    if error == "not_configured":
+        raise ConflictError("영향 팀 판정 서비스가 설정되지 않아 다시 시도할 수 없습니다. 팀을 직접 선택해주세요.")
+    retries = int(record.get("impact_retries") or 0)
+    if retries >= IMPACT_RETRY_LIMIT:
+        raise ConflictError("영향 팀 판정은 더 다시 시도할 수 없습니다. 팀을 직접 선택해주세요.")
+
+    previous = json.loads(json.dumps(record))
+    record["impact"] = {
+        **impact,
+        "impactTeams": [],
+        "teamsReady": False,
+        "teamsError": None,
+        "placeholder": True,
+    }
+    record["impact_retries"] = retries + 1
+    # 멈춘 판정 정리(maintenance)가 만든 시각이 아니라 이 시각부터 재도록
+    record["impact_retried_at"] = datetime.now(UTC).isoformat()
+    log = record.get("impact_log") or {}
+    log.pop("judge_error", None)
+    record["impact_log"] = log
+    await _save_analysis(version_id, record)
+    if not await _send_task(IMPACT_TASK, version_id):
+        await _save_analysis(version_id, previous)
+        raise ServiceUnavailableError("영향 팀 판정을 다시 시작하지 못했습니다. 잠시 후 다시 시도해주세요.")
     return DocumentImpactResult.model_validate(record["impact"])
 
 
@@ -836,11 +942,12 @@ async def get_document_review_result(
         if not log.get(key):
             continue
         code = "not_configured" if log[key] == "no_api_key" else "generation_failed"
-        message = (
-            f"{label} 서비스가 설정되지 않았습니다. 관리자에게 설정을 확인해주세요."
-            if code == "not_configured"
-            else f"{label}을 완료하지 못했습니다. 대체 결과가 있으면 직접 확인해주세요."
-        )
+        if code == "not_configured":
+            message = f"{label} 서비스가 설정되지 않았습니다. 관리자에게 설정을 확인해주세요."
+        elif stage == "impact":
+            message = "영향 팀 판정을 완료하지 못했습니다. 다시 시도하거나 알림 보낼 팀을 직접 선택해주세요."
+        else:
+            message = f"{label}을 완료하지 못했습니다. 대체 결과가 있으면 직접 확인해주세요."
         result.issues.append(DocumentReviewIssue(stage=stage, code=code, message=message))
     return result
 
@@ -894,6 +1001,15 @@ async def request_document_approval(
                 if not summary_ready and not body.summaryOverride.strip():
                     raise ConflictError(
                         "요약이 만들어진 뒤 승인 요청을 보내거나 요약을 직접 작성해주세요."
+                    )
+                # 판정이 실패했으면 AI 제안이 없다. 팀 0개는 제출자가 '영향 팀 없음'을 직접 확인했을 때만 받는다
+                if (
+                    (record.get("impact") or {}).get("teamsError")
+                    and not body.teams
+                    and not body.confirmNoImpact
+                ):
+                    raise ConflictError(
+                        "영향 팀 판정이 실패했습니다. 알림 보낼 팀을 선택하거나 '영향 팀 없음'을 확인해주세요."
                     )
             upload_id = record.get("upload_id")
             if upload_id is not None:
@@ -979,6 +1095,19 @@ async def request_document_approval(
                     "notification_targets": targets.model_dump(mode="json"),
                 },
             )
+            # AI 판정과 제출자의 최종 선택을 팀마다 남긴다 (추가/제외 기록 → 다음 판정의 과거 기록)
+            if not _is_minor(record):
+                await doc_repo.add_team_impacts(
+                    db,
+                    _team_impact_rows(
+                        record,
+                        version.version_id,
+                        {team.project_team_id for team in teams},
+                        {team.project_team_id for team in teams if team.name in body.teams},
+                        member.project_member_id,
+                        body.excludeReason,
+                    ),
+                )
             skip = document.need_approval == YN.N
             self_approval = approver.project_member_id == member.project_member_id
             # 경미한 변경은 문서 설정·승인권자와 관계없이 바로 반영한다. 클라이언트 값이 아니라 워커가 저장한 분석 결과로 판단한다
@@ -1465,6 +1594,72 @@ async def _get_pending_approval(db: AsyncSession, approval_id: int, current_user
         raise ConflictError("이미 처리된 승인 요청입니다.")
 
     return document, version, approval
+
+
+async def update_approval_impact_teams(
+    db: AsyncSession,
+    approval_id: int,
+    body: ImpactTeamsUpdateRequest,
+    current_user: User,
+) -> ImpactTeamsUpdateResponse:
+    """지정 승인권자가 승인 전에 영향 팀을 바꾼다. 승인할 때 알림은 바뀐 대상(notification_targets)으로 간다.
+    바뀐 팀은 version_team_impact에 새 줄로 쌓아(decided_by = 승인권자) 제출자의 선택 기록을 지우지 않는다.
+    AI 판정 줄이 없는 팀(판정 실패 등)은 대상만 바뀌고 기록 줄은 없다."""
+    try:
+        document, version, approval = await _get_pending_approval(db, approval_id, current_user)
+        approver = await project_repo.get_project_member(db, document.project_id, current_user.user_id)
+        teams = await project_repo.get_project_teams(db, document.project_id)
+        by_name = {team.name: team.project_team_id for team in teams}
+        if len(set(body.teams)) != len(body.teams) or any(name not in by_name for name in body.teams):
+            raise AppError("프로젝트의 영향 팀을 중복 없이 선택해주세요.")
+        targets = notification_service.load_impact_targets(version, document.project_id)
+        before = set(targets.team_ids)
+        after = {by_name[name] for name in body.teams}
+        names = {team_id: name for name, team_id in by_name.items()}
+
+        if after != before:
+            metadata = dict(version.analysis_metadata or {})
+            metadata["notification_targets"] = targets.model_copy(
+                update={"team_ids": [by_name[name] for name in body.teams]}
+            ).model_dump(mode="json")
+            version.analysis_metadata = metadata  # 새 dict로 바꿔야 JSON 칸 변경이 저장된다
+
+            latest = await doc_repo.get_latest_team_impacts(db, version.version_id)
+            now = datetime.now(UTC)
+            reason = body.reason.strip() or None
+            await doc_repo.add_team_impacts(db, [
+                VersionTeamImpact(
+                    version_id=row.version_id,
+                    project_team_id=team_id,
+                    ai_affected=row.ai_affected,
+                    ai_confidence=row.ai_confidence,
+                    ai_reason=row.ai_reason,
+                    ai_evidence=row.ai_evidence,
+                    ai_source=row.ai_source,
+                    ai_model=row.ai_model,
+                    ai_prompt_version=row.ai_prompt_version,
+                    ai_prompt_hash=row.ai_prompt_hash,
+                    ai_judged_at=row.ai_judged_at,
+                    final_affected=YN.Y if team_id in after else YN.N,
+                    decided_by=approver.project_member_id,
+                    decided_at=now,
+                    exclude_reason=reason if row.ai_affected == YN.Y and team_id not in after else None,
+                )
+                for team_id in sorted(before ^ after)
+                if (row := latest.get(team_id)) is not None
+            ])
+        response = ImpactTeamsUpdateResponse(
+            approval_id=approval.approval_id,
+            version_id=version.version_id,
+            teams=list(body.teams),
+            added=sorted(names[t] for t in after - before if t in names),
+            removed=sorted(names[t] for t in before - after if t in names),
+        )
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+    return response
 
 
 async def _move_submission_to_head(document, version, company_id: int):

@@ -389,6 +389,7 @@ async def request_document_approval(
     teams: list[str],
     exclude_reason: str = "",
     summary_override: Annotated[str, Field(max_length=500)] = "",
+    confirm_no_impact: bool = False,
 ) -> CallToolResult:
     """분석한 제출본을 지정 승인권자에게 보내고 기존 헤디 승인 요청 알림을 생성한다.
 
@@ -398,6 +399,8 @@ async def request_document_approval(
     이름을 중복 없이 전달한다 (대상 없음은 []). 제외 사유는 선택이며 summary_override가 비어
     있으면 기존 AI 요약을 사용한다. 부분 실패 시 issues를 안내하고 필요한 요약을 직접 입력한다.
     자기 승인·승인 생략·경미한 변경은 웹과 동일하게 즉시 HEAD에 반영될 수 있다.
+    영향 팀 판정이 실패했으면(impact.teamsError) AI 제안이 없으므로 사용자에게 알릴 팀을 물어 teams에
+    넣는다. 사용자가 영향 팀이 없다고 직접 확인한 경우에만 teams=[]와 confirm_no_impact=true로 보낸다.
     같은 analysis_id와 같은 인자의 재시도는 기존 승인 요청을 반환하며 알림을 중복 생성하지 않는다.
     """
     async with _document_context(ctx, MCPScope.DOCUMENTS_SUBMIT) as (request, db, _):
@@ -416,6 +419,7 @@ async def request_document_approval(
                 teams=teams,
                 excludeReason=exclude_reason,
                 summaryOverride=summary_override,
+                confirmNoImpact=confirm_no_impact,
             ),
             identity.user,
         )
