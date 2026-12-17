@@ -151,13 +151,27 @@ async def review_progress(db, user, analysis_id, *, can_read):
         data.update(
             status="completed",
             stage="review",
-            message="문서 분석·영향 팀 판정·요약이 완료되었습니다. 결과를 안내하고 승인 요청 전 단계에서 멈춰주세요.",
+            message="문서 분석·영향 팀 판정·요약이 완료되었습니다. 결과를 안내하고 사용자의 승인 요청 지시가 있으면 제출 도구로 이어가세요.",
         )
     if data["status"] == "processing":
         data["next_action"] = {
             "tool": "get_document_analysis",
             "arguments": {"analysis_id": analysis_id},
             "retry_after_seconds": 2,
+        }
+    elif (
+        data["status"] in ("completed", "completed_with_errors")
+        and not review.approval_requested
+    ):
+        data["approval_submission"] = {
+            "tool": "request_document_approval",
+            "required_scope": "documents:submit",
+            "arguments": {
+                "analysis_id": analysis_id,
+                "teams": [team.name for team in review.impact.impactTeams if team.checked],
+            },
+            "optional_fields": ["exclude_reason", "summary_override"],
+            "policy": "사용자가 승인 요청을 지시한 경우 호출합니다. 제안된 영향 팀을 확인하고 부분 실패가 있으면 issues를 안내합니다. 자기 승인·승인 생략·경미한 변경은 즉시 반영될 수 있습니다.",
         }
     return data
 

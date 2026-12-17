@@ -12,9 +12,16 @@ from mcp.server.mcpserver import Context
 from mcp_types import CallToolResult, ResourceLink, TextContent, ToolAnnotations
 from pydantic import Field
 
-from app.core.enums import DocumentGrade, ProjectMemberRole
+from app.audit.documents import record_upload
+from app.core.enums import (
+    ApprovalStatus,
+    AuditChannel,
+    DocumentGrade,
+    ProjectMemberRole,
+)
 from app.core.exceptions import AppError, UnauthorizedError
 from app.documents import service
+from app.documents.schemas import ApprovalRequest
 from app.mcp import analysis as document_analysis
 from app.mcp.analysis import AnalysisParameters
 from app.mcp.attachments import AttachedFile, AttachmentURLRejected, attached_upload
@@ -183,7 +190,15 @@ async def get_document_upload_options(
                     else "documents:read",
                     "optional_fields": ["name", "document_grade"],
                 },
-                "selection_policy": "ID를 추측하지 않습니다. missing_fields의 질문을 사용자에게 전달하고 같은 upload_id로 재개합니다. processing이면 get_document_analysis로 이어서 조회하고 completed일 때만 전체 분석 완료를 안내합니다. 승인 요청은 보내지 않습니다.",
+                "approval_submission": {
+                    "tool": "request_document_approval",
+                    "required_scope": MCPScope.DOCUMENTS_SUBMIT.value,
+                    "required_fields": ["analysis_id", "teams"],
+                    "optional_fields": ["exclude_reason", "summary_override"],
+                    "approver_source": "분석 시 선택한 to_user_id (project_member_id)",
+                    "policy": "사용자가 승인 요청을 지시한 경우 호출합니다. 자기 승인·승인 생략·경미한 변경은 기존 정책에 따라 즉시 반영됩니다.",
+                },
+                "selection_policy": "ID를 추측하지 않습니다. missing_fields의 질문을 사용자에게 전달하고 같은 upload_id로 재개합니다. processing이면 get_document_analysis로 이어서 조회하고 completed일 때만 전체 분석 완료를 안내합니다. 승인 요청 지시가 있으면 결과를 확인하고 request_document_approval로 이어갑니다.",
             }
         )
 
@@ -259,13 +274,13 @@ async def upload_document(
     return await _analyze_uploaded(ctx, project_id, result.upload_id, analysis)
 
 
-async def _live_identity(request, db):
+async def _live_identity(request, db, scope=MCPScope.DOCUMENTS_UPLOAD):
     from app.mcp.server import mcp_app
 
     return await authenticate_mcp_transfer(
         db,
         request.state.mcp_identity.token_id,
-        required_scope=MCPScope.DOCUMENTS_UPLOAD,
+        required_scope=scope,
         policy=mcp_app.policy,
     )
 
@@ -342,7 +357,8 @@ async def get_document_analysis(
 
     processing이면 next_action에 따라 다시 호출한다. completed일 때 결과를 보여주고,
     completed_with_errors는 성공한 부분과 issues를 함께 안내한다. failed의 message는
-    실제 검사·분석 실패 사유다. 결과를 만들어내지 않는다. 승인 요청 도구는 호출하지 않는다.
+    실제 검사·분석 실패 사유다. 결과를 만들어내지 않는다. 조회 자체는 승인 요청을 보내지 않는다.
+    사용자가 승인 요청을 지시했다면 결과 확인 후 request_document_approval로 이어간다.
     조회는 분석을 다시 등록하지 않으며 최대 wait_seconds 동안만 기다린다.
     """
     deadline = anyio.current_time() + wait_seconds
@@ -364,6 +380,57 @@ async def get_document_analysis(
             return _result(data, is_error=data["status"] == "failed")
         # 워커를 기다리는 동안 DB 연결은 보유하지 않는다. 매 조회 때 권한을 다시 검사한다.
         await anyio.sleep(min(2, remaining))
+
+
+@_errors
+async def request_document_approval(
+    ctx: Context,
+    analysis_id: Annotated[int, Field(gt=0, le=2**52 - 1)],
+    teams: list[str],
+    exclude_reason: str = "",
+    summary_override: Annotated[str, Field(max_length=500)] = "",
+) -> CallToolResult:
+    """분석한 제출본을 지정 승인권자에게 보내고 기존 헤디 승인 요청 알림을 생성한다.
+
+    documents:submit 권한과 사용자의 승인 요청 지시가 필요하다. analysis_id는 업로드/분석
+    결과의 임시 ID이며 DB version_id가 아니다. 승인권자는 분석 시 선택한 to_user_id를 사용한다.
+    먼저 get_document_analysis로 결과를 확인한다. teams에는 사용자가 선택한 프로젝트 영향 팀
+    이름을 중복 없이 전달한다 (대상 없음은 []). 제외 사유는 선택이며 summary_override가 비어
+    있으면 기존 AI 요약을 사용한다. 부분 실패 시 issues를 안내하고 필요한 요약을 직접 입력한다.
+    자기 승인·승인 생략·경미한 변경은 웹과 동일하게 즉시 HEAD에 반영될 수 있다.
+    같은 analysis_id와 같은 인자의 재시도는 기존 승인 요청을 반환하며 알림을 중복 생성하지 않는다.
+    """
+    async with _document_context(ctx, MCPScope.DOCUMENTS_SUBMIT) as (request, db, _):
+        identity = await _live_identity(request, db, MCPScope.DOCUMENTS_SUBMIT)
+        # 업로드 권한과 제출 권한은 별개다. 기존 문서 결과의 열람 권한도 유지한다.
+        await document_analysis.review_progress(
+            db,
+            identity.user,
+            analysis_id,
+            can_read=MCPScope.DOCUMENTS_READ in identity.scopes,
+        )
+        response = await service.request_document_approval(
+            db,
+            analysis_id,
+            ApprovalRequest(
+                teams=teams,
+                excludeReason=exclude_reason,
+                summaryOverride=summary_override,
+            ),
+            identity.user,
+        )
+        await record_upload(db, identity.user, {}, response, channel=AuditChannel.MCP)
+        message = {
+            ApprovalStatus.PENDING: "지정 승인권자에게 승인 요청을 보내고 알림을 생성했습니다.",
+            ApprovalStatus.APPROVED: "문서가 승인되어 HEAD에 반영되었습니다. approval_mode를 확인해주세요.",
+        }.get(response.status, "기존 승인 요청의 현재 상태를 반환합니다.")
+        return _result(
+            {
+                **response.model_dump(mode="json"),
+                "approval_requested": True,
+                "message": message,
+            }
+        )
 
 
 @_errors
@@ -408,6 +475,7 @@ def register_tools(server: MCPServer) -> None:
         (upload_document, False),
         (analyze_uploaded_document, False),
         (get_document_analysis, True),
+        (request_document_approval, False),
         (download_document, True),
     ):
         server.add_tool(
@@ -415,7 +483,7 @@ def register_tools(server: MCPServer) -> None:
             annotations=ToolAnnotations(
                 read_only_hint=read_only,
                 destructive_hint=False,
-                idempotent_hint=read_only,
+                idempotent_hint=read_only or function is request_document_approval,
                 open_world_hint=function is upload_document,
             ),
             meta={"openai/fileParams": ["file"]}
