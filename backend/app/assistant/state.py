@@ -1,16 +1,17 @@
-"""챗봇 그래프의 상태(State)와 실행 컨텍스트(Context).
-
-- ChatState: 노드 사이를 흐르는 값. 노드는 바꿀 키만 dict로 돌려준다.
-- ChatContext: 요청마다 서버가 넣는 값 (runtime.context로 읽는다). 상태에 두지 않아서
-  LLM 출력이나 대화 이력이 사용자·프로젝트를 바꿀 수 없다. 권한은 이 값으로 DB에서만 판단한다.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Literal, TypedDict
 
-Intent = Literal["doc_qa", "change_history", "impact", "my_todo", "find_head", "out_of_scope", "greeting"]
+Intent = Literal[
+    "doc_qa",
+    "change_history",
+    "impact",
+    "my_todo",
+    "find_head",
+    "out_of_scope",
+    "greeting",
+]
 
 
 class Source(TypedDict):
@@ -23,15 +24,27 @@ class Source(TypedDict):
 
 class ChatState(TypedDict, total=False):
     question: str  # 사용자가 입력한 질문 그대로. 값 검증(verify_answer)은 이것만 근거로 인정한다
-    history: list[dict]  # 앞 대화 최근 턴 {question, answer, sources} (화면이 보낸다). 분류 LLM에만 넣는다
-    standalone_question: str  # 앞 대화를 채워 넣은 독립 질문. 검색·도구·답변은 이것을 쓴다
-    team_id: int | None  # load_context가 채운다. 이 프로젝트에서 사용자의 팀 (PM은 없을 수 있음)
+    history: list[
+        dict
+    ]  # 앞 대화 최근 턴 {question, answer, sources} (화면이 보낸다). 분류 LLM에만 넣는다
+    standalone_question: (
+        str  # 앞 대화를 채워 넣은 독립 질문. 검색·도구·답변은 이것을 쓴다
+    )
+    team_id: (
+        int | None
+    )  # load_context가 채운다. 이 프로젝트에서 사용자의 팀 (PM은 없을 수 있음)
     intent: Intent
-    intent_source: Literal["llm", "rule"]  # route_intent가 LLM으로 골랐는지, 키워드 규칙으로 대신했는지
+    intent_source: Literal[
+        "llm", "rule"
+    ]  # route_intent가 LLM으로 골랐는지, 키워드 규칙으로 대신했는지
     tool_args: dict  # db_tools 인자 (tools.base.ToolArgs). route_intent가 채운다
-    head_documents: list[str]  # 사용자가 볼 수 있는 HEAD 문서 핵심 이름 (route_intent가 채운다. 분류·재작성 LLM 입력)
+    head_documents: list[
+        str
+    ]  # 사용자가 볼 수 있는 HEAD 문서 핵심 이름 (route_intent가 채운다. 분류·재작성 LLM 입력)
     search_query: str
-    previous_results: list[dict]  # 직전 검색 결과의 문서·구간 (재작성 LLM이 무엇이 빗나갔는지 본다)
+    previous_results: list[
+        dict
+    ]  # 직전 검색 결과의 문서·구간 (재작성 LLM이 무엇이 빗나갔는지 본다)
     rewrite_failed: bool  # 재작성 LLM 실패·같은 검색어 → 재검색하지 않고 거절
     hits: list[dict]  # retrieve 결과 (ChunkHit를 dict로)
     tool_result: dict | None  # db_tools 결과 (tools.base.ToolResult)

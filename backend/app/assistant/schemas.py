@@ -12,7 +12,9 @@ class HistoryTurn(BaseModel):
 
     question: str
     answer: str
-    sources: list[str] = Field(default_factory=list)  # 그 답의 출처 문서 ("요구사항정의서 v2"). "그 문서"를 찾는 데 쓴다
+    sources: list[str] = Field(
+        default_factory=list
+    )  # 그 답의 출처 문서 ("요구사항정의서 v2"). "그 문서"를 찾는 데 쓴다
 
     @field_validator("sources")
     @classmethod

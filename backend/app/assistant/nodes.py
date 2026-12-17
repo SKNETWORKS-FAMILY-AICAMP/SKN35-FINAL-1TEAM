@@ -1,10 +1,3 @@
-"""챗봇 그래프 노드.
-
-실제 구현: load_context, db_tools, retrieve(하이브리드 검색+재랭킹), grade_docs(재랭커 점수 기준), verify_answer.
-route_intent·generate는 LLM 구조화 출력. 실패하면 키워드 규칙·원문 답(rule_answer)으로 대신한다.
-rewrite_query는 처음엔 질문 그대로, 재검색 때만 LLM이 검색어를 고쳐 쓴다.
-"""
-
 from __future__ import annotations
 
 import json
@@ -51,17 +44,28 @@ async def load_context(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
 # ── 키워드 규칙: LLM 키가 없거나 호출이 실패할 때 쓰는 의도 분류 ──
 # 키워드는 프론트 목업(mocks/data.ts assistantKnowledge)과 맞췄다. 위에서부터 먼저 맞는 것을 쓴다.
 _STUB_INTENT_KEYWORDS: tuple[tuple[Intent, tuple[str, ...]], ...] = (
-    ("out_of_scope", ("날씨", "점심")),  # 인사·감사는 rule_intent가 먼저 greeting으로 본다
+    (
+        "out_of_scope",
+        ("날씨", "점심"),
+    ),  # 인사·감사는 rule_intent가 먼저 greeting으로 본다
     ("find_head", ("최신본", "최신", "화면설계서")),
-    ("change_history", ("지난주", "이번주", "뭐 바뀐", "바뀐", "변경 이력", "최근 승인")),
+    (
+        "change_history",
+        ("지난주", "이번주", "뭐 바뀐", "바뀐", "변경 이력", "최근 승인"),
+    ),
     ("my_todo", ("확인 안", "미확인", "할 일")),
     ("impact", ("영향",)),
 )
 
 
 # 키워드 규칙: 기간·팀 범위 (LLM이 실패할 때 ToolArgs를 채운다)
-_STUB_PERIODS = (("지난주", "last_week"), ("이번주", "this_week"), ("이번 주", "this_week"),
-                 ("오늘", "today"), ("최근", "recent"))
+_STUB_PERIODS = (
+    ("지난주", "last_week"),
+    ("이번주", "this_week"),
+    ("이번 주", "this_week"),
+    ("오늘", "today"),
+    ("최근", "recent"),
+)
 
 
 def stub_tool_args(question: str) -> dict:
@@ -83,7 +87,9 @@ _GREETING_MAX_CHARS = 12  # 짧은 말만 인사로 본다 ("고마워 근데 �
 
 def rule_intent(question: str) -> Intent:
     compact = re.sub(r"[\s!.~?ㅎㅋ^]+", "", question)
-    if len(compact) <= _GREETING_MAX_CHARS and any(word in compact for word in _GREETING_WORDS):
+    if len(compact) <= _GREETING_MAX_CHARS and any(
+        word in compact for word in _GREETING_WORDS
+    ):
         return "greeting"
     for candidate, keywords in _STUB_INTENT_KEYWORDS:
         if any(keyword in question for keyword in keywords):
@@ -105,24 +111,41 @@ async def route_intent(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
     """LLM이 의도와 조회 조건을 고른다. 키가 없거나 실패하면 키워드 규칙."""
     question = state["question"]
     documents = await _head_document_names(runtime)
-    route = await llm.classify(question, documents, _history_for_prompt(state.get("history", [])))
+    route = await llm.classify(
+        question, documents, _history_for_prompt(state.get("history", []))
+    )
     if route is None:  # 키워드 규칙은 앞 대화를 쓰지 못한다: 질문 그대로
-        return {"intent": rule_intent(question), "tool_args": stub_tool_args(question), "intent_source": "rule",
-                "head_documents": documents, "standalone_question": question}
+        return {
+            "intent": rule_intent(question),
+            "tool_args": stub_tool_args(question),
+            "intent_source": "rule",
+            "head_documents": documents,
+            "standalone_question": question,
+        }
     args = {
         key: value
-        for key, value in route.model_dump(exclude={"intent", "standalone_question"}).items()
+        for key, value in route.model_dump(
+            exclude={"intent", "standalone_question"}
+        ).items()
         if value is not None
     }
-    return {"intent": route.intent, "tool_args": args, "intent_source": "llm", "head_documents": documents,
-            "standalone_question": route.standalone_question or question}
+    return {
+        "intent": route.intent,
+        "tool_args": args,
+        "intent_source": "llm",
+        "head_documents": documents,
+        "standalone_question": route.standalone_question or question,
+    }
 
 
 def _history_for_prompt(history: list[dict]) -> list[dict] | None:
     """분류 LLM에 넣는 앞 대화: 답은 짧게 자르고 출처 문서 이름을 붙인다. 없으면 None."""
     turns = [
-        {"question": turn["question"], "answer": turn["answer"][:HISTORY_PROMPT_ANSWER_CHARS],
-         **({"sources": turn["sources"]} if turn.get("sources") else {})}
+        {
+            "question": turn["question"],
+            "answer": turn["answer"][:HISTORY_PROMPT_ANSWER_CHARS],
+            **({"sources": turn["sources"]} if turn.get("sources") else {}),
+        }
         for turn in history
     ]
     return turns or None
@@ -139,13 +162,22 @@ async def rewrite_query(state: ChatState) -> dict:
     재검색 때는 처음 검색어와 빗나간 결과를 보고 LLM이 검색어를 고쳐 쓴다. 실패하거나 같은 검색어면 재검색하지 않는다."""
     attempts = state.get("retrieve_attempts", 0) + 1
     # 앞 시도의 답변 상태를 지운다 (재검색 뒤 generate가 처음부터 다시 쓴다)
-    reset = {"retrieve_attempts": attempts, "generate_attempts": 0, "feedback": [],
-             "insufficient": False, "llm_failed": False, "rewrite_failed": False}
+    reset = {
+        "retrieve_attempts": attempts,
+        "generate_attempts": 0,
+        "feedback": [],
+        "insufficient": False,
+        "llm_failed": False,
+        "rewrite_failed": False,
+    }
     if attempts == 1:
         return {**reset, "search_query": asked(state)}
     previous = state.get("search_query", asked(state))
     query = await llm.rewrite(
-        asked(state), previous, state.get("previous_results", []), state.get("head_documents", [])
+        asked(state),
+        previous,
+        state.get("previous_results", []),
+        state.get("head_documents", []),
     )
     if query is None or query == previous:
         return {**reset, "rewrite_failed": True}
@@ -156,12 +188,14 @@ PREVIOUS_RESULTS = 5  # 재작성 LLM에 넘기는 빗나간 결과 수
 
 
 async def retrieve(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
-    """HEAD 문서 하이브리드 검색 + 재랭킹. 권한(멤버·팀 내부 문서)은 검색 쿼리에서 거른다."""
+    """RAG 담당 retrieve()로 HEAD 문서 검색 (질문 나누기·하이브리드 검색·재랭킹). 권한은 검색 쿼리에서 거른다."""
     async with SessionLocal() as db:
         user = await user_repo.get_active_user_by_id(db, runtime.context.user_id)
         if user is None:
             raise ForbiddenError("사용자를 찾을 수 없습니다.")
-        hits = await search_documents(db, user, runtime.context.project_id, state["search_query"])
+    hits = await search_documents(
+        user, runtime.context.project_id, state["search_query"]
+    )
     previous_results = [
         {"doc": hit["document_name"], "section": section_label(hit.get("heading"))}
         for hit in hits[:PREVIOUS_RESULTS]
@@ -179,7 +213,11 @@ CONFIDENT_SCORE = 0.0
 
 async def grade_docs(state: ChatState) -> dict:
     """재랭커 점수로 후보 문단을 남긴다. 후보가 없으면 재검색 또는 거절."""
-    candidates = [hit for hit in state.get("hits", []) if hit.get("rerank_score", 0) >= CANDIDATE_SCORE]
+    candidates = [
+        hit
+        for hit in state.get("hits", [])
+        if hit.get("rerank_score", 0) >= CANDIDATE_SCORE
+    ]
     return {"hits": candidates, "grounded": bool(candidates)}
 
 
@@ -240,7 +278,7 @@ def _passage(hit: dict) -> str:
     text = hit["text"].strip()
     heading = (hit.get("heading") or "").strip()
     if heading and text.startswith(heading):  # 청크 본문 첫 줄이 제목 경로와 같다
-        text = text[len(heading):].strip()
+        text = text[len(heading) :].strip()
     text = " ".join(text.split())
     return text if len(text) <= PASSAGE_CHARS else text[:PASSAGE_CHARS].rstrip() + "…"
 
@@ -275,7 +313,9 @@ def passages_answer(hits: list[dict]) -> tuple[str, list[Source]]:
     for number, hit in enumerate(unique_hits(hits, ANSWER_PASSAGES), 1):
         source = _hit_source(hit)
         section = source["section"]
-        lines.append(f"{number}. {f'[{section}] ' if section else ''}{_passage(hit)} [{number}]")
+        lines.append(
+            f"{number}. {f'[{section}] ' if section else ''}{_passage(hit)} [{number}]"
+        )
         sources.append(source)
     return "\n".join(lines), sources
 
@@ -290,7 +330,11 @@ def without_internal_ids(value):
     """LLM 근거에서 DB 번호(이름이 _id로 끝나는 필드)를 뺀다. 답에 "알림 ID 55"가 나오지 않게,
     나와도 근거에 없는 값이라 검증에서 걸리게. 산출물 ID(SFR-014)는 값이라 남는다."""
     if isinstance(value, dict):
-        return {key: without_internal_ids(item) for key, item in value.items() if not key.endswith("_id")}
+        return {
+            key: without_internal_ids(item)
+            for key, item in value.items()
+            if not key.endswith("_id")
+        }
     if isinstance(value, list):
         return [without_internal_ids(item) for item in value]
     return value
@@ -309,13 +353,23 @@ def build_materials(state: ChatState) -> tuple[list[dict], list[Source], str]:
     result = state.get("tool_result") or {}
     sources = list(result.get("sources", []))
     materials = [
-        {"n": n, **source, "content": json.dumps(without_internal_ids(item), ensure_ascii=False, default=str)}
-        for n, (source, item) in enumerate(zip(sources, result.get("items", []), strict=False), 1)
+        {
+            "n": n,
+            **source,
+            "content": json.dumps(
+                without_internal_ids(item), ensure_ascii=False, default=str
+            ),
+        }
+        for n, (source, item) in enumerate(
+            zip(sources, result.get("items", []), strict=False), 1
+        )
     ]
     return materials, sources, result.get("text", "")  # 도구 문장: 건수·기간 등
 
 
-def renumber(answer: str, sources: list[Source], materials: list[dict]) -> tuple[str, list[Source], list[str]]:
+def renumber(
+    answer: str, sources: list[Source], materials: list[dict]
+) -> tuple[str, list[Source], list[str]]:
     """인용된 출처만 남기고 [1]부터 다시 매긴다. 범위 밖 번호가 있으면 그대로 둔다 (검증에서 걸린다)."""
     numbers = [int(n) for n in _CITATION.findall(answer)]
     if not numbers or not all(1 <= n <= len(sources) for n in numbers):
@@ -323,11 +377,17 @@ def renumber(answer: str, sources: list[Source], materials: list[dict]) -> tuple
     order = list(dict.fromkeys(numbers))
     new_number = {old: new for new, old in enumerate(order, 1)}
     answer = _CITATION.sub(lambda m: f"[{new_number[int(m.group(1))]}]", answer)
-    return answer, [sources[n - 1] for n in order], [_material_text(materials[n - 1]) for n in order]
+    return (
+        answer,
+        [sources[n - 1] for n in order],
+        [_material_text(materials[n - 1]) for n in order],
+    )
 
 
 def _material_text(material: dict) -> str:
-    return " ".join(str(material.get(key, "")) for key in ("doc", "version", "section", "content"))
+    return " ".join(
+        str(material.get(key, "")) for key in ("doc", "version", "section", "content")
+    )
 
 
 async def generate(state: ChatState) -> dict:
@@ -336,8 +396,13 @@ async def generate(state: ChatState) -> dict:
     attempts = state.get("generate_attempts", 0) + 1
     result = state.get("tool_result") or {}
     if state.get("intent") != "doc_qa" and result.get("empty"):
-        return {"answer": result.get("text", ""), "sources": [], "evidence": [],
-                "generate_attempts": attempts, "answer_source": "rule"}
+        return {
+            "answer": result.get("text", ""),
+            "sources": [],
+            "evidence": [],
+            "generate_attempts": attempts,
+            "answer_source": "rule",
+        }
 
     materials, sources, common = build_materials(state)
     # 스트리밍(/ask/stream)일 때 답 글자를 화면에 바로 보낸다. ainvoke(/ask)에서는 아무것도 하지 않는다
@@ -345,12 +410,17 @@ async def generate(state: ChatState) -> dict:
     if attempts > 1:
         write({"event": "reset"})  # 검증에 실패한 앞 답을 화면에서 지운다
     output = await llm.answer(
-        asked(state), materials,
+        asked(state),
+        materials,
         feedback=state.get("feedback", []),
         effort=DOC_QA_EFFORT if state.get("intent") == "doc_qa" else TOOL_EFFORT,
         on_delta=lambda text: write({"event": "delta", "text": text}),
     )
-    base = {"generate_attempts": attempts, "answer_source": "llm", "common_evidence": common}
+    base = {
+        "generate_attempts": attempts,
+        "answer_source": "llm",
+        "common_evidence": common,
+    }
     if output is None:
         return {**base, "llm_failed": True, "answer": "", "sources": []}
     if output.insufficient or not output.answer.strip():
@@ -407,12 +477,24 @@ async def verify_answer(state: ChatState) -> dict:
         # "알림이 없습니다"처럼 결과가 없다는 답은 출처 없이 낸다. 번호를 지어내면 안 된다
         return {"verified": bool(answer) and not _CITATION.search(answer)}
     if not citations_valid(answer, len(sources)):
-        return {"verified": False, "feedback": ["출처 번호 [n]이 없거나 materials에 없는 번호를 썼습니다."]}
+        return {
+            "verified": False,
+            "feedback": ["출처 번호 [n]이 없거나 materials에 없는 번호를 썼습니다."],
+        }
     # 질문은 사용자가 직접 입력한 것만 근거로 인정한다 (독립 질문에 들어간 앞 답의 값은 이번 근거에 있어야 한다)
-    evidence = " ".join([*state.get("evidence", []), state["question"], state.get("common_evidence", "")])
+    evidence = " ".join(
+        [
+            *state.get("evidence", []),
+            state["question"],
+            state.get("common_evidence", ""),
+        ]
+    )
     missing = unsupported_values(answer, evidence)
     if missing:
-        return {"verified": False, "feedback": [f"근거에 없는 값: {', '.join(missing)}"]}
+        return {
+            "verified": False,
+            "feedback": [f"근거에 없는 값: {', '.join(missing)}"],
+        }
     return {"verified": True, "feedback": []}
 
 
@@ -420,7 +502,11 @@ async def rule_answer(state: ChatState) -> dict:
     """LLM이 없거나 답을 검증하지 못했을 때: 원문 문단·도구 문장 (출처가 확실한 답).
     문서 질문은 CONFIDENT_SCORE 이상인 문단만 보여 준다. 없으면 답하지 않는다."""
     if state.get("intent") == "doc_qa":
-        confident = [hit for hit in state.get("hits", []) if hit.get("rerank_score", 0) >= CONFIDENT_SCORE]
+        confident = [
+            hit
+            for hit in state.get("hits", [])
+            if hit.get("rerank_score", 0) >= CONFIDENT_SCORE
+        ]
         if not confident:
             return {"answer": FALLBACK_ANSWER, "sources": [], "answer_source": "rule"}
         answer, sources = passages_answer(confident)
@@ -432,5 +518,7 @@ async def rule_answer(state: ChatState) -> dict:
 
 async def out_of_scope(state: ChatState) -> dict:
     """인사면 인사, 범위 밖 질문이면 안내, 근거가 부족하면 답하지 않는다는 문구. LLM 없이 고정 문구."""
-    answer = {"greeting": GREETING_ANSWER, "out_of_scope": OUT_OF_SCOPE_ANSWER}.get(state.get("intent"), FALLBACK_ANSWER)
+    answer = {"greeting": GREETING_ANSWER, "out_of_scope": OUT_OF_SCOPE_ANSWER}.get(
+        state.get("intent"), FALLBACK_ANSWER
+    )
     return {"answer": answer, "sources": []}

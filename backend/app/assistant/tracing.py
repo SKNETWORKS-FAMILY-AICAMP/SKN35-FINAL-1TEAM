@@ -1,10 +1,3 @@
-"""챗봇 추적 (LangSmith).
-
-LANGSMITH_TRACING=true이고 키가 있으면 켠다. 켜면 LangGraph가 노드를 자동으로 기록하고,
-LLM 호출(llm.classify·answer·rewrite)과 검색(search.search_documents)은 @traceable로 그 안에 들어간다.
-질문·근거 문단·답변 본문이 그대로 LangSmith(외부 서비스)로 전송된다: 개발·시연용 (12/17 결정).
-"""
-
 from __future__ import annotations
 
 import logging
@@ -22,7 +15,11 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 RUN_NAME = "assistant"
-PROMPT_VERSIONS = {"route": PROMPT_VERSION, "answer": ANSWER_PROMPT_VERSION, "rewrite": REWRITE_PROMPT_VERSION}
+PROMPT_VERSIONS = {
+    "route": PROMPT_VERSION,
+    "answer": ANSWER_PROMPT_VERSION,
+    "rewrite": REWRITE_PROMPT_VERSION,
+}
 
 
 def configure_tracing(*, force: bool = False) -> bool:
@@ -31,7 +28,9 @@ def configure_tracing(*, force: bool = False) -> bool:
     if not (settings.LANGSMITH_TRACING or force):
         return False
     if not settings.LANGSMITH_API_KEY:
-        logger.warning("LANGSMITH_TRACING이 켜져 있지만 LANGSMITH_API_KEY가 없어 챗봇 추적을 켜지 않습니다.")
+        logger.warning(
+            "LANGSMITH_TRACING이 켜져 있지만 LANGSMITH_API_KEY가 없어 챗봇 추적을 켜지 않습니다."
+        )
         return False
     os.environ["LANGSMITH_TRACING"] = "true"
     os.environ["LANGSMITH_API_KEY"] = settings.LANGSMITH_API_KEY
@@ -39,11 +38,20 @@ def configure_tracing(*, force: bool = False) -> bool:
     # langsmith는 환경변수를 처음 읽을 때 캐시한다: 그 전에 읽혔어도 새 값을 쓰게 비운다
     langsmith_utils.get_env_var.cache_clear()
     langsmith_utils.get_tracer_project.cache_clear()
-    logger.info("챗봇 추적을 켰습니다 (LangSmith 프로젝트 %s).", settings.LANGSMITH_PROJECT)
+    logger.info(
+        "챗봇 추적을 켰습니다 (LangSmith 프로젝트 %s).", settings.LANGSMITH_PROJECT
+    )
     return True
 
 
-def run_config(*, mode: str, user_id: int, project_id: int, history_turns: int, recursion_limit: int) -> dict:
+def run_config(
+    *,
+    mode: str,
+    user_id: int,
+    project_id: int,
+    history_turns: int,
+    recursion_limit: int,
+) -> dict:
     """그래프 실행 정보: LangSmith에서 이름·태그·메타데이터로 거른다 (추적이 꺼져 있으면 쓰이지 않는다)."""
     return {
         "recursion_limit": recursion_limit,
@@ -70,8 +78,12 @@ def llm_inputs(drop: tuple[str, ...] = ("client", "on_delta")):
 def search_inputs(inputs: dict) -> dict:
     """검색 입력: DB 세션·사용자 객체 대신 질문과 범위만."""
     user = inputs.get("user")
-    return {"question": inputs.get("question"), "project_id": inputs.get("project_id"),
-            "user_id": getattr(user, "user_id", None), "limit": inputs.get("limit")}
+    return {
+        "question": inputs.get("question"),
+        "project_id": inputs.get("project_id"),
+        "user_id": getattr(user, "user_id", None),
+        "limit": inputs.get("limit"),
+    }
 
 
 def search_outputs(outputs) -> dict:
@@ -83,8 +95,11 @@ def search_outputs(outputs) -> dict:
                 "type": "Document",
                 "page_content": hit["text"],
                 "metadata": {
-                    "document": hit["document_name"], "version": hit["version_number"], "heading": hit["heading"],
-                    "rerank_score": hit["rerank_score"], "similarity": hit["similarity"],
+                    "document": hit["document_name"],
+                    "version": hit["version_number"],
+                    "heading": hit["heading"],
+                    "rerank_score": hit["rerank_score"],
+                    "similarity": hit["similarity"],
                 },
             }
             for hit in hits or []

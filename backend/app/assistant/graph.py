@@ -1,19 +1,3 @@
-"""챗봇 LangGraph 조립.
-
-START → load_context → route_intent ─┬─ doc_qa ──→ rewrite_query → retrieve → grade_docs ─┐
-                                     ├─ 그 밖 ──→ db_tools ──────────────────────────────┤
-                                     └─ out_of_scope ──────────────────────────→ END     │
-                                                                                        ▼
-                                         END ← verify_answer ← generate ←──────────────┘
-                                                 ├→ rule_answer → END (LLM 실패·검증 실패·도구 질문 근거 부족)
-                                                 └→ rewrite_query (문서 질문 근거 부족 → 재검색)
-루프 두 개 (상한이 있어 무한 루프가 없다)
-- 재검색: grade_docs에 후보가 없거나 답변 LLM이 근거 부족이라 하면 rewrite_query로 (MAX_RETRIEVE번까지),
-  넘거나 재작성에 실패하면 out_of_scope. 도구 질문의 근거 부족은 rule_answer(도구 문장)
-- 재생성: verify_answer가 실패하면 실패 이유를 넘겨 generate로 (MAX_GENERATE번까지), 넘으면 rule_answer
-  (근거는 있는데 LLM 문장만 틀린 경우라 거절 대신 원문 답)
-"""
-
 from __future__ import annotations
 
 from langgraph.graph import END, START, StateGraph
@@ -33,7 +17,10 @@ def after_intent(state: ChatState) -> str:
     intent = state["intent"]
     if intent == "doc_qa":
         return "rewrite_query"
-    if intent in ("out_of_scope", "greeting"):  # 인사도 같은 노드: 의도에 따라 문구만 다르다
+    if intent in (
+        "out_of_scope",
+        "greeting",
+    ):  # 인사도 같은 노드: 의도에 따라 문구만 다르다
         return "out_of_scope"
     return "db_tools"
 
@@ -51,7 +38,10 @@ def after_rewrite(state: ChatState) -> str:
 
 
 def can_retry_search(state: ChatState) -> bool:
-    return state.get("intent") == "doc_qa" and state.get("retrieve_attempts", 0) < MAX_RETRIEVE
+    return (
+        state.get("intent") == "doc_qa"
+        and state.get("retrieve_attempts", 0) < MAX_RETRIEVE
+    )
 
 
 def after_verify(state: ChatState) -> str:
@@ -88,7 +78,9 @@ def build_graph():
     builder.add_conditional_edges(
         "route_intent", after_intent, ["rewrite_query", "db_tools", "out_of_scope"]
     )
-    builder.add_conditional_edges("rewrite_query", after_rewrite, ["retrieve", "out_of_scope"])
+    builder.add_conditional_edges(
+        "rewrite_query", after_rewrite, ["retrieve", "out_of_scope"]
+    )
     builder.add_edge("retrieve", "grade_docs")
     builder.add_conditional_edges(
         "grade_docs", after_grade, ["generate", "rewrite_query", "out_of_scope"]
@@ -96,7 +88,9 @@ def build_graph():
     builder.add_edge("db_tools", "generate")
     builder.add_edge("generate", "verify_answer")
     builder.add_conditional_edges(
-        "verify_answer", after_verify, [END, "generate", "rule_answer", "rewrite_query", "out_of_scope"]
+        "verify_answer",
+        after_verify,
+        [END, "generate", "rule_answer", "rewrite_query", "out_of_scope"],
     )
     builder.add_edge("rule_answer", END)
     builder.add_edge("out_of_scope", END)

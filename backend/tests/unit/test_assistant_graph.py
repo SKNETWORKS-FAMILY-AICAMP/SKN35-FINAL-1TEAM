@@ -114,7 +114,7 @@ def tools(monkeypatch):
     monkeypatch.setattr(nodes, "_mentioned_document", mentioned_document)
     monkeypatch.setattr(nodes, "TOOLS", {i: fake(i) for i in ("my_todo", "find_head", "change_history", "impact")})
 
-    async def search_documents(db, user, project_id, question):
+    async def search_documents(user, project_id, question):
         """'배송비'가 있으면 관련 문단(같은 문서·같은 본문 중복 포함)과 관련 없는 문단(점수 음수)을 돌려준다."""
         state["searches"].append(question)
         if state.get("hits"):

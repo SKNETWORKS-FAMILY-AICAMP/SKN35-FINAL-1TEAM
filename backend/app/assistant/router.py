@@ -30,11 +30,21 @@ TOOL_STEPS = {
 def _run(body: AskRequest, current_user, mode: str) -> tuple[dict, dict]:
     """그래프 입력과 실행 옵션. mode(ask·stream)는 LangSmith 태그로 남는다."""
     return (
-        {"question": body.question.strip(), "history": [turn.model_dump() for turn in body.history]},
         {
-            "context": ChatContext(user_id=current_user.user_id, project_id=body.project_id),
-            "config": run_config(mode=mode, user_id=current_user.user_id, project_id=body.project_id,
-                                 history_turns=len(body.history), recursion_limit=RECURSION_LIMIT),
+            "question": body.question.strip(),
+            "history": [turn.model_dump() for turn in body.history],
+        },
+        {
+            "context": ChatContext(
+                user_id=current_user.user_id, project_id=body.project_id
+            ),
+            "config": run_config(
+                mode=mode,
+                user_id=current_user.user_id,
+                project_id=body.project_id,
+                history_turns=len(body.history),
+                recursion_limit=RECURSION_LIMIT,
+            ),
         },
     )
 
@@ -58,11 +68,19 @@ def next_step(node: str, update: dict) -> tuple[str, str] | None:
         if intent == "doc_qa":
             return "search", "문서 검색 중"
         return ("tools", TOOL_STEPS[intent]) if intent in TOOL_STEPS else None
-    if node == "rewrite_query" and update.get("retrieve_attempts", 1) > 1 and not update.get("rewrite_failed"):
+    if (
+        node == "rewrite_query"
+        and update.get("retrieve_attempts", 1) > 1
+        and not update.get("rewrite_failed")
+    ):
         return "search", "바꾼 검색어로 다시 검색 중"
     if node in ("grade_docs", "db_tools") and update.get("grounded", True):
         return "answer", "답변 작성 중"
-    if node == "generate" and update.get("answer") and update.get("answer_source") == "llm":
+    if (
+        node == "generate"
+        and update.get("answer")
+        and update.get("answer_source") == "llm"
+    ):
         return "verify", "근거 확인 중"
     if node == "verify_answer" and update.get("feedback"):
         return "answer", "다시 작성 중"
@@ -74,15 +92,22 @@ async def stream_events(state: dict, options: dict) -> AsyncIterator[str]:
     yield sse("step", {"step": "route", "label": "질문 이해 중"})
     final: dict = {"answer": "", "sources": []}
     try:
-        async for mode, chunk in graph.astream(state, stream_mode=["updates", "custom"], **options):
+        async for mode, chunk in graph.astream(
+            state, stream_mode=["updates", "custom"], **options
+        ):
             if mode == "custom":
                 event = chunk.pop("event")
                 yield sse(event, chunk)
                 continue
             for node, update in chunk.items():
                 update = update or {}
-                if "answer" in update:  # 마지막으로 답을 쓴 노드(generate·rule_answer·out_of_scope)가 확정 답
-                    final = {"answer": update["answer"], "sources": update.get("sources", [])}
+                if (
+                    "answer" in update
+                ):  # 마지막으로 답을 쓴 노드(generate·rule_answer·out_of_scope)가 확정 답
+                    final = {
+                        "answer": update["answer"],
+                        "sources": update.get("sources", []),
+                    }
                 step = next_step(node, update)
                 if step:
                     yield sse("step", {"step": step[0], "label": step[1]})
@@ -90,13 +115,19 @@ async def stream_events(state: dict, options: dict) -> AsyncIterator[str]:
         logger.exception("챗봇 스트리밍 실패")
         yield sse("error", {"message": STREAM_ERROR})
         return
-    yield sse("final", AssistantAnswer(text=final["answer"], sources=final["sources"]).model_dump())
+    yield sse(
+        "final",
+        AssistantAnswer(text=final["answer"], sources=final["sources"]).model_dump(),
+    )
 
 
 @router.post("/ask/stream")
 async def ask_stream(body: AskRequest, current_user: CurrentUser, db: SessionDep):
     """/ask와 같은 답을 SSE로 보낸다. 스트림이 시작되면 상태 코드를 바꿀 수 없어 멤버 확인을 먼저 한다."""
-    if await project_repo.get_project_member(db, body.project_id, current_user.user_id) is None:
+    if (
+        await project_repo.get_project_member(db, body.project_id, current_user.user_id)
+        is None
+    ):
         raise ForbiddenError("프로젝트 멤버만 챗봇을 사용할 수 있습니다.")
     state, options = _run(body, current_user, "stream")
     return StreamingResponse(
