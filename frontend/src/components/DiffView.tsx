@@ -130,7 +130,10 @@ function CellLines({ cells }: { cells: CellChange[] }) {
 }
 
 // 바뀐 문단 하나. 이동만 하고 글이 같으면 이후 쪽만 보여 준다
+// 표 행은 한 가지로만 보여 준다 (행 전체 줄 + 칸 줄을 같이 그리면 같은 값이 두 번 나온다):
+// 수정은 바뀐 칸 줄만 (행 이름은 머리줄 위치에 있다), 추가·삭제·이동은 행 전체 한 줄
 function ChangedParagraph({ p, order }: { p: ParagraphDiff; order?: string }) {
+  const cellsOnly = p.type === 'modified' && p.cells.some((c) => c.old !== c.new)
   const showBefore =
     p.before != null && p.type !== 'added' && !(p.type === 'moved' && p.segments.length === 0)
   const showAfter = p.after != null && p.type !== 'removed'
@@ -140,23 +143,26 @@ function ChangedParagraph({ p, order }: { p: ParagraphDiff; order?: string }) {
   return (
     <section aria-label={`${TYPE_LABEL[p.type as keyof typeof TYPE_LABEL] ?? ''} ${p.location}`}>
       <ParagraphHeader p={p} order={order} />
-      <SplitRow
-        before={
-          showBefore && (
-            <DiffLine tone="del">
-              <SegmentText segments={segments} side="old" text={p.before ?? ''} />
-            </DiffLine>
-          )
-        }
-        after={
-          showAfter && (
-            <DiffLine tone="add">
-              <SegmentText segments={segments} side="new" text={p.after ?? ''} />
-            </DiffLine>
-          )
-        }
-      />
-      <CellLines cells={p.cells} />
+      {cellsOnly ? (
+        <CellLines cells={p.cells} />
+      ) : (
+        <SplitRow
+          before={
+            showBefore && (
+              <DiffLine tone="del">
+                <SegmentText segments={segments} side="old" text={p.before ?? ''} />
+              </DiffLine>
+            )
+          }
+          after={
+            showAfter && (
+              <DiffLine tone="add">
+                <SegmentText segments={segments} side="new" text={p.after ?? ''} />
+              </DiffLine>
+            )
+          }
+        />
+      )}
     </section>
   )
 }

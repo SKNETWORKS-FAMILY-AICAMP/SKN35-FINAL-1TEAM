@@ -474,7 +474,7 @@ export const documentReview: DocumentReview = {
   fileName: '요구사항정의서_v2.docx',
   headVersion: 'v1',
   candidateVersion: 'v2',
-  baseVersion: 'HEAD v1',
+  baseVersion: 'v1',
   submittedAt: '2026.11.24 09:10',
   scope: '프로젝트 내부',
   ext: 'DOCX',
