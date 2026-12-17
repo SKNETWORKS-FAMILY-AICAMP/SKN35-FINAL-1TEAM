@@ -136,6 +136,7 @@ class CellChange(BaseModel):
     column: str
     old: str
     new: str
+    row: str = ""   # 묶음 행 안의 실제 행('3.10')·소계 행 이름. 보통 행은 빈 글자 (예전 저장분도 빈 글자)
 
 
 class ViewParagraph(BaseModel):
