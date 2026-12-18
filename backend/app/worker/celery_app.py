@@ -92,12 +92,16 @@ celery_app.conf.beat_schedule = {
         "task": "maintenance.cleanup_stale_parsed_cache",
         "schedule": crontab(hour=4, minute=30),
     },
+    "cleanup-retained-analyses": {
+        "task": "maintenance.cleanup_retained_analyses",
+        "schedule": crontab(hour=5, minute=0),
+    },
     "cleanup-deleted-documents": {
         "task": "maintenance.cleanup_deleted_documents",
         "schedule": crontab(minute=15),
     },
     # 청크가 없는 HEAD 버전(큐 등록 실패, 도입 전 승인분)의 임베딩을 다시 요청한다 (worker/tasks/embedding.py)
-    # 받은 지 48시간 지나도 응답 없는 변경 알림을 한 번 리마인드 (목록 상단 + 웹소켓) (worker/tasks/notifications.py)
+    # 받은 뒤 응답 없는 변경 알림을 48시간마다 리마인드 (목록 상단 + 웹소켓)
     "send-due-reminders": {
         "task": "notifications.send_due_reminders",
         "schedule": crontab(minute=0),

@@ -405,7 +405,7 @@ async def get_version_impact(
     )
 
 
-# 변경 알림을 받고 이 시간이 지나도 응답이 없으면 한 번 리마인드한다 (기획: 2일 리마인드)
+# 변경 알림을 받거나 마지막 리마인드가 온 뒤 이 시간이 지나도 응답이 없으면 다시 알린다.
 REMINDER_AFTER = timedelta(hours=48)
 REMINDER_BATCH = 200
 

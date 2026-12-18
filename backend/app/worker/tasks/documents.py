@@ -34,7 +34,7 @@ from redis.exceptions import RedisError, WatchError
 
 from app.core.config import settings
 from app.core.enums import AnalysisStatus
-from app.core.redis_keys import analysis_key
+from app.core.redis_keys import UPLOAD_REGISTRY, analysis_key
 from app.pipeline.analyze import ParseError, analyze
 from app.pipeline.chunking.hashing import CONTENT_HASH_VERSION, content_hash
 from app.pipeline.diff.diff import diff_documents, to_rows
@@ -59,8 +59,6 @@ STORAGE_RETRIES = 3
 FINISHED = {AnalysisStatus.COMPLETED, AnalysisStatus.FAILED}
 SUMMARY_TASK = "impact.summarize"
 IMPACT_TASK = "impact.judge"
-# 업로드 원본 정리 목록 (sorted set: 저장 키 → 업로드 시각). Beat가 오래된 것 중 제출되지 않은 원본을 지운다
-UPLOAD_REGISTRY = "documents:temp_uploads"
 # 미리 파싱 시작 횟수 (저장 키별). 워커를 죽이는 파일이 끝없이 재전달되지 않게 센다
 PREPARE_STARTS = "documents:prepare_starts:{}"
 PREPARE_STARTS_TTL = 24 * 60 * 60

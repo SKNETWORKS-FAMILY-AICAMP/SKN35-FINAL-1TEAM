@@ -119,7 +119,7 @@ def _register(redis: Redis | None, key: str) -> None:
     try:
         redis.hset(PARSED_CACHE_REGISTRY, key, PurePosixPath(key).stem)
     except RedisError:
-        logger.warning("파싱 캐시 목록에 올리지 못했습니다 (정리 대상에서 빠짐): %s", key)
+        logger.warning("파싱 캐시 목록에 올리지 못했습니다: %s", key)
 
 
 def _save(storage: FileStorage, key: str, prepared: PreparedDocument, *, checked: bool) -> None:
@@ -153,12 +153,14 @@ def get_prepared(
     signature = cache_signature(Path(source.storage_key), kordoc_cli=kordoc_cli, mask_key=mask_key)
     key = parsed_key(source.storage_key, source.file_hash, signature) if source.file_hash else None
     if key is not None and (hit := _usable(storage, key, submitted=submitted)) is not None:
+        _register(redis, key)
         return hit
 
     with storage.open(source.storage_key) as path:
         if key is None:
             key = parsed_key(source.storage_key, file_sha256(path), signature)
             if (hit := _usable(storage, key, submitted=submitted)) is not None:
+                _register(redis, key)
                 return hit
         if submitted:
             prepared = prepare(path, kordoc_cli=kordoc_cli, mask_key=mask_key)

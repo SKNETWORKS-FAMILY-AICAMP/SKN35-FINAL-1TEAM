@@ -2,6 +2,7 @@ import hashlib
 import json
 import logging
 import secrets
+import time
 import unicodedata
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -34,7 +35,7 @@ from app.core.exceptions import (
     ServiceUnavailableError,
 )
 from app.core.redis_keys import analysis_key as _analysis_key
-from app.core.redis_keys import upload_key
+from app.core.redis_keys import UPLOAD_REGISTRY, upload_key
 from app.db.redis import redis_client
 from app.documents import repository as doc_repo
 from app.documents.models import VersionTeamImpact
@@ -485,6 +486,11 @@ async def upload_document_file(
         upload_id = upload_id or uuid4().hex
         stored_filename = f"{upload_id}{Path(filename).suffix.lower()}"
         key = company_key(current_user.company_id, "temp", stored_filename)
+        # 파싱 작업 전송에 실패하거나 저장 직후 서버가 중단되어도 정리 대상에서 빠지지 않는다.
+        try:
+            await redis_client.zadd(UPLOAD_REGISTRY, {key: time.time()}, nx=True)
+        except RedisError as exc:
+            raise ServiceUnavailableError("업로드 정리 정보를 저장할 수 없습니다.") from exc
         size, file_hash = await _save_uploaded_file(file, key, filename)
         saved_key = key
         # attached_upload의 임시 스트림이 닫힌 뒤에도 워커가 같은 저장 키로 원본을 읽어야 한다.

@@ -9,11 +9,11 @@ expire_stuck_analyses (5분마다)
 
 cleanup_abandoned_uploads (매일 04:00)
     업로드만 하고 승인 요청하지 않은 원본은 Redis 기록(24시간)이 사라져도 저장소 temp/에 남는다.
-    정리 목록(documents:temp_uploads, prepare_upload가 올림)에서 ABANDON_HOURS가 지난 것 중
+    업로드 API가 등록한 정리 목록에서 ABANDON_HOURS가 지난 것 중
     DB 버전이 쓰지 않는 원본만 지운다. 파일 삭제는 되돌릴 수 없어서:
       - 지우기 직전에 DB(document_version.s3_path)를 확인한다. DB를 못 읽으면 아무것도 지우지 않는다.
       - 업로드 기록이 아직 살아 있으면(사용 중) 건너뛴다.
-      - 정리 목록에 없는 파일(목록에 올리기 전 실패한 업로드)은 건드리지 않는다.
+      - 누락된 예전 업로드는 발견 시점부터 유예 기간을 적용해 정리 목록에 등록한다.
     파싱 캐시(parsed/)는 파일 내용 기준이라 다른 업로드·HEAD와 공유될 수 있어 지우지 않는다.
 
 cleanup_stale_parsed_cache (매일 04:30)
@@ -21,7 +21,11 @@ cleanup_stale_parsed_cache (매일 04:30)
     정리 목록(documents:parsed_cache, 워커가 캐시를 저장할 때 올림)에서 지금 서명이 아닌 캐시만 지운다.
       - 지금 서명을 하나라도 못 구하면(이 워커에 kordoc·마스킹 키 설정이 없음) 아무것도 지우지 않는다.
       - 지운 캐시가 다시 필요하면 다음 분석 때 한 번 다시 파싱할 뿐이라 되돌릴 일이 없다.
-      - 정리 목록이 생기기 전에 만든 캐시는 목록에 없어 지우지 않는다.
+      - 회사별 저장소에서 이전에 목록에 등록되지 않은 캐시도 찾아 같은 규칙으로 정리한다.
+
+cleanup_retained_analyses (매일 05:00)
+    승인 대기·레거시 분석은 보존한다. DB에 스냅샷이 있는 승인/반려/취소 기록은 30일 TTL을 적용하고,
+    DB에 연결되지 않은 오래된 승인 요청은 24시간 TTL로 정리한다.
 
 cleanup_deleted_documents (매시간 15분)
     HEAD 논리 삭제 후 30일이 지난 문서의 원본과 관련 DB 데이터를 영구 삭제한다. 감사 로그는 유지한다.
@@ -31,7 +35,9 @@ cleanup_deleted_documents (매시간 15분)
 """
 
 import asyncio
+import json
 import logging
+import re
 import time
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
@@ -41,14 +47,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
-from app.core.enums import AnalysisStatus
-from app.core.redis_keys import ANALYSIS_PREFIX, PARSED_CACHE_REGISTRY, upload_key
+from app.core.enums import AnalysisStatus, ApprovalStatus
+from app.core.redis_keys import ANALYSIS_PREFIX, PARSED_CACHE_REGISTRY, UPLOAD_REGISTRY, upload_key
+from app.documents import repository as doc_repo
 from app.storage import get_storage
 from app.worker.celery_app import celery_app
 from app.worker.document_purge import purge_expired_documents
 from app.worker.parsed_cache import current_signature_ids
 from app.worker.tasks.documents import (
-    UPLOAD_REGISTRY,
     get_sync_redis,
     update_record,
 )
@@ -62,8 +68,13 @@ STUCK_MINUTES = 15
 RUNNING_STUCK_MINUTES = 12
 STUCK_MESSAGE = "분석이 오래 걸려 중단되었습니다. 다시 시도해 주세요."
 ABANDON_HOURS = 48
+RETAINED_ANALYSIS_TTL = 30 * 24 * 60 * 60
+ORPHAN_ANALYSIS_TTL = 24 * 60 * 60
 CLEANUP_BATCH = 500
 DOCUMENT_PURGE_LOCK = 47022
+# 예전 업로드가 정리 목록에 없는 경우, API가 만든 키 형태만 복구한다.
+UPLOAD_FILENAME = re.compile(r"[0-9a-f]{32}\.[a-z0-9]+")
+PARSED_FILENAME = re.compile(r"[0-9a-f]{64}/[0-9a-f]{16}\.json")
 
 
 def _age_minutes(record: dict, now: datetime) -> float | None:
@@ -148,16 +159,46 @@ def referenced_keys(keys: list[str]) -> set[str]:
     return asyncio.run(_referenced_keys_async(keys))
 
 
-@celery_app.task(name="maintenance.cleanup_abandoned_uploads")
-def cleanup_abandoned_uploads(abandon_hours: int = ABANDON_HOURS) -> dict:
-    redis = get_sync_redis()
-    cutoff = time.time() - abandon_hours * 3600
-    keys = redis.zrangebyscore(UPLOAD_REGISTRY, 0, cutoff, start=0, num=CLEANUP_BATCH)
+async def _company_ids_async() -> list[int]:
+    from app.organizations.models import Company
+
+    engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
+    try:
+        async with engine.connect() as conn:
+            return list(await conn.scalars(select(Company.company_id)))
+    finally:
+        await engine.dispose()
+
+
+def company_ids() -> list[int]:
+    return asyncio.run(_company_ids_async())
+
+
+def _discover_abandoned_uploads(storage, redis, now: float) -> None:
+    """Redis 목록이 유실되어도 예전 파일을 찾는다. 최초 발견일부터 48시간을 다시 센다."""
+    for company_id in company_ids():
+        prefix = f"company_{company_id}/temp"
+        candidates = [
+            key for key in storage.list_keys(prefix)
+            if UPLOAD_FILENAME.fullmatch(key.removeprefix(f"{prefix}/"))
+            and redis.zscore(UPLOAD_REGISTRY, key) is None
+        ]
+        for start in range(0, len(candidates), CLEANUP_BATCH):
+            batch = candidates[start:start + CLEANUP_BATCH]
+            referenced = referenced_keys(batch)
+            unreferenced = {key: now for key in batch if key not in referenced}
+            if unreferenced:
+                redis.zadd(UPLOAD_REGISTRY, unreferenced, nx=True)
+
+
+async def cleanup_registered_uploads(db: AsyncSession, storage, redis, keys: list[str]) -> dict:
+    from app.documents.models import DocumentVersion
+
     counts = {"deleted": 0, "kept_submitted": 0, "kept_in_use": 0}
-    if not keys:
-        return counts
-    referenced = referenced_keys(keys)  # 실패하면 예외 → 아무것도 지우지 않는다
-    storage = get_storage()
+    # 승인 요청의 중복 업로드 잠금과 같은 잠금을 잡아 DB 저장 직전에 원본을 지우지 않도록 한다.
+    for upload_id in sorted({PurePosixPath(key).stem for key in keys}):
+        await doc_repo.lock_upload_submission(db, upload_id)
+    referenced = set(await db.scalars(select(DocumentVersion.s3_path).where(DocumentVersion.s3_path.in_(keys))))
     for key in keys:
         if key in referenced:
             counts["kept_submitted"] += 1  # 승인 요청된 원본 (DB 버전이 쓴다)
@@ -174,6 +215,28 @@ def cleanup_abandoned_uploads(abandon_hours: int = ABANDON_HOURS) -> dict:
     return counts
 
 
+async def _cleanup_registered_uploads_async(storage, redis, keys: list[str]) -> dict:
+    engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
+    try:
+        async with AsyncSession(engine) as db, db.begin():
+            return await cleanup_registered_uploads(db, storage, redis, keys)
+    finally:
+        await engine.dispose()
+
+
+@celery_app.task(name="maintenance.cleanup_abandoned_uploads")
+def cleanup_abandoned_uploads(abandon_hours: int = ABANDON_HOURS) -> dict:
+    redis = get_sync_redis()
+    storage = get_storage()
+    now = time.time()
+    _discover_abandoned_uploads(storage, redis, now)
+    cutoff = now - abandon_hours * 3600
+    keys = redis.zrangebyscore(UPLOAD_REGISTRY, 0, cutoff, start=0, num=CLEANUP_BATCH)
+    if not keys:
+        return {"deleted": 0, "kept_submitted": 0, "kept_in_use": 0}
+    return asyncio.run(_cleanup_registered_uploads_async(storage, redis, keys))
+
+
 @celery_app.task(name="maintenance.cleanup_stale_parsed_cache")
 def cleanup_stale_parsed_cache() -> dict:
     counts = {"deleted": 0, "kept": 0}
@@ -183,6 +246,12 @@ def cleanup_stale_parsed_cache() -> dict:
         return {**counts, "skipped": True}
     redis = get_sync_redis()
     storage = get_storage()
+    owners = [f"company_{company_id}" for company_id in company_ids()] + ["shared"]
+    for owner in owners:
+        prefix = f"{owner}/parsed"
+        for key in storage.list_keys(prefix):
+            if PARSED_FILENAME.fullmatch(key.removeprefix(f"{prefix}/")):
+                redis.hsetnx(PARSED_CACHE_REGISTRY, key, PurePosixPath(key).stem)
     for key, sig in redis.hscan_iter(PARSED_CACHE_REGISTRY, count=500):
         if sig in current:
             counts["kept"] += 1
@@ -191,6 +260,74 @@ def cleanup_stale_parsed_cache() -> dict:
         redis.hdel(PARSED_CACHE_REGISTRY, key)
         counts["deleted"] += 1
     logger.info("지난 파싱 캐시 정리: %s", counts)
+    return counts
+
+
+async def expire_retained_analysis(db: AsyncSession, redis, key: str, now: datetime) -> str | None:
+    """제출과 같은 DB 잠금으로 승인 요청 저장 도중에 TTL을 바꾸지 않는다."""
+    try:
+        analysis_id = int(key.rsplit(":", 1)[1])
+    except (ValueError, IndexError):
+        return None
+    await doc_repo.lock_analysis_submission(db, analysis_id)
+    raw = redis.get(key)
+    if raw is None or redis.ttl(key) != -1:
+        return None
+    try:
+        record = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(record, dict) or "approval_request" not in record:
+        return None
+    file_path = record.get("file_path")
+    if not isinstance(file_path, str):
+        return None
+    response = record.get("approval_response") or {}
+    if not isinstance(response, dict):
+        return None
+    existing = await doc_repo.get_submission_by_path(
+        db, file_path, response.get("version_id"), analysis_id=analysis_id,
+    )
+    if existing is not None:
+        _, version, approval = existing
+        # 구버전 분석은 DB에 스냅샷이 없을 수 있으므로 Redis가 유일한 상세 기록이다.
+        if approval.status == ApprovalStatus.PENDING or not (version.analysis_metadata or {}).get("schema_version"):
+            return None
+        ttl, result = RETAINED_ANALYSIS_TTL, "settled"
+    else:
+        age = _age_minutes(record, now)
+        if age is None or age < ABANDON_HOURS * 60:
+            return None
+        if record.get("upload_id") and redis.exists(upload_key(record["upload_id"])):
+            return None
+        ttl, result = ORPHAN_ANALYSIS_TTL, "orphan"
+    # 이미 부여된 TTL을 예약 실행 때마다 연장하지 않는다.
+    return result if redis.expire(key, ttl, nx=True) else None
+
+
+async def _cleanup_retained_analyses_async() -> dict:
+    redis = get_sync_redis()
+    engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
+    counts = {"settled": 0, "orphan": 0}
+    now = datetime.now(UTC)
+    try:
+        async with engine.connect() as connection, AsyncSession(bind=connection) as db:
+            for key in redis.scan_iter(f"{ANALYSIS_PREFIX}:*", count=200):
+                if redis.ttl(key) != -1:
+                    continue
+                async with db.begin():
+                    result = await expire_retained_analysis(db, redis, key, now)
+                if result is not None:
+                    counts[result] += 1
+    finally:
+        await engine.dispose()
+    return counts
+
+
+@celery_app.task(name="maintenance.cleanup_retained_analyses")
+def cleanup_retained_analyses() -> dict:
+    counts = asyncio.run(_cleanup_retained_analyses_async())
+    logger.info("영속 분석 기록 만료 설정: %s", counts)
     return counts
 
 
