@@ -662,8 +662,10 @@ async def start_document_analysis(
 
 
 def _has_analysis_snapshot(metadata: dict | None) -> bool:
-    # 레거시 버전의 취소 파일 정리 정보만 저장된 경우에는 분석 결과가 없다.
-    return metadata is not None and set(metadata) != {"canceled_storage_key"}
+    # 레거시 버전의 취소·반려 파일 정리 정보만 저장된 경우에는 분석 결과가 없다.
+    return metadata is not None and set(metadata) not in (
+        {"canceled_storage_key"}, {"rejected_storage_keys"},
+    )
 
 
 async def get_document_analysis_result(
@@ -1818,6 +1820,12 @@ async def reject_document(
                 )
                 await _storage_call("move", source, staged)
                 original_path, staged_path = source, staged
+
+            # 반려 후 저장소 정리가 실패해도 문서 영구 삭제 때 원본과 잔여 파일을 찾을 수 있게 보관한다.
+            version.analysis_metadata = {
+                **(version.analysis_metadata or {}),
+                "rejected_storage_keys": [key for key in (source, staged_path) if key is not None],
+            }
 
         version.s3_path = None
         version.version_number = None

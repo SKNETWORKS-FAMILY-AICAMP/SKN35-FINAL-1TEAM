@@ -267,7 +267,7 @@ function DocumentsPage() {
           onClose={() => { if (!deletion.isPending) setDeleteTarget(null) }}
         >
           <p><span className="break-all font-medium text-foreground-100">{deleteTarget.name}</span> 문서를 삭제하시겠습니까?</p>
-          <p className="mt-2">문서는 목록과 검색 결과에서 사라지며, 원본 파일과 버전 이력은 보관됩니다.</p>
+          <p className="mt-2">문서는 목록과 검색 결과에서 사라지며, 원본 파일과 버전 이력은 30일 후 영구 삭제됩니다. 감사 로그는 보관됩니다.</p>
           <label className="mt-4 block text-foreground-300">
             삭제하려면 위 파일 이름을 정확히 입력해주세요.
             <input

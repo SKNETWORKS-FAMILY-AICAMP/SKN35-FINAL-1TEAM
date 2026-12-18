@@ -1000,7 +1000,7 @@ export const implementedHandlers = [
       category: 'SUBMISSION',
       action: '삭제',
       target: `${doc.name} v${doc.version}`,
-      detail: `${member.role} 권한으로 논리 삭제 · 원본 파일 보존`,
+      detail: `${member.role} 권한으로 논리 삭제 · 원본 파일 30일 보존 후 영구 삭제 대상`,
       flag: null,
       channel: 'WEB',
       ai: null,

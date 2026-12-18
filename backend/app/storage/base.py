@@ -83,6 +83,10 @@ class FileStorage(ABC):
         """
 
     @abstractmethod
+    def list_keys(self, prefix: str) -> list[str]:
+        """지정한 디렉터리 아래의 정확한 키 목록. S3는 이전 객체 버전도 포함한다."""
+
+    @abstractmethod
     def exists(self, key: str) -> bool:
         """key가 있는지"""
 

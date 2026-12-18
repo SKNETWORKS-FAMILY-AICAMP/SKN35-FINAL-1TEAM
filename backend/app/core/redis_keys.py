@@ -9,6 +9,7 @@ ANALYSIS_PREFIX = "documents:analysis"
 UPLOAD_PREFIX = "documents:upload"
 # 파싱 캐시 목록 (hash: 저장 키 → 서명 ID). 워커가 캐시를 저장할 때 올리고, Beat가 지난 서명의 캐시를 지운다
 PARSED_CACHE_REGISTRY = "documents:parsed_cache"
+EMBED_STATE = "documents:embed_state:{}"
 
 
 def analysis_key(version_id: int) -> str:

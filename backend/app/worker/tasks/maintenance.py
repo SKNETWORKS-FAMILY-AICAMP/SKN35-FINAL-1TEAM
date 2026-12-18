@@ -23,6 +23,10 @@ cleanup_stale_parsed_cache (매일 04:30)
       - 지운 캐시가 다시 필요하면 다음 분석 때 한 번 다시 파싱할 뿐이라 되돌릴 일이 없다.
       - 정리 목록이 생기기 전에 만든 캐시는 목록에 없어 지우지 않는다.
 
+cleanup_deleted_documents (매시간 15분)
+    HEAD 논리 삭제 후 30일이 지난 문서의 원본과 관련 DB 데이터를 영구 삭제한다. 감사 로그는 유지한다.
+    저장소 정리가 실패한 문서는 다음 실행에서 재시도한다.
+
 워커는 평소 DB를 읽지 않는다. 이 작업만 지울지 판단하려고 잠깐 연결하고 끊는다 (작업마다 새 엔진, 연결 풀 없음).
 """
 
@@ -32,8 +36,8 @@ import time
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
@@ -41,6 +45,7 @@ from app.core.enums import AnalysisStatus
 from app.core.redis_keys import ANALYSIS_PREFIX, PARSED_CACHE_REGISTRY, upload_key
 from app.storage import get_storage
 from app.worker.celery_app import celery_app
+from app.worker.document_purge import purge_expired_documents
 from app.worker.parsed_cache import current_signature_ids
 from app.worker.tasks.documents import (
     UPLOAD_REGISTRY,
@@ -58,6 +63,7 @@ RUNNING_STUCK_MINUTES = 12
 STUCK_MESSAGE = "분석이 오래 걸려 중단되었습니다. 다시 시도해 주세요."
 ABANDON_HOURS = 48
 CLEANUP_BATCH = 500
+DOCUMENT_PURGE_LOCK = 47022
 
 
 def _age_minutes(record: dict, now: datetime) -> float | None:
@@ -185,4 +191,25 @@ def cleanup_stale_parsed_cache() -> dict:
         redis.hdel(PARSED_CACHE_REGISTRY, key)
         counts["deleted"] += 1
     logger.info("지난 파싱 캐시 정리: %s", counts)
+    return counts
+
+
+async def _cleanup_deleted_documents_async() -> dict:
+    engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
+    try:
+        # 예약 작업이 중복 실행되어도 하나만 파일을 정리한다. 연결 종료 시 잠금이 풀린다.
+        async with engine.connect() as connection:
+            connection = await connection.execution_options(isolation_level="AUTOCOMMIT")
+            if not await connection.scalar(select(func.pg_try_advisory_lock(DOCUMENT_PURGE_LOCK, 0))):
+                return {"deleted": 0, "failed": 0, "skipped": True}
+            async with AsyncSession(engine) as db:
+                return await purge_expired_documents(db, get_storage(), get_sync_redis(), now=datetime.now(UTC))
+    finally:
+        await engine.dispose()
+
+
+@celery_app.task(name="maintenance.cleanup_deleted_documents")
+def cleanup_deleted_documents() -> dict:
+    counts = asyncio.run(_cleanup_deleted_documents_async())
+    logger.info("30일 경과 논리 삭제 문서 정리: %s", counts)
     return counts

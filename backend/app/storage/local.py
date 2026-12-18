@@ -72,5 +72,14 @@ class LocalStorage(FileStorage):
     def delete(self, key: str) -> None:
         self._path(key).unlink(missing_ok=True)
 
+    def list_keys(self, prefix: str) -> list[str]:
+        directory = self._path(prefix)
+        if not directory.is_dir():
+            return []
+        return sorted(
+            f"{prefix}/{path.relative_to(directory).as_posix()}"
+            for path in directory.rglob("*") if path.is_file()
+        )
+
     def exists(self, key: str) -> bool:
         return self._path(key).is_file()

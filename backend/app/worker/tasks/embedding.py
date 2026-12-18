@@ -11,11 +11,26 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
-from app.core.enums import ApprovalStatus, YN
-from app.documents.models import Document, DocumentApproval, DocumentChunk, DocumentVersion
+from app.core.enums import YN, ApprovalStatus
+from app.core.redis_keys import EMBED_STATE
+from app.documents.models import (
+    Document,
+    DocumentApproval,
+    DocumentChunk,
+    DocumentVersion,
+)
 from app.intelligence.embedding.factory import get_embedder, model_revision
-from app.pipeline.analyze import chunking_fingerprint, parse_stored_document, pipeline_fingerprint
-from app.pipeline.chunking.chunk import MAX_TOKENS, TARGET_TOKENS, build_chunks, document_input
+from app.pipeline.analyze import (
+    chunking_fingerprint,
+    parse_stored_document,
+    pipeline_fingerprint,
+)
+from app.pipeline.chunking.chunk import (
+    MAX_TOKENS,
+    TARGET_TOKENS,
+    build_chunks,
+    document_input,
+)
 from app.projects.models import Project
 from app.storage import get_storage
 from app.worker.celery_app import EMBEDDING_TIME_LIMIT, celery_app
@@ -32,7 +47,6 @@ LOCK_NAMESPACE = 47021
 # embed_missing에 매번 다시 잡혀 한 시간마다 파싱되던 것을 막는다.
 # signature가 지금과 같을 때만 유효하다 → 코드·모델·마스킹 키가 바뀌면 자동으로 다시 시도한다.
 # 테이블이 아니라 Redis에 두는 이유: 완료 테이블(document_embedding)을 합쳐 없앤 구조를 유지하고, 지워져도 한 번 더 시도할 뿐이다.
-EMBED_STATE = "documents:embed_state:{}"
 STATE_TTL = 30 * 24 * 60 * 60
 MAX_FAILURES = 3
 

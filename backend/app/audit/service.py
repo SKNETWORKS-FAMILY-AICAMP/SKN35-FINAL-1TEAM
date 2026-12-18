@@ -233,7 +233,7 @@ def to_item(log: AuditLog) -> AuditLogItem:
     elif log.action == AuditAction.DELETE:
         target = _with_version(log.target_name, d.get("version_number"))
         parts.append(f"{log.actor_role.value} 권한으로 논리 삭제")
-        parts.append("원본 파일 보존")
+        parts.append("원본 파일 30일 보존 후 영구 삭제 대상")
 
     if log.channel != AuditChannel.WEB:
         parts.append(log.channel.value)

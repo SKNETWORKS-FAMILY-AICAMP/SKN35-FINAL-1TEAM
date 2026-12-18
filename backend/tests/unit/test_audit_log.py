@@ -170,7 +170,7 @@ async def test_head_delete_records_actor_and_version_once(env, client, user_id, 
     assert (items[0]["actor"], items[0]["action"], items[0]["target"]) == (
         f"user {user_id}", "삭제", "original.txt v1",
     )
-    assert items[0]["detail"] == f"{role.value} 권한으로 논리 삭제 · 원본 파일 보존"
+    assert items[0]["detail"] == f"{role.value} 권한으로 논리 삭제 · 원본 파일 30일 보존 후 영구 삭제 대상"
     assert client.get(audit_url).json() == items
     assert client.get(audit_url, params={"category": "ACCESS"}).json() == []
 
