@@ -161,6 +161,12 @@ function ApprovalPanel({
                 영향 팀 {(review.targetTeams ?? review.teams).length}곳에 검증된 3줄 요약이
                 발송됩니다.
               </li>
+              {review.team !== 'PM 문서' && (
+                <li className="flex gap-2">
+                  <i className="ri-arrow-right-s-line text-primary-400" />
+                  문서 소유 팀에는 제출자를 제외하고 승인 완료 알림이 발송됩니다.
+                </li>
+              )}
               {showOverwrite && (
                 <li className="flex gap-2">
                   <i className="ri-arrow-right-s-line text-primary-400" />

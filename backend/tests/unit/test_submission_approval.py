@@ -282,7 +282,7 @@ async def test_notification_flow_stores_and_delivers_to_correct_users(env, monke
     if decision == "approve":
         await service.approve_document(env.db, response.approval_id, env.user(2))
         assert {(user_id, n["type"]) for user_id, n in delivered[1:]} == {
-            (3, "APPROVAL_RESULT"), (4, "DOCUMENT_CHANGE")
+            (3, "APPROVAL_RESULT"), (2, "APPROVAL_RESULT"), (4, "DOCUMENT_CHANGE")
         }
         impact = next(n for _, n in delivered if n["type"] == "DOCUMENT_CHANGE")
         assert "작업 확인 요청" in impact["content"]
@@ -309,8 +309,52 @@ async def test_notification_flow_stores_and_delivers_to_correct_users(env, monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_target", [False, True])
+async def test_owner_team_receives_approval_without_appearing_in_impact_teams(env, monkeypatch, legacy_target):
+    started = await analyzed(env, 3, 102, 10)
+    response = await service.request_document_approval(
+        env.db, started.version_id,
+        ApprovalRequest(teams=["team 10"], excludeReason="", summaryOverride="요약"), env.user(3),
+    )
+    detail = await service.get_version_analysis(env.db, response.version_id, env.user(2))
+    assert detail.impact_target_teams == []
+
+    changed = await service.update_approval_impact_teams(
+        env.db, response.approval_id, ImpactTeamsUpdateRequest(teams=["team 10"]), env.user(2),
+    )
+    assert changed.teams == []
+
+    if legacy_target:
+        version = env.session.get(DocumentVersion, response.version_id)
+        version.analysis_metadata = {
+            **version.analysis_metadata,
+            "notification_targets": {"project_id": 1, "team_ids": [10], "summary": "요약"},
+        }
+        env.session.commit()
+        detail = await service.get_version_analysis(env.db, response.version_id, env.user(2))
+        assert detail.impact_target_teams == []
+
+    sender = AsyncMock(return_value=1)
+    monkeypatch.setattr(notification_service.manager, "send_to_user", sender)
+    await service.approve_document(env.db, response.approval_id, env.user(2))
+    events = [(call.args[0], call.args[1]["data"])
+              for call in sender.await_args_list if call.args[1]["type"] == "notification"]
+    assert {(user_id, event["type"]) for user_id, event in events} == {
+        (2, "APPROVAL_RESULT"), (3, "APPROVAL_RESULT")
+    }
+    assert len(events) == 2
+    owner_event = next(event for user_id, event in events if user_id == 2)
+    assert owner_event["title"] == "소유 문서 승인 완료"
+    assert "요약" in owner_event["content"]
+    detail = await service.get_version_analysis(env.db, response.version_id, env.user(2))
+    assert detail.impact_target_teams == [] and detail.impact_teams == []
+    changes = await notification_service.list_sent_changes(env.db, env.user(3), limit=20, offset=0)
+    assert changes == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["SELF", "SKIP"])
-async def test_immediate_approval_notifies_impact_team_without_request_or_result(env, monkeypatch, mode):
+async def test_immediate_approval_notifies_owner_and_impact_teams(env, monkeypatch, mode):
     document = existing_document(env, skip=mode == "SKIP")
     user_id, approver_id = (2, 102) if mode == "SELF" else (3, 103)
     started = await analyzed(env, user_id, approver_id, 10, document)
@@ -321,10 +365,10 @@ async def test_immediate_approval_notifies_impact_team_without_request_or_result
         ApprovalRequest(teams=["team 20"], excludeReason="", summaryOverride="요약"), env.user(user_id)
     )
     assert response.status == ApprovalStatus.APPROVED
-    sender.assert_awaited_once()
-    recipient, event = sender.call_args.args
-    assert recipient == 4
-    assert event["data"]["type"] == NotificationType.DOCUMENT_CHANGE.value
+    owner_recipient = 3 if mode == "SELF" else 2
+    assert {(call.args[0], call.args[1]["data"]["type"]) for call in sender.await_args_list} == {
+        (4, "DOCUMENT_CHANGE"), (owner_recipient, "APPROVAL_RESULT")
+    }
 
 
 async def mark_minor(env, analysis_id, is_minor=True):
@@ -450,10 +494,8 @@ async def test_changing_approver_delivers_request_or_immediate_impact(env, monke
     calls = [call.args for call in sender.await_args_list]
     notifications = [(user, event) for user, event in calls if event["type"] == "notification"]
     updates = [user for user, event in calls if event["type"] == "notification_update"]
-    assert len(notifications) == 1
-    recipient, event = notifications[0]
-    assert recipient == (4 if self_approval else 2)
-    assert event["data"]["type"] == ("DOCUMENT_CHANGE" if self_approval else "APPROVAL_REQUEST")
+    expected = {(4, "DOCUMENT_CHANGE"), (3, "APPROVAL_RESULT")} if self_approval else {(2, "APPROVAL_REQUEST")}
+    assert {(user, event["data"]["type"]) for user, event in notifications} == expected
     assert result.status == (ApprovalStatus.APPROVED if self_approval else ApprovalStatus.PENDING)
     # 이전 승인권자(PM, user 1)의 요청 알림은 닫히고 목록 갱신 신호를 받는다.
     assert updates == [1]

@@ -1104,7 +1104,10 @@ async def request_document_approval(
             targets = ImpactNotificationTargets(
                 project_id=record["project_id"],
                 team_ids=[
-                    team.project_team_id for team in teams if team.name in body.teams
+                    team.project_team_id
+                    for team in teams
+                    if team.name in body.teams
+                    and team.project_team_id != record["project_team_id"]
                 ],
                 summary="\n".join(_final_summary(record, body)),
             )
@@ -1151,8 +1154,11 @@ async def request_document_approval(
                     _team_impact_rows(
                         record,
                         version.version_id,
-                        {team.project_team_id for team in teams},
-                        {team.project_team_id for team in teams if team.name in body.teams},
+                        {
+                            team.project_team_id for team in teams
+                            if team.project_team_id != record["project_team_id"]
+                        },
+                        set(targets.team_ids),
                         member.project_member_id,
                         body.excludeReason,
                     ),
@@ -1189,7 +1195,7 @@ async def request_document_approval(
                 if mode != ApprovalMode.MINOR:
                     deliveries.extend(
                         await notification_service.create_impact_notifications(
-                            db, approval, version.name, targets
+                            db, approval, version, targets
                         )
                     )
             else:
@@ -1338,7 +1344,7 @@ async def update_approval_request_approver(
             deliveries = await notification_service.create_impact_notifications(
                 db,
                 approval,
-                version.name,
+                version,
                 notification_service.load_impact_targets(version, document.project_id),
             )
         else:
@@ -1689,13 +1695,14 @@ async def update_approval_impact_teams(
             raise AppError("프로젝트의 영향 팀을 중복 없이 선택해주세요.")
         targets = notification_service.load_impact_targets(version, document.project_id)
         before = set(targets.team_ids)
-        after = {by_name[name] for name in body.teams}
+        selected = [name for name in body.teams if by_name[name] != version.project_team_id]
+        after = {by_name[name] for name in selected}
         names = {team_id: name for name, team_id in by_name.items()}
 
         if after != before:
             metadata = dict(version.analysis_metadata or {})
             metadata["notification_targets"] = targets.model_copy(
-                update={"team_ids": [by_name[name] for name in body.teams]}
+                update={"team_ids": [by_name[name] for name in selected]}
             ).model_dump(mode="json")
             version.analysis_metadata = metadata  # 새 dict로 바꿔야 JSON 칸 변경이 저장된다
 
@@ -1726,7 +1733,7 @@ async def update_approval_impact_teams(
         response = ImpactTeamsUpdateResponse(
             approval_id=approval.approval_id,
             version_id=version.version_id,
-            teams=list(body.teams),
+            teams=selected,
             added=sorted(names[t] for t in after - before if t in names),
             removed=sorted(names[t] for t in before - after if t in names),
         )
@@ -1788,7 +1795,7 @@ async def approve_document(
             await notification_service.create_impact_notifications(
                 db,
                 approval,
-                version.name,
+                version,
                 notification_service.load_impact_targets(version, document.project_id),
             )
         )

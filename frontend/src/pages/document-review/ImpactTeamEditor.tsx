@@ -15,16 +15,20 @@ function ImpactTeamEditor({ review, onNotify }: ImpactTeamEditorProps) {
   const queryClient = useQueryClient()
   const { teams: projectTeams } = useCurrentUser()
   // 승인 전 버전 API는 응답 현황(teams)이 비어 있어 확정된 대상(targetTeams)을 쓴다
-  const current = review.targetTeams ?? review.teams.map((t) => t.name)
+  const current = (review.targetTeams ?? review.teams.map((t) => t.name)).filter(
+    (name) => name !== review.team,
+  )
   const [selected, setSelected] = useState<string[]>(current)
   const [reason, setReason] = useState('')
   const [error, setError] = useState('')
-  // 영향 팀을 모두 빼면 승인해도 어느 팀에도 알림이 가지 않는다. 실수로 다 빼는 일이 없게 한 번 더 확인한다
+  // 영향 팀을 모두 빼도 소유 팀에는 승인 완료 알림이 간다.
   const [confirmingNone, setConfirmingNone] = useState(false)
 
   const allTeams = [
     ...current,
-    ...projectTeams.flatMap((t) => (t.name && !current.includes(t.name) ? [t.name] : [])),
+    ...projectTeams.flatMap((t) =>
+      t.name && t.name !== review.team && !current.includes(t.name) ? [t.name] : [],
+    ),
   ]
   const changed =
     selected.length !== current.length || selected.some((name) => !current.includes(name))
@@ -118,7 +122,7 @@ function ImpactTeamEditor({ review, onNotify }: ImpactTeamEditorProps) {
         >
           <p className="text-small text-amber-200">
             <i className="ri-error-warning-line mr-1" />
-            영향 팀을 모두 뺐습니다. 승인해도 어느 팀에도 변경 알림이 가지 않습니다.
+            영향 팀을 모두 뺐습니다. 승인하면 영향 팀에 변경 알림이 발송되지 않습니다.
           </p>
           <div className="mt-2 flex gap-2">
             <button
@@ -127,7 +131,7 @@ function ImpactTeamEditor({ review, onNotify }: ImpactTeamEditorProps) {
               disabled={save.isPending}
               className="h-8 cursor-pointer whitespace-nowrap rounded-md bg-amber-400/90 px-3 text-small font-medium text-background-950 transition hover:bg-amber-300 disabled:cursor-default disabled:opacity-60"
             >
-              알림 없이 저장
+              영향 팀 없이 저장
             </button>
             <button
               type="button"

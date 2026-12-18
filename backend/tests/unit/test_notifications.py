@@ -442,8 +442,9 @@ async def test_bulk_impact_notifications_filter_project_team_and_deleted_users(
     targets = ImpactNotificationTargets(
         project_id=1, team_ids=[1, 1, 999], summary="요약"
     )
+    version = SimpleNamespace(name="설계서", project_team_id=None)
     deliveries = await service.create_impact_notifications(
-        database, approval, "설계서", targets
+        database, approval, version, targets
     )
     # 제출자(member 10)는 영향 팀에 속해도 자기 문서의 변경 알림을 받지 않는다.
     assert {user_id for user_id, _ in deliveries} == {22}
@@ -462,7 +463,7 @@ async def test_bulk_impact_notifications_filter_project_team_and_deleted_users(
     assert await repository.get_team_recipients(database, 2, [1]) == []
     targets.team_ids = []
     assert (
-        await service.create_impact_notifications(database, approval, "설계서", targets)
+        await service.create_impact_notifications(database, approval, version, targets)
         == []
     )
 
