@@ -1,7 +1,8 @@
 """챗봇 검색 평가: '내용 질의' 질문(retrieval_gold.py)으로 근거 문단을 찾는지 잰다. LLM 답변은 만들지 않는다.
 
 먼저 load_eval_docset.py로 평가 프로젝트를 올려 둔다. backend 폴더에서:
-    PYTHONPATH=. uv run python tests/assistant_eval/eval_retrieval.py --user 3 [--limit N] [--out 결과.json]
+    PYTHONPATH=. uv run python tests/assistant_eval/eval_retrieval.py [--user ID] [--limit N] [--out 결과.json]
+    --user를 빼면 평가 프로젝트마다 그 프로젝트의 PM으로 검색한다 (load_eval_org.py 이후 PM이 프로젝트별로 다름)
     load_eval_org.py를 실행한 뒤에는 원래 PM이 멤버에서 빠지고 '팀 내부' 문서가 생긴다. 26.12.17 결과는 그 전(PM, 모든 문서 열람)에
     잰 값이다. 다시 재려면 A·B 둘 다 멤버인 계정을 쓰고, 팀 내부 문서 질문은 그 팀원 기준으로 따로 본다.
 
@@ -41,7 +42,7 @@ from app.intelligence.embedding.factory import get_embedder, model_revision
 from app.intelligence.retrieval import hybrid_search, retriever
 from app.intelligence.retrieval.hybrid_search import search_chunks
 from app.organizations.models import User
-from app.projects.models import Project
+from app.projects.models import Project, ProjectMember
 
 CANDIDATES = 20
 KS = (1, 3, 5)
@@ -91,30 +92,32 @@ async def main() -> None:
     # 검색 모듈의 후보 목록 디버그 출력을 숨긴다 (이 실행에서만)
     retriever.print = hybrid_search.print = lambda *args, **kwargs: None
     parser = argparse.ArgumentParser()
-    parser.add_argument("--user", type=int, required=True, help="평가 프로젝트 PM 사용자 ID (load_eval_docset.py와 같게)")
+    parser.add_argument("--user", type=int, help="검색할 사용자 ID. 빼면 프로젝트별 PM")
     parser.add_argument("--limit", type=int, default=0, help="앞에서 몇 개만")
     parser.add_argument("--out", help="질문별 결과를 저장할 JSON 경로")
     options = parser.parse_args()
 
     async with SessionLocal() as db:
-        user = await db.get(User, options.user)
-        if user is None:
-            sys.exit(f"사용자 {options.user}가 없습니다.")
-        project_ids = {}
+        project_ids, users = {}, {}
         for tag, (_, name) in PROJECTS.items():
-            project_id = await db.scalar(select(Project.project_id).where(
-                Project.company_id == user.company_id, Project.name == name))
+            project_id = await db.scalar(select(Project.project_id).where(Project.name == name))
             if project_id is None:
                 sys.exit(f"평가 프로젝트 '{name}'가 없습니다. load_eval_docset.py를 먼저 실행하세요.")
-            project_ids[tag] = project_id
+            user_id = options.user or await db.scalar(select(ProjectMember.user_id).where(
+                ProjectMember.project_id == project_id, ProjectMember.role == "PM",
+                ProjectMember.is_deleted == "N"))
+            user = await db.get(User, user_id) if user_id else None
+            if user is None:
+                sys.exit(f"'{name}'에서 검색할 사용자가 없습니다.")
+            project_ids[tag], users[tag] = project_id, user
 
     rows = GOLD[: options.limit] if options.limit else GOLD
     results = []
     try:
         for tag, question, kind, groups in rows:
             started = time.perf_counter()
-            cand = await candidates(user, project_ids[tag], question)
-            hits = await final(user, project_ids[tag], question)
+            cand = await candidates(users[tag], project_ids[tag], question)
+            hits = await final(users[tag], project_ids[tag], question)
             elapsed = time.perf_counter() - started
             results.append({
                 "project": tag, "question": question, "type": kind, "groups": groups,

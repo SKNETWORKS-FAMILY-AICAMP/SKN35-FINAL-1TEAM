@@ -708,8 +708,29 @@ async def generate(state: ChatState) -> dict:
     if output.insufficient or not output.answer.strip():
         return {**base, "insufficient": True, "answer": "", "sources": []}
     answer, cited, evidence = renumber(output.answer.strip(), sources, materials)
-    return {**base, "answer": with_hidden_note(state, with_lead(lead, answer)), "sources": cited,
+    body = without_lead(lead, answer)
+    framed = with_hypothetical_frame(body) if hypothetical else with_lead(lead, answer)
+    # answer_body: LLM이 쓴 부분만. 코드가 붙인 문장(판정·가정형 안내·볼 수 없는 문서 수)은 근거 검증에 넘기지 않는다
+    return {**base, "answer": with_hidden_note(state, framed), "answer_body": body, "sources": cited,
             "evidence": evidence}
+
+
+HYPOTHETICAL_INTRO = (
+    "실제 변경 전이라 판정 기록은 없어요. 지금 문서에서 이 항목을 쓰는 곳과 그 문서의 소유 팀 기준으로 추정한 영향 후보예요."
+)
+HYPOTHETICAL_OUTRO = "실제로 변경을 올리면 AI가 영향 팀을 판정해 알림을 보내요."
+
+
+def with_hypothetical_frame(body: str) -> str:
+    """가정형 답: 추정이라는 안내(앞)와 실제 판정 안내(뒤)는 코드가 붙인다. LLM은 문서에 적힌 사실만 쓴다."""
+    return f"{HYPOTHETICAL_INTRO}\n{body}\n{HYPOTHETICAL_OUTRO}"
+
+
+def without_lead(lead: str | None, answer: str) -> str:
+    """LLM이 판정 문장을 그대로 다시 썼으면 그 부분을 뺀 본문."""
+    if lead and lead in answer:
+        return answer.replace(lead, "", 1).strip()
+    return answer
 
 
 def with_lead(lead: str | None, answer: str) -> str:
@@ -776,6 +797,8 @@ async def verify_answer(state: ChatState) -> dict:
     # 질문은 사용자가 직접 입력한 것만 근거로 인정한다 (독립 질문에 들어간 앞 답의 값은 이번 근거에 있어야 한다)
     cited_evidence = state.get("evidence", [])
     common_evidence = state.get("common_evidence", "")
+    # 의미 대조는 LLM이 쓴 부분만 (판정 문장·가정형 안내는 코드가 도구 결과·고정 문구로 만든 것)
+    body = state.get("answer_body") or answer
     evidence = " ".join(
         [
             *cited_evidence,
@@ -789,7 +812,7 @@ async def verify_answer(state: ChatState) -> dict:
             "verified": False,
             "feedback": [f"근거에 없는 값: {', '.join(missing)}"],
         }
-    supported = await llm.check_grounding(answer, cited_evidence, common_evidence)
+    supported = await llm.check_grounding(body, cited_evidence, common_evidence)
     if supported is None:
         return {"verified": False, "llm_failed": True}
     if not supported:

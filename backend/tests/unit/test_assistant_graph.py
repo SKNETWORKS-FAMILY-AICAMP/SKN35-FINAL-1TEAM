@@ -902,9 +902,14 @@ async def test_hypothetical_impact_answers_from_documents_with_owner_teams(route
     route["output"] = RouteOutput(standalone_question="주문번호 형식이 바뀌면 어느 팀이 고쳐야 해?", intent="impact",
                                   document_name=None, period=None, team=None, topic_terms=["주문번호"],
                                   hypothetical=True)
-    route["answers"] = [AnswerOutput(answer="추정했어요. 주문·결제: IF-008 [1]\nQA: TC-020 [2]", insufficient=False)]
+    body = "주문·결제 — 인터페이스정의서 IF-008: 주문번호 [1]\nQA — 테스트케이스 TC-020: 주문번호 형식 [2]"
+    route["answers"] = [AnswerOutput(answer=body, insufficient=False)]
     hypothetical["hidden"] = 2
     result = await run("주문번호 형식이 바뀌면 어느 팀이 고쳐야 해?")
+    # 추정 안내(앞·뒤)와 볼 수 없는 문서 수는 코드가 붙이고, 근거 의미 대조에는 본문만 넘긴다
+    assert result["answer"].startswith(nodes.HYPOTHETICAL_INTRO + "\n" + body)
+    assert nodes.HYPOTHETICAL_OUTRO in result["answer"]
+    assert route["grounding_calls"][0][0] == body
     assert tools["calls"] == []  # 승인 기록(도구)은 부르지 않는다
     assert tools["searches"] == ["주문번호"]
     assert route["answer_calls"][0]["mode"] == "hypothetical_impact"
@@ -1020,4 +1025,13 @@ async def test_impact_answer_starts_with_tool_lead(route, member, tools, monkeyp
     result = await run("배송비 바뀐 거 우리 팀 영향 있어?")
     assert result["answer"].startswith(lead) and result["verified"]
     assert route["answer_calls"][0]["lead"] == lead
+    # 판정 문장(코드)은 근거 의미 대조에 넘기지 않는다 (LLM이 쓴 본문만)
+    assert route["grounding_calls"][0][0] == "요구사항정의서 변경 때문이에요 [1]."
     assert tools["calls"][0][2].question == "배송비 바뀐 거 우리 팀 영향 있어?"
+
+
+def test_without_lead_strips_repeated_verdict():
+    lead = "우리 팀(QA)은 영향 대상입니다."
+    assert nodes.without_lead(lead, f"{lead} TC-013을 보세요 [1].") == "TC-013을 보세요 [1]."
+    assert nodes.without_lead(lead, "TC-013을 보세요 [1].") == "TC-013을 보세요 [1]."
+    assert nodes.without_lead(None, "본문 [1]") == "본문 [1]"
