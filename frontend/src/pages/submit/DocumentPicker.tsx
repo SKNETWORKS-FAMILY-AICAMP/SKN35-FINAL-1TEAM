@@ -77,7 +77,7 @@ function DocumentSearchModal({
         <i className="ri-search-line text-body text-foreground-500" aria-hidden />
         <span className="sr-only">문서 이름 검색</span>
         <input
-          autoFocus
+          data-autofocus
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="문서 이름이나 팀으로 검색"

@@ -7,7 +7,9 @@ import { useLogout, useSession } from '../../hooks/useAuth'
 import { useNotificationSocket } from '../../hooks/useNotificationSocket'
 import { useApplyTheme } from '../../hooks/useTheme'
 import { useLiveToasts } from '../../hooks/useLiveToasts'
+import { useDialog } from '../../hooks/useDialog'
 import LiveToasts from '../LiveToasts'
+import { QueryError, SkeletonRows } from '../QueryState'
 import Header from './Header'
 import NoProjectScreen from './NoProjectScreen'
 import Sidebar from './Sidebar'
@@ -54,8 +56,9 @@ function AppLayout() {
   const [sidebarCollapsed, toggleSidebar] = useSidebarCollapsed()
 
   const session = useSession()
+  const mobileDialogRef = useDialog(() => setMobileMenuOpen(false), mobileMenuOpen && session.ready && !session.unauthenticated)
   const logout = useLogout()
-  const { data: me } = useQuery(authQueries.me())
+  const { data: me } = useQuery({ ...authQueries.me(), enabled: !session.unauthenticated })
   useApplyTheme()
   // 실시간 알림은 오른쪽 위 토스트로. 알림 페이지를 보고 있을 때는 목록이 바로 갱신되니 띄우지 않는다
   const live = useLiveToasts()
@@ -71,19 +74,14 @@ function AppLayout() {
     ),
   )
 
-  // 모바일 메뉴가 열려 있는 동안 Esc 로 닫고, 뒤 페이지는 스크롤되지 않게 막는다
+  // 화면 너비가 바뀌어 데스크톱 메뉴가 나타나면 모바일 메뉴를 닫는다.
   useEffect(() => {
     if (!mobileMenuOpen) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMobileMenuOpen(false)
-    }
-    const prevOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.body.style.overflow = prevOverflow
-      window.removeEventListener('keydown', onKeyDown)
-    }
+    const desktop = window.matchMedia('(min-width: 1024px)')
+    const closeOnDesktop = () => { if (desktop.matches) setMobileMenuOpen(false) }
+    desktop.addEventListener('change', closeOnDesktop)
+    closeOnDesktop()
+    return () => desktop.removeEventListener('change', closeOnDesktop)
   }, [mobileMenuOpen])
 
   if (session.unauthenticated) {
@@ -100,7 +98,12 @@ function AppLayout() {
     }
     return <NoProjectScreen onLogout={logout} />
   }
-  if (!session.ready) return null
+  if (!session.ready) return (
+    <main className="mx-auto max-w-xl p-6 pt-20">
+      {session.error ? <QueryError message="프로젝트 정보를 불러오지 못했습니다." onRetry={session.retry} /> : <SkeletonRows rows={4} />}
+      <button type="button" onClick={logout} className="mt-4 text-small text-foreground-400">로그아웃</button>
+    </main>
+  )
 
   const closeMenu = () => setMobileMenuOpen(false)
 
@@ -119,6 +122,8 @@ function AppLayout() {
       {mobileMenuOpen && (
         <div
           className="fixed inset-0 z-50 lg:hidden"
+          ref={(element) => { mobileDialogRef.current = element }}
+          tabIndex={-1}
           role="dialog"
           aria-modal="true"
           aria-label="메뉴"
