@@ -1,8 +1,10 @@
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
 
+import { errorMessage } from '../api/client'
 import {
+  deleteDocument,
   documentPath,
   documentQueries,
   SCOPE_DESC,
@@ -11,6 +13,7 @@ import {
   type Scope,
 } from '../api/documents'
 import Badge, { type BadgeTone } from '../components/Badge'
+import ConfirmDialog from '../components/ConfirmDialog'
 import DocumentHistoryDrawer from '../components/DocumentHistoryDrawer'
 import Page from '../components/Page'
 import { QueryError, SkeletonRows } from '../components/QueryState'
@@ -33,11 +36,35 @@ const EXT_ICON: Partial<Record<FileExt, string>> = {
 }
 
 function DocumentsPage() {
-  const { project, teams } = useCurrentUser()
+  const { project, teams, isPM, isPL } = useCurrentUser()
+  const queryClient = useQueryClient()
   const [team, setTeam] = useState(ALL_TEAMS)
   const [keyword, setKeyword] = useState('')
   const [pendingOnly, setPendingOnly] = useState(false)
   const [historyDoc, setHistoryDoc] = useState<DocumentSummary | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<DocumentSummary | null>(null)
+  const [deleteConfirmation, setDeleteConfirmation] = useState('')
+
+  const canDelete = (doc: DocumentSummary) =>
+    isPM || (isPL && doc.projectTeamId !== null && doc.projectTeamId === project.my_project_team_id)
+
+  const deletion = useMutation({
+    mutationFn: deleteDocument,
+    onSuccess: async (_, documentId) => {
+      queryClient.setQueryData(
+        documentQueries.list(project.project_id).queryKey,
+        (old) => old?.filter((doc) => doc.documentId !== documentId),
+      )
+      setDeleteTarget(null)
+      setDeleteConfirmation('')
+      setHistoryDoc((old) => old?.documentId === documentId ? null : old)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['documents'] }),
+        queryClient.invalidateQueries({ queryKey: ['projects', project.project_id] }),
+        queryClient.invalidateQueries({ queryKey: ['notifications'] }),
+      ])
+    },
+  })
 
   const {
     data: documents = [],
@@ -123,7 +150,7 @@ function DocumentsPage() {
       {!isLoading && !isError && (
         // 문서는 이름·버전·공개 범위·반영일을 줄 맞춰 비교해야 해서 카드 격자 대신 목록 하나로 보여 준다
         <section className="panel overflow-hidden">
-          <div className="hidden grid-cols-[minmax(0,1fr)_96px_120px_150px_88px] gap-4 border-b border-background-700/60 py-2.5 pl-5 pr-[68px] text-caption text-foreground-500 lg:grid">
+          <div className="hidden grid-cols-[minmax(0,1fr)_96px_120px_150px_88px] gap-4 border-b border-background-700/60 py-2.5 pl-5 pr-[100px] text-caption text-foreground-500 lg:grid">
             <span>문서</span>
             <span>버전</span>
             <span>공개 범위</span>
@@ -186,7 +213,7 @@ function DocumentsPage() {
                       </span>
                     </span>
                   </Link>
-                  <div className="flex w-12 shrink-0 items-start justify-center pt-3.5 lg:items-center lg:pt-0">
+                  <div className="flex w-20 shrink-0 items-start justify-center pt-3.5 lg:items-center lg:pt-0">
                     <button
                       type="button"
                       onClick={() => setHistoryDoc(doc)}
@@ -196,6 +223,22 @@ function DocumentsPage() {
                     >
                       <i className="ri-history-line text-lead" />
                     </button>
+                    {canDelete(doc) && (
+                      <button
+                        type="button"
+                        disabled={doc.pending || deletion.isPending}
+                        onClick={() => {
+                          deletion.reset()
+                          setDeleteConfirmation('')
+                          setDeleteTarget(doc)
+                        }}
+                        aria-label={`${doc.name} 삭제`}
+                        title={doc.pending ? '승인 대기 중인 버전을 먼저 처리해주세요.' : '문서 삭제'}
+                        className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-sm text-foreground-500 transition hover:bg-red-500/10 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <i className="ri-delete-bin-line text-lead" />
+                      </button>
+                    )}
                   </div>
                 </li>
               ))}
@@ -209,6 +252,37 @@ function DocumentsPage() {
           documentName={historyDoc.name}
           onClose={() => setHistoryDoc(null)}
         />
+      )}
+      {deleteTarget && (
+        <ConfirmDialog
+          title="HEAD 문서 삭제"
+          confirmLabel="문서 삭제"
+          danger
+          pending={deletion.isPending}
+          confirmDisabled={deleteConfirmation !== deleteTarget.name}
+          error={deletion.error ? errorMessage(deletion.error, '문서를 삭제하지 못했습니다.') : ''}
+          onConfirm={() => {
+            if (deleteConfirmation === deleteTarget.name) deletion.mutate(deleteTarget.documentId)
+          }}
+          onClose={() => { if (!deletion.isPending) setDeleteTarget(null) }}
+        >
+          <p><span className="break-all font-medium text-foreground-100">{deleteTarget.name}</span> 문서를 삭제하시겠습니까?</p>
+          <p className="mt-2">문서는 목록과 검색 결과에서 사라지며, 원본 파일과 버전 이력은 보관됩니다.</p>
+          <label className="mt-4 block text-foreground-300">
+            삭제하려면 위 파일 이름을 정확히 입력해주세요.
+            <input
+              type="text"
+              value={deleteConfirmation}
+              onChange={(e) => setDeleteConfirmation(e.target.value)}
+              placeholder="파일 이름 입력"
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              disabled={deletion.isPending}
+              className="mt-2 h-10 w-full rounded-md border border-background-600/70 bg-background-800/50 px-3 text-body text-foreground-100 outline-none transition placeholder:text-foreground-600 focus:border-primary-500/60 disabled:opacity-60"
+            />
+          </label>
+        </ConfirmDialog>
       )}
     </Page>
   )

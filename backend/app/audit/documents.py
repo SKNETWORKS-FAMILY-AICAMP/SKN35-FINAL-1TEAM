@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audit import repository as audit_repo
 from app.audit import service as audit_service
 from app.core.enums import ApprovalMode, ApprovalStatus, AuditAction, AuditChannel
+from app.core.exceptions import ForbiddenError
 from app.documents import repository as doc_repo
 from app.documents import service as doc_service
 from app.documents.models import DocumentVersion
@@ -83,6 +84,26 @@ async def record_download(
         target_name=version.name,
         detail={"version_number": version.version_number, **_file_detail(version)},
     )
+
+
+# HEAD 문서 논리 삭제: 삭제된 뒤에도 문서명과 버전은 감사 로그에 보관한다.
+async def record_delete(
+    db: AsyncSession, user: User, kwargs: dict[str, Any], _: Any
+) -> None:
+    document = await doc_repo.get_document(db, kwargs["document_id"])
+    head = await doc_repo.get_version(db, document.head_version_id)
+    log = await audit_service.record(
+        db,
+        user,
+        project_id=document.project_id,
+        action=AuditAction.DELETE,
+        document_id=document.document_id,
+        version_id=head.version_id,
+        target_name=head.name,
+        detail={"version_number": head.version_number, "deletion_mode": "SOFT"},
+    )
+    if log is None:
+        raise ForbiddenError("문서를 삭제할 프로젝트 멤버 권한이 없습니다.")
 
 
 # 업로드(승인 요청): 버전이 생기는 시점. 자기 승인·승인 생략은 같은 요청에서 바로 반영되므로 승인도 함께 남긴다.

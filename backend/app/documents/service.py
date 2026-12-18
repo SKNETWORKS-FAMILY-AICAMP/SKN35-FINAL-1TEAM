@@ -102,7 +102,7 @@ async def _save_analysis(
     return bool(saved)
 
 
-async def _load_owned_analysis(version_id: int, current_user: User) -> dict:
+async def _load_owned_analysis(db: AsyncSession, version_id: int, current_user: User) -> dict:
     try:
         raw = await redis_client.get(_analysis_key(version_id))
     except RedisError as exc:
@@ -114,6 +114,16 @@ async def _load_owned_analysis(version_id: int, current_user: User) -> dict:
         raise NotFoundError("문서 분석 정보를 찾을 수 없습니다.")
     if record["user_id"] != current_user.user_id:
         raise ForbiddenError("제출자만 분석 결과와 승인 요청을 처리할 수 있습니다.")
+    # 영속화된 제출의 Redis 분석 결과도 HEAD 논리 삭제 이후에는 열람할 수 없다.
+    document_id = record.get("document_id") or record.get("approval_response", {}).get("document_id")
+    if document_id is None and "approval_request" in record:
+        saved = await doc_repo.get_version_by_analysis_id(db, version_id)
+        if saved is not None:
+            document_id = saved.document_id
+    if document_id is not None:
+        document = await doc_repo.get_document(db, document_id)
+        if document is None or (document.is_deleted == YN.Y and document.head_version_id is not None):
+            raise NotFoundError("문서를 찾을 수 없습니다.")
     return record
 
 
@@ -664,7 +674,7 @@ async def get_document_analysis_result(
     if saved is not None and _has_analysis_snapshot(saved.analysis_metadata):
         result = await get_version_analysis(db, saved.version_id, current_user)
         return result.model_copy(update={"version_id": version_id})
-    record = await _load_owned_analysis(version_id, current_user)
+    record = await _load_owned_analysis(db, version_id, current_user)
     await get_my_project(db, current_user, record["project_id"])
     return DocumentAnalysisResult.model_validate(record["result"])
 
@@ -691,8 +701,7 @@ async def _readable_version(db: AsyncSession, version_id: int, current_user: Use
     )
     if document.is_deleted == YN.Y and not (
         document.head_version_id is None
-        and
-        approval is not None
+        and approval is not None
         and approval.status == ApprovalStatus.CANCELED
         and participant
     ):
@@ -862,7 +871,7 @@ def _final_summary(record: dict, body: ApprovalRequest) -> list[str]:
 
 
 async def get_document_impact_result(db: AsyncSession, version_id: int, current_user: User):
-    record = await _load_owned_analysis(version_id, current_user)
+    record = await _load_owned_analysis(db, version_id, current_user)
     await get_my_project(db, current_user, record["project_id"])
     if record["result"]["status"] != AnalysisStatus.COMPLETED:
         raise ConflictError("문서 분석이 완료된 후 영향 팀 결과를 조회해주세요.")
@@ -872,11 +881,11 @@ async def get_document_impact_result(db: AsyncSession, version_id: int, current_
 async def retry_document_impact(db: AsyncSession, version_id: int, current_user: User) -> DocumentImpactResult:
     """실패한 영향 팀 판정을 다시 등록한다. 제출자 본인만, 승인 요청 전에만, IMPACT_RETRY_LIMIT번까지.
     LLM이 설정되지 않은 실패(not_configured)는 다시 해도 같으므로 받지 않는다."""
-    record = await _load_owned_analysis(version_id, current_user)
+    record = await _load_owned_analysis(db, version_id, current_user)
     await get_my_project(db, current_user, record["project_id"])
     # 승인 요청과 같은 잠금: 다시 시도와 승인 요청이 겹치지 않게 하고, 연속 클릭도 한 번만 등록한다
     await doc_repo.lock_analysis_submission(db, version_id)
-    record = await _load_owned_analysis(version_id, current_user)
+    record = await _load_owned_analysis(db, version_id, current_user)
     if record["result"]["status"] != AnalysisStatus.COMPLETED:
         raise ConflictError("문서 분석이 완료된 후 영향 팀 판정을 다시 시도해주세요.")
     if "approval_request" in record:
@@ -934,7 +943,7 @@ async def get_document_review_result(
     db: AsyncSession, version_id: int, current_user: User
 ) -> DocumentReviewResult:
     """웹 워커의 진행 상태와 사용자용 실패 정보를 승인 요청 없이 조회한다."""
-    record = await _load_owned_analysis(version_id, current_user)
+    record = await _load_owned_analysis(db, version_id, current_user)
     await get_my_project(db, current_user, record["project_id"])
     result = DocumentReviewResult(
         analysis=DocumentAnalysisResult.model_validate(record["result"]),
@@ -968,7 +977,7 @@ async def request_document_approval(
     body: ApprovalRequest,
     current_user: User,
 ):
-    record = await _load_owned_analysis(version_id, current_user)
+    record = await _load_owned_analysis(db, version_id, current_user)
     if record["result"]["status"] != AnalysisStatus.COMPLETED:
         raise ConflictError("문서 분석이 완료된 후 승인 요청을 보내주세요.")
     file_moves = []
@@ -977,7 +986,7 @@ async def request_document_approval(
         # 같은 Redis ID의 동시 요청을 DB 트랜잭션 잠금으로 직렬화한다.
         # Redis 저장 실패/응답 유실 후 재시도도 DB에서 확인해 중복 INSERT를 막는다.
         await doc_repo.lock_analysis_submission(db, version_id)
-        record = await _load_owned_analysis(version_id, current_user)
+        record = await _load_owned_analysis(db, version_id, current_user)
         saved_version_id = record.get("approval_response", {}).get("version_id")
         existing = await doc_repo.get_submission_by_path(
             db, record["file_path"], saved_version_id, analysis_id=version_id

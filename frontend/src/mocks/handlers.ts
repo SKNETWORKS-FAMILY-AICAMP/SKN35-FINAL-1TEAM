@@ -9,6 +9,7 @@ import type {
   VersionAnalysis,
 } from '../api/documents'
 import type { TeamCreateFromInvitation } from '../api/project'
+import { AUDIT_ACTIONS } from '../api/governance'
 import {
   accounts,
   auditLogs,
@@ -41,6 +42,8 @@ const unauthorized = () => HttpResponse.json({ detail: '로그인이 필요합�
 const forbidden = () => HttpResponse.json({ detail: '권한이 없습니다.' }, { status: 403 })
 const notFound = () => HttpResponse.json({ detail: '데이터를 찾을 수 없습니다.' }, { status: 404 })
 const noContent = () => new HttpResponse(null, { status: 204 })
+const deletedDocumentIds = new Set<string>()
+const deletedHeadVersionIds = new Set<number>()
 
 // 실제 백엔드처럼 sub 에 user_id 를 담은 JWT 모양 토큰
 function createMockToken(userId: number) {
@@ -970,6 +973,40 @@ export const implementedHandlers = [
       return noContent()
     },
   ),
+  http.delete<{ docId: string }>(`${API}/documents/:docId`, ({ params, request }) => {
+    const index = documents.findIndex((doc) => doc.id === params.docId)
+    if (index === -1) return notFound()
+    const doc = documents[index]
+    const member = getMockMember(request)
+    if (!member) return unauthorized()
+    if (member.role !== 'PM' && !(member.role === 'PL' && doc.projectTeamId !== null &&
+      member.project_team_id === doc.projectTeamId)) return forbidden()
+    if (doc.pending) {
+      return HttpResponse.json({ detail: '승인 대기 중인 버전을 먼저 처리해주세요.' }, { status: 409 })
+    }
+    deletedDocumentIds.add(doc.id)
+    deletedHeadVersionIds.add(doc.headVersionId)
+    documents.splice(index, 1)
+    projectOverview.documents = projectOverview.documents.filter((row) => row.document_id !== doc.documentId)
+    projectOverview.stats.head_documents = documents.length
+    const team = projectOverview.teams.find((row) => row.project_team_id === doc.projectTeamId)
+    if (team) team.document_count = Math.max(0, team.document_count - 1)
+    const metric = metrics.find((row) => row.key === 'headDocuments')
+    if (metric) metric.value = String(documents.length)
+    auditLogs.unshift({
+      id: `delete-${Date.now()}-${doc.id}`,
+      at: new Date().toISOString(),
+      actor: member.name,
+      category: 'SUBMISSION',
+      action: '삭제',
+      target: `${doc.name} v${doc.version}`,
+      detail: `${member.role} 권한으로 논리 삭제 · 원본 파일 보존`,
+      flag: null,
+      channel: 'WEB',
+      ai: null,
+    })
+    return noContent()
+  }),
   http.delete(`${API}/documents/approval-request/:approvalId`, ({ request }) => {
     const member = getMockMember(request)
     if (member && member.name !== documentReview.submitter) return forbidden()
@@ -979,6 +1016,7 @@ export const implementedHandlers = [
   http.get(`${API}/documents/approval-request/:projectId`, () => HttpResponse.json(pendingApprovals)),
   // 버전 상세 = backend DocumentVersionAnalysisResult. 목업 검토 데이터 한 건을 버전 모양으로 돌려준다
   http.get<{ versionId: string }>(`${API}/documents/document-version/:versionId`, ({ params }) => {
+    if (deletedHeadVersionIds.has(Number(params.versionId))) return notFound()
     const pending = pendingApprovals.find((p) => p.version_id === Number(params.versionId))
     return HttpResponse.json({
       version_id: Number(params.versionId),
@@ -1090,6 +1128,7 @@ export const implementedHandlers = [
 
   // 문서 이력: 열람·다운로드 기록. 실서버처럼 action·before_id 커서로 거른다
   http.get<{ docId: string }>(`${API}/documents/:docId/history`, async ({ params, request }) => {
+    if (deletedDocumentIds.has(params.docId)) return notFound()
     await delay(300)
     const search = new URL(request.url).searchParams
     const action = search.get('action')
@@ -1104,9 +1143,11 @@ export const implementedHandlers = [
 
   // 감사 로그 (백엔드 구현됨)
   http.get(`${API}/projects/:projectId/audit-logs`, ({ request }) => {
-    // 백엔드처럼 분류·검색·before_id 커서로 거른다
+    // 백엔드처럼 행위·분류·검색·before_id 커서로 거른다
     const params = new URL(request.url).searchParams
     const category = params.get('category')
+    const action = params.get('action')
+    const actionLabel = AUDIT_ACTIONS.find((item) => item.id === action)?.label
     const q = params.get('q') ?? ''
     const beforeId = params.get('before_id')
     const limit = Number(params.get('limit') ?? 50)
@@ -1116,6 +1157,7 @@ export const implementedHandlers = [
       .filter(
         (log) =>
           (!category || log.category === category) &&
+          (!action || log.action === actionLabel) &&
           (!q || log.actor.includes(q) || log.target.includes(q) || log.detail.includes(q)),
       )
     return HttpResponse.json(rows.slice(0, limit))
@@ -1129,7 +1171,8 @@ export const pendingHandlers = [
   http.get(`${API}/projects/:projectId/metrics`, () => HttpResponse.json(metrics)),
 
   // 상세 목업은 요구사항정의서 한 건만 있어 모든 문서에 같은 검토 데이터를 돌려준다
-  http.get(`${API}/documents/:docId/review`, () => HttpResponse.json(documentReview)),
+  http.get<{ docId: string }>(`${API}/documents/:docId/review`, ({ params }) =>
+    deletedDocumentIds.has(params.docId) ? notFound() : HttpResponse.json(documentReview)),
   http.post<never, { team: string; response: TeamResponse }>(
     `${API}/documents/:docId/responses`,
     async ({ request }) => {

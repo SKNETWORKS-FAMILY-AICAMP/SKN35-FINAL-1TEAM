@@ -10,6 +10,7 @@ from app.audit.schemas import (
     DocumentAccessItem,
 )
 from app.auth.dependencies import CurrentUser
+from app.core.enums import AuditAction
 from app.db.session import SessionDep
 
 router = APIRouter(prefix="/projects", tags=["audit"])
@@ -23,6 +24,7 @@ async def list_audit_logs(
     db: SessionDep,
     current_user: CurrentUser,
     category: AuditCategory | None = None,
+    action: AuditAction | None = None,
     q: Annotated[str | None, Query(max_length=100)] = None,
     before_id: Annotated[int | None, Query(gt=0)] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
@@ -32,6 +34,7 @@ async def list_audit_logs(
         current_user,
         project_id,
         category=category,
+        action=action,
         keyword=q,
         before_id=before_id,
         limit=limit,

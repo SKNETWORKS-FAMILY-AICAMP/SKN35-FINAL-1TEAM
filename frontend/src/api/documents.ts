@@ -587,6 +587,11 @@ export function setApprovalPolicy(docId: string, policy: ApprovalPolicy) {
   })
 }
 
+// 승인된 HEAD 문서 논리 삭제
+export function deleteDocument(documentId: number) {
+  return request<void>(`/documents/${documentId}`, { method: 'DELETE' })
+}
+
 // 승인 대기 중인 제출 취소. 경로의 ID는 승인 요청 ID (document_approval.approval_id)
 export function cancelSubmission(approvalId: number) {
   return request<void>(`/documents/approval-request/${approvalId}`, { method: 'DELETE' })

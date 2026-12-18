@@ -17,6 +17,7 @@ from app.audit.decorators import audited
 from app.audit.documents import (
     record_approve,
     record_approver_change,
+    record_delete,
     record_download,
     record_reject,
     record_upload,
@@ -81,6 +82,18 @@ async def update_document_approval_policy(
     body: DocumentApprovalPolicyRequest,
 ):
     await service.update_document_approval_policy(db, document_id, body, current_user)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# 승인된 HEAD 문서 논리 삭제 (PM 또는 문서 소유 팀 PL)
+@router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+@audited(record_delete)
+async def delete_document(
+    document_id: Annotated[int, Path(gt=0)],
+    db: SessionDep,
+    current_user: CurrentUser,
+):
+    await service.delete_document(db, document_id, current_user)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

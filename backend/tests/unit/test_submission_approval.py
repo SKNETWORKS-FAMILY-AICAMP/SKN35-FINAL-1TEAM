@@ -503,6 +503,35 @@ def existing_document(env, *, team_id=10, skip=False):
 
 
 @pytest.mark.asyncio
+async def test_head_soft_delete_preserves_storage_and_blocks_analysis_access(env):
+    document = existing_document(env)
+    started = await analyzed(env, 2, 102, 10, document)
+    published = await service.request_document_approval(env.db, started.version_id, BODY, env.user(2))
+    versions = env.session.scalars(select(DocumentVersion).where(
+        DocumentVersion.document_id == document.document_id
+    )).all()
+    keys = [version.s3_path for version in versions]
+    assert len(keys) == 2 and all(env.storage.exists(key) for key in keys)
+
+    await service.delete_document(env.db, document.document_id, env.user(2))
+    await env.db.commit()
+
+    assert all(env.storage.exists(key) for key in keys)
+    assert document.head_version_id == published.version_id
+    assert not await service.list_documents(env.db, env.user(2), 1)
+    assert not await service.doc_repo.list_team_head_versions(env.db, 1)
+    for version in versions:
+        with pytest.raises(NotFoundError):
+            await service.resolve_document_download(env.db, env.user(2), version_id=version.version_id)
+    with pytest.raises(NotFoundError):
+        await service.get_document_analysis_result(env.db, started.version_id, env.user(2))
+    with pytest.raises(NotFoundError):
+        await service.get_document_impact_result(env.db, started.version_id, env.user(2))
+    with pytest.raises(NotFoundError):
+        await service.request_document_approval(env.db, started.version_id, BODY, env.user(2))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("user_id,team_id", [(1, None), (2, 10)])
 async def test_pm_pl_self_approval_is_immediate(env, user_id, team_id):
     started = await analyzed(env, user_id, 100 + user_id, team_id)
