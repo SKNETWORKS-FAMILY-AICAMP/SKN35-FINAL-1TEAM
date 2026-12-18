@@ -48,9 +48,15 @@ function Divider({ height = 'h-2.5' }: { height?: string }) {
 }
 
 function DocumentReviewPage() {
+  const { docId, versionId } = useParams()
+  return <DocumentReview key={`${docId ?? ""}:${versionId ?? ""}`} />
+}
+
+function DocumentReview() {
   // /documents/:docId (문서 기준, 목업 검토 데이터) 또는 /versions/:versionId (승인 대기 목록 등, 백엔드 버전 상세)
   const params = useParams()
   const versionId = Number(params.versionId ?? 0)
+  const invalidVersion = params.versionId != null && (!Number.isSafeInteger(versionId) || versionId <= 0)
   const queryClient = useQueryClient()
   const { user, teamName, can, project } = useCurrentUser()
   const toast = useToast()
@@ -63,13 +69,13 @@ function DocumentReviewPage() {
     data: detail,
     error: detailError,
     refetch: refetchDetail,
-  } = useQuery(documentQueries.version(versionId))
+  } = useQuery({ ...documentQueries.version(versionId), enabled: !invalidVersion && versionId > 0 })
   // 버전이 실제로 열렸을 때만 이 버전의 승인 결과 알림을 읽음 처리한다
   useReadResultsOnVisit(versionId, detail !== undefined)
   const docId = versionId ? (detail ? String(detail.document_id) : '') : (params.docId ?? '')
   // 버전 API에 없는 팀별 확인·요약 검증 등은 아직 목업(/documents/{id}/review)에만 있다.
   // 버전 화면은 실서버 모드에서 부르지 않고 빈 값으로 둔다 (/documents/:docId 는 목업 전용 화면이라 그대로 부른다)
-  const { data: mockReview, isLoading: mockLoading } = useQuery({
+  const { data: mockReview, isLoading: mockLoading, error: mockError, refetch: refetchMock } = useQuery({
     ...documentQueries.review(docId),
     enabled: docId !== '' && REVIEW_MOCKED,
     retry: versionId ? false : 3,
@@ -91,6 +97,7 @@ function DocumentReviewPage() {
           : '승인 필수 문서로 바꿨습니다.',
       )
     },
+    onError: (err) => toast.show(errorMessage(err, '승인 설정을 저장하지 못했습니다.')),
   })
 
   // 원본 다운로드: 화면에 열린 버전의 파일. 서버가 남긴 다운로드 기록이 이력에 바로 보이도록 다시 불러온다
@@ -105,12 +112,15 @@ function DocumentReviewPage() {
   })
 
   // 실서버에서 /documents/:docId (옛 링크·즐겨찾기) 로 들어오면 그 문서의 HEAD 버전 화면으로 보낸다
-  const legacyDocPath = !versionId && !REVIEW_MOCKED
-  const { data: projectDocs, isSuccess: docsLoaded } = useQuery({
+  const legacyDocPath = !params.versionId && !REVIEW_MOCKED
+  const { data: projectDocs, isSuccess: docsLoaded, error: docsError, refetch: refetchDocs } = useQuery({
     ...documentQueries.list(project.project_id),
     enabled: legacyDocPath,
   })
 
+  if (invalidVersion) return <QueryError message="잘못된 버전 주소입니다." hint={null} />
+  if (legacyDocPath && docsError) return <QueryError message="문서 목록을 불러오지 못했습니다." onRetry={() => void refetchDocs()} />
+  if (!versionId && mockError) return <QueryError message="문서를 열 수 없습니다." onRetry={() => void refetchMock()} />
   if (legacyDocPath) {
     const target = projectDocs?.find((d) => d.id === docId)
     if (target) return <Navigate to={`/versions/${target.headVersionId}`} replace />
@@ -153,13 +163,13 @@ function DocumentReviewPage() {
     )
   }
 
-  const approvalStatus = statusOverride ?? STATUS_TO_APPROVAL[review.status]
+  const approvalStatus = (REVIEW_MOCKED ? statusOverride : null) ?? STATUS_TO_APPROVAL[review.status]
   // HEAD 를 덮어쓰는 부분이 실제로 있을 때만 경고한다 (백엔드가 없으면 count 0)
   const showOverwrite = review.overwrite.count > 0
-  const isSubmitter = review.submitter === user.name
+  const isSubmitter = review.submitterUserId != null ? review.submitterUserId === user.user_id : REVIEW_MOCKED && review.submitter === user.name
   // 승인 요청은 제출자가 고른 승인권자 1명에게 간다. PM·PL 본인 제출은 자기 승인
   const isMyApproval =
-    can.approve && review.approver === user.name && (!isSubmitter || can.selfApprove)
+    can.approve && (review.approverUserId != null ? review.approverUserId === user.user_id : REVIEW_MOCKED && review.approver === user.name) && (!isSubmitter || can.selfApprove)
 
   return (
     <div className="space-y-6 pb-12">
@@ -285,7 +295,7 @@ function DocumentReviewPage() {
         <ReviewSidebar
           review={review}
           approvalStatus={approvalStatus}
-          onResetApproval={() => setStatusOverride('pending')}
+          onResetApproval={REVIEW_MOCKED ? () => setStatusOverride('pending') : undefined}
         />
       </div>
 
@@ -304,7 +314,7 @@ function DocumentReviewPage() {
           status={approvalStatus}
           showOverwrite={showOverwrite}
           selfApproval={isSubmitter}
-          onStatusChange={setStatusOverride}
+          onStatusChange={REVIEW_MOCKED ? setStatusOverride : undefined}
           onNotify={toast.show}
         />
       )}
