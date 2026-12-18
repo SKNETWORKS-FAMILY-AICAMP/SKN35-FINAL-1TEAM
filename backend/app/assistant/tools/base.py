@@ -6,6 +6,8 @@ MCP 도구도 같은 함수를 감싸 쓸 수 있다.
 
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import Literal
@@ -20,7 +22,12 @@ from app.organizations.models import User
 KST = ZoneInfo("Asia/Seoul")
 MAX_ITEMS = 10  # 한 답변에 넣는 최대 항목 수. 넘으면 "외 N건"
 
-Period = Literal["today", "this_week", "last_week", "recent"]
+Period = Literal["today", "yesterday", "this_week", "last_week", "this_month", "last_month", "recent"]
+MAX_TOPIC_TERMS = 4
+TOPIC_SCAN = 200  # 주제로 거를 때 훑는 승인 건수 (기간 제한 없이)
+# 산출물 ID: SFR-012, IF-008, SCR-006, TC-016, CHG-B22, P-01, TB_ORDER …
+# 한글 조사가 바로 붙어도 잡히게 \b 대신 영숫자 경계만 본다 ("TB_ORDER도")
+ID_PATTERN = re.compile(r"(?<![A-Za-z0-9_])(?:[A-Z]{1,4}-[A-Z]?\d{1,3}|TB_[A-Z0-9]+(?:_[A-Z0-9]+)*)(?![A-Za-z0-9])")
 
 
 class ToolArgs(BaseModel):
@@ -31,6 +38,14 @@ class ToolArgs(BaseModel):
     until: datetime | None = None
     document_name: str | None = Field(default=None, max_length=255)  # 부분 일치
     team: Literal["mine", "all"] | None = None
+    # 질문의 주제어 (ID·기능·규칙). 있으면 변경 이력·영향 도구가 요약·변경 상세·문서 이름에서 이 말로 거른다
+    topic_terms: list[str] | None = Field(default=None, max_length=MAX_TOPIC_TERMS)
+    # 내 할 일의 종류: 내 제출본·내가 승인할 요청·미응답 알림. 없으면 알림 + 승인 요청 + 최근 반려된 내 제출본
+    todo_kind: Literal["submissions", "approvals", "notifications"] | None = None
+    # 아래 둘은 LLM이 아니라 db_tools 노드가 채운다 (최신본 조회)
+    # 문서 이름 대신 내용으로 문서를 가리킬 때 검색으로 찾은 후보 문서 이름 (점수 순). []면 찾지 못함
+    document_candidates: list[str] | None = None
+    question: str | None = None  # 볼 수 없는 문서·비슷한 문서 이름을 찾는 데 쓰는 질문 원문
 
 
 class ToolResult(BaseModel):
@@ -41,6 +56,7 @@ class ToolResult(BaseModel):
     sources: list[Source] = Field(default_factory=list)
     text: str
     empty: bool = False
+    lead: str | None = None  # 답 첫 문장으로 고정하는 판정 (영향: 질문한 팀이 대상인지). text 맨 앞에도 있다
 
 
 Tool = Callable[[AsyncSession, User, int, int | None, ToolArgs], Awaitable[ToolResult]]
@@ -61,6 +77,13 @@ def resolve_period(
     monday = today - timedelta(days=today.weekday())
     if args.period == "today":
         return today, None, "오늘"
+    if args.period == "yesterday":
+        return today - timedelta(days=1), today, "어제"
+    if args.period == "this_month":
+        return today.replace(day=1), None, "이번 달"
+    if args.period == "last_month":
+        first = today.replace(day=1)
+        return (first - timedelta(days=1)).replace(day=1), first, "지난달"
     if args.period == "this_week":
         return monday, None, "이번 주"
     if args.period == "last_week":
@@ -69,6 +92,139 @@ def resolve_period(
         days = default_days or 7
         return now - timedelta(days=days), None, f"최근 {days}일"
     return None, None, "전체 기간"
+
+
+def resolve_scoped_period(
+    args: ToolArgs, *, default_days: int | None, now: datetime | None = None
+) -> tuple[datetime | None, datetime | None, str]:
+    """문서나 주제를 지정하고 기간을 따로 말하지 않았으면(없음·'최근') 기간 제한 없이 본다.
+    "화면설계서 최근 변경"이 기본 7일에 잘려 "변경 없음"이 되지 않게 한다."""
+    scoped = bool(args.document_name or args.topic_terms)
+    if scoped and args.period in (None, "recent") and not (args.since or args.until):
+        return None, None, "전체 기간"
+    return resolve_period(args, default_days=default_days, now=now)
+
+
+def topic_label(terms: list[str] | None) -> str:
+    return "·".join(terms or [])
+
+
+def _topic_text(version) -> str:
+    return " ".join([
+        version.name or "",
+        " ".join(version.summary or []),
+        json.dumps(version.analysis_changes or [], ensure_ascii=False, default=str),
+    ])
+
+
+def _has_id(terms: list[str]) -> bool:
+    return any(ID_PATTERN.fullmatch(term.strip()) for term in terms)
+
+
+def matches_topic(terms: list[str] | None, version) -> bool:
+    """주제어 중 하나라도 문서 이름·3줄 요약·변경 상세에 들어 있으면 참 (대소문자 무시, 부분 일치).
+    산출물 ID가 있으면 ID로만 찾는다 ("TB_MEMBER 컬럼"의 '컬럼'처럼 함께 온 일반어가 다른 변경을 끌어오지 않게)."""
+    if not terms:
+        return True
+    ids = [term for term in terms if ID_PATTERN.fullmatch(term.strip())]
+    terms = ids or terms
+    text = _topic_text(version)
+    return any(term_in_text(term, text) for term in terms)
+
+
+# 주제어를 낱말로 나눠 다시 찾을 때 빼는 일반어: 이것만 맞아서는 같은 주제라고 볼 수 없다
+GENERIC_WORDS = frozenset({
+    "기준", "정책", "규칙", "변경", "길이", "최소", "최대", "주기", "형식", "시간", "문구", "항목", "정보",
+    "화면", "문서", "관련", "내용", "설명", "값", "개수", "수량", "방식", "처리", "기능", "기한", "범위",
+})
+
+
+def filter_by_topic(terms: list[str] | None, rows: list, version_of=lambda row: row[1]) -> list:
+    """주제어로 변경을 거른다. 정확히(낱말 모두) 찾아 0건이면, 주제어를 낱말로 나눠 일반어를 빼고
+    가장 많은 낱말이 맞는 변경만 남긴다. 분류 LLM이 "비밀번호 최소 길이"를 한 덩어리로 주면
+    요약("비밀번호 규칙 8~20자 → 10~20자")에 '최소'가 없어 0건이 되던 것을 막는다. ID는 정확히만 찾는다."""
+    if not terms:
+        return rows
+    strict = [row for row in rows if matches_topic(terms, version_of(row))]
+    if strict or _has_id(terms):
+        return strict
+    words = list(dict.fromkeys(
+        word for term in terms for word in term.split() if len(word) >= 2 and word not in GENERIC_WORDS
+    ))
+    if not words:
+        return []
+    scored = [(sum(_squash(word) in _squash(_topic_text(version_of(row))) for word in words), row) for row in rows]
+    best = max((score for score, _ in scored), default=0)
+    return [row for score, row in scored if best and score == best]
+
+
+# 요약의 "→ 값"에서 바뀐 값을 뽑는다. 숫자와 단위가 있는 값만 쓴다 ("있음·없음" 같은 말로는 잇지 않는다)
+_CHANGED_VALUE = re.compile(
+    r"→\s*([±]?\d[\d,.~]*\s*(?:만\s*원|원|영업일|일|자|분|시간|개사|개|%|명|건|초|회))"
+)
+FOLLOW_UPS = 3  # 같은 값을 반영한 후속 변경 수
+
+
+def changed_values(version) -> list[str]:
+    return list(dict.fromkeys(
+        value.strip() for line in (version.summary or []) for value in _CHANGED_VALUE.findall(line)
+    ))
+
+
+def follow_up_rows(matched: list, rows: list, version_of=lambda row: row[1]) -> list[tuple]:
+    """주제로 찾은 변경의 바뀐 값(예: 70,000원)을 다른 말로 반영한 승인 변경. (row, 값) 목록, 최대 FOLLOW_UPS개.
+    예) "무료배송 기준 50,000원 → 70,000원" → "TB_ORDER.DLV_FEE 설명 70,000원 반영"(테이블정의서)"""
+    values = list(dict.fromkeys(value for row in matched for value in changed_values(version_of(row))))
+    if not values:
+        return []
+    seen = {version_of(row).version_id for row in matched}
+    found = []
+    for row in rows:
+        version = version_of(row)
+        if version.version_id in seen:
+            continue
+        text = _squash(_topic_text(version))
+        value = next((value for value in values if _squash(value) in text), None)
+        if value:
+            found.append((row, value))
+            if len(found) == FOLLOW_UPS:
+                break
+    return found
+
+
+def mentioned_team(question: str | None, teams: dict[int, str]) -> int | None:
+    """질문에 프로젝트 팀이 나오면 그 팀 ID ("회원·상품팀 영향 있어?", "QA 영향 있어?").
+    팀 이름 전체, 이름 조각 + '팀', 영문 약어(QA·PMO·DA) 중 하나로 찾는다. '우리 팀'은 팀 이름이 아니다.
+    이름 조각만으로는 찾지 않는다 ("결제 기획 바뀐 거"의 '결제'·'기획'은 팀을 가리키지 않는다)."""
+    if not question:
+        return None
+    squashed = _squash(question)
+    for team_id, name in teams.items():
+        if _squash(name) in squashed:
+            return team_id
+    for team_id, name in teams.items():
+        for part in re.split(r"[·&\s()]+", name):
+            if len(part) < 2 or part in ("업무개발", "업무", "데이터"):
+                continue
+            if part.isascii() and re.search(rf"(?<![A-Za-z]){re.escape(part)}(?![A-Za-z])", question, re.IGNORECASE):
+                return team_id
+            if not part.isascii() and _squash(part) + "팀" in squashed:
+                return team_id
+    return None
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"\s+", "", text).lower()
+
+
+def term_in_text(term: str, text: str) -> bool:
+    """띄어쓰기를 무시하고 찾는다 ("전결 한도" = "전결한도"). 여러 낱말이면 낱말이 모두 들어 있어도 맞다
+    ("ERP 재고 주기" → "ERP 재고 동기화 주기")."""
+    squashed = _squash(text)
+    if _squash(term) in squashed:
+        return True
+    words = term.split()
+    return len(words) > 1 and all(_squash(word) in squashed for word in words)
 
 
 def format_kst(value: datetime | None) -> str:
@@ -80,11 +236,13 @@ def format_kst(value: datetime | None) -> str:
 
 
 def build_result(
-    *, intro: str, lines: list[tuple[str, Source, dict]], total: int, empty_text: str
+    *, intro: str, lines: list[tuple[str, Source, dict]], total: int, empty_text: str, lead: str | None = None
 ) -> ToolResult:
-    """lines: (문장, 출처, 원본) 목록. 문장마다 출처 번호 [n]을 붙인다."""
+    """lines: (문장, 출처, 원본) 목록. 문장마다 출처 번호 [n]을 붙인다.
+    lead가 있으면 규칙 답(text)의 첫 줄로 두고, LLM 답에서도 첫 문장으로 고정한다."""
     if not lines:
-        return ToolResult(text=empty_text, empty=True)
+        text = f"{lead}\n{empty_text}" if lead and lead != empty_text else empty_text
+        return ToolResult(text=text, empty=True, lead=lead)
     shown = lines[:MAX_ITEMS]
     body = [f"{number}. {sentence} [{number}]" for number, (sentence, _, _) in enumerate(shown, 1)]
     if total > len(shown):
@@ -92,5 +250,6 @@ def build_result(
     return ToolResult(
         items=[item for _, _, item in shown],
         sources=[source for _, source, _ in shown],
-        text="\n".join([intro, *body]),
+        text="\n".join([*([lead] if lead else []), intro, *body]),
+        lead=lead,
     )

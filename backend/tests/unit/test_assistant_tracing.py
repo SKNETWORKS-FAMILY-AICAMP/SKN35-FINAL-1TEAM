@@ -62,7 +62,7 @@ def test_run_config_names_and_tags():
     assert config["run_name"] == "assistant" and config["tags"] == ["assistant", "stream"]
     assert config["recursion_limit"] == 25
     assert config["metadata"]["user_id"] == 5 and config["metadata"]["history_turns"] == 2
-    assert set(config["metadata"]["prompt_versions"]) == {"route", "answer", "rewrite"}
+    assert set(config["metadata"]["prompt_versions"]) == {"route", "decide", "answer", "rewrite"}
 
 
 def test_llm_inputs_drop_client_and_callback():

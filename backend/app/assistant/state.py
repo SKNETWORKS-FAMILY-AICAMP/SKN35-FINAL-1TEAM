@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 Intent = Literal[
     "doc_qa",
@@ -20,6 +20,7 @@ class Source(TypedDict):
     doc: str
     version: str
     section: str
+    document_id: NotRequired[int]  # 최신본 조회 출처만 (문서 화면 링크용)
 
 
 class ChatState(TypedDict, total=False):
@@ -35,12 +36,18 @@ class ChatState(TypedDict, total=False):
     )  # load_context가 채운다. 이 프로젝트에서 사용자의 팀 (PM은 없을 수 있음)
     intent: Intent
     intent_source: Literal[
-        "llm", "rule"
-    ]  # route_intent가 LLM으로 골랐는지, 키워드 규칙으로 대신했는지
+        "decision", "llm", "rule"
+    ]  # route_intent가 Decisions API·LLM(구조화 출력)으로 골랐는지, 키워드 규칙으로 대신했는지
     tool_args: dict  # db_tools 인자 (tools.base.ToolArgs). route_intent가 채운다
     head_documents: list[
         str
     ]  # 사용자가 볼 수 있는 HEAD 문서 핵심 이름 (route_intent가 채운다. 분류·재작성 LLM 입력)
+    hypothetical: bool  # route_intent: 아직 일어나지 않은 변경의 영향(impact)을 묻는다 → 승인 기록 대신 문서에서 찾는다
+    topic_passages: bool  # db_tools: 변경 이력·영향 질문에 주제어가 있어 문서 문단(고칠 위치 근거)도 검색한다
+    clarify: bool  # route_intent: "이 변경"처럼 가리키는 대상을 알 수 없어 되묻는다
+    project_teams: list[dict]  # 가정형: 프로젝트 팀 이름·담당 업무 (답변 근거)
+    hidden_documents: int  # 가정형: 사용자가 볼 수 없는 HEAD 문서 수 (팀 내부)
+    doc_query: str | None  # route_intent: 문서 내용을 묻는 부분만 떼어 낸 질문. 도구 의도여도 있으면 문서도 검색한다
     search_query: str
     previous_results: list[
         dict

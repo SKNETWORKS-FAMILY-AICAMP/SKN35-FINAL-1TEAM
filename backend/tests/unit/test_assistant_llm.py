@@ -60,6 +60,11 @@ async def test_classify_sends_history_only_when_present():
     assert "history" not in json.loads(client.calls[1]["input"])
 
 
+def test_validate_route_trims_doc_query():
+    assert validate_route(route(doc_query="  리드타임 며칠 "), []).doc_query == "리드타임 며칠"
+    assert validate_route(route(doc_query="  "), []).doc_query is None
+
+
 def test_validate_route_trims_and_keeps_known_document():
     assert validate_route(route(document_name=" 요구사항정의서 "), ["요구사항정의서"]).document_name == "요구사항정의서"
 
@@ -94,6 +99,91 @@ def test_assistant_model_falls_back_to_summary_model(monkeypatch):
     assert llm.assistant_model() == "small-model"
     monkeypatch.setattr(llm.settings, "LLM_ASSISTANT_MODEL", "router-model")
     assert llm.assistant_model() == "router-model"
+
+
+
+# ── 의도 분류 (Decisions API) ──
+
+
+def choice(name, value, confidence=0.95):
+    return SimpleNamespace(type="choice", name=name, choice=value, confidence=confidence)
+
+
+class FakeDecisions:
+    def __init__(self, answers=None, error=None):
+        self.calls = []
+        self.answers = answers or []
+        self.error = error
+        self.decisions = SimpleNamespace(create=self.create)
+
+    async def create(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.error:
+            raise self.error
+        return SimpleNamespace(answers=self.answers)
+
+
+@pytest.fixture
+def decisions_on(monkeypatch):
+    monkeypatch.setattr(llm.settings, "LLM_ASSISTANT_DECISIONS", True)
+    monkeypatch.setattr(llm.settings, "LLM_ASSISTANT_DECISIONS_MIN_CONFIDENCE", 0.7)
+
+
+@pytest.mark.asyncio
+async def test_decide_route_maps_choices(decisions_on):
+    client = FakeDecisions([choice("intent", "my_todo"), choice("period", "last_week"), choice("team", "mine")])
+    output = await llm.decide_route("지난주 내 할 일 뭐 있어?", ["요구사항정의서"], client=client)
+    assert output == route(standalone_question="지난주 내 할 일 뭐 있어?", intent="my_todo", period="last_week", team="mine")
+    call = client.calls[0]
+    assert call["model"] == llm.DECISION_MODEL and call["questions"] == llm.DECISION_QUESTIONS
+    assert json.loads(call["input"][1]["content"]) == {"question": "지난주 내 할 일 뭐 있어?", "documents": ["요구사항정의서"]}
+    assert [q["name"] for q in call["questions"]] == ["intent", "period", "team", "compound", "topic"]  # 문서 이름은 묻지 않는다
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answers", [
+    [choice("intent", "doc_qa", confidence=0.69)],  # 기준 미만
+    [choice("intent", "out_of_scope", confidence=0.99)],  # 거절은 기존 분류가 정한다
+    [SimpleNamespace(type="refusal", name="intent")],
+    [choice("intent", "doc_qa"), SimpleNamespace(type="predicate", name="compound", probability=0.6)],  # 복합 질문
+    # 특정 대상의 변경 이력·영향: 주제어는 기존 분류만 만든다
+    [choice("intent", "change_history"), SimpleNamespace(type="predicate", name="topic", probability=0.8)],
+    [choice("intent", "impact"), SimpleNamespace(type="predicate", name="topic", probability=0.5)],
+    [choice("intent", "find_head"), SimpleNamespace(type="predicate", name="topic", probability=0.7)],
+    # 변경 이력·영향은 주제가 없어도 기존 분류로 넘긴다 (주제어·가정형은 기존 분류만 만든다)
+    [choice("intent", "change_history"), SimpleNamespace(type="predicate", name="topic", probability=0.1)],
+    [choice("intent", "impact")],
+    [],
+])
+async def test_decide_route_defers(decisions_on, answers):
+    assert await llm.decide_route("질문", [], client=FakeDecisions(answers)) is None
+
+
+@pytest.mark.asyncio
+async def test_decide_route_keeps_topic_free_or_doc_questions(decisions_on):
+    topic = SimpleNamespace(type="predicate", name="topic", probability=0.9)
+    assert (await llm.decide_route("배송비 얼마야?", [], client=FakeDecisions([choice("intent", "doc_qa"), topic]))).intent == "doc_qa"
+    low = SimpleNamespace(type="predicate", name="topic", probability=0.1)
+    output = await llm.decide_route("최신본 목록", [], client=FakeDecisions([choice("intent", "find_head"), low]))
+    assert output.intent == "find_head" and output.topic_terms is None
+
+
+def test_validate_route_cleans_topic_terms():
+    output = validate_route(route(topic_terms=[" 배송비 ", "", "배송비", "무료배송", "a", "b", "c"]), [])
+    assert output.topic_terms == ["배송비", "무료배송", "a", "b"]
+    assert validate_route(route(topic_terms=["  "]), []).topic_terms is None
+    # 문서 이름의 일부는 주제어에서 뺀다 (그 문서의 모든 변경이 걸리므로)
+    assert validate_route(route(topic_terms=["리뷰", "요구사항"]), ["요구사항정의서"]).topic_terms == ["리뷰"]
+    assert validate_route(route(topic_terms=["화면설계서"]), ["화면설계서"]).topic_terms is None
+
+
+@pytest.mark.asyncio
+async def test_decide_route_returns_none_on_error_or_disabled(decisions_on, monkeypatch):
+    error = openai.APITimeoutError(request=httpx.Request("POST", "https://api.openai.com/v1/decisions"))
+    assert await llm.decide_route("질문", [], client=FakeDecisions(error=error)) is None
+    monkeypatch.setattr(llm.settings, "LLM_ASSISTANT_DECISIONS", False)
+    client = FakeDecisions([choice("intent", "doc_qa")])
+    assert await llm.decide_route("질문", [], client=client) is None and client.calls == []
 
 
 # ── 답변 생성 ──
@@ -205,3 +295,28 @@ async def test_rewrite_returns_none_on_blank_or_error():
     assert await llm.rewrite("q", "q", [], [], client=FakeClient(llm.RewriteOutput(search_query=" "))) is None
     error = openai.APITimeoutError(request=httpx.Request("POST", "https://api.openai.com/v1/responses"))
     assert await llm.rewrite("q", "q", [], [], client=FakeClient(error=error)) is None
+
+
+def test_validate_route_keeps_hypothetical_only_for_impact():
+    assert validate_route(route(intent="impact", hypothetical=True), []).hypothetical is True
+    assert validate_route(route(intent="doc_qa", hypothetical=True), []).hypothetical is False
+
+
+def test_validate_route_keeps_todo_kind_only_for_my_todo():
+    assert validate_route(route(intent="my_todo", todo_kind="approvals"), []).todo_kind == "approvals"
+    assert validate_route(route(intent="doc_qa", todo_kind="approvals"), []).todo_kind is None
+
+
+def test_term_in_text_ignores_spaces_and_matches_all_words():
+    from app.assistant.tools.base import term_in_text
+    assert term_in_text("전결 한도", "전결한도 2,000만원으로 상향")
+    assert term_in_text("ERP 재고 주기", "IF-033 ERP 재고 동기화 주기 10분 → 5분")
+    assert not term_in_text("ERP 재고 주기", "ERP 단가 동기화")
+
+
+@pytest.mark.asyncio
+async def test_decide_route_skips_change_and_impact_wording(decisions_on):
+    client = FakeDecisions([choice("intent", "doc_qa")])
+    assert await llm.decide_route("배송비 바뀐 거 우리 팀 영향 있어?", [], client=client) is None
+    assert client.calls == []  # 호출하지 않는다
+    assert (await llm.decide_route("배송비 얼마야?", [], client=client)).intent == "doc_qa"
