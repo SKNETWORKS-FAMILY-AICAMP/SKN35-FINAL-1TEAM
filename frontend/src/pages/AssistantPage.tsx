@@ -2,8 +2,8 @@ import { useMutation } from '@tanstack/react-query'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 
-import { streamAssistant, type AnswerSource, type HistoryTurn } from '../api/assistant'
-import { errorMessage } from '../api/client'
+import { streamAssistant, isAnswerSource, type AnswerSource, type HistoryTurn } from '../api/assistant'
+import { errorMessage, isRecord } from '../api/client'
 import { useCurrentUser } from '../hooks/useAuth'
 import Page from '../components/Page'
 
@@ -38,7 +38,12 @@ function recentHistory(messages: Message[]): HistoryTurn[] {
 // 대화는 탭을 닫기 전까지 유지한다 (사용자·프로젝트별)
 function loadMessages(key: string): Message[] {
   try {
-    return JSON.parse(sessionStorage.getItem(key) ?? '[]') as Message[]
+    const data: unknown = JSON.parse(sessionStorage.getItem(key) ?? '[]')
+    if (!Array.isArray(data)) return []
+    return data.filter((message): message is Message => isRecord(message) &&
+      typeof message.id === 'string' && (message.role === 'user' || message.role === 'assistant') &&
+      typeof message.text === 'string' && (message.sources == null || (Array.isArray(message.sources) && message.sources.every(isAnswerSource))) &&
+      (message.failed == null || typeof message.failed === 'boolean'))
   } catch {
     return []
   }
@@ -76,9 +81,10 @@ function AssistantChat({ storageKey }: { storageKey: string }) {
   const [messages, setMessages] = useState<Message[]>(() => loadMessages(storageKey))
 
   useEffect(() => {
-    sessionStorage.setItem(storageKey, JSON.stringify(messages))
+    try { sessionStorage.setItem(storageKey, JSON.stringify(messages)) } catch { /* 현재 화면에서 대화 유지 */ }
   }, [storageKey, messages])
   const endRef = useRef<HTMLDivElement>(null)
+  const stickToBottom = useRef(true)
 
   const greeting: Message = {
     id: 'greeting',
@@ -138,12 +144,13 @@ function AssistantChat({ storageKey }: { storageKey: string }) {
   })
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    if (stickToBottom.current) endRef.current?.scrollIntoView({ behavior: 'instant', block: 'end' })
   }, [messages, ask.isPending, draft])
 
   const send = (question: string) => {
     const q = question.trim()
     if (!q || ask.isPending) return
+    stickToBottom.current = true
     setInput('')
     setMessages((prev) => [...prev, { id: `u-${Date.now()}`, role: 'user', text: q }])
     ask.mutate({ question: q, project_id: project.project_id, history: recentHistory(messages) })
@@ -182,7 +189,10 @@ function AssistantChat({ storageKey }: { storageKey: string }) {
             </button>
           </div>
 
-          <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
+          <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4" onScroll={(e) => {
+            const el = e.currentTarget
+            stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+          }}>
             {[greeting, ...messages].map((message) =>
               message.role === 'assistant' ? (
                 <div key={message.id} className="flex gap-2.5">
