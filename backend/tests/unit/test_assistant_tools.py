@@ -1,5 +1,6 @@
 """챗봇 DB 도구: 실제 SQL(SQLite)로 권한 필터·기간·빈 결과를 확인한다."""
 
+import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -288,6 +289,8 @@ async def test_find_head_single_document_shows_approval_time_summary_and_link(da
     result = await call(database, "find_head", QA_PL, 2, document_name="요구사항정의서")
     assert "승인 반영" in result.text and "이 버전 변경 요약: 무료배송 기준이 7만 원으로 바뀜" in result.text
     assert result.sources[0]["document_id"] == 1 and result.items[0]["approved"] is True
+    # 시각은 한국 시간 표기 (UTC 원문을 넘기면 LLM이 답에 그대로 쓴다)
+    assert re.fullmatch(r"\d{2}/\d{2} \d{2}:\d{2}", result.items[0]["reflected_at"])
 
 
 @pytest.mark.asyncio
@@ -349,6 +352,8 @@ async def test_change_history_by_document_ignores_period(database):
     result = await call(database, "change_history", QA_PL, 2, document_name="요구사항정의서")
     assert [item["version_number"] for item in result.items] == [2, 1]
     assert result.sources[0]["version"] == "HEAD v2" and result.sources[1]["version"] == "v1"
+    assert re.fullmatch(r"\d{2}/\d{2} \d{2}:\d{2}", result.items[0]["decided_at"]) and "changes_count" not in result.items[0]
+    assert result.items[1]["version_label"] == "v1 (새 문서)"
 
 
 @pytest.mark.asyncio
@@ -365,6 +370,7 @@ async def test_impact_for_targeted_team_shows_my_response_and_team_status(databa
     assert len(result.items) == 1
     item = result.items[0]
     assert item["version_id"] == 2 and item["my_response"] is None
+    assert re.fullmatch(r"\d{2}/\d{2} \d{2}:\d{2}", item["decided_at"])
     assert item["teams"][0]["team_name"] == "QA" and item["teams"][0]["responded_count"] == 1
     assert "미응답" in result.text and "QA 확인 완료(1/2명)" in result.text
     assert "우리 팀(QA)이 영향 대상인 변경은 1건" in result.text and "전체 영향 팀" not in result.text

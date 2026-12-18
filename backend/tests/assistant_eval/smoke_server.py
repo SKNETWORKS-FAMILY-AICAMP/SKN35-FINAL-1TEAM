@@ -5,9 +5,9 @@
 
 서버에서 (배포 폴더):
   docker compose -f docker-compose.prod.yml cp backend/tests/assistant_eval/smoke_server.py backend:/tmp/smoke_server.py
-  docker compose -f docker-compose.prod.yml exec backend python /tmp/smoke_server.py --list            # 프로젝트 목록
-  docker compose -f docker-compose.prod.yml exec backend python /tmp/smoke_server.py --list --project <ID>  # 멤버 목록
-  docker compose -f docker-compose.prod.yml exec backend python /tmp/smoke_server.py \\
+  docker compose -f docker-compose.prod.yml exec -e PYTHONPATH=/app backend python /tmp/smoke_server.py --list            # 프로젝트 목록
+  docker compose -f docker-compose.prod.yml exec -e PYTHONPATH=/app backend python /tmp/smoke_server.py --list --project <ID>  # 멤버 목록
+  docker compose -f docker-compose.prod.yml exec -e PYTHONPATH=/app backend python /tmp/smoke_server.py \\
       --project <프로젝트 ID> --user <멤버 사용자 ID> [--outsider <프로젝트 밖 사용자 ID>]
   결과: 화면에 요약 출력 + 컨테이너 /tmp/smoke/ (report.md·results.json)
 로컬에서 (backend 폴더): PYTHONPATH=. uv run python tests/assistant_eval/smoke_server.py --project 2 --user <ID>
