@@ -49,7 +49,7 @@ def _run(body: AskRequest, current_user, mode: str) -> tuple[dict, dict]:
     )
 
 
-@router.post("/ask", response_model=AssistantAnswer)
+@router.post("/ask", response_model=AssistantAnswer, response_model_exclude_none=True)
 async def ask(body: AskRequest, current_user: CurrentUser):
     """HEAD 문서·변경 기록을 근거로 답한다. 프로젝트 멤버가 아니면 load_context 노드가 403을 낸다."""
     state, options = _run(body, current_user, "ask")
@@ -111,7 +111,7 @@ async def stream_events(state: dict, options: dict) -> AsyncIterator[str]:
         return
     yield sse(
         "final",
-        AssistantAnswer(text=final["answer"], sources=final["sources"]).model_dump(),
+        AssistantAnswer(text=final["answer"], sources=final["sources"]).model_dump(exclude_none=True),
     )
 
 

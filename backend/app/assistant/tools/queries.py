@@ -71,6 +71,42 @@ async def list_unanswered_change_notifications(
     return rows, total or 0
 
 
+async def team_names(db: AsyncSession, project_id: int, team_ids: list[int]) -> dict[int, str]:
+    """팀 ID → 이름 (이 프로젝트의 팀만)."""
+    if not team_ids:
+        return {}
+    rows = await db.execute(
+        select(ProjectTeam.project_team_id, ProjectTeam.name).where(
+            ProjectTeam.project_id == project_id, ProjectTeam.project_team_id.in_(team_ids)
+        )
+    )
+    return dict(rows.all())
+
+
+async def list_open_changes(
+    db: AsyncSession, user: User, project_id: int, team_id: int | None, *, limit: int
+):
+    """반려·승인 대기 변경 (요청 최신순). 주제로 찾은 변경 이력에 참고로 붙인다.
+    (DocumentApproval, DocumentVersion) 목록."""
+    return (
+        await db.execute(
+            select(DocumentApproval, DocumentVersion)
+            .join(DocumentVersion, DocumentVersion.version_id == DocumentApproval.version_id)
+            .join(Document, Document.document_id == DocumentVersion.document_id)
+            .join(Project, Project.project_id == Document.project_id)
+            .where(
+                Document.project_id == project_id,
+                Project.company_id == user.company_id,
+                Document.is_deleted == YN.N,
+                DocumentApproval.status.in_([ApprovalStatus.REJECTED, ApprovalStatus.PENDING]),
+                _readable(team_id),
+            )
+            .order_by(DocumentApproval.created_at.desc(), DocumentApproval.approval_id.desc())
+            .limit(limit)
+        )
+    ).all()
+
+
 async def list_approved_changes(
     db: AsyncSession,
     user: User,
@@ -126,3 +162,143 @@ async def list_approved_changes(
         )
     ).all()
     return rows, total or 0
+
+
+async def head_owner_teams(
+    db: AsyncSession, user: User, project_id: int, team_id: int | None, version_ids: list[int]
+) -> dict[int, str]:
+    """HEAD 버전 → 소유 팀 이름 (볼 수 있는 문서만). 가정형 영향 질문에서 문단마다 붙인다."""
+    if not version_ids:
+        return {}
+    rows = await db.execute(
+        select(DocumentVersion.version_id, ProjectTeam.name)
+        .join(Document, Document.head_version_id == DocumentVersion.version_id)
+        .join(Project, Document.project_id == Project.project_id)
+        .join(ProjectTeam, DocumentVersion.project_team_id == ProjectTeam.project_team_id)
+        .where(
+            DocumentVersion.version_id.in_(version_ids),
+            Document.project_id == project_id,
+            Document.is_deleted == YN.N,
+            Project.company_id == user.company_id,
+            _readable(team_id),
+        )
+    )
+    return dict(rows.all())
+
+
+async def project_teams(db: AsyncSession, project_id: int) -> list[dict]:
+    """프로젝트 팀 이름·담당 업무·키워드 (삭제된 팀 제외)."""
+    rows = await db.execute(
+        select(ProjectTeam.name, ProjectTeam.description, ProjectTeam.keywords)
+        .where(ProjectTeam.project_id == project_id, ProjectTeam.is_deleted == YN.N)
+        .order_by(ProjectTeam.project_team_id)
+    )
+    return [
+        {"name": name, "description": description or "", "keywords": list(keywords or [])}
+        for name, description, keywords in rows.all()
+    ]
+
+
+async def count_hidden_heads(db: AsyncSession, project_id: int, team_id: int | None) -> int:
+    """이 사용자가 볼 수 없는 HEAD 문서 수 ('팀 내부' 다른 팀 문서). 문서 이름은 알리지 않고 수만 쓴다."""
+    return await db.scalar(
+        select(func.count(Document.document_id))
+        .join(DocumentVersion, Document.head_version_id == DocumentVersion.version_id)
+        .where(
+            Document.project_id == project_id,
+            Document.is_deleted == YN.N,
+            ~_readable(team_id),
+        )
+    ) or 0
+
+
+async def head_approved_at(db: AsyncSession, version_ids: list[int]) -> dict[int, datetime]:
+    """HEAD 버전이 승인된 시각 (반영일). 승인 기록이 없는 첫 버전은 빠진다."""
+    if not version_ids:
+        return {}
+    rows = await db.execute(
+        select(DocumentApproval.version_id, func.max(DocumentApproval.decided_at))
+        .where(
+            DocumentApproval.version_id.in_(version_ids),
+            DocumentApproval.status == ApprovalStatus.APPROVED,
+        )
+        .group_by(DocumentApproval.version_id)
+    )
+    return {version_id: decided for version_id, decided in rows.all() if decided}
+
+
+async def hidden_heads(db: AsyncSession, project_id: int, team_id: int | None) -> list[tuple[str, str | None]]:
+    """이 사용자가 볼 수 없는 HEAD 문서의 (이름, 소유 팀). 질문이 이 문서를 가리키는지 맞출 때만 쓴다 (이름은 답에 넣지 않는다)."""
+    rows = await db.execute(
+        select(DocumentVersion.name, ProjectTeam.name)
+        .select_from(Document)
+        .join(DocumentVersion, Document.head_version_id == DocumentVersion.version_id)
+        .outerjoin(ProjectTeam, DocumentVersion.project_team_id == ProjectTeam.project_team_id)
+        .where(
+            Document.project_id == project_id,
+            Document.is_deleted == YN.N,
+            ~_readable(team_id),
+        )
+    )
+    return [(name, team) for name, team in rows.all()]
+
+
+SUBMISSION_LIMIT = 10
+
+
+async def list_my_submissions(
+    db: AsyncSession, user: User, project_id: int, *, document_name: str | None = None,
+    since: datetime | None = None, status: ApprovalStatus | None = None, limit: int = SUBMISSION_LIMIT,
+):
+    """내가 제출한 승인 요청 (최근순). (DocumentApproval, DocumentVersion, 승인권자 이름) 목록.
+    내 제출본만 보여 주므로 팀 내부 문서도 그대로 둔다."""
+    me = aliased(ProjectMember)
+    approver = aliased(ProjectMember)
+    approver_user = aliased(User)
+    query = (
+        select(DocumentApproval, DocumentVersion, approver_user.name)
+        .select_from(DocumentApproval)
+        .join(DocumentVersion, DocumentApproval.version_id == DocumentVersion.version_id)
+        .join(Document, DocumentVersion.document_id == Document.document_id)
+        .join(Project, Document.project_id == Project.project_id)
+        .join(me, DocumentApproval.from_user_id == me.project_member_id)
+        .join(approver, DocumentApproval.to_user_id == approver.project_member_id)
+        .join(approver_user, approver.user_id == approver_user.user_id)
+        .where(
+            Document.project_id == project_id,
+            Project.company_id == user.company_id,
+            Document.is_deleted == YN.N,
+            me.project_id == project_id,
+            me.user_id == user.user_id,
+        )
+        .order_by(DocumentApproval.created_at.desc(), DocumentApproval.approval_id.desc())
+        .limit(limit)
+    )
+    if document_name:
+        query = query.where(func.lower(DocumentVersion.name).contains(document_name.lower()))
+    if since is not None:
+        query = query.where(func.coalesce(DocumentApproval.decided_at, DocumentApproval.created_at) >= since)
+    if status is not None:
+        query = query.where(DocumentApproval.status == status)
+    return (await db.execute(query)).all()
+
+
+async def my_role(db: AsyncSession, user: User, project_id: int):
+    """이 프로젝트에서 내 역할 (PM·PL·MEMBER). 멤버가 아니면 None."""
+    return await db.scalar(
+        select(ProjectMember.role).where(
+            ProjectMember.project_id == project_id,
+            ProjectMember.user_id == user.user_id,
+            ProjectMember.is_deleted == YN.N,
+        )
+    )
+
+
+async def all_team_names(db: AsyncSession, project_id: int) -> dict[int, str]:
+    """프로젝트의 모든 팀 ID → 이름 (삭제된 팀 제외). 질문에 나온 팀을 찾을 때 쓴다."""
+    rows = await db.execute(
+        select(ProjectTeam.project_team_id, ProjectTeam.name)
+        .where(ProjectTeam.project_id == project_id, ProjectTeam.is_deleted == YN.N)
+        .order_by(ProjectTeam.project_team_id)
+    )
+    return dict(rows.all())
