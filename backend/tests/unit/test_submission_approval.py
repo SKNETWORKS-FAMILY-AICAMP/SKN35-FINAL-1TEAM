@@ -955,6 +955,7 @@ async def test_version_analysis_api_reads_db_without_redis(env, monkeypatch):
         assert payload["version_id"] == response.version_id and payload["view"]["hunks"]
         assert payload["changes"] and payload["parser"] and payload["pii"] is not None
         assert payload["approval_status"] == "APPROVED"
+        assert payload["submitter_user_id"] == payload["approver_user_id"] == 2
         original = client.get(f"/api/v1/documents/document-analysis/result/{started.version_id}")
         assert original.status_code == 200 and original.json()["view"] == payload["view"]
         assert original.json()["version_id"] == started.version_id
@@ -962,6 +963,18 @@ async def test_version_analysis_api_reads_db_without_redis(env, monkeypatch):
         assert client.get("/api/v1/documents/document-version/9999").status_code == 404
         del app.dependency_overrides[get_current_user]
         assert client.get(f"/api/v1/documents/document-version/{response.version_id}").status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_version_identity_distinguishes_submitter_and_approver_with_same_name(env):
+    env.user(2).name = env.user(3).name = "동명이인"
+    env.session.commit()
+    started = await analyzed(env, 3, 102, 10)
+    response = await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
+    detail = await service.get_version_analysis(env.db, response.version_id, env.user(2))
+    assert detail.submitter == detail.approver == "동명이인"
+    assert detail.submitter_user_id == 3
+    assert detail.approver_user_id == 2
 
 
 @pytest.mark.asyncio

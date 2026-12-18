@@ -1,7 +1,9 @@
 import { queryOptions } from '@tanstack/react-query'
 
-import { request } from './client'
+import { expectArray, isRecord, request } from './client'
 import { formatDateTime, type TeamResponse } from './documents'
+import { isSentTeamStatus, sentTeamState, type SentTeamStatusResponse } from './teamStatus'
+export type { SentTeamStatusResponse } from './teamStatus'
 
 export interface TeamCheck {
   name: string
@@ -43,6 +45,17 @@ export interface NotificationResponse {
   is_read: 'Y' | 'N'
   created_at: string
   reminded_at: string | null // 2일 미응답으로 리마인드한 시각 (이 시각 기준으로 목록 맨 위에 온다)
+}
+
+export function isNotificationResponse(value: unknown): value is NotificationResponse {
+  return isRecord(value) && typeof value.notification_id === 'number' &&
+    typeof value.approval_id === 'number' && typeof value.version_id === 'number' &&
+    typeof value.project_id === 'number' && typeof value.to_user_id === 'number' && typeof value.from_user_id === 'number' &&
+    (value.type === 'APPROVAL_REQUEST' || value.type === 'APPROVAL_RESULT' || value.type === 'DOCUMENT_CHANGE') &&
+    (value.response == null || value.response === 'NEED_WORK' || value.response === 'NOT_NEED') &&
+    typeof value.title === 'string' && (value.content == null || typeof value.content === 'string') &&
+    (value.is_read === 'Y' || value.is_read === 'N') && typeof value.created_at === 'string' &&
+    (value.reminded_at == null || typeof value.reminded_at === 'string')
 }
 
 // 웹소켓으로 오는 실시간 알림 (backend NotificationEvent)
@@ -111,15 +124,6 @@ export function toReceived(n: NotificationResponse): ReceivedNotification {
 }
 
 // GET /notifications/sent 한 줄 = backend SentChangeResponse
-export interface SentTeamStatusResponse {
-  team_id: number
-  team_name: string
-  recipient_count: number // 0 이면 알림 받을 팀원이 없다
-  responded_count: number
-  need_work_count: number
-  responders: string[]
-}
-
 export interface SentChangeResponse {
   approval_id: number
   document_id: number
@@ -131,15 +135,22 @@ export interface SentChangeResponse {
   teams: SentTeamStatusResponse[]
 }
 
+function isSentChange(value: unknown): value is SentChangeResponse {
+  return isRecord(value) && typeof value.approval_id === 'number' && typeof value.document_id === 'number' &&
+    typeof value.version_id === 'number' && typeof value.document_name === 'string' && typeof value.summary === 'string' &&
+    (value.decided_at == null || typeof value.decided_at === 'string') && Array.isArray(value.teams) && value.teams.every(isSentTeamStatus)
+}
+
 // 팀원 1명 이상이 응답하면 그 팀은 확인 완료로 본다. 인원은 note 로 같이 보여 준다
 function toTeamCheck(team: SentTeamStatusResponse): TeamCheck {
-  if (team.recipient_count === 0) {
+  const state = sentTeamState(team)
+  if (state === 'none') {
     return { name: team.team_name, state: 'none', by: '', note: '수신자 없음' }
   }
   const needWork = team.need_work_count > 0 ? ` · 작업 필요 ${team.need_work_count}명` : ''
   return {
     name: team.team_name,
-    state: team.responded_count > 0 ? 'done' : 'pending',
+    state,
     by: team.responders.join(', '),
     note: `${team.responded_count}/${team.recipient_count}명 응답${needWork}`,
   }
@@ -194,24 +205,20 @@ export const notificationQueries = {
     queryOptions({
       queryKey: ['notifications', 'unread'],
       queryFn: async () =>
-        (
-          await request<NotificationResponse[]>(
-            `/notifications?unread_only=true&limit=${UNREAD_LIMIT}`,
-          )
-        ).map(toReceived),
+        expectArray(await request<unknown>(`/notifications?unread_only=true&limit=${UNREAD_LIMIT}`), isNotificationResponse).map(toReceived),
     }),
   received: () =>
     queryOptions({
       queryKey: ['notifications', 'received'],
       // 백엔드 최대 100건. 실시간 알림은 useNotificationSocket 이 이 목록을 다시 불러온다
       queryFn: async () =>
-        (await request<NotificationResponse[]>('/notifications?limit=100')).map(toReceived),
+        expectArray(await request<unknown>('/notifications?limit=100'), isNotificationResponse).map(toReceived),
     }),
   sent: () =>
     queryOptions({
       queryKey: ['notifications', 'sent'],
       queryFn: async () =>
-        (await request<SentChangeResponse[]>('/notifications/sent?limit=100')).map(toSent),
+        expectArray(await request<unknown>('/notifications/sent?limit=100'), isSentChange).map(toSent),
     }),
 }
 

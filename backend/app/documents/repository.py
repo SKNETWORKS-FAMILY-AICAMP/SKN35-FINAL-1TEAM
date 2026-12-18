@@ -240,7 +240,9 @@ async def get_version_detail(db: AsyncSession, version_id: int):
             select(
                 ProjectTeam.name.label("team"),
                 submitter_user.name.label("submitter"),
+                submitter_user.user_id.label("submitter_user_id"),
                 approver_user.name.label("approver"),
+                approver_user.user_id.label("approver_user_id"),
                 head.version_number.label("head_version_number"),
                 base.version_number.label("base_version_number"),
             )
