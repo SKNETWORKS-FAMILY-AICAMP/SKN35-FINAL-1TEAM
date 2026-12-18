@@ -5,6 +5,7 @@ from mcp.server import MCPServer
 from app.mcp.tools.documents import register_tools as register_document_tools
 from app.mcp.tools.identity import register_tools as register_identity_tools
 from app.mcp.tools.projects import register_tools as register_project_tools
+from app.mcp.tools.search import register_tools as register_search_tools
 
 
 def register_tools(server: MCPServer) -> None:
@@ -12,3 +13,4 @@ def register_tools(server: MCPServer) -> None:
     register_identity_tools(server)
     register_project_tools(server)
     register_document_tools(server)
+    register_search_tools(server)

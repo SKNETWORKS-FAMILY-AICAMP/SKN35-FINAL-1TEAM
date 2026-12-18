@@ -331,3 +331,83 @@ def test_decision_updates_pending_list_and_head_view_audit_channel(review):
     assert views[0].channel == AuditChannel.MCP
     assert views[0].actor_user_id == 8
     review.delivery.assert_not_awaited()
+
+
+@pytest.mark.parametrize("tool,status,action", [
+    ("approve_document", ApprovalStatus.APPROVED, AuditAction.APPROVE),
+    ("reject_document", ApprovalStatus.REJECTED, AuditAction.REJECT),
+])
+def test_mcp_decision_reuses_service_and_records_audit(review, tool, status, action):
+    login(review, scopes=["mcp:connect", "documents:read", "documents:approve"])
+    db = review.files.connection.database.session
+    old_head = db.get(Document, review.pending["document_id"]).head_version_id
+    kwargs = {"reject_reason": "  수정이 필요합니다  "} if tool == "reject_document" else {}
+    result = call(review.files.connection, tool, approval_id=review.pending["approval_id"], **kwargs)
+    assert not result.get("isError"), result
+    assert result["structuredContent"]["status"] == status.value
+    db.expire_all()
+    approval = db.get(DocumentApproval, review.pending["approval_id"])
+    version = db.get(DocumentVersion, review.pending["version_id"])
+    document = db.get(Document, review.pending["document_id"])
+    assert approval.status == status and approval.decided_at is not None
+    if tool == "approve_document":
+        assert document.head_version_id == version.version_id
+        assert version.version_number == 2
+    else:
+        assert document.head_version_id == old_head
+        assert version.s3_path is None and version.version_number is None
+        assert approval.reject_reason == "수정이 필요합니다"
+    assert pending(review)["structuredContent"]["total"] == 0
+    logs = list(db.scalars(select(AuditLog).where(AuditLog.action == action)))
+    assert len(logs) == 1
+    assert logs[0].channel == AuditChannel.MCP and logs[0].actor_user_id == 8
+    review.delivery.assert_awaited()
+    count = db.scalar(select(func.count()).select_from(Notification))
+    review.delivery.reset_mock()
+    repeated = call(review.files.connection, tool, approval_id=approval.approval_id, **kwargs)
+    assert repeated.get("isError") and repeated["structuredContent"]["status_code"] == 409
+    assert db.scalar(select(func.count()).select_from(Notification)) == count
+    assert db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.action == action)) == 1
+    review.delivery.assert_not_awaited()
+
+
+@pytest.mark.parametrize("tool", ["approve_document", "reject_document"])
+@pytest.mark.parametrize("failure,code", [
+    ("scope", 403), ("other_user", 403), ("role", 403),
+    ("membership", 403), ("company", 404), ("missing", 404),
+])
+def test_mcp_decision_rejects_unauthorized_or_missing_request(review, tool, failure, code):
+    login(review, scopes=["mcp:connect", "documents:approve"])
+    db = review.files.connection.database.session
+    approval_id = review.pending["approval_id"]
+    if failure == "scope":
+        login(review, scopes=["mcp:connect", "documents:read", "documents:submit"])
+    elif failure == "other_user":
+        login(review, user_id=10, scopes=["mcp:connect", "documents:approve"])
+    elif failure in ("role", "membership"):
+        values = {"role": ProjectMemberRole.MEMBER} if failure == "role" else {"is_deleted": YN.Y}
+        db.execute(update(ProjectMember).where(ProjectMember.project_member_id == 81).values(**values))
+        db.commit()
+    elif failure == "company":
+        db.execute(update(Project).where(Project.project_id == 10).values(company_id=4))
+        db.commit()
+    else:
+        approval_id = 999999
+    kwargs = {"reject_reason": "수정 필요"} if tool == "reject_document" else {}
+    result = call(review.files.connection, tool, approval_id=approval_id, **kwargs)
+    assert result.get("isError"), result
+    assert result["structuredContent"]["status_code"] == code
+    db.expire_all()
+    assert db.get(DocumentApproval, review.pending["approval_id"]).status == ApprovalStatus.PENDING
+    assert db.scalar(select(func.count()).select_from(AuditLog)) == 1
+    review.delivery.assert_not_awaited()
+
+
+def test_mcp_reject_requires_nonblank_reason(review):
+    login(review, scopes=["mcp:connect", "documents:approve"])
+    result = call(review.files.connection, "reject_document", approval_id=review.pending["approval_id"], reject_reason="   ")
+    assert result.get("isError"), result
+    assert result["structuredContent"]["status_code"] == 400
+    db = review.files.connection.database.session
+    assert db.get(DocumentApproval, review.pending["approval_id"]).status == ApprovalStatus.PENDING
+    review.delivery.assert_not_awaited()
