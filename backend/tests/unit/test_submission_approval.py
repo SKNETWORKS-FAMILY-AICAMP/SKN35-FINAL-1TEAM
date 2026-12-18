@@ -4,6 +4,7 @@ import io
 import json
 import unicodedata
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock
 
@@ -429,6 +430,19 @@ async def upload_named(env, user_id, filename, content=b"Updated document conten
     return await service.upload_document_file(
         env.db, UploadFile(file=io.BytesIO(content), filename=filename), 1, env.user(user_id)
     )
+
+
+@pytest.mark.asyncio
+async def test_upload_is_registered_for_cleanup_even_when_prepare_enqueue_fails(env, monkeypatch):
+    from app.core.redis_keys import UPLOAD_REGISTRY, upload_key
+
+    monkeypatch.setattr(service, "_send_task", AsyncMock(return_value=False))
+    uploaded = await upload_named(env, 3, "document.txt")
+    record = json.loads(await env.redis.get(upload_key(uploaded.upload_id)))
+    key = record["storage_key"]
+
+    assert env.storage.exists(key)
+    assert await env.redis.zscore(UPLOAD_REGISTRY, key) is not None
 
 
 @pytest.mark.asyncio
@@ -963,6 +977,35 @@ async def test_version_analysis_api_reads_db_without_redis(env, monkeypatch):
         assert client.get("/api/v1/documents/document-version/9999").status_code == 404
         del app.dependency_overrides[get_current_user]
         assert client.get(f"/api/v1/documents/document-version/{response.version_id}").status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_retained_analysis_expires_after_approval_with_db_snapshot(env):
+    import fakeredis
+
+    from app.worker.tasks.maintenance import RETAINED_ANALYSIS_TTL, expire_retained_analysis
+
+    started = await analyzed(env, 3, 102, 10)
+    response = await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
+    key = service._analysis_key(started.version_id)
+    redis = fakeredis.FakeRedis(decode_responses=True)
+    redis.set(key, await env.redis.get(key))
+    now = datetime.now(UTC)
+
+    assert await expire_retained_analysis(env.db, redis, key, now) is None
+    assert redis.ttl(key) == -1
+
+    await service.approve_document(env.db, response.approval_id, env.user(2))
+    assert await expire_retained_analysis(env.db, redis, key, now) == "settled"
+    assert 0 < redis.ttl(key) <= RETAINED_ANALYSIS_TTL
+
+    # TTL 만료 이후에도 DB의 승인 결과와 분석 내용은 조회할 수 있다.
+    await env.redis.delete(key)
+    result = await service.get_document_analysis_result(env.db, started.version_id, env.user(3))
+    detail = await service.get_version_analysis(env.db, response.version_id, env.user(3))
+    assert result.status == "COMPLETED"
+    assert detail.approval_status == ApprovalStatus.APPROVED
+    assert detail.version_number == 1
 
 
 @pytest.mark.asyncio

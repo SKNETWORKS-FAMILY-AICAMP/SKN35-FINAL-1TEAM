@@ -93,12 +93,16 @@ def test_prepare_upload_saves_checked_cache_by_file_hash(env):
 
 
 def test_prepare_upload_second_run_uses_cache(env, monkeypatch):
-    storage, _ = env
+    storage, redis = env
     file_hash = put(storage, f"{COMPANY}/temp/a.md", TEXT)
     tasks.prepare_upload.apply(args=[f"{COMPANY}/temp/a.md", file_hash]).get()
+    registry = redis.hgetall(parsed_cache.PARSED_CACHE_REGISTRY)
+    assert registry
+    redis.delete(parsed_cache.PARSED_CACHE_REGISTRY)
     forbid(monkeypatch, "prepare")
 
     assert tasks.prepare_upload.apply(args=[f"{COMPANY}/temp/a.md", file_hash]).get() == "COMPLETED"
+    assert redis.hgetall(parsed_cache.PARSED_CACHE_REGISTRY) == registry
 
 
 def test_prepare_upload_injection_is_not_cached(env):

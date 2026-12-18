@@ -1043,6 +1043,29 @@ async def test_due_change_notifications_are_reminded_once_per_user(reminder_db):
 
 
 @pytest.mark.asyncio
+async def test_change_notifications_repeat_after_48_hours_until_answered(reminder_db):
+    database, publish, published, Notification = reminder_db
+    await service.send_due_reminders(database, publish, REMINDER_NOW)
+    # 101은 응답했고, 103도 반복 주기 테스트에서는 제외한다.
+    database.session.get(Notification, 101).response = "NEED_WORK"
+    database.session.get(Notification, 103).response = "NOT_NEED"
+    database.session.flush()
+    # 이전 배포에서 이미 리마인드했던 106도 마지막 시각부터 48시간 뒤 다시 알린다.
+    previous_due = REMINDER_NOW + timedelta(hours=47)
+    assert await service.send_due_reminders(database, publish, previous_due) == {"reminded": 1, "users": 1}
+    assert database.session.get(Notification, 106).reminded_at == previous_due
+    before_due = REMINDER_NOW + timedelta(hours=48, seconds=-1)
+    assert await service.send_due_reminders(database, publish, before_due) == {"reminded": 0, "users": 0}
+    due = REMINDER_NOW + timedelta(hours=48)
+    assert await service.send_due_reminders(database, publish, due) == {"reminded": 1, "users": 1}
+    assert published[-1] == (22, {"type": "notification_reminder", "count": 1})
+    assert database.session.get(Notification, 101).reminded_at == REMINDER_NOW
+    assert database.session.get(Notification, 102).reminded_at == due
+    assert await service.send_due_reminders(database, publish, due) == {"reminded": 0, "users": 0}
+    assert await service.send_due_reminders(database, publish, due + timedelta(hours=48)) == {"reminded": 2, "users": 2}
+
+
+@pytest.mark.asyncio
 async def test_reminders_skip_inactive_recipients_and_keep_mark_when_publish_fails(reminder_db):
     database, _, _, Notification = reminder_db
     database.session.get(User, 33).is_deleted = YN.Y
