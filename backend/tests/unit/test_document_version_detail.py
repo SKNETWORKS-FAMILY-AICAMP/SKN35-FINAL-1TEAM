@@ -185,3 +185,17 @@ async def test_detail_uses_current_approver_and_preserves_visibility_checks(env,
         with pytest.raises(error):
             await service.get_version_analysis(env.db, response.version_id, env.user(user_id))
     lookup.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content,expected", [({"hash": "h", "version": "v1", "paragraph_count": 243}, 243), (None, None)])
+async def test_detail_parser_carries_paragraph_count_from_content_hash(env, content, expected):
+    # 문단 수는 워커가 센 content.paragraph_count. 예전 기록(content 없음)은 null → 화면이 '문단 0개' 대신 숨긴다
+    started = await analyzed(env, 1, 101, None)
+    response = await service.request_document_approval(env.db, started.version_id, BODY, env.user(1))
+    version = env.session.get(DocumentVersion, response.version_id)
+    version.analysis_metadata = {**version.analysis_metadata, "content": content}
+    env.session.commit()
+    result = await service.get_version_analysis(env.db, response.version_id, env.user(1))
+    assert result.parser is not None and result.parser.name == "test-parser"
+    assert result.parser.paragraph_count == expected

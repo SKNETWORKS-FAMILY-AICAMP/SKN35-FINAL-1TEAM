@@ -7,6 +7,7 @@ from langsmith import utils as langsmith_utils
 
 from app.assistant.prompts import (
     ANSWER_PROMPT_VERSION,
+    DECIDE_PROMPT_VERSION,
     PROMPT_VERSION,
     REWRITE_PROMPT_VERSION,
 )
@@ -17,6 +18,7 @@ logger = logging.getLogger(__name__)
 RUN_NAME = "assistant"
 PROMPT_VERSIONS = {
     "route": PROMPT_VERSION,
+    "decide": DECIDE_PROMPT_VERSION,
     "answer": ANSWER_PROMPT_VERSION,
     "rewrite": REWRITE_PROMPT_VERSION,
 }

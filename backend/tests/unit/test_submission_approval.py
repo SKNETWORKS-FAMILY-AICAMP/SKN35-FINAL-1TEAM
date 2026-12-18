@@ -503,6 +503,35 @@ def existing_document(env, *, team_id=10, skip=False):
 
 
 @pytest.mark.asyncio
+async def test_head_soft_delete_preserves_storage_and_blocks_analysis_access(env):
+    document = existing_document(env)
+    started = await analyzed(env, 2, 102, 10, document)
+    published = await service.request_document_approval(env.db, started.version_id, BODY, env.user(2))
+    versions = env.session.scalars(select(DocumentVersion).where(
+        DocumentVersion.document_id == document.document_id
+    )).all()
+    keys = [version.s3_path for version in versions]
+    assert len(keys) == 2 and all(env.storage.exists(key) for key in keys)
+
+    await service.delete_document(env.db, document.document_id, env.user(2))
+    await env.db.commit()
+
+    assert all(env.storage.exists(key) for key in keys)
+    assert document.head_version_id == published.version_id
+    assert not await service.list_documents(env.db, env.user(2), 1)
+    assert not await service.doc_repo.list_team_head_versions(env.db, 1)
+    for version in versions:
+        with pytest.raises(NotFoundError):
+            await service.resolve_document_download(env.db, env.user(2), version_id=version.version_id)
+    with pytest.raises(NotFoundError):
+        await service.get_document_analysis_result(env.db, started.version_id, env.user(2))
+    with pytest.raises(NotFoundError):
+        await service.get_document_impact_result(env.db, started.version_id, env.user(2))
+    with pytest.raises(NotFoundError):
+        await service.request_document_approval(env.db, started.version_id, BODY, env.user(2))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("user_id,team_id", [(1, None), (2, 10)])
 async def test_pm_pl_self_approval_is_immediate(env, user_id, team_id):
     started = await analyzed(env, user_id, 100 + user_id, team_id)
@@ -1263,7 +1292,7 @@ async def test_retry_is_only_for_the_submitter(env):
         await service.retry_document_impact(env.db, started.version_id, env.user(4))
 
 
-async def _set_judged(env, analysis_id, *, affected=True):
+async def _set_judged(env, analysis_id, *, affected=True, change_nos=(1,)):
     """워커가 team 20을 판정해 둔 상태 (impact + impact_log.judge.teams)."""
     await _set_impact(
         env, analysis_id, summary=["요약"], summaryReady=True, teamsReady=True, placeholder=False,
@@ -1275,7 +1304,7 @@ async def _set_judged(env, analysis_id, *, affected=True):
         "model": "gpt-test", "prompt_version": "judge_v1", "prompt_hash": "abcd1234",
         "judged_at": "2026-12-17T01:00:00+00:00", "change_locations": {"1": "4장 3번째 문단"},
         "teams": [{"team_id": 20, "affected": affected, "confidence": "보통", "reason": "주문 API 영향",
-                   "evidence": {"change_nos": [1], "shared_entities": ["IF-008"], "reference_path": []},
+                   "evidence": {"change_nos": list(change_nos), "shared_entities": ["IF-008"], "reference_path": []},
                    "source": "llm"}],
     }}
     await env.redis.set(key, json.dumps(record, ensure_ascii=False))
@@ -1307,6 +1336,8 @@ async def test_approval_request_records_ai_judgment_and_submitter_choice(env):
     )
     assert row.ai_evidence["shared_entities"] == ["IF-008"]
     assert row.ai_evidence["change_locations"] == {"1": "4장 3번째 문단"}
+    # 과거 기록용 변경 문장: 근거 1번 행 ("위치 항목: 바뀐 뒤 글")
+    assert row.ai_evidence["change_text"] == "1 본문: Updated document content"
 
 
 @pytest.mark.asyncio
@@ -1381,3 +1412,63 @@ async def test_minor_change_does_not_wait_for_impact(env):
 
     response = await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
     assert response.approval_mode == "MINOR"
+
+
+@pytest.mark.asyncio
+async def test_change_text_falls_back_to_first_row_and_is_cut(env):
+    started = await analyzed(env, 3, 102, 10, existing_document(env))
+    key = service._analysis_key(started.version_id)
+    record = json.loads(await env.redis.get(key))
+    record["result"]["changes"] = [
+        {"유형": "수정", "위치": "0", "항목": "", "이전 값": "", "이후 값": "노이즈", "노이즈": True},
+        {"유형": "추가", "위치": "4. 배송", "항목": "", "이전 값": "", "이후 값": "가" * 300},
+    ]
+    await env.redis.set(key, json.dumps(record, ensure_ascii=False))
+    # AI가 '없음'이라 근거 번호가 없다 → 사람이 추가한 기록에 쓸 문장은 첫 변경 행 (노이즈 행은 번호에서 빠진다)
+    await _set_judged(env, started.version_id, affected=False, change_nos=())
+
+    response = await service.request_document_approval(
+        env.db, started.version_id,
+        ApprovalRequest(teams=["team 20"], excludeReason="", summaryOverride=""), env.user(3),
+    )
+    [row] = impact_rows(env, response.version_id)
+    assert (row.ai_affected, row.final_affected) == (YN.N, YN.Y)
+    assert row.ai_evidence["change_text"] == ("4. 배송: " + "가" * 300)[:200]
+
+
+@pytest.mark.asyncio
+async def test_past_impacts_are_approved_disagreements_from_latest_row(env):
+    from app.documents import repository as doc_repo
+
+    started = await analyzed(env, 3, 102, 10, existing_document(env))
+    await _set_judged(env, started.version_id, affected=True)
+    # 제출자가 AI '있음'인 team 20을 뺐다 → 승인 전에는 과거 기록이 아니다
+    response = await service.request_document_approval(
+        env.db, started.version_id, ApprovalRequest(teams=[], excludeReason="범위 밖", summaryOverride=""), env.user(3),
+    )
+    assert await doc_repo.list_past_team_impacts(env.db, 1, {20}) == []
+
+    await service.approve_document(env.db, response.approval_id, env.user(2))
+    [(impact, name, submitter)] = await doc_repo.list_past_team_impacts(env.db, 1, {20})
+    assert (impact.ai_affected, impact.final_affected, impact.decided_by, submitter) == (YN.Y, YN.N, 103, 103)
+    assert name == env.session.get(DocumentVersion, response.version_id).name
+    # 다른 프로젝트·다른 팀은 보지 않는다
+    assert await doc_repo.list_past_team_impacts(env.db, 2, {20}) == []
+    assert await doc_repo.list_past_team_impacts(env.db, 1, {10}) == []
+
+
+@pytest.mark.asyncio
+async def test_approver_correction_back_to_ai_leaves_no_past_impact(env):
+    from app.documents import repository as doc_repo
+
+    started = await analyzed(env, 3, 102, 10, existing_document(env))
+    await _set_judged(env, started.version_id, affected=True)
+    response = await service.request_document_approval(
+        env.db, started.version_id, ApprovalRequest(teams=[], excludeReason="", summaryOverride=""), env.user(3),
+    )
+    # 승인권자가 AI 제안대로 되돌리면 최신 줄은 AI와 같다 → 추가·제외 기록이 아니다
+    await service.update_approval_impact_teams(
+        env.db, response.approval_id, ImpactTeamsUpdateRequest(teams=["team 20"]), env.user(2),
+    )
+    await service.approve_document(env.db, response.approval_id, env.user(2))
+    assert await doc_repo.list_past_team_impacts(env.db, 1, {20}) == []

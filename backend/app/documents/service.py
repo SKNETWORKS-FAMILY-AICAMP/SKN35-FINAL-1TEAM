@@ -102,7 +102,7 @@ async def _save_analysis(
     return bool(saved)
 
 
-async def _load_owned_analysis(version_id: int, current_user: User) -> dict:
+async def _load_owned_analysis(db: AsyncSession, version_id: int, current_user: User) -> dict:
     try:
         raw = await redis_client.get(_analysis_key(version_id))
     except RedisError as exc:
@@ -114,6 +114,16 @@ async def _load_owned_analysis(version_id: int, current_user: User) -> dict:
         raise NotFoundError("문서 분석 정보를 찾을 수 없습니다.")
     if record["user_id"] != current_user.user_id:
         raise ForbiddenError("제출자만 분석 결과와 승인 요청을 처리할 수 있습니다.")
+    # 영속화된 제출의 Redis 분석 결과도 HEAD 논리 삭제 이후에는 열람할 수 없다.
+    document_id = record.get("document_id") or record.get("approval_response", {}).get("document_id")
+    if document_id is None and "approval_request" in record:
+        saved = await doc_repo.get_version_by_analysis_id(db, version_id)
+        if saved is not None:
+            document_id = saved.document_id
+    if document_id is not None:
+        document = await doc_repo.get_document(db, document_id)
+        if document is None or (document.is_deleted == YN.Y and document.head_version_id is not None):
+            raise NotFoundError("문서를 찾을 수 없습니다.")
     return record
 
 
@@ -652,8 +662,10 @@ async def start_document_analysis(
 
 
 def _has_analysis_snapshot(metadata: dict | None) -> bool:
-    # 레거시 버전의 취소 파일 정리 정보만 저장된 경우에는 분석 결과가 없다.
-    return metadata is not None and set(metadata) != {"canceled_storage_key"}
+    # 레거시 버전의 취소·반려 파일 정리 정보만 저장된 경우에는 분석 결과가 없다.
+    return metadata is not None and set(metadata) not in (
+        {"canceled_storage_key"}, {"rejected_storage_keys"},
+    )
 
 
 async def get_document_analysis_result(
@@ -664,7 +676,7 @@ async def get_document_analysis_result(
     if saved is not None and _has_analysis_snapshot(saved.analysis_metadata):
         result = await get_version_analysis(db, saved.version_id, current_user)
         return result.model_copy(update={"version_id": version_id})
-    record = await _load_owned_analysis(version_id, current_user)
+    record = await _load_owned_analysis(db, version_id, current_user)
     await get_my_project(db, current_user, record["project_id"])
     return DocumentAnalysisResult.model_validate(record["result"])
 
@@ -690,7 +702,8 @@ async def _readable_version(db: AsyncSession, version_id: int, current_user: Use
         and member.project_member_id in (approval.from_user_id, approval.to_user_id)
     )
     if document.is_deleted == YN.Y and not (
-        approval is not None
+        document.head_version_id is None
+        and approval is not None
         and approval.status == ApprovalStatus.CANCELED
         and participant
     ):
@@ -707,6 +720,14 @@ async def _readable_version(db: AsyncSession, version_id: int, current_user: Use
     ):
         raise ForbiddenError("이 버전의 분석 결과를 열람할 권한이 없습니다.")
     return document, version, approval
+
+
+def _parser_info(metadata: dict) -> dict | None:
+    """저장된 파서 정보 + 문단 수. 문단 수는 워커가 센 본문 해시 기록(content.paragraph_count)에 있다"""
+    parser = metadata.get("parser")
+    if parser is None:
+        return None
+    return {**parser, "paragraph_count": (metadata.get("content") or {}).get("paragraph_count")}
 
 
 async def get_version_analysis(
@@ -761,7 +782,7 @@ async def get_version_analysis(
             "is_self_approval": approval.is_self_approval if approval else None,
             "approval_mode": approval.approval_mode if approval else None,
             "reject_reason": approval.reject_reason if approval else None,
-            "parser": metadata.get("parser"),
+            "parser": _parser_info(metadata),
             "overwrite": metadata.get("overwrite"),
             "warnings": metadata.get("warnings", []),
             "pii": metadata.get("pii"),
@@ -788,6 +809,28 @@ def _impact_ready(record: dict) -> tuple[bool, bool]:
     return impact.get("summaryReady", done) is True, impact.get("teamsReady", done) is True
 
 
+# 과거 기록(다음 판정의 past_decisions)에 보여 줄 변경 문장 길이. 판정팀 합의: 근거 행 원문, 없으면 첫 변경 행, 200자
+CHANGE_TEXT_CHARS = 200
+
+
+def _judged_rows(record: dict) -> list[dict]:
+    """판정에 넣은 변경 행 (워커 impact._rows와 같은 순서, 노이즈 행 제외 → 근거 번호 no는 이 목록의 1부터).
+    새 문서는 분석 작업이 넣어 둔 new_document_rows. 그것도 없으면(배포 전 기록) 빈 목록."""
+    rows = list(record.get("result", {}).get("changes") or [])
+    if not rows and not record.get("head"):
+        rows = list(record.get("new_document_rows") or [])
+    return [row for row in rows if not row.get("노이즈")]
+
+
+def _change_text(row: dict) -> str:
+    """변경 행 한 줄 → "위치 항목: 바뀐 뒤 글" (삭제면 바뀌기 전 글). 관련 문단 검색 질문(worker change_queries)과 같은 형식이라
+    이번 변경 행과 같은 모양으로 유사도를 잰다. 행은 마스킹된 문서에서 나온 것이다."""
+    label = " ".join(str(row.get(key) or "") for key in ("위치", "항목")).strip()
+    body = str(row.get("이후 값") or row.get("이전 값") or "")
+    text = f"{label}: {body}" if label and body else (label or body)
+    return text.strip()[:CHANGE_TEXT_CHARS]
+
+
 def _team_impact_rows(
     record: dict,
     version_id: int,
@@ -805,6 +848,7 @@ def _team_impact_rows(
     if not judge.get("teams") or not judge.get("model"):
         return []
     locations = judge.get("change_locations") or {}
+    judged_rows = _judged_rows(record)
     judged_at = judge.get("judged_at")
     now = datetime.now(UTC)
     rows = []
@@ -817,6 +861,11 @@ def _team_impact_rows(
         evidence["change_locations"] = {
             str(no): locations[str(no)] for no in evidence.get("change_nos", []) if str(no) in locations
         }
+        # 과거 기록용 변경 문장: 첫 근거 행, 근거가 없으면('추가' 기록은 AI가 '없음'이라 비어 있다) 첫 변경 행
+        cited = [no for no in evidence.get("change_nos", []) if 1 <= no <= len(judged_rows)]
+        source = judged_rows[cited[0] - 1] if cited else (judged_rows[0] if judged_rows else None)
+        if source is not None and (text := _change_text(source)):
+            evidence["change_text"] = text
         rows.append(VersionTeamImpact(
             version_id=version_id,
             project_team_id=team_id,
@@ -852,7 +901,7 @@ def _final_summary(record: dict, body: ApprovalRequest) -> list[str]:
 
 
 async def get_document_impact_result(db: AsyncSession, version_id: int, current_user: User):
-    record = await _load_owned_analysis(version_id, current_user)
+    record = await _load_owned_analysis(db, version_id, current_user)
     await get_my_project(db, current_user, record["project_id"])
     if record["result"]["status"] != AnalysisStatus.COMPLETED:
         raise ConflictError("문서 분석이 완료된 후 영향 팀 결과를 조회해주세요.")
@@ -862,11 +911,11 @@ async def get_document_impact_result(db: AsyncSession, version_id: int, current_
 async def retry_document_impact(db: AsyncSession, version_id: int, current_user: User) -> DocumentImpactResult:
     """실패한 영향 팀 판정을 다시 등록한다. 제출자 본인만, 승인 요청 전에만, IMPACT_RETRY_LIMIT번까지.
     LLM이 설정되지 않은 실패(not_configured)는 다시 해도 같으므로 받지 않는다."""
-    record = await _load_owned_analysis(version_id, current_user)
+    record = await _load_owned_analysis(db, version_id, current_user)
     await get_my_project(db, current_user, record["project_id"])
     # 승인 요청과 같은 잠금: 다시 시도와 승인 요청이 겹치지 않게 하고, 연속 클릭도 한 번만 등록한다
     await doc_repo.lock_analysis_submission(db, version_id)
-    record = await _load_owned_analysis(version_id, current_user)
+    record = await _load_owned_analysis(db, version_id, current_user)
     if record["result"]["status"] != AnalysisStatus.COMPLETED:
         raise ConflictError("문서 분석이 완료된 후 영향 팀 판정을 다시 시도해주세요.")
     if "approval_request" in record:
@@ -924,7 +973,7 @@ async def get_document_review_result(
     db: AsyncSession, version_id: int, current_user: User
 ) -> DocumentReviewResult:
     """웹 워커의 진행 상태와 사용자용 실패 정보를 승인 요청 없이 조회한다."""
-    record = await _load_owned_analysis(version_id, current_user)
+    record = await _load_owned_analysis(db, version_id, current_user)
     await get_my_project(db, current_user, record["project_id"])
     result = DocumentReviewResult(
         analysis=DocumentAnalysisResult.model_validate(record["result"]),
@@ -958,7 +1007,7 @@ async def request_document_approval(
     body: ApprovalRequest,
     current_user: User,
 ):
-    record = await _load_owned_analysis(version_id, current_user)
+    record = await _load_owned_analysis(db, version_id, current_user)
     if record["result"]["status"] != AnalysisStatus.COMPLETED:
         raise ConflictError("문서 분석이 완료된 후 승인 요청을 보내주세요.")
     file_moves = []
@@ -967,7 +1016,7 @@ async def request_document_approval(
         # 같은 Redis ID의 동시 요청을 DB 트랜잭션 잠금으로 직렬화한다.
         # Redis 저장 실패/응답 유실 후 재시도도 DB에서 확인해 중복 INSERT를 막는다.
         await doc_repo.lock_analysis_submission(db, version_id)
-        record = await _load_owned_analysis(version_id, current_user)
+        record = await _load_owned_analysis(db, version_id, current_user)
         saved_version_id = record.get("approval_response", {}).get("version_id")
         existing = await doc_repo.get_submission_by_path(
             db, record["file_path"], saved_version_id, analysis_id=version_id
@@ -1456,6 +1505,32 @@ async def update_document_approval_policy(
     await doc_repo.update_document_approval_policy(db, document, need_approval)
 
 
+async def delete_document(db: AsyncSession, document_id: int, current_user: User) -> None:
+    # 승인·재제출과 같은 문서 잠금을 사용해 승인 대기 여부를 일관되게 확인한다.
+    document = await doc_repo.get_document_for_update(db, document_id)
+    if document is None or document.is_deleted == YN.Y or document.head_version_id is None:
+        raise NotFoundError("HEAD 문서를 찾을 수 없습니다.")
+
+    _, member = await get_my_project(db, current_user, document.project_id)
+    head = await doc_repo.get_version(db, document.head_version_id)
+    if head is None or head.document_id != document_id:
+        raise NotFoundError("HEAD 문서를 찾을 수 없습니다.")
+
+    if member.role != ProjectMemberRole.PM and not (
+        member.role == ProjectMemberRole.PL
+        and member.project_team_id is not None
+        and member.project_team_id == head.project_team_id
+    ):
+        raise ForbiddenError("PM 또는 문서 소유 팀의 PL만 문서를 삭제할 수 있습니다.")
+
+    if await doc_repo.has_pending_approval(db, document_id):
+        raise ConflictError("승인 대기 중인 버전을 먼저 처리해주세요.")
+
+    document.is_deleted = YN.Y
+    document.deleted_at = datetime.now(UTC)
+    await db.flush()
+
+
 async def list_documents(db: AsyncSession, current_user: User, project_id: int):
     await get_my_project(db, current_user, project_id)
 
@@ -1773,6 +1848,12 @@ async def reject_document(
                 )
                 await _storage_call("move", source, staged)
                 original_path, staged_path = source, staged
+
+            # 반려 후 저장소 정리가 실패해도 문서 영구 삭제 때 원본과 잔여 파일을 찾을 수 있게 보관한다.
+            version.analysis_metadata = {
+                **(version.analysis_metadata or {}),
+                "rejected_storage_keys": [key for key in (source, staged_path) if key is not None],
+            }
 
         version.s3_path = None
         version.version_number = None

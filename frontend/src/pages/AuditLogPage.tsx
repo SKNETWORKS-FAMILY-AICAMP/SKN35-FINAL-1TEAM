@@ -2,19 +2,14 @@ import { useInfiniteQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Navigate } from 'react-router'
 
-import { governanceQueries, type AuditLog, type AuditLogFilter } from '../api/governance'
+import { AUDIT_ACTIONS, governanceQueries, type AuditLog, type AuditLogFilter } from '../api/governance'
 import Badge from '../components/Badge'
 import { useCurrentUser } from '../hooks/useAuth'
 import { useDebouncedValue } from '../hooks/useDebouncedValue'
 import Page from '../components/Page'
 import SegmentedTabs from '../components/SegmentedTabs'
 
-// 지금 기록하는 분류만 둔다 (확인 응답, 특수 기록, AI 추론 로그는 기록이 생기면 추가)
-const CATEGORIES: { key: AuditLogFilter['category']; label: string }[] = [
-  { key: null, label: '전체' },
-  { key: 'SUBMISSION', label: '업로드·승인·반려' },
-  { key: 'ACCESS', label: '열람·다운로드' },
-]
+const ACTION_TABS = [{ id: 'ALL' as const, label: '전체' }, ...AUDIT_ACTIONS]
 
 function formatTime(iso: string) {
   return new Date(iso).toLocaleString('ko-KR', {
@@ -52,13 +47,13 @@ function AiDiff({ ai }: { ai: NonNullable<AuditLog['ai']> }) {
 // 누가 언제 무엇을 했는지와 AI 판정을 사람이 어떻게 고쳤는지 (기획서 4장 "감사 로그")
 function AuditLogPage() {
   const { project, can } = useCurrentUser()
-  const [category, setCategory] = useState<AuditLogFilter['category']>(null)
+  const [action, setAction] = useState<AuditLogFilter['action']>(null)
   const [keyword, setKeyword] = useState('')
   // 분류·검색은 서버에서 거른다 (기록이 많아 화면에 다 받아오지 않음)
   const q = useDebouncedValue(keyword.trim(), 300)
   const { data, hasNextPage, fetchNextPage, isFetchingNextPage, isPending, isError } =
     useInfiniteQuery({
-      ...governanceQueries.auditLogs(project.project_id, { category, q }),
+      ...governanceQueries.auditLogs(project.project_id, { action, q }),
       enabled: can.viewAudit,
     })
 
@@ -70,9 +65,9 @@ function AuditLogPage() {
     <Page title="감사 · 추론 로그">
       <section className="flex flex-wrap items-center gap-3">
         <SegmentedTabs
-          items={CATEGORIES.map((c) => ({ id: c.key ?? ('ALL' as const), label: c.label }))}
-          value={category ?? 'ALL'}
-          onChange={(id) => setCategory(id === 'ALL' ? null : id)}
+          items={ACTION_TABS}
+          value={action ?? 'ALL'}
+          onChange={(id) => setAction(id === 'ALL' ? null : id)}
           label="기록 종류"
         />
         <input
@@ -107,7 +102,7 @@ function AuditLogPage() {
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-body text-foreground-100">{log.actor}</span>
-                <span className="text-body text-foreground-400">{log.action}</span>
+                <span className={`text-body ${log.action === '삭제' ? 'text-red-300' : 'text-foreground-400'}`}>{log.action}</span>
                 <span className="text-body text-foreground-200">· {log.target}</span>
                 {log.flag && <Badge tone="warning">{log.flag}</Badge>}
               </div>

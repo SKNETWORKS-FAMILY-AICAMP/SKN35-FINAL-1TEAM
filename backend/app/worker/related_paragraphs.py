@@ -45,19 +45,38 @@ TEXT_CHARS = 400  # 문단 한 개 길이 (판정 입력이 길어지지 않게)
 _MODEL_LOCK = threading.Lock()
 
 
-def related_signals(record: Mapping, rows: list[dict]) -> tuple[dict[int, TeamSignals], dict]:
-    """팀 ID → TeamSignals(related_paragraphs만 채움)와 판정 기록에 남길 요약. 실패하면 빈 사전과 오류 이름."""
+# 바뀐 행 임베딩: (검색 질문들, 벡터들, 모델 리비전). 과거 기록 유사도(worker/past_decisions.py)도 같은 벡터를 쓴다
+EmbeddedChanges = tuple[list[str], list[list[float]], str]
+
+
+def embed_texts(texts: list[str], revision: str | None = None) -> tuple[list[list[float]], str]:
+    """글 → 임베딩 벡터 (검색 질문과 같은 embed_query). 모델은 한 번에 하나만 쓴다."""
+    with _MODEL_LOCK:
+        revision = revision or model_revision()
+        embedder = get_embedder(revision)
+        return [embedder.embed_query(text) for text in texts], revision
+
+
+def embed_changes(rows: list[dict]) -> EmbeddedChanges:
+    queries = change_queries(rows)
+    if not queries:
+        return [], [], ""
+    vectors, revision = embed_texts(queries)
+    return queries, vectors, revision
+
+
+def related_signals(
+    record: Mapping, rows: list[dict], embedded: EmbeddedChanges | None = None,
+) -> tuple[dict[int, TeamSignals], dict]:
+    """팀 ID → TeamSignals(related_paragraphs만 채움)와 판정 기록에 남길 요약. 실패하면 빈 사전과 오류 이름.
+    embedded: 이미 만든 바뀐 행 임베딩 (없으면 여기서 만든다)."""
     started = time.monotonic()
     if not record.get("project_id"):
         return {}, {"skipped": "no_project"}
     try:
-        queries = change_queries(rows)
+        queries, vectors, revision = embedded if embedded is not None else embed_changes(rows)
         if not queries:
             return {}, {"queries": 0}
-        with _MODEL_LOCK:
-            revision = model_revision()
-            embedder = get_embedder(revision)
-            vectors = [embedder.embed_query(query) for query in queries]
         by_team = asyncio.run(_search(record, vectors, revision))
     except Exception as exc:
         logger.warning("관련 문단 검색 실패, 관련 문단 없이 판정합니다: %s", type(exc).__name__, exc_info=True)

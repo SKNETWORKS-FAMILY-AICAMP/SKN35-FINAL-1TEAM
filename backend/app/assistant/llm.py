@@ -14,13 +14,22 @@ from pydantic import BaseModel, Field
 from app.assistant.prompts import (
     ANSWER_PROMPT,
     ANSWER_PROMPT_VERSION,
+    DECIDE_COMPOUND_INSTRUCTIONS,
+    DECIDE_CONTEXT,
+    DECIDE_INTENT_CHOICES,
+    DECIDE_INTENT_INSTRUCTIONS,
+    DECIDE_NONE,
+    DECIDE_PERIOD_CHOICES,
+    DECIDE_PROMPT_VERSION,
+    DECIDE_TEAM_CHOICES,
+    DECIDE_TOPIC_INSTRUCTIONS,
     PROMPT_VERSION,
     REWRITE_PROMPT,
     REWRITE_PROMPT_VERSION,
     ROUTE_PROMPT,
 )
 from app.assistant.state import Intent
-from app.assistant.tools.base import Period
+from app.assistant.tools.base import MAX_TOPIC_TERMS, Period
 from app.assistant.tracing import llm_inputs
 from app.core.config import settings
 from app.worker.tasks.impact import REASONING_MODEL, model_name, with_reasoning
@@ -43,6 +52,22 @@ class RouteOutput(BaseModel):
     )
     period: Period | None = Field(description="질문의 기간, 없으면 null")
     team: Literal["mine", "all"] | None = Field(description="팀 범위, 없으면 null")
+    topic_terms: list[str] | None = Field(
+        default=None,
+        description="변경 이력·영향 질문이 묻는 대상의 주제어 1~4개 (ID·업무 용어), 없으면 null",
+    )
+    doc_query: str | None = Field(
+        default=None,
+        description="문서 내용을 묻는 부분만 떼어 낸 질문 (복합 질문·범위 밖이 섞인 질문), 없으면 null",
+    )
+    todo_kind: Literal["submissions", "approvals", "notifications"] | None = Field(
+        default=None,
+        description="my_todo의 종류: 내 제출본 상태·내가 승인할 요청·미응답 알림. 섞였거나 모르면 null",
+    )
+    hypothetical: bool = Field(
+        default=False,
+        description="아직 일어나지 않은 변경을 가정하고 영향(고칠 팀·알릴 사람)을 묻는 impact 질문이면 true",
+    )
 
 
 def assistant_model() -> str:
@@ -60,11 +85,30 @@ def get_client() -> openai.AsyncOpenAI | None:
     )
 
 
+def _clean_terms(terms: list[str] | None, documents: Iterable[str] = ()) -> list[str] | None:
+    """공백·빈 말·중복을 지우고 앞에서 MAX_TOPIC_TERMS개만 남긴다. 남는 게 없으면 None.
+    문서 이름의 일부인 말("요구사항" ⊂ 요구사항정의서)은 뺀다: 그 문서의 모든 변경이 걸린다 (문서는 document_name이 맡는다)."""
+    names = [name.lower() for name in documents]
+    cleaned = [
+        term for term in dict.fromkeys(term.strip() for term in terms or [] if term and term.strip())
+        if not any(term.lower() in name for name in names)
+    ]
+    return cleaned[:MAX_TOPIC_TERMS] or None
+
+
 def validate_route(output: RouteOutput, documents: Iterable[str]) -> RouteOutput:
     """입력 목록에 없는 문서 이름은 버린다 (지어낸 이름으로 조회하지 않게). 독립 질문은 앞뒤 공백을 지운다."""
     output = output.model_copy(
-        update={"standalone_question": output.standalone_question.strip()}
+        update={
+            "standalone_question": output.standalone_question.strip(),
+            "doc_query": (output.doc_query or "").strip() or None,
+            # 가정형은 영향 질문에서만 뜻이 있다
+            "hypothetical": output.hypothetical and output.intent == "impact",
+            "todo_kind": output.todo_kind if output.intent == "my_todo" else None,
+        }
     )
+    documents = list(documents)
+    output = output.model_copy(update={"topic_terms": _clean_terms(output.topic_terms, documents)})
     names = set(documents)
     if output.document_name is not None and output.document_name.strip() not in names:
         return output.model_copy(update={"document_name": None})
@@ -118,6 +162,103 @@ async def classify(
         return None
     return validate_route(output, documents)
 
+
+
+# ── 의도 분류 (Decisions API) ──
+DECISION_MODEL = "gpt-6-luna"  # Decisions API가 지원하는 유일한 모델 (LLM_ASSISTANT_MODEL과 무관)
+TOPIC_INTENTS = ("change_history", "impact", "find_head")
+# 이 의도는 Decisions 결과를 쓰지 않는다: 주제어·기간·가정형 같은 조회 조건이 답을 가르는데 Decisions는 만들지 못한다
+ALWAYS_CLASSIFY = ("change_history", "impact")
+# 질문에 이 말이 있으면 변경 이력·영향일 가능성이 커서 Decisions를 부르지 않고 바로 기존 분류로 간다 (약 0.3초 절약).
+# "변경"은 넣지 않는다: "변경 알림"(내 할 일)·"주문 변경 가능 상태"(내용) 같은 질문까지 느려진다.
+# 질문셋 165개 기준: 변경 이력·영향 36개를 잡고, 다른 의도는 4개만 잡는다 (26.12.18)
+SKIP_DECISIONS = re.compile(r"바뀌|바뀐|바꾸|바꿨|영향|늘리|늘린|줄이|줄인")
+DECISION_COMPOUND_PROBABILITY = 0.5  # 이 이상이면 복합 질문으로 보고 기존 분류로 넘긴다 (doc_query는 기존 분류만 만든다)
+DECISION_TIMEOUT_SECONDS = 3.0  # 실측 최대 0.6초. 넘으면 기존 분류로 넘긴다 (기다린 시간만큼 늦어지므로 짧게)
+
+
+def _choices(pairs) -> list[dict]:
+    return [{"value": value, "description": description} for value, description in pairs]
+
+
+DECISION_QUESTIONS = [
+    {"name": "intent", "type": "choice", "instructions": DECIDE_INTENT_INSTRUCTIONS,
+     "choices": _choices(DECIDE_INTENT_CHOICES)},
+    {"name": "period", "type": "choice", "instructions": "question이 말하는 기간.",
+     "choices": _choices(DECIDE_PERIOD_CHOICES)},
+    {"name": "team", "type": "choice", "instructions": "question이 말하는 팀 범위.",
+     "choices": _choices(DECIDE_TEAM_CHOICES)},
+    {"name": "compound", "type": "predicate", "instructions": DECIDE_COMPOUND_INSTRUCTIONS},
+    {"name": "topic", "type": "predicate", "instructions": DECIDE_TOPIC_INSTRUCTIONS},
+]
+
+
+@traceable(
+    run_type="llm",
+    name="llm.decide_route",
+    process_inputs=llm_inputs(),
+    metadata={"prompt_version": DECIDE_PROMPT_VERSION},
+)
+async def decide_route(question: str, documents: list[str], client=None) -> RouteOutput | None:
+    """Decisions API로 의도·기간·팀을 고른다. 꺼져 있거나 키가 없거나, 아래면 None (부르는 쪽이 기존 분류로 넘긴다).
+    - 의도 확신도가 LLM_ASSISTANT_DECISIONS_MIN_CONFIDENCE 미만
+    - 의도가 out_of_scope: 거절은 기존 분류가 정한다 (12/17 실측: 문서 질문을 확신도 0.92로 거절한 경우가 있었다)
+    - 복합 질문(compound 확률 0.5 이상): 내용 부분 검색어(doc_query)는 기존 분류만 만든다
+    - 특정 대상의 변경 이력·영향 질문(topic 확률 0.5 이상): 주제어(topic_terms)는 기존 분류만 만든다
+    - 거절(refusal)·호출 실패
+    독립 질문을 만들지 못하므로 앞 대화가 없는 질문에만 부른다. 문서 이름은 채우지 않는다 (db_tools가 질문 속 이름으로 찾는다)."""
+    if not settings.LLM_ASSISTANT_DECISIONS or SKIP_DECISIONS.search(question):
+        return None
+    client = client or get_client()
+    if client is None:
+        return None
+    try:
+        response = await client.decisions.create(
+            model=DECISION_MODEL,
+            input=[
+                {"role": "developer", "content": DECIDE_CONTEXT},
+                {"role": "user", "content": json.dumps(
+                    {"question": question, "documents": documents[:MAX_DOCUMENTS]}, ensure_ascii=False)},
+            ],
+            questions=DECISION_QUESTIONS,
+            timeout=DECISION_TIMEOUT_SECONDS,
+        )
+    except openai.OpenAIError:
+        logger.warning("Decisions 의도 분류 실패 (%s). 기존 분류로 넘깁니다.", DECIDE_PROMPT_VERSION, exc_info=True)
+        return None
+    answers = {answer.name: answer for answer in response.answers}
+    intent = answers.get("intent")
+    if intent is None or intent.type != "choice":
+        return None
+    if intent.choice == "out_of_scope" or intent.confidence < settings.LLM_ASSISTANT_DECISIONS_MIN_CONFIDENCE:
+        return None
+    if intent.choice in ALWAYS_CLASSIFY:
+        return None
+    topic = answers.get("topic")
+    if intent.choice in TOPIC_INTENTS and topic is not None and (
+        topic.type != "predicate" or topic.probability >= DECISION_COMPOUND_PROBABILITY
+    ):
+        return None
+    compound = answers.get("compound")
+    if compound is not None and (compound.type != "predicate" or compound.probability >= DECISION_COMPOUND_PROBABILITY):
+        return None
+
+    def picked(name: str) -> str | None:
+        answer = answers.get(name)
+        if answer is None or answer.type != "choice" or answer.choice == DECIDE_NONE:
+            return None
+        return answer.choice
+
+    try:
+        return RouteOutput(
+            standalone_question=question,
+            intent=intent.choice,
+            document_name=None,
+            period=picked("period"),
+            team=picked("team"),
+        )
+    except ValueError:  # 선택지 밖 값 (API가 지키지만 상태 값이 틀어지지 않게)
+        return None
 
 class AnswerOutput(BaseModel):
     """답변 답안지 양식 (구조화 출력). insufficient를 먼저 둔다: 스트리밍 때 답을 쓰기 전에 근거 부족인지 안다."""
@@ -245,6 +386,8 @@ async def answer(
     *,
     feedback: list[str],
     effort: str,
+    mode: str | None = None,
+    lead: str | None = None,
     on_delta: Callable[[str], None] | None = None,
     client=None,
 ) -> AnswerOutput | None:
@@ -255,6 +398,10 @@ async def answer(
         return None
     model = assistant_model()
     payload = {"question": question, "materials": materials}
+    if mode:  # 답 형식이 다른 질문 (hypothetical_impact: 가정형 영향)
+        payload["mode"] = mode
+    if lead:  # 코드가 정한 판정 문장. 답 앞에 코드가 붙이므로 LLM은 그 뒤만 쓴다
+        payload["lead"] = lead
     if feedback:
         payload["feedback"] = feedback
     request = {

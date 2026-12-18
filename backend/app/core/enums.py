@@ -61,6 +61,7 @@ class AuditAction(str, enum.Enum):
     UPLOAD = "UPLOAD"        # 승인 요청 (버전 생성)
     APPROVE = "APPROVE"      # 승인 (자기 승인·승인 생략 포함, 경미 자동 반영 제외)
     REJECT = "REJECT"        # 반려
+    DELETE = "DELETE"        # HEAD 문서 논리 삭제
 
 
 class AuditChannel(str, enum.Enum):

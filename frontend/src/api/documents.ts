@@ -256,7 +256,7 @@ export interface DocumentReview {
   verification: { passed: boolean; rewrites: number; checkedAt: string; agent: string }
   overwrite: { count: number; message: string }
   pii?: PiiSummary // 승인 화면 "개인정보 N건 감지" (APV-07)
-  parser: { engine: string; paragraphCount: number }
+  parser: { engine: string; paragraphCount: number | null } // 문단 수를 모르면 null (화면에서 숨김)
   view: ChangeView // 변경 보기 (CHG-06). 사이드바 변경 목록은 changeItemsOf(view)로 만든다
   teams: ImpactTeamStatus[]
   // 알림 대상으로 확정된 영향 팀 이름. 승인 전에도 있다 (teams 는 승인 뒤 응답 현황). 없으면 teams 이름을 쓴다
@@ -309,7 +309,8 @@ export interface VersionDetail {
   status: AnalysisStatus
   error: string | null
   summary: string[]
-  parser: { name: string; version: string } | null
+  // paragraph_count: 비교 단위 수 (버전 조회만 채움, 예전 기록은 null)
+  parser: { name: string; version: string; paragraph_count?: number | null } | null
   changes: ChangeRow[]
   view: ChangeView | null
   overwrite: { count: number; message: string } | null
@@ -391,7 +392,7 @@ export function reviewFromVersion(detail: VersionDetail, extra?: DocumentReview)
       engine: detail.parser
         ? `${detail.parser.name} ${detail.parser.version}`
         : (extra?.parser.engine ?? ''),
-      paragraphCount: extra?.parser.paragraphCount ?? 0,
+      paragraphCount: detail.parser?.paragraph_count ?? extra?.parser.paragraphCount ?? null,
     },
     view: detail.view ?? extra?.view ?? EMPTY_VIEW,
   }
@@ -584,6 +585,11 @@ export function setApprovalPolicy(docId: string, policy: ApprovalPolicy) {
     method: 'PATCH',
     body: JSON.stringify({ policy }),
   })
+}
+
+// 승인된 HEAD 문서 논리 삭제
+export function deleteDocument(documentId: number) {
+  return request<void>(`/documents/${documentId}`, { method: 'DELETE' })
 }
 
 // 승인 대기 중인 제출 취소. 경로의 ID는 승인 요청 ID (document_approval.approval_id)

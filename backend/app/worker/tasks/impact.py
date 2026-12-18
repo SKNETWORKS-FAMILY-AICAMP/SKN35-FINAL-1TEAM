@@ -69,8 +69,9 @@ from app.pipeline.models import ParsedDocument
 from app.storage import get_storage
 from app.worker.celery_app import DEFAULT_QUEUE, celery_app
 from app.worker.parsed_cache import SourceFile, get_prepared
+from app.worker.past_decisions import past_signals
 from app.worker.reference_signals import reference_signals
-from app.worker.related_paragraphs import related_signals
+from app.worker.related_paragraphs import embed_changes, related_signals
 from app.worker.tasks.documents import get_sync_redis, new_document_rows, update_record
 
 logger = logging.getLogger(__name__)
@@ -184,6 +185,14 @@ def merge_signals(
     merged = dict(signals)
     for team_id, path in paths.items():
         merged[team_id] = replace(merged.get(team_id, TeamSignals()), reference_path=path)
+    return merged
+
+
+def merge_past(signals: dict[int, TeamSignals], past: dict[int, TeamSignals]) -> dict[int, TeamSignals]:
+    """과거 기록(재료 7)을 더한다."""
+    merged = dict(signals)
+    for team_id, team_past in past.items():
+        merged[team_id] = replace(merged.get(team_id, TeamSignals()), past_decisions=team_past.past_decisions)
     return merged
 
 
@@ -467,10 +476,27 @@ def judge_impact(self, analysis_id: int) -> str:
         impact_teams, log["judge_error"] = failed_teams(info), "no_api_key"
         teams_error = TEAMS_NOT_CONFIGURED
     else:
-        # 재료 6: 바뀐 행과 비슷한 팀 문서 문단. 실패해도 빈 값으로 판정은 계속한다
+        private = info.get("document_team_private")
+        # 바뀐 행 임베딩은 재료 6(관련 문단)과 7(과거 기록 유사도)이 같이 쓴다. 실패하면 둘 다 빈 값으로 판정을 계속한다
+        embedded = None
+        if not private:
+            try:
+                embedded = embed_changes(rows)
+            except Exception as exc:
+                logger.warning("바뀐 행 임베딩 실패, 관련 문단·과거 기록 없이 판정합니다: %s", type(exc).__name__, exc_info=True)
+                log["embedding_error"] = type(exc).__name__
+        # 재료 6: 바뀐 행과 비슷한 팀 문서 문단
         signals, log["related"] = (
-            ({}, {"skipped": "team_private"}) if info.get("document_team_private") else related_signals(record, rows)
+            ({}, {"skipped": "team_private"}) if private
+            else ({}, {"skipped": "no_embedding"}) if embedded is None
+            else related_signals(record, rows, embedded)
         )
+        # 재료 7: 비슷한 변경에서 사람이 AI 제안을 고친 기록 (팀마다 그 팀 기록에서)
+        past, log["past"] = (
+            ({}, {"skipped": "team_private"}) if private
+            else past_signals(record, {team["team_id"] for team in _candidates(info)}, embedded)
+        )
+        signals = merge_past(signals, past)
         try:
             loaded = _load_team_documents(info)
             # 재료 5: 참조 경로. 팀 내부 문서가 바뀌면 다른 팀 판정에 그 문서 이야기를 넣지 않는다 (재료 6과 같은 규칙)

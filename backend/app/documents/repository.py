@@ -460,3 +460,54 @@ async def get_latest_team_impacts(db: AsyncSession, version_id: int) -> dict[int
         )
     ).all()
     return {row.project_team_id: row for row in rows}
+
+
+async def list_past_team_impacts(
+    db: AsyncSession, project_id: int, team_ids: set[int], per_team: int = 200,
+) -> list[tuple[VersionTeamImpact, str, int]]:
+    """다음 판정에 참고할 과거 기록 (판정팀 합의 12/18).
+
+    - 같은 프로젝트, 승인된 버전만 (승인 대기·반려·취소는 확정되지 않은 판단이라 뺀다)
+    - 버전·팀마다 최신 줄 (승인권자가 고쳤으면 그 줄)에서 AI 판정과 최종 선택이 다른 것만 (추가·제외)
+    - 팀마다 결정이 최근인 per_team건까지 (조회가 느려지지 않게. 기간 제한은 두지 않는다)
+    반환: (판정 줄, 그 버전의 문서 이름, 그 버전의 제출자 project_member_id)
+    """
+    if not team_ids:
+        return []
+    latest = (
+        select(
+            VersionTeamImpact.impact_id,
+            func.row_number().over(
+                partition_by=(VersionTeamImpact.version_id, VersionTeamImpact.project_team_id),
+                order_by=VersionTeamImpact.impact_id.desc(),
+            ).label("nth"),
+        )
+        .join(DocumentVersion, DocumentVersion.version_id == VersionTeamImpact.version_id)
+        .join(Document, Document.document_id == DocumentVersion.document_id)
+        .join(DocumentApproval, DocumentApproval.version_id == DocumentVersion.version_id)
+        .where(
+            Document.project_id == project_id,
+            DocumentApproval.status == ApprovalStatus.APPROVED,
+            VersionTeamImpact.project_team_id.in_(team_ids),
+        )
+        .subquery()
+    )
+    ranked = (
+        select(
+            VersionTeamImpact.impact_id,
+            func.row_number().over(
+                partition_by=VersionTeamImpact.project_team_id,
+                order_by=(VersionTeamImpact.decided_at.desc(), VersionTeamImpact.impact_id.desc()),
+            ).label("recent"),
+        )
+        .join(latest, and_(latest.c.impact_id == VersionTeamImpact.impact_id, latest.c.nth == 1))
+        .where(VersionTeamImpact.ai_affected != VersionTeamImpact.final_affected)
+        .subquery()
+    )
+    rows = await db.execute(
+        select(VersionTeamImpact, DocumentVersion.name, DocumentVersion.upload_user)
+        .join(ranked, and_(ranked.c.impact_id == VersionTeamImpact.impact_id, ranked.c.recent <= per_team))
+        .join(DocumentVersion, DocumentVersion.version_id == VersionTeamImpact.version_id)
+        .order_by(VersionTeamImpact.project_team_id, VersionTeamImpact.decided_at.desc())
+    )
+    return [(impact, name, submitter) for impact, name, submitter in rows.all()]

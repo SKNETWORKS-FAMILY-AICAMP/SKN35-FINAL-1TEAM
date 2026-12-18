@@ -96,6 +96,11 @@ class Settings(BaseSettings):
     LLM_FLAGSHIP_MODEL: str = "gpt-6.1-terra"   # 영향 팀 판정
     LLM_SUMMARY_MODEL: str = "gpt-6-luna"       # 3줄 요약
     LLM_ASSISTANT_MODEL: str = ""                # 챗봇 의도 분류. 비면 LLM_SUMMARY_MODEL (app/assistant/llm.py)
+    # 챗봇 의도 분류를 Decisions API(gpt-6-luna 전용)로 먼저 해 본다. 앞 대화가 없는 질문만, 확신도가 기준 이상일 때만 쓰고
+    # 나머지는 위 모델의 구조화 출력으로 분류한다 (app/assistant/llm.py decide_route).
+    # 12/17 질문 165개 실측: 분류 지연 중앙값 1.57초 → 0.26초, 0.7 이상이 88%·정확도 95.2% (전체 92.7%, 기존 95.8%)
+    LLM_ASSISTANT_DECISIONS: bool = False
+    LLM_ASSISTANT_DECISIONS_MIN_CONFIDENCE: float = 0.7
 
     # 챗봇 추적 (LangSmith, app/assistant/tracing.py). 켜면 질문·근거 문단·답변 본문이 LangSmith로 전송된다
     LANGSMITH_TRACING: bool = False

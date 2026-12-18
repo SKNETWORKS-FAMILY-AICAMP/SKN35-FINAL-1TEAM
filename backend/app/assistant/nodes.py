@@ -7,9 +7,16 @@ from langgraph.runtime import Runtime
 
 from app.assistant import llm
 from app.assistant.schemas import HISTORY_PROMPT_ANSWER_CHARS
-from app.assistant.search import search_documents
+from app.assistant.search import (
+    FINAL_LIMIT,
+    gather_candidates,
+    rerank,
+    search_documents,
+)
 from app.assistant.state import ChatContext, ChatState, Intent, Source
-from app.assistant.tools import TOOLS, ToolArgs
+from app.assistant.tools import TOOLS, ToolArgs, queries
+from app.assistant.tools.base import ID_PATTERN, MAX_TOPIC_TERMS, topic_label
+from app.assistant.tools.find_head import asks_for_list, match_names
 from app.core.exceptions import ForbiddenError
 from app.db.session import SessionLocal
 from app.documents import repository as doc_repo
@@ -23,6 +30,10 @@ FALLBACK_ANSWER = (
 OUT_OF_SCOPE_ANSWER = (
     "프로젝트 문서에 관한 질문만 답할 수 있어요. "
     "문서 내용·변경 이력·변경 영향·내 할 일·최신본을 물어보세요."
+)
+CLARIFY_ANSWER = (
+    "어떤 변경을 말하는지 알 수 없어요. 문서 이름이나 항목(예: 요구사항정의서 v3, 배송비 기준, SFR-012)으로 "
+    "다시 물어봐 주세요."
 )
 GREETING_ANSWER = "네, 언제든 물어보세요. 문서 내용·변경 이력·변경 영향·내 할 일·최신본을 찾아 드릴 수 있어요."
 
@@ -59,6 +70,10 @@ _STUB_INTENT_KEYWORDS: tuple[tuple[Intent, tuple[str, ...]], ...] = (
 
 # 키워드 규칙: 기간·팀 범위 (LLM이 실패할 때 ToolArgs를 채운다)
 _STUB_PERIODS = (
+    ("지난달", "last_month"),
+    ("이번 달", "this_month"),
+    ("이번달", "this_month"),
+    ("어제", "yesterday"),
     ("지난주", "last_week"),
     ("이번주", "this_week"),
     ("이번 주", "this_week"),
@@ -67,17 +82,62 @@ _STUB_PERIODS = (
 )
 
 
+# 내 할 일 종류 (LLM이 실패하거나 Decisions 경로라 todo_kind가 없을 때). 위에서부터 먼저 맞는 것
+_TODO_KIND_KEYWORDS = (
+    ("submissions", ("올린", "제출", "반려된 내", "내 제출", "승인됐", "승인 났")),
+    ("approvals", ("승인해야", "승인할", "결재")),
+    ("notifications", ("알림", "리마인드", "확인 안", "응답 안", "응답해야", "미확인")),
+)
+
+
+def rule_todo_kind(question: str) -> str | None:
+    for kind, words in _TODO_KIND_KEYWORDS:
+        if any(word in question for word in words):
+            return kind
+    return None
+
+
 def stub_tool_args(question: str) -> dict:
     args: dict = {}
+    if kind := rule_todo_kind(question):  # my_todo가 아니면 도구가 쓰지 않는다
+        args["todo_kind"] = kind
     for word, period in _STUB_PERIODS:
         if word in question:
             args["period"] = period
             break
+    ids = list(dict.fromkeys(ID_PATTERN.findall(question)))[:MAX_TOPIC_TERMS]
+    if ids:  # 키워드 규칙은 산출물 ID만 주제어로 쓴다
+        args["topic_terms"] = ids
     if "우리 팀" in question or "우리팀" in question:
         args["team"] = "mine"
     elif "전체" in question or "모든 팀" in question:
         args["team"] = "all"
     return args
+
+
+# 가리키는 말만 있는 질문 ("이 변경 우리 팀이 봐야 돼?"): 화면 문맥이 없으면 무엇인지 알 수 없다
+_DEICTIC = re.compile(r"(?<![가-힣])(?:이|그)\s?(?:변경|문서|건)|(?<![가-힣])(?:이거|그거)")
+
+
+def needs_clarification(state_intent: str, args: dict, question: str, has_history: bool) -> bool:
+    """앞 대화가 없고, 변경 이력·영향 질문이 문서·주제 없이 '이 변경·이거'로만 가리키면 되묻는다."""
+    return (
+        not has_history
+        and state_intent in ("change_history", "impact")
+        and not args.get("document_name")
+        and not args.get("topic_terms")
+        and bool(_DEICTIC.search(question))
+    )
+
+
+# 가정형 영향 질문: 아직 일어나지 않은 변경 ("바꾸면 어느 팀이 고쳐야 해?")
+_HYPOTHETICAL = re.compile(r"(바뀌|바꾸|늘리|줄이|늘어나|줄어들|변경하|변경되|바꿔지)면|(으로|로) 하면")
+_HYPOTHETICAL_ASK = ("팀", "누구", "알려", "고쳐", "고칠", "바꿔야", "영향", "작업", "수정", "반영")
+
+
+def is_hypothetical(question: str) -> bool:
+    """가정한 변경 + 영향을 묻는 말이 함께 있으면 가정형 (키워드 규칙·LLM 결과 보정)."""
+    return bool(_HYPOTHETICAL.search(question)) and any(word in question for word in _HYPOTHETICAL_ASK)
 
 
 _GREETING_WORDS = ("안녕", "고마워", "고맙", "감사", "땡큐", "수고")
@@ -107,33 +167,50 @@ async def _head_document_names(runtime: Runtime[ChatContext]) -> list[str]:
 
 
 async def route_intent(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
-    """LLM이 의도와 조회 조건을 고른다. 키가 없거나 실패하면 키워드 규칙."""
+    """LLM이 의도와 조회 조건을 고른다. 키가 없거나 실패하면 키워드 규칙.
+    앞 대화가 없으면 Decisions API를 먼저 써 본다 (빠르다). 확신이 없으면 기존 분류(구조화 출력)로 넘긴다."""
     question = state["question"]
     documents = await _head_document_names(runtime)
-    route = await llm.classify(
-        question, documents, _history_for_prompt(state.get("history", []))
-    )
+    history = _history_for_prompt(state.get("history", []))
+    route = None if history else await llm.decide_route(question, documents)
+    source = "decision"
+    if route is None:
+        route = await llm.classify(question, documents, history)
+        source = "llm"
     if route is None:  # 키워드 규칙은 앞 대화를 쓰지 못한다: 질문 그대로
+        hypothetical = is_hypothetical(question)
         return {
-            "intent": rule_intent(question),
+            "intent": "impact" if hypothetical else rule_intent(question),
             "tool_args": stub_tool_args(question),
             "intent_source": "rule",
             "head_documents": documents,
             "standalone_question": question,
+            "doc_query": None,
+            "hypothetical": hypothetical,
         }
     args = {
         key: value
         for key, value in route.model_dump(
-            exclude={"intent", "standalone_question"}
+            exclude={"intent", "standalone_question", "doc_query", "hypothetical"}
         ).items()
         if value is not None
     }
+    standalone = route.standalone_question or question
+    clarify = needs_clarification(route.intent, args, question, bool(history))
+    if route.intent == "my_todo" and not args.get("todo_kind") and (kind := rule_todo_kind(standalone)):
+        args["todo_kind"] = kind
     return {
         "intent": route.intent,
         "tool_args": args,
-        "intent_source": "llm",
+        "intent_source": source,
         "head_documents": documents,
-        "standalone_question": route.standalone_question or question,
+        "standalone_question": standalone,
+        "doc_query": route.doc_query,
+        # 조건 표현(~하면·바뀌면)이 있어야 가정형이다. LLM이 놓쳐도 표현이 분명하면 가정형으로 본다
+        # ("비밀번호 10자 변경 우리 팀도 작업해야 돼?"는 이미 승인된 변경이라 가정형이 아니다)
+        "hypothetical": route.intent == "impact" and bool(_HYPOTHETICAL.search(standalone))
+        and (route.hypothetical or is_hypothetical(standalone)),
+        "clarify": clarify,
     }
 
 
@@ -156,6 +233,17 @@ def asked(state: ChatState) -> str:
     return state.get("standalone_question") or state["question"]
 
 
+def search_question(state: ChatState) -> str:
+    """문서 검색에 쓰는 질문: 내용 부분만 떼어 낸 doc_query (복합·범위 밖이 섞인 질문),
+    변경 이력·영향의 주제 문단이면 주제어, 없으면 독립 질문."""
+    if state.get("doc_query"):
+        return state["doc_query"]
+    terms = (state.get("tool_args") or {}).get("topic_terms")
+    if state.get("topic_passages") and terms:
+        return " ".join(terms)
+    return asked(state)
+
+
 async def rewrite_query(state: ChatState) -> dict:
     """처음 검색은 질문 그대로 (12/17 실측: 미리 바꿔도 효과가 없었다).
     재검색 때는 처음 검색어와 빗나간 결과를 보고 LLM이 검색어를 고쳐 쓴다. 실패하거나 같은 검색어면 재검색하지 않는다."""
@@ -170,10 +258,10 @@ async def rewrite_query(state: ChatState) -> dict:
         "rewrite_failed": False,
     }
     if attempts == 1:
-        return {**reset, "search_query": asked(state)}
-    previous = state.get("search_query", asked(state))
+        return {**reset, "search_query": search_question(state)}
+    previous = state.get("search_query", search_question(state))
     query = await llm.rewrite(
-        asked(state),
+        search_question(state),
         previous,
         state.get("previous_results", []),
         state.get("head_documents", []),
@@ -186,16 +274,114 @@ async def rewrite_query(state: ChatState) -> dict:
 PREVIOUS_RESULTS = 5  # 재작성 LLM에 넘기는 빗나간 결과 수
 
 
+HYPOTHETICAL_DOCS = 6  # 가정형: 점수 순으로 먼저 고르는 문서 수 (문서당 문단 1개)
+HYPOTHETICAL_QUERIES = 4  # 가정형: 검색 횟수 상한 (주제어 전체 1번 + 주제어별)
+HYPOTHETICAL_TEAM_SEARCHES = 4  # 가정형: 후보에 문서가 하나도 없는 팀을 그 팀 문서 이름과 함께 다시 찾는 횟수 상한
+HYPOTHETICAL_TEAM_PER_QUERY = 3  # 가정형: 팀 보완 검색어마다 후보 수
+TOPIC_PER_QUERY = 10  # 변경 이력·영향의 주제 문단: 후보 수 (일반 문서 질문 retrieve()는 20개)
+HYPOTHETICAL_MAX_DOCS = HYPOTHETICAL_DOCS + HYPOTHETICAL_TEAM_SEARCHES
+
+
+def hypothetical_queries(state: ChatState) -> list[str]:
+    """가정형 검색어: 주제어를 모은 검색어 1개 + 주제어가 여럿이면 하나씩. RAG 검색은 5개까지만 돌려줘서
+    한 번으로는 요구사항·화면·인터페이스·테이블·테스트 문서를 다 덮지 못한다."""
+    terms = (state.get("tool_args") or {}).get("topic_terms") or []
+    if not terms:
+        return [asked(state)]
+    queries_ = [" ".join(terms)] + (terms if len(terms) > 1 else [])
+    return list(dict.fromkeys(queries_))[:HYPOTHETICAL_QUERIES]
+
+
+def best_per_document(hit_lists: list[list[dict]], limit: int) -> list[dict]:
+    """여러 검색 결과에서 문서마다 재랭커 점수가 가장 높은 문단 하나. 점수 순, limit개."""
+    best: dict[str, dict] = {}
+    for hits in hit_lists:
+        for hit in hits:
+            if hit.get("rerank_score", 0) < CANDIDATE_SCORE:
+                continue
+            kept = best.get(hit["document_name"])
+            if kept is None or hit.get("rerank_score", 0) > kept.get("rerank_score", 0):
+                best[hit["document_name"]] = hit
+    return sorted(best.values(), key=lambda hit: hit.get("rerank_score", 0), reverse=True)[:limit]
+
+
+async def _hypothetical_retrieve(state: ChatState, runtime: Runtime[ChatContext], user) -> dict:
+    """가정형 영향 질문: 질문 대상을 지금 쓰고 있는 문서를 찾고 문서마다 소유 팀을 붙인다.
+    검색어(주제어)마다 후보를 모으고, 후보에 문서가 없는 팀은 그 팀 문서 이름을 붙여 후보를 더 모은 뒤
+    재랭킹은 질문으로 한 번만 한다. 권한(팀 내부)은 후보 검색과 소유 팀 조회 둘 다에서 거른다."""
+    context = runtime.context
+    async with SessionLocal() as db:
+        heads = await doc_repo.list_head_documents(db, user, context.project_id)  # 볼 수 있는 HEAD만
+        teams = await queries.project_teams(db, context.project_id)
+        hidden = await queries.count_hidden_heads(db, context.project_id, state.get("team_id"))
+    owner_of = {version.name: team for _, version, team, *_ in heads}
+    team_docs: dict[str, list[str]] = {}
+    for _, version, team, *_ in heads:
+        if team:
+            team_docs.setdefault(team, []).append(version.name)
+
+    pool = await gather_candidates(user, context.project_id, hypothetical_queries(state))
+    # 요구사항·화면·인터페이스·테이블·테스트 문서를 팀마다 가진다. QA 테스트케이스가 자주 빠졌다
+    covered = {owner_of.get(hit["document_name"]) for hit in pool}
+    missing = [team for team in team_docs if team not in covered][:HYPOTHETICAL_TEAM_SEARCHES]
+    if missing:
+        terms = " ".join((state.get("tool_args") or {}).get("topic_terms") or [asked(state)])
+        pool += await gather_candidates(
+            user, context.project_id,
+            [f"{terms} {' '.join(document_core_name(name) for name in team_docs[team])}" for team in missing],
+            per_query=HYPOTHETICAL_TEAM_PER_QUERY,
+        )
+    pool = list({hit["chunk_id"]: hit for hit in pool}.values())
+    ranked = best_per_document([await rerank(asked(state), pool)], len(pool))
+
+    hits = ranked[:HYPOTHETICAL_DOCS]
+    covered = {owner_of.get(hit["document_name"]) for hit in hits}
+    # 점수 순 6개 안에 문서가 없는 팀은 그 팀 문서 중 가장 관련 높은 문단을 하나 더 넣는다 (기준 점수 이상만)
+    for team in team_docs:
+        if team in covered:
+            continue
+        extra = next((hit for hit in ranked[HYPOTHETICAL_DOCS:] if owner_of.get(hit["document_name"]) == team), None)
+        if extra:
+            hits.append(extra)
+    hits = unique_hits(hits, HYPOTHETICAL_MAX_DOCS)
+    hits = [{**hit, "owner_team": owner_of.get(hit["document_name"])} for hit in hits]
+    return {
+        "hits": hits,
+        "previous_results": [
+            {"doc": hit["document_name"], "section": section_label(hit.get("heading"))} for hit in hits
+        ],
+        "project_teams": teams,
+        "hidden_documents": hidden,
+    }
+
+
 async def retrieve(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
     """RAG 담당 retrieve()로 HEAD 문서 검색 (질문 나누기·하이브리드 검색·재랭킹). 권한은 검색 쿼리에서 거른다."""
     async with SessionLocal() as db:
         user = await user_repo.get_active_user_by_id(db, runtime.context.user_id)
         if user is None:
             raise ForbiddenError("사용자를 찾을 수 없습니다.")
-    hits = await search_documents(
-        user, runtime.context.project_id, state["search_query"],
-        rewritten=state.get("retrieve_attempts", 1) > 1,
-    )
+    if state.get("hypothetical"):
+        return await _hypothetical_retrieve(state, runtime, user)
+    if state.get("topic_passages"):
+        # 변경 이력·영향의 주제 문단: 보조 근거라 후보를 줄이고 질문 나누기 없이 찾는다 (재랭킹 1번)
+        pool = await gather_candidates(
+            user, runtime.context.project_id, [state["search_query"]], per_query=TOPIC_PER_QUERY
+        )
+        hits = (await rerank(state["search_query"], pool))[:FINAL_LIMIT]
+    else:
+        hits = await search_documents(
+            user, runtime.context.project_id, state["search_query"],
+            rewritten=state.get("retrieve_attempts", 1) > 1,
+        )
+    if state.get("topic_passages") and hits:
+        # 변경 이력·영향의 문서 근거: 문단마다 소유 팀 (어느 팀이 어디를 고치는지)
+        async with SessionLocal() as db:
+            owners = await queries.head_owner_teams(
+                db, user, runtime.context.project_id, state.get("team_id"),
+                [hit["version_id"] for hit in hits if hit.get("version_id")],
+            )
+        hits = [{**hit, "owner_team": owners.get(hit.get("version_id"))} for hit in hits]
     previous_results = [
         {"doc": hit["document_name"], "section": section_label(hit.get("heading"))}
         for hit in hits[:PREVIOUS_RESULTS]
@@ -244,6 +430,20 @@ async def _mentioned_document(db, user, project_id: int, question: str) -> str |
     return max(found, key=len) if found else None
 
 
+TOPIC_PASSAGE_INTENTS = ("change_history", "impact")  # 주제어가 있으면 문서 문단도 근거로 붙이는 의도
+HEAD_CANDIDATES = 3  # 최신본: 내용으로 찾은 후보 문서 수
+HEAD_CANDIDATE_GAP = 2.0  # 최신본: 1위 문서와 재랭커 점수 차가 이보다 크면 후보에서 뺀다
+
+
+async def head_candidates(user, project_id: int, terms: list[str]) -> list[str]:
+    """최신본을 내용(ID·화면·기능)으로 가리킬 때: 그 말로 문서를 검색해 관련 문서 이름 (점수 순, 최대 3개)."""
+    hits = best_per_document([await search_documents(user, project_id, " ".join(terms))], HEAD_CANDIDATES)
+    if not hits:
+        return []
+    top = hits[0].get("rerank_score", 0)
+    return [hit["document_name"] for hit in hits if top - hit.get("rerank_score", 0) <= HEAD_CANDIDATE_GAP]
+
+
 async def db_tools(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
     """의도별 DB 도구를 부른다. 읽기 전용이라 커밋하지 않는다."""
     context = runtime.context
@@ -256,10 +456,23 @@ async def db_tools(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
             args.document_name = await _mentioned_document(
                 db, user, context.project_id, asked(state)
             )
+        if state["intent"] == "impact":
+            args.question = asked(state)  # 질문에 나온 팀("회원·상품팀 영향 있어?")을 판정 기준으로 쓴다
+        if state["intent"] == "find_head":
+            args.question = asked(state)
+            if args.document_name is None and args.team != "mine":
+                visible = [version.name for _, version, *_ in
+                           await doc_repo.list_head_documents(db, user, context.project_id)]
+                if args.topic_terms:
+                    args.document_candidates = await head_candidates(user, context.project_id, args.topic_terms)
+                elif not match_names(args.question, visible) and not asks_for_list(args.question):
+                    # 이름도 주제어도 없지만 특정 문서를 찾는 질문 ("결제 승인 API 명세 최신본"): 질문으로 검색한다
+                    args.document_candidates = await head_candidates(user, context.project_id, [args.question])
         result = await TOOLS[state["intent"]](
             db, user, context.project_id, state.get("team_id"), args
         )
-    return {"tool_result": result.model_dump(mode="json")}
+    topic = state["intent"] in TOPIC_PASSAGE_INTENTS and bool(args.topic_terms)
+    return {"tool_result": result.model_dump(mode="json"), "topic_passages": topic}
 
 
 ANSWER_PASSAGES = 3  # 5단계(LLM 답변) 전까지 보여 주는 문단 수
@@ -322,6 +535,8 @@ def passages_answer(hits: list[dict]) -> tuple[str, list[Source]]:
 
 # ── 답변 생성 (LLM) ──
 MATERIAL_PASSAGES = 5  # LLM에 넣는 검색 문단 수 (grade_docs를 통과한 것)
+# 영향 질문의 주제 문단 수: 문단이 많으면 답이 문서 내용 쪽으로 끌려가 팀 판정을 놓쳤다 (26.12.18)
+IMPACT_PASSAGES = 3
 DOC_QA_EFFORT = "low"  # 문서 간 값 불일치를 찾으려면 약간의 추론이 필요하다
 TOOL_EFFORT = "none"
 
@@ -340,16 +555,27 @@ def without_internal_ids(value):
     return value
 
 
+def _passage_materials(
+    state: ChatState, start: int, limit: int = MATERIAL_PASSAGES
+) -> tuple[list[dict], list[Source]]:
+    hits = unique_hits(state.get("hits", []), limit)
+    sources = [_hit_source(hit) for hit in hits]
+    materials = [
+        {"n": n, **source,
+         "content": (f"소유 팀: {hit['owner_team']}\n" if hit.get("owner_team") else "") + hit["text"]}
+        for n, (hit, source) in enumerate(zip(hits, sources, strict=True), start)
+    ]
+    return materials, sources
+
+
 def build_materials(state: ChatState) -> tuple[list[dict], list[Source], str]:
-    """LLM 근거(번호 n = 출처 순서), 출처, 공통 근거(검증 때 모든 출처와 함께 대조하는 글)."""
+    """LLM 근거(번호 n = 출처 순서), 출처, 공통 근거(검증 때 모든 출처와 함께 대조하는 글).
+    도구 질문에 내용 질문이 섞였으면(doc_query) 도구 결과 뒤에 검색 문단을 이어 붙인다."""
     if state.get("intent") == "doc_qa":
-        hits = unique_hits(state.get("hits", []), MATERIAL_PASSAGES)
-        sources = [_hit_source(hit) for hit in hits]
-        materials = [
-            {"n": n, **source, "content": hit["text"]}
-            for n, (hit, source) in enumerate(zip(hits, sources, strict=True), 1)
-        ]
+        materials, sources = _passage_materials(state, 1)
         return materials, sources, ""
+    if state.get("hypothetical"):
+        return _hypothetical_materials(state)
     result = state.get("tool_result") or {}
     sources = list(result.get("sources", []))
     materials = [
@@ -364,7 +590,53 @@ def build_materials(state: ChatState) -> tuple[list[dict], list[Source], str]:
             zip(sources, result.get("items", []), strict=False), 1
         )
     ]
+    sources = sources[: len(materials)]
+    if state.get("doc_query") or state.get("topic_passages"):
+        limit = IMPACT_PASSAGES if state.get("intent") == "impact" else MATERIAL_PASSAGES
+        passages, passage_sources = _passage_materials(state, len(materials) + 1, limit)
+        materials += passages
+        sources += passage_sources
     return materials, sources, result.get("text", "")  # 도구 문장: 건수·기간 등
+
+
+TEAMS_SOURCE: Source = {"doc": "프로젝트 팀 구성", "version": "", "section": "팀별 담당 업무"}
+
+
+def _hypothetical_materials(state: ChatState) -> tuple[list[dict], list[Source], str]:
+    """가정형: 문서 문단(첫 줄에 소유 팀) + 마지막에 프로젝트 팀 담당 업무."""
+    hits = unique_hits(state.get("hits", []), HYPOTHETICAL_MAX_DOCS)
+    sources = [_hit_source(hit) for hit in hits]
+    materials = [
+        {"n": n, **source, "content": f"소유 팀: {hit.get('owner_team') or '없음'}\n{hit['text']}"}
+        for n, (hit, source) in enumerate(zip(hits, sources, strict=True), 1)
+    ]
+    teams = state.get("project_teams", [])
+    team_text = "\n".join(
+        f"{team['name']}: {team['description']} (키워드: {', '.join(team['keywords'])})" for team in teams
+    )
+    materials.append({"n": len(materials) + 1, **TEAMS_SOURCE, "content": team_text})
+    # 코드가 붙이는 안내 문장(볼 수 없는 문서 수)도 검증 근거에 넣는다
+    note = HIDDEN_NOTE.format(count=state.get("hidden_documents", 0))
+    return materials, [*sources, TEAMS_SOURCE], f"{team_text}\n{note}"
+
+
+def hypothetical_empty_answer(state: ChatState) -> str:
+    terms = topic_label((state.get("tool_args") or {}).get("topic_terms"))
+    target = f"'{terms}'" if terms else "질문한 항목"
+    return (
+        f"실제 변경 전이라 판정 기록은 없고, 지금 볼 수 있는 문서에서 {target}을 쓰는 곳도 찾지 못해 "
+        "영향 팀을 추정할 수 없어요. 항목 ID(SFR-012, TB_ORDER 등)로 다시 물어보거나, "
+        "실제로 변경을 올리면 AI가 영향 팀을 판정해 알림을 보내요."
+    )
+
+
+HIDDEN_NOTE = "볼 수 없는 팀 내부 문서 {count}개는 추정에서 빠졌어요."
+
+
+def with_hidden_note(state: ChatState, answer: str) -> str:
+    """가정형 답 끝에 볼 수 없는 문서 수를 알린다 (이름은 알리지 않는다)."""
+    count = state.get("hidden_documents", 0)
+    return f"{answer}\n{HIDDEN_NOTE.format(count=count)}" if state.get("hypothetical") and count else answer
 
 
 def renumber(
@@ -394,7 +666,19 @@ async def generate(state: ChatState) -> dict:
     """근거로 LLM이 답한다. 결과 없음(도구)은 LLM 없이 도구 문장 그대로."""
     attempts = state.get("generate_attempts", 0) + 1
     result = state.get("tool_result") or {}
-    if state.get("intent") != "doc_qa" and result.get("empty"):
+    hypothetical = bool(state.get("hypothetical"))
+    if hypothetical and not state.get("hits"):
+        return {
+            "answer": hypothetical_empty_answer(state),
+            "sources": [],
+            "evidence": [],
+            "generate_attempts": attempts,
+            "answer_source": "rule",
+        }
+    has_passages = bool(
+        (state.get("doc_query") or state.get("topic_passages") or hypothetical) and state.get("hits")
+    )
+    if state.get("intent") != "doc_qa" and result.get("empty") and not has_passages:
         return {
             "answer": result.get("text", ""),
             "sources": [],
@@ -404,11 +688,15 @@ async def generate(state: ChatState) -> dict:
         }
 
     materials, sources, common = build_materials(state)
+    # 판정 문장(코드)은 최종 답 맨 앞에 붙는다 (화면에는 검증이 끝난 최종 답만 보낸다)
+    lead = None if hypothetical else result.get("lead")
     output = await llm.answer(
         asked(state),
         materials,
         feedback=state.get("feedback", []),
-        effort=DOC_QA_EFFORT if state.get("intent") == "doc_qa" else TOOL_EFFORT,
+        effort=DOC_QA_EFFORT if state.get("intent") == "doc_qa" or has_passages else TOOL_EFFORT,
+        **({"mode": "hypothetical_impact"} if hypothetical else {}),
+        **({"lead": lead} if lead else {}),
     )
     base = {
         "generate_attempts": attempts,
@@ -420,7 +708,38 @@ async def generate(state: ChatState) -> dict:
     if output.insufficient or not output.answer.strip():
         return {**base, "insufficient": True, "answer": "", "sources": []}
     answer, cited, evidence = renumber(output.answer.strip(), sources, materials)
-    return {**base, "answer": answer, "sources": cited, "evidence": evidence}
+    body = without_lead(lead, answer)
+    framed = with_hypothetical_frame(body) if hypothetical else with_lead(lead, answer)
+    # answer_body: LLM이 쓴 부분만. 코드가 붙인 문장(판정·가정형 안내·볼 수 없는 문서 수)은 근거 검증에 넘기지 않는다
+    return {**base, "answer": with_hidden_note(state, framed), "answer_body": body, "sources": cited,
+            "evidence": evidence}
+
+
+HYPOTHETICAL_INTRO = (
+    "실제 변경 전이라 판정 기록은 없어요. 지금 문서에서 이 항목을 쓰는 곳과 그 문서의 소유 팀 기준으로 추정한 영향 후보예요."
+)
+HYPOTHETICAL_OUTRO = "실제로 변경을 올리면 AI가 영향 팀을 판정해 알림을 보내요."
+
+
+def with_hypothetical_frame(body: str) -> str:
+    """가정형 답: 추정이라는 안내(앞)와 실제 판정 안내(뒤)는 코드가 붙인다. LLM은 문서에 적힌 사실만 쓴다."""
+    return f"{HYPOTHETICAL_INTRO}\n{body}\n{HYPOTHETICAL_OUTRO}"
+
+
+def without_lead(lead: str | None, answer: str) -> str:
+    """LLM이 판정 문장을 그대로 다시 썼으면 그 부분을 뺀 본문."""
+    if lead and lead in answer:
+        return answer.replace(lead, "", 1).strip()
+    return answer
+
+
+def with_lead(lead: str | None, answer: str) -> str:
+    """판정 문장(코드)을 답 첫 문장으로 고정한다. LLM이 같은 문장을 이미 썼으면 다시 붙이지 않는다."""
+    if not lead:
+        return answer
+    if re.sub(r"\s+", "", lead) in re.sub(r"\s+", "", answer):
+        return answer
+    return f"{lead} {answer}"
 
 
 # ── 답변 검증 (코드) ──
@@ -467,7 +786,7 @@ async def verify_answer(state: ChatState) -> dict:
     sources = state.get("sources", [])
     answer = state.get("answer", "")
     tool_result = state.get("tool_result") or {}
-    if tool_result.get("empty") and not sources:
+    if (tool_result.get("empty") or state.get("hypothetical")) and not sources:
         # "알림이 없습니다"처럼 결과가 없다는 답은 출처 없이 낸다. 번호를 지어내면 안 된다
         return {"verified": bool(answer) and not _CITATION.search(answer)}
     if not citations_valid(answer, len(sources)):
@@ -478,6 +797,8 @@ async def verify_answer(state: ChatState) -> dict:
     # 질문은 사용자가 직접 입력한 것만 근거로 인정한다 (독립 질문에 들어간 앞 답의 값은 이번 근거에 있어야 한다)
     cited_evidence = state.get("evidence", [])
     common_evidence = state.get("common_evidence", "")
+    # 의미 대조는 LLM이 쓴 부분만 (판정 문장·가정형 안내는 코드가 도구 결과·고정 문구로 만든 것)
+    body = state.get("answer_body") or answer
     evidence = " ".join(
         [
             *cited_evidence,
@@ -491,7 +812,7 @@ async def verify_answer(state: ChatState) -> dict:
             "verified": False,
             "feedback": [f"근거에 없는 값: {', '.join(missing)}"],
         }
-    supported = await llm.check_grounding(answer, cited_evidence, common_evidence)
+    supported = await llm.check_grounding(body, cited_evidence, common_evidence)
     if supported is None:
         return {"verified": False, "llm_failed": True}
     if not supported:
@@ -514,14 +835,33 @@ async def rule_answer(state: ChatState) -> dict:
         if not confident:
             return {"answer": FALLBACK_ANSWER, "sources": [], "answer_source": "rule"}
         answer, sources = passages_answer(confident)
+    elif state.get("hypothetical"):
+        answer, sources = hypothetical_rule_answer(state)
     else:
         result = state.get("tool_result") or {"text": "", "sources": []}
         answer, sources = result["text"], list(result["sources"])
     return {"answer": answer, "sources": sources, "answer_source": "rule"}
 
 
+def hypothetical_rule_answer(state: ChatState) -> tuple[str, list[Source]]:
+    """가정형인데 LLM 답을 쓰지 못했을 때: 항목을 쓰는 문서와 소유 팀 목록 (팀 판단은 하지 않는다)."""
+    hits = unique_hits(state.get("hits", []), HYPOTHETICAL_MAX_DOCS)
+    if not hits:
+        return hypothetical_empty_answer(state), []
+    lines = ["실제 변경 전이라 판정 기록은 없어요. 지금 문서에서 질문한 항목과 관련된 곳과 그 문서의 소유 팀이에요."]
+    sources: list[Source] = []
+    for number, hit in enumerate(hits, 1):
+        source = _hit_source(hit)
+        section = f" {source['section']}" if source["section"] else ""
+        lines.append(f"{number}. {hit.get('owner_team') or '소유 팀 없음'} — {source['doc']}{section} [{number}]")
+        sources.append(source)
+    return with_hidden_note(state, "\n".join(lines)), sources
+
+
 async def out_of_scope(state: ChatState) -> dict:
     """인사면 인사, 범위 밖 질문이면 안내, 근거가 부족하면 답하지 않는다는 문구. LLM 없이 고정 문구."""
+    if state.get("clarify"):
+        return {"answer": CLARIFY_ANSWER, "sources": []}
     answer = {"greeting": GREETING_ANSWER, "out_of_scope": OUT_OF_SCOPE_ANSWER}.get(
         state.get("intent"), FALLBACK_ANSWER
     )

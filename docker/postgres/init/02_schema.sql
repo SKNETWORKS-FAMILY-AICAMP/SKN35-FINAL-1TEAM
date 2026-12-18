@@ -12,7 +12,7 @@ CREATE TYPE invitation_kind     AS ENUM ('PL', 'MEMBER');
 CREATE TYPE document_grade      AS ENUM ('COMPANY_PUBLIC', 'PROJECT_PRIVATE', 'TEAM_PRIVATE', 'EXTERNAL_SHARED');
 CREATE TYPE analysis_status     AS ENUM ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED');
 CREATE TYPE notification_type   AS ENUM ('APPROVAL_REQUEST', 'APPROVAL_RESULT', 'DOCUMENT_CHANGE');
-CREATE TYPE audit_action        AS ENUM ('VIEW', 'DOWNLOAD', 'UPLOAD', 'APPROVE', 'REJECT');
+CREATE TYPE audit_action        AS ENUM ('VIEW', 'DOWNLOAD', 'UPLOAD', 'APPROVE', 'REJECT', 'DELETE');
 CREATE TYPE audit_channel       AS ENUM ('WEB', 'MCP');
 CREATE TYPE impact_confidence   AS ENUM ('높음', '보통', '낮음');
 CREATE TYPE impact_source       AS ENUM ('llm', 'fallback', 'truncated');
@@ -144,6 +144,7 @@ CREATE TABLE document (
     project_id       integer NOT NULL REFERENCES project (project_id),
     head_version_id  integer UNIQUE,
     is_deleted       yn NOT NULL DEFAULT 'N',
+    deleted_at       timestamptz,
     need_approval    yn NOT NULL DEFAULT 'Y',
     created_at       timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

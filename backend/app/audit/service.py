@@ -35,7 +35,7 @@ VIEW_DEDUPE_SECONDS = 600
 AUDIT_VIEWER_TEAM = "PMO"
 
 CATEGORY_ACTIONS: dict[str, list[AuditAction]] = {
-    "SUBMISSION": [AuditAction.UPLOAD, AuditAction.APPROVE, AuditAction.REJECT],
+    "SUBMISSION": [AuditAction.UPLOAD, AuditAction.APPROVE, AuditAction.REJECT, AuditAction.DELETE],
     "ACCESS": [AuditAction.VIEW, AuditAction.DOWNLOAD],
 }
 ACTION_LABEL = {
@@ -44,6 +44,7 @@ ACTION_LABEL = {
     AuditAction.UPLOAD: "업로드",
     AuditAction.APPROVE: "승인",
     AuditAction.REJECT: "반려",
+    AuditAction.DELETE: "삭제",
 }
 UPLOAD_MODE_TEXT = {
     ApprovalMode.SELF.value: "자기 승인으로 바로 반영",
@@ -126,15 +127,21 @@ async def list_audit_logs(
     project_id: int,
     *,
     category: AuditCategory | None = None,
+    action: AuditAction | None = None,
     keyword: str | None = None,
     before_id: int | None = None,
     limit: int = 50,
 ) -> list[AuditLogItem]:
     await ensure_can_view(db, current_user, project_id)
+    actions = CATEGORY_ACTIONS[category] if category else None
+    if action is not None:
+        if actions is not None and action not in actions:
+            return []
+        actions = [action]
     logs = await audit_repo.list_logs(
         db,
         project_id,
-        actions=CATEGORY_ACTIONS[category] if category else None,
+        actions=actions,
         keyword=(keyword or "").strip() or None,
         before_id=before_id,
         limit=limit,
@@ -223,6 +230,10 @@ def to_item(log: AuditLog) -> AuditLogItem:
                 parts.append(f"덮어쓰기 경고(사라진 문단 {overwrite}곳)를 확인하고 반영")
     elif log.action == AuditAction.REJECT:
         parts.append(f"사유: {d['reject_reason']}" if d.get("reject_reason") else None)
+    elif log.action == AuditAction.DELETE:
+        target = _with_version(log.target_name, d.get("version_number"))
+        parts.append(f"{log.actor_role.value} 권한으로 논리 삭제")
+        parts.append("원본 파일 30일 보존 후 영구 삭제 대상")
 
     if log.channel != AuditChannel.WEB:
         parts.append(log.channel.value)

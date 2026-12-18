@@ -174,7 +174,7 @@ def test_beat_schedule_and_queue():
     names = {
         "maintenance.expire_stuck_analyses", "maintenance.cleanup_abandoned_uploads",
         "maintenance.cleanup_stale_parsed_cache", "documents.embed_missing",
-        "notifications.send_due_reminders",
+        "notifications.send_due_reminders", "maintenance.cleanup_deleted_documents",
     }
     assert {entry["task"] for entry in schedule.values()} == names
     for name in names - {"documents.embed_missing"}:
