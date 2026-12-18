@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.enums import ApprovalStatus, NotificationType
+from app.core.enums import ApprovalStatus, DocumentGrade, NotificationType
 from app.core.exceptions import ConflictError, NotFoundError
 from app.documents.models import DocumentApproval, DocumentVersion
 from app.notifications import repository
@@ -118,35 +118,58 @@ async def create_decision_notification(
 async def create_impact_notifications(
     db: AsyncSession,
     approval: DocumentApproval,
-    document_name: str,
+    version: DocumentVersion,
     targets: ImpactNotificationTargets,
 ) -> list[Delivery]:
-    """확정된 영향 팀의 활성 팀원 각각에게 저장한다. commit은 호출자가 맡는다."""
+    """영향 팀에는 변경 알림, 소유 팀에는 승인 완료 알림을 저장한다."""
     if approval.status != ApprovalStatus.APPROVED:
         raise ConflictError("승인된 문서만 영향 팀에 알릴 수 있습니다.")
 
+    owner_team_id = version.project_team_id
+    # 이전에 제출된 승인 요청에 소유 팀이 들어 있어도 영향 팀으로 집계하지 않는다.
+    impact_team_ids = [
+        team_id for team_id in targets.team_ids
+        if version.document_grade != DocumentGrade.TEAM_PRIVATE and team_id != owner_team_id
+    ]
+    if impact_team_ids != targets.team_ids:
+        targets = targets.model_copy(
+            update={"team_ids": impact_team_ids}
+        )
+        version.analysis_metadata = {
+            **(version.analysis_metadata or {}),
+            "notification_targets": targets.model_dump(mode="json"),
+        }
+
+    recipient_team_ids = list(targets.team_ids)
+    if owner_team_id is not None:
+        recipient_team_ids.append(owner_team_id)
     recipients = await repository.get_team_recipients(
-        db, targets.project_id, targets.team_ids, exclude_member_id=approval.from_user_id
+        db, targets.project_id, recipient_team_ids, exclude_member_id=approval.from_user_id
     )
 
+    content = f"'{version.name}' 문서가 승인되었습니다.\n{targets.summary}".strip()
     notifications = await repository.create_notifications(
         db,
         [
             NotificationCreate(
                 approval_id=approval.approval_id,
-                type=NotificationType.DOCUMENT_CHANGE,
+                type=(
+                    NotificationType.APPROVAL_RESULT
+                    if team_id == owner_team_id
+                    else NotificationType.DOCUMENT_CHANGE
+                ),
                 project_id=targets.project_id,
                 to_user_id=member_id,
                 from_user_id=approval.to_user_id,
-                title="영향 문서 변경 알림",
-                content=f"'{document_name}' 문서가 승인되었습니다.\n{targets.summary}".strip(),
+                title="소유 문서 승인 완료" if team_id == owner_team_id else "영향 문서 변경 알림",
+                content=content,
             )
-            for member_id, _ in recipients
+            for member_id, _, team_id in recipients
         ],
     )
     return [
         (user_id, NotificationResponse.model_validate(notification))
-        for (_, user_id), notification in zip(recipients, notifications, strict=True)
+        for (_, user_id, _), notification in zip(recipients, notifications, strict=True)
     ]
 
 
@@ -337,11 +360,15 @@ async def get_impact_target_names(
     db: AsyncSession, version: DocumentVersion, project_id: int
 ) -> list[str]:
     """알림 대상 영향 팀 이름 (확정 순서). 승인 전에도 읽는다 — 승인권자가 제출자가 고른 팀을 보고 바꾼다."""
+    if version.document_grade == DocumentGrade.TEAM_PRIVATE:
+        return []
     try:
         targets = load_impact_targets(version, project_id)
     except ConflictError:
         return []
-    ids = list(dict.fromkeys(targets.team_ids))
+    ids = list(dict.fromkeys(
+        team_id for team_id in targets.team_ids if team_id != version.project_team_id
+    ))
     names = await repository.get_team_names(db, set(ids))
     return [names[team_id] for team_id in ids if team_id in names]
 

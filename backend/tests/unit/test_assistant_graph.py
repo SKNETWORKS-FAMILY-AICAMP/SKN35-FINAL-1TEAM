@@ -443,6 +443,9 @@ async def test_decision_unsure_falls_back_to_classify(member, tools, route):
 
 @pytest.mark.asyncio
 async def test_history_skips_decision(member, tools, route):
+    # 분류 호출 여부만 검사한다. 후속 질문의 분류 결과도 고정해 실제 DB 조회로 빠지지 않게 한다.
+    route["output"] = RouteOutput(standalone_question="화면설계서 반영 내용", intent="doc_qa",
+                                  document_name=None, period=None, team=None)
     route["decision"] = RouteOutput(standalone_question="q", intent="doc_qa", document_name=None, period=None, team=None)
     await run("그럼 화면설계서에도 반영됐어?", [{"question": "요구사항정의서 뭐 바뀌었어?", "answer": "전결 기준 [1]"}])
     assert route["decided"] == []  # 독립 질문이 필요해서 기존 분류만 쓴다

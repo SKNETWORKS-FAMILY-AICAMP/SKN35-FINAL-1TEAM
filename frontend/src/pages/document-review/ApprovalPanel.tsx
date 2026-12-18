@@ -36,7 +36,9 @@ function ApprovalPanel({
     onSuccess: () => {
       onStatusChange('approved')
       setConfirmOpen(false)
-      onNotify('승인 완료. 영향 팀에 알림을 발송했습니다.')
+      onNotify(review.scope === '팀 내부'
+        ? '승인 완료. 소유 팀에 알림을 발송했습니다.'
+        : '승인 완료. 영향 팀에 알림을 발송했습니다.')
     },
   })
 
@@ -64,7 +66,9 @@ function ApprovalPanel({
         <div>
           <h2 className="text-subtitle font-semibold text-foreground-50">승인 처리</h2>
           <p className="mt-1 text-small text-foreground-500">
-            승인하면 {review.candidateVersion}이 HEAD가 되고 영향 팀에 요약이 발송됩니다.
+            {review.scope === '팀 내부'
+              ? `승인하면 ${review.candidateVersion}이 HEAD가 되고 소유 팀에 승인 완료 알림이 발송됩니다.`
+              : `승인하면 ${review.candidateVersion}이 HEAD가 되고 영향 팀에 요약이 발송됩니다.`}
           </p>
         </div>
         <Badge tone="warning" icon="ri-checkbox-circle-line">
@@ -72,7 +76,9 @@ function ApprovalPanel({
         </Badge>
       </div>
 
-      {status === 'pending' && <ImpactTeamEditor review={review} onNotify={onNotify} />}
+      {status === 'pending' && review.scope !== '팀 내부' && (
+        <ImpactTeamEditor review={review} onNotify={onNotify} />
+      )}
 
       {status === 'pending' && (
         <div className="mt-4 flex flex-wrap gap-2">
@@ -100,7 +106,9 @@ function ApprovalPanel({
             반영
           </p>
           <p className="mt-1 text-caption text-foreground-400">
-            3줄 요약이 영향 팀 {review.teams.length}곳에 발송되었습니다.
+            {review.scope === '팀 내부'
+              ? '소유 팀에 승인 완료 알림이 발송되었습니다.'
+              : `3줄 요약이 영향 팀 ${review.teams.length}곳에 발송되었습니다.`}
           </p>
         </div>
       )}
@@ -156,11 +164,19 @@ function ApprovalPanel({
                 <i className="ri-arrow-right-s-line text-primary-400" />
                 {review.candidateVersion}이 HEAD가 되고 {review.headVersion}은 이력으로 보관됩니다.
               </li>
-              <li className="flex gap-2">
-                <i className="ri-arrow-right-s-line text-primary-400" />
-                영향 팀 {(review.targetTeams ?? review.teams).length}곳에 검증된 3줄 요약이
-                발송됩니다.
-              </li>
+              {review.scope !== '팀 내부' && (
+                <li className="flex gap-2">
+                  <i className="ri-arrow-right-s-line text-primary-400" />
+                  영향 팀 {(review.targetTeams ?? review.teams).length}곳에 검증된 3줄 요약이
+                  발송됩니다.
+                </li>
+              )}
+              {review.team !== 'PM 문서' && (
+                <li className="flex gap-2">
+                  <i className="ri-arrow-right-s-line text-primary-400" />
+                  문서 소유 팀에는 제출자를 제외하고 승인 완료 알림이 발송됩니다.
+                </li>
+              )}
               {showOverwrite && (
                 <li className="flex gap-2">
                   <i className="ri-arrow-right-s-line text-primary-400" />

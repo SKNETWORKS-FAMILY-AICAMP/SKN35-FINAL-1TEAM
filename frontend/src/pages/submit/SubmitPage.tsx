@@ -339,6 +339,7 @@ function SubmitPage() {
         <ReviewStep
           analysis={analysis}
           isNewDocument={!selectedDoc}
+          teamPrivate={scope === '팀 내부'}
           impact={impact.data}
           impactError={impact.isError}
           approvalMode={reviewMode}
@@ -375,11 +376,15 @@ function SubmitPage() {
                 : 'HEAD에 반영했습니다'}
           </h2>
           <p className="mt-1.5 text-body leading-relaxed text-foreground-400">
-            {selectedDoc ? `${selectedDoc.name} v${selectedDoc.version + 1}` : file?.name} · 알림
-            대상 {approvalSent?.teamCount}팀 ·{' '}
+            {selectedDoc ? `${selectedDoc.name} v${selectedDoc.version + 1}` : file?.name} ·{' '}
+            {scope !== '팀 내부' && `알림 대상 ${approvalSent?.teamCount}팀 · `}
             {approvalSent?.minor
               ? '승인과 영향 팀 알림 없이 반영했고, 변경 기록에 "자동 반영(경미)"로 남습니다.'
-              : approvalMode === 'approver'
+              : scope === '팀 내부'
+                ? approvalMode === 'approver'
+                  ? '승인자에게 알림이 갔습니다. 승인되면 소유 팀에 알림이 발송됩니다.'
+                  : 'HEAD에 반영되어 소유 팀에 알림이 발송됩니다.'
+                : approvalMode === 'approver'
                 ? '승인자에게 알림이 갔습니다. 승인되면 검증된 3줄 요약이 팀에 발송됩니다.'
                 : 'HEAD에 반영되어 영향 팀에 알림이 발송됩니다.'}
           </p>

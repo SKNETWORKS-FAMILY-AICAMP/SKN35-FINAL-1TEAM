@@ -51,7 +51,7 @@ async def get_team_recipients(
 ):
     # 프로젝트 경계를 DB에서 다시 확인하고 탈퇴(삭제) 사용자는 제외한다.
     statement = (
-        select(ProjectMember.project_member_id, ProjectMember.user_id)
+        select(ProjectMember.project_member_id, ProjectMember.user_id, ProjectMember.project_team_id)
         .join(User, User.user_id == ProjectMember.user_id)
         .where(
             ProjectMember.project_id == project_id,

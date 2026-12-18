@@ -10,6 +10,7 @@ class MCPScope(StrEnum):
     DOCUMENTS_READ = "documents:read"
     DOCUMENTS_UPLOAD = "documents:upload"
     DOCUMENTS_SUBMIT = "documents:submit"
+    DOCUMENTS_APPROVE = "documents:approve"
     SEARCH_READ = "search:read"
     OFFLINE_ACCESS = "offline_access"
 

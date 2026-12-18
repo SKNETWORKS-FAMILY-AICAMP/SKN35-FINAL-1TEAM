@@ -46,7 +46,12 @@ Redis 7 이상이 필요하다(배포 Compose는 Redis 7.4 사용).
 승인권자는 `documents:read` 권한으로 `list_pending_approval_requests`와 `get_document_version_detail`을 사용한다.
 목록의 `project_id`를 생략하면 소속 프로젝트 전체에서 본인에게 지정된 승인 대기 건을 조회한다.
 반환된 DB `version_id`로 저장된 상세·요약·변경 내용을 조회하며, 임시 분석 ID와 구분한다.
-기존 웹 문서 서비스와 열람 권한·HEAD 열람 감사 로그를 재사용하고 승인·반려나 알림 읽음 상태를 변경하지 않는다.
+조회 도구는 기존 웹 문서 서비스와 열람 권한·HEAD 열람 감사 로그를 재사용하고 승인·반려나 알림 읽음 상태를 변경하지 않는다.
+사용자가 승인·반려를 지시하면 `documents:approve` 권한으로 `approve_document(approval_id)` 또는
+`reject_document(approval_id, reject_reason)`을 호출한다. 승인 대기 목록의 `approval_id`를 사용하고 상세·변경점·덮어쓰기 경고를 먼저 확인한다.
+웹의 지정 승인권자·현재 역할·소속 검사, 상태 변경, 파일 처리와 알림을 재사용하며 감사 로그는 MCP 채널로 기록한다.
+반려 사유는 사용자에게 받으며 공백은 허용하지 않는다. 이미 처리된 요청은 409 오류다.
+기존 연결은 `documents:approve`를 포함해 OAuth 재연결이 필요하며, 등록 시 scope를 명시한 클라이언트는 허용 scope에도 해당 권한을 추가해야 한다.
 분석 인자가 없으면 같은 `upload_id`로 `analyze_uploaded_document`에서 재개한다. `get_document_analysis`로
 변경 분석·영향 팀 판정·3줄 요약 결과와 실패 사유를 조회한다. 승인 요청은 생성하지 않는다.
 사용자가 승인 요청을 지시하면 `documents:submit` 권한으로 `request_document_approval(analysis_id, teams)`을
@@ -54,6 +59,27 @@ Redis 7 이상이 필요하다(배포 Compose는 Redis 7.4 사용).
 자기 승인·승인 생략·경미한 변경은 기존 정책에 따라 즉시 반영된다. 자세한 인자는 [파일 전송 가이드](FILE_TRANSFERS.md)를 참고한다.
 `mcp/attachments.py`는 첨부파일 원본을 안전하게 수신하고 `mcp/routers/files.py`는 다운로드만 제공한다.
 token/revoke 요청은 `application/x-www-form-urlencoded`를 사용한다. `POST /api/v1/mcp-tokens`는 제공하지 않는다.
+
+## HEAD 문서 질의응답
+
+본인이 제출한 문서의 승인 여부·진행 상태·반려 사유는
+`list_my_approval_requests(project_id?, document_name?, status?, limit=20)`를 우선 사용한다.
+`documents:read` 권한으로 기존 `assistant.tools.queries.list_my_submissions`를 재사용하며
+LLM·RAG를 호출하지 않는다. 프로젝트 생략 시 현재 소속 프로젝트 전체의 본인 요청을 조회한다.
+`status`는 `APPROVED`/`PENDING`/`REJECTED`/`CANCELED`, 문서명은 부분 일치 필터다.
+응답은 요청별 승인 상태·한글 상태명·승인권자·반려 사유·요청/결정 시각을 포함한다.
+최신 요청부터 최대 `limit`건(1~100)을 반환하고 `count`는 반환 건수, `has_more`는 추가 결과 존재 여부다.
+승인 여부는 요청한 제출본에 대한 상태이며 현재 HEAD 여부와는 구분한다.
+
+`ask_head_documents(project_id, question)`은 `search:read`와 `documents:read` 권한으로
+열람 가능한 현재 HEAD 문서를 검색하고 답변의 인용·수치·ID·의미를 검증한다.
+웹 챗봇의 기존 `graph` 인스턴스를 그대로 호출하며 의도 분류·DB 조회 분기도 동일하게 사용한다.
+문서 내용 질문의 검증 실패 시 관련 원문(`excerpts`), 근거 부족 시
+`insufficient_evidence`를 반환한다. `text`와 `[n]` 인용은 그대로 표시하고
+`sources`는 기존 graph의 문서·버전·구간·선택적 문서 ID를 유지하고 인용 번호와 선택적 검증 근거를 제공한다.
+DB 도구의 규칙 답은 `reference`, 인사·범위 밖 안내는 `out_of_scope`로 구분한다.
+실행 전후 OAuth와 문서 권한·HEAD를 재확인하며 문서나 알림을 변경하지 않는다.
+전체 색인·검색·검증 구조와 응답 예시는 [RAG 검색 가이드](RAG_SEARCH.md)에 정리했다.
 
 ## OAuth 연결 흐름
 
@@ -85,7 +111,7 @@ token/revoke 요청은 `application/x-www-form-urlencoded`를 사용한다. `POS
 - 이미 사용한 refresh token이 재사용되면 해당 grant의 전체 토큰을 폐기한다.
 - OAuth `/revoke` 또는 웹 DELETE API도 연결 전체를 폐기한다. 웹 로그아웃과 MCP 연결 해제는 별개다.
 - 웹 연결 관리 API는 본인의 현재 회사 연결만 조회·폐기하고 원문·해시를 응답하지 않는다.
-- scope: `mcp:connect`(필수), `documents:read`, `documents:upload`, `documents:submit`, `search:read`, `offline_access`.
+- scope: `mcp:connect`(필수), `documents:read`, `documents:upload`, `documents:submit`, `documents:approve`, `search:read`, `offline_access`.
   기존 프로젝트·문서 권한 검사도 그대로 실행한다. 지원 scope가 아직 구현하지 않은 도구를 생성하지는 않는다.
 - 공개 token/register/revoke/discovery에만 credential 없는 CORS를 제공한다. 승인 화면은 대상이 아니다.
   본문은 16KB로 제한하고 중복 매개변수를 거절한다. 등록·승인 로그인에 IP별 요청 제한을 적용한다.
