@@ -58,6 +58,7 @@ class ChatState(TypedDict, total=False):
     retrieve_attempts: int
     generate_attempts: int
     grounded: bool  # grade_docs: 검색 결과로 답할 수 있는가
+    answer_body: str  # 답 중 LLM이 쓴 부분 (코드가 붙인 판정·안내 문장 제외). 근거 의미 대조에 쓴다
     verified: bool  # verify_answer: 출처 번호·값이 유효하고 인용이 주장을 뒷받침하는가
     feedback: list[str]  # verify_answer 실패 이유. 재생성 때 LLM에 넘긴다
     evidence: list[str]  # 인용한 출처의 근거 글 (sources와 같은 순서). 값 대조용
