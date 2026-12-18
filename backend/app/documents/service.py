@@ -690,6 +690,8 @@ async def _readable_version(db: AsyncSession, version_id: int, current_user: Use
         and member.project_member_id in (approval.from_user_id, approval.to_user_id)
     )
     if document.is_deleted == YN.Y and not (
+        document.head_version_id is None
+        and
         approval is not None
         and approval.status == ApprovalStatus.CANCELED
         and participant
@@ -707,6 +709,14 @@ async def _readable_version(db: AsyncSession, version_id: int, current_user: Use
     ):
         raise ForbiddenError("이 버전의 분석 결과를 열람할 권한이 없습니다.")
     return document, version, approval
+
+
+def _parser_info(metadata: dict) -> dict | None:
+    """저장된 파서 정보 + 문단 수. 문단 수는 워커가 센 본문 해시 기록(content.paragraph_count)에 있다"""
+    parser = metadata.get("parser")
+    if parser is None:
+        return None
+    return {**parser, "paragraph_count": (metadata.get("content") or {}).get("paragraph_count")}
 
 
 async def get_version_analysis(
@@ -761,7 +771,7 @@ async def get_version_analysis(
             "is_self_approval": approval.is_self_approval if approval else None,
             "approval_mode": approval.approval_mode if approval else None,
             "reject_reason": approval.reject_reason if approval else None,
-            "parser": metadata.get("parser"),
+            "parser": _parser_info(metadata),
             "overwrite": metadata.get("overwrite"),
             "warnings": metadata.get("warnings", []),
             "pii": metadata.get("pii"),
@@ -1454,6 +1464,32 @@ async def update_document_approval_policy(
 
     need_approval = YN.Y if body.policy == "REQUIRED" else YN.N
     await doc_repo.update_document_approval_policy(db, document, need_approval)
+
+
+async def delete_document(db: AsyncSession, document_id: int, current_user: User) -> None:
+    # 승인·재제출과 같은 문서 잠금을 사용해 승인 대기 여부를 일관되게 확인한다.
+    document = await doc_repo.get_document_for_update(db, document_id)
+    if document is None or document.is_deleted == YN.Y or document.head_version_id is None:
+        raise NotFoundError("HEAD 문서를 찾을 수 없습니다.")
+
+    _, member = await get_my_project(db, current_user, document.project_id)
+    head = await doc_repo.get_version(db, document.head_version_id)
+    if head is None or head.document_id != document_id:
+        raise NotFoundError("HEAD 문서를 찾을 수 없습니다.")
+
+    if member.role != ProjectMemberRole.PM and not (
+        member.role == ProjectMemberRole.PL
+        and member.project_team_id is not None
+        and member.project_team_id == head.project_team_id
+    ):
+        raise ForbiddenError("PM 또는 문서 소유 팀의 PL만 문서를 삭제할 수 있습니다.")
+
+    if await doc_repo.has_pending_approval(db, document_id):
+        raise ConflictError("승인 대기 중인 버전을 먼저 처리해주세요.")
+
+    document.is_deleted = YN.Y
+    document.deleted_at = datetime.now(UTC)
+    await db.flush()
 
 
 async def list_documents(db: AsyncSession, current_user: User, project_id: int):

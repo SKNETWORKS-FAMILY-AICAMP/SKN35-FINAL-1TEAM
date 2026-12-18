@@ -110,6 +110,8 @@ class DocumentAnalysisStartResponse(BaseModel):
 class ParserInfo(BaseModel):
     name: str
     version: str
+    # 비교 단위(문단·표 행·표지 칸) 수. 버전 조회에서만 채운다 (워커가 센 analysis_metadata.content). 예전 기록은 null
+    paragraph_count: int | None = None
 
 
 class ChangeRow(BaseModel):

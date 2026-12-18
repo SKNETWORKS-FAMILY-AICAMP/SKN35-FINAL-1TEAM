@@ -276,7 +276,8 @@ function DocumentReviewPage() {
             <i className="ri-information-line text-body" />
             텍스트 문단만 비교합니다. 서식과 문서 안 이미지 변경은 추적하지 않습니다.
             <span className="ml-auto uppercase tracking-[0.14em] text-foreground-600">
-              {review.parser.engine} 파싱 · 문단 {review.parser.paragraphCount}개
+              {review.parser.engine} 파싱
+              {review.parser.paragraphCount != null && ` · 문단 ${review.parser.paragraphCount}개`}
             </span>
           </div>
         </section>
