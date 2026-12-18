@@ -1,6 +1,6 @@
 import { queryOptions } from '@tanstack/react-query'
 
-import { request } from './client'
+import { expect, expectArray, invalidResponse, isRecord, isStringArray, request } from './client'
 import { formatDateTime } from './documents'
 
 export type ProjectStatus = 'START' | 'END'
@@ -131,6 +131,41 @@ function toPendingApproval(row: PendingApprovalResponse): PendingApproval {
   }
 }
 
+function isProject(value: unknown): value is Project {
+  return isRecord(value) && typeof value.project_id === 'number' && typeof value.name === 'string' &&
+    (value.status === 'START' || value.status === 'END') && typeof value.created_at === 'string' &&
+    (value.my_role === 'PM' || value.my_role === 'PL' || value.my_role === 'MEMBER')
+}
+
+function isProjectDetail(value: unknown): value is ProjectDetail {
+  return isRecord(value) && isProject(value) && typeof value.updated_at === 'string' &&
+    (value.my_project_team_id == null || typeof value.my_project_team_id === 'number')
+}
+
+function isProjectTeam(value: unknown): value is ProjectTeam {
+  return isRecord(value) && typeof value.project_team_id === 'number' && typeof value.project_id === 'number' &&
+    typeof value.name === 'string' && isStringArray(value.keywords) && typeof value.member_count === 'number' &&
+    Array.isArray(value.pls) && value.pls.every((pl) => isRecord(pl) && typeof pl.user_id === 'number' && typeof pl.name === 'string')
+}
+
+function isProjectMember(value: unknown): value is ProjectMember {
+  return isRecord(value) && typeof value.project_member_id === 'number' && typeof value.user_id === 'number' &&
+    typeof value.name === 'string' && typeof value.email === 'string' &&
+    (value.role === 'PM' || value.role === 'PL' || value.role === 'MEMBER')
+}
+
+function isApproverList(value: unknown): value is ApproverList {
+  return isRecord(value) && typeof value.self_approval === 'boolean' && Array.isArray(value.approvers) &&
+    value.approvers.every((candidate) => isRecord(candidate) && typeof candidate.project_member_id === 'number' &&
+      typeof candidate.user_id === 'number' && typeof candidate.name === 'string' && typeof candidate.email === 'string' && typeof candidate.is_pm === 'boolean')
+}
+
+async function listField<T>(path: string, field: string, guard: (value: unknown) => value is T) {
+  const data = await request<unknown>(path)
+  if (!isRecord(data)) throw invalidResponse()
+  return expectArray(data[field], guard)
+}
+
 // 프로젝트·팀 정보는 자주 바뀌지 않아 화면 이동마다 다시 받지 않는다
 const PROJECT_STALE_TIME = 5 * 60 * 1000
 
@@ -138,33 +173,33 @@ export const projectQueries = {
   list: () =>
     queryOptions({
       queryKey: ['projects'],
-      queryFn: () => request<{ projects: Project[] }>('/projects'),
+      queryFn: async () => ({ projects: await listField('/projects', 'projects', isProject) }),
       staleTime: PROJECT_STALE_TIME,
       select: (data) => data.projects,
     }),
   detail: (projectId: number) =>
     queryOptions({
       queryKey: ['projects', projectId],
-      queryFn: () => request<ProjectDetail>(`/projects/${projectId}`),
+      queryFn: async () => expect(await request<unknown>(`/projects/${projectId}`), isProjectDetail),
       staleTime: PROJECT_STALE_TIME,
     }),
   teams: (projectId: number) =>
     queryOptions({
       queryKey: ['projects', projectId, 'teams'],
-      queryFn: () => request<{ teams: ProjectTeam[] }>(`/projects/${projectId}/teams`),
+      queryFn: async () => ({ teams: await listField(`/projects/${projectId}/teams`, 'teams', isProjectTeam) }),
       staleTime: PROJECT_STALE_TIME,
       select: (data) => data.teams,
     }),
   members: (projectId: number) =>
     queryOptions({
       queryKey: ['projects', projectId, 'members'],
-      queryFn: () => request<{ members: ProjectMember[] }>(`/projects/${projectId}/members`),
+      queryFn: async () => ({ members: await listField(`/projects/${projectId}/members`, 'members', isProjectMember) }),
       select: (data) => data.members,
     }),
   approvers: (projectId: number) =>
     queryOptions({
       queryKey: ['projects', projectId, 'approvers'],
-      queryFn: () => request<ApproverList>(`/projects/${projectId}/approvers`),
+      queryFn: async () => expect(await request<unknown>(`/projects/${projectId}/approvers`), isApproverList),
     }),
   metrics: (projectId: number) =>
     queryOptions({
