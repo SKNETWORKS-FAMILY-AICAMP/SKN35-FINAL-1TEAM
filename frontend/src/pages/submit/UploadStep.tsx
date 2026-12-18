@@ -3,6 +3,7 @@ import { Link } from 'react-router'
 
 import {
   SCOPE_DESC,
+  formatFileSize,
   SCOPE_OPTIONS,
   type DocumentSummary,
   type DuplicateDocument,
@@ -33,11 +34,6 @@ const CHECKLIST = [
 
 function getExtension(name: string) {
   return name.split('.').pop()?.toLowerCase() ?? ''
-}
-
-function formatSize(bytes: number) {
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
 // 올린 파일과 이름이 같은 다른 팀 문서 (확장자·버전 표기 제외). 소유 팀만 새 버전을 올릴 수 있어 누구에게 요청할지 알린다
@@ -217,7 +213,7 @@ function UploadStep({
   const docScope = ownTeamOnly ? '내 팀' : '프로젝트'
 
   const selectFile = (next: File | undefined) => {
-    if (!next) return
+    if (!next || submitting) return
     if (!ACCEPTED_EXTENSIONS.includes(getExtension(next.name))) {
       setFileError('지원하지 않는 형식입니다. 텍스트를 추출할 수 있는 파일만 올릴 수 있습니다.')
       return
@@ -235,7 +231,7 @@ function UploadStep({
   const ext = file ? getExtension(file.name) : ''
 
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_330px]">
+    <fieldset disabled={submitting} className="min-w-0 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_330px]">
       <section className="panel p-4 md:p-5">
         {failure && (
           <div
@@ -262,7 +258,7 @@ function UploadStep({
               <p className="truncate text-subtitle text-foreground-100">{file.name}</p>
               <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-small text-foreground-500">
                 <span className="whitespace-nowrap">
-                  {ext.toUpperCase()} · {formatSize(file.size)}
+                  {ext.toUpperCase()} · {formatFileSize(file.size)}
                 </span>
                 {uploaded ? (
                   <span className="inline-flex items-center gap-1 whitespace-nowrap text-accent-400">
@@ -620,7 +616,7 @@ function UploadStep({
           </Link>
         </div>
       </aside>
-    </div>
+    </fieldset>
   )
 }
 
