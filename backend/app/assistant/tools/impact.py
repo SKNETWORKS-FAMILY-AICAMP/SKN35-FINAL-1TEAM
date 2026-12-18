@@ -85,7 +85,7 @@ async def impact(
         prefix = f"(같은 값 {follow[version.version_id]}을 반영한 후속 변경) " if version.version_id in follow else ""
         item = {"approval_id": approval.approval_id, "version_id": version.version_id,
                 "document": version.name, "version_number": version.version_number,
-                "decided_at": approval.decided_at.isoformat() if approval.decided_at else None}
+                "decided_at": format_kst(approval.decided_at)}
         if approval.approval_mode == ApprovalMode.MINOR:
             if explain:
                 lines.append((f"{version.name} {label}은 경미한 변경으로 자동 반영되어 영향 팀 알림이 없었습니다.",

@@ -72,9 +72,10 @@ async def change_history(
             {"approval_id": approval.approval_id, "version_id": version.version_id,
              "document": version.name, "version_number": version.version_number,
              "base_version_number": base_number, "team": team_name, "minor": minor,
-             "decided_at": approval.decided_at.isoformat() if approval.decided_at else None,
+             # 시각은 화면·문장과 같은 한국 시간 표기로 (UTC 원문을 넘기면 답에 그대로 나온다)
+             "decided_at": format_kst(approval.decided_at),
+             "version_label": _version_label(base_number, version.version_number),
              "summary": list(version.summary or []),
-             "changes_count": len(version.analysis_changes or []),
              "changes": list(version.analysis_changes or [])[:DETAIL_CHANGES],
              "follow_up": version.version_id in follow},
         ))

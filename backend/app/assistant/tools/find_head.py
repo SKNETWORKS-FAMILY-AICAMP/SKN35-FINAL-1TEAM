@@ -144,7 +144,7 @@ async def find_head(
             {"document_id": document.document_id, "version_id": version.version_id,
              "document": version.name, "version_number": version.version_number,
              "team": team_name, "owner": owner, "pending": bool(pending),
-             "reflected_at": (decided or version.created_at).isoformat(), "approved": bool(decided),
+             "reflected_at": format_kst(decided or version.created_at), "approved": bool(decided),
              **({"summary": summary} if single and summary else {})},
         ))
 
