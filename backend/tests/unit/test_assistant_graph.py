@@ -39,7 +39,7 @@ def retry(monkeypatch):
 def route(monkeypatch):
     """route_intent·generate의 DB·LLM 대신. 기본은 LLM이 없을 때(키워드 규칙·원문 답).
     output에 RouteOutput, answers에 AnswerOutput을 넣으면 LLM 답."""
-    state = {"output": None, "questions": [], "histories": []}
+    state = {"output": None, "questions": [], "histories": [], "decision": None, "decided": []}
 
     async def head_document_names(runtime):
         return ["요구사항정의서", "화면설계서"]
@@ -52,10 +52,17 @@ def route(monkeypatch):
     monkeypatch.setattr(nodes, "_head_document_names", head_document_names)
     monkeypatch.setattr(nodes.llm, "classify", classify)
 
-    async def answer(question, materials, *, feedback, effort, on_delta=None):
+    async def decide_route(question, documents, client=None):
+        state["decided"].append(question)
+        return state["decision"]
+
+    monkeypatch.setattr(nodes.llm, "decide_route", decide_route)
+
+    async def answer(question, materials, *, feedback, effort, mode=None, lead=None, on_delta=None):
         """answers에 넣은 AnswerOutput을 차례로 돌려준다. 비면 None (LLM 없음 → 원문 답).
         스트리밍이면 답 글자를 두 조각으로 넘긴다 (근거 부족이면 넘기지 않는다)."""
-        state["answer_calls"].append({"materials": materials, "feedback": feedback, "effort": effort})
+        state["answer_calls"].append({"materials": materials, "feedback": feedback, "effort": effort, "mode": mode,
+                                      "lead": lead})
         output = state["answers"].pop(0) if state["answers"] else None
         if output and on_delta and not output.insufficient:
             half = len(output.answer) // 2
@@ -138,9 +145,25 @@ def tools(monkeypatch):
             _hit(3, "BR-05 제주·도서산간 추가 배송비 3,000원", score=-0.7),
         ]
 
+    async def head_owner_teams(db, user, project_id, team_id, version_ids):
+        return {}
+
+    async def gather_candidates(user, project_id, queries, *, per_query=6):
+        """보조 검색(주제 문단·가정형)도 같은 가짜 검색 결과를 쓴다 (테스트가 바꾼 search_documents 포함)."""
+        found = []
+        for query in queries:
+            found += await nodes.search_documents(user, project_id, query)
+        return found
+
+    async def rerank(question, hits):
+        return sorted(hits, key=lambda hit: hit.get("rerank_score", 0), reverse=True)
+
     state["searches"] = []
     state["rewritten_searches"] = []
     monkeypatch.setattr(nodes, "search_documents", search_documents)
+    monkeypatch.setattr(nodes, "gather_candidates", gather_candidates)
+    monkeypatch.setattr(nodes, "rerank", rerank)
+    monkeypatch.setattr(nodes.queries, "head_owner_teams", head_owner_teams)
     return state
 
 
@@ -400,6 +423,33 @@ async def test_llm_out_of_scope_skips_search_and_tools(member, tools, route):
 
 
 @pytest.mark.asyncio
+async def test_decision_route_skips_classify(member, tools, route):
+    route["decision"] = RouteOutput(standalone_question="지난주 바뀐 거 우리 팀 영향 있어?", intent="impact",
+                                    document_name=None, period="last_week", team="mine")
+    result = await run("지난주 바뀐 거 우리 팀 영향 있어?")
+    assert result["intent"] == "impact" and result["intent_source"] == "decision"
+    assert result["tool_args"] == {"period": "last_week", "team": "mine"}
+    assert route["questions"] == []  # 기존 분류를 부르지 않는다
+
+
+@pytest.mark.asyncio
+async def test_decision_unsure_falls_back_to_classify(member, tools, route):
+    route["output"] = RouteOutput(standalone_question="화면설계서 최신본 줘", intent="find_head",
+                                  document_name="화면설계서", period=None, team=None)
+    result = await run("화면설계서 최신본 줘")
+    assert route["decided"] == ["화면설계서 최신본 줘"]
+    assert result["intent"] == "find_head" and result["intent_source"] == "llm"
+
+
+@pytest.mark.asyncio
+async def test_history_skips_decision(member, tools, route):
+    route["decision"] = RouteOutput(standalone_question="q", intent="doc_qa", document_name=None, period=None, team=None)
+    await run("그럼 화면설계서에도 반영됐어?", [{"question": "요구사항정의서 뭐 바뀌었어?", "answer": "전결 기준 [1]"}])
+    assert route["decided"] == []  # 독립 질문이 필요해서 기존 분류만 쓴다
+    assert route["questions"][0][0] == "그럼 화면설계서에도 반영됐어?"
+
+
+@pytest.mark.asyncio
 async def test_rule_route_when_llm_unavailable(member, tools, route):
     result = await run("지난주에 바뀐 문서 알려 줘")
     assert result["intent"] == "change_history" and result["intent_source"] == "rule"
@@ -446,6 +496,41 @@ async def test_insufficient_after_retry_falls_back_to_refusal(member, tools, rou
     result = await run("배송비 정책 알려줘")
     assert len(tools["searches"]) == retry
     assert result["answer"] == nodes.FALLBACK_ANSWER and result["sources"] == []
+
+
+@pytest.mark.asyncio
+async def test_tool_question_with_doc_query_also_searches(member, tools, route):
+    route["output"] = RouteOutput(standalone_question="배송비 얼마고 언제 바뀌었어?", intent="change_history",
+                                  document_name=None, period=None, team=None, doc_query="배송비 얼마")
+    route["answers"] = [AnswerOutput(answer="배송비는 3,000원이고 [2] 변경 이력은 change_history예요 [1].",
+                                     insufficient=False)]
+    result = await run("배송비 얼마고 언제 바뀌었어?")
+    assert tools["calls"][0][0] == "change_history"
+    assert tools["searches"] == ["배송비 얼마"]  # 내용 부분만 검색한다
+    call = route["answer_calls"][0]
+    assert [m["n"] for m in call["materials"]] == [1, 2, 3]  # 도구 결과 [1] 뒤에 문단 [2][3]
+    assert call["materials"][0]["section"] == "change_history" and call["effort"] == nodes.DOC_QA_EFFORT
+    assert result["verified"] is True
+    assert [s["section"] for s in result["sources"]] == ["가나몰 업무규칙서 > 2. 업무 규칙", "change_history"]
+
+
+@pytest.mark.asyncio
+async def test_tool_question_without_doc_hits_answers_from_tool(member, tools, route):
+    route["output"] = RouteOutput(standalone_question="회의실 규칙 뭐고 언제 바뀌었어?", intent="change_history",
+                                  document_name=None, period=None, team=None, doc_query="회의실 규칙")
+    route["answers"] = [AnswerOutput(answer="change_history 결과예요 [1].", insufficient=False)]
+    result = await run("회의실 규칙 뭐고 언제 바뀌었어?")
+    assert tools["searches"] == ["회의실 규칙"]
+    assert [m["n"] for m in route["answer_calls"][0]["materials"]] == [1]  # 점수 낮은 문단은 빠지고 도구 결과로 답한다
+    assert result["answer"] == "change_history 결과예요 [1]." and result["verified"] is True
+
+
+@pytest.mark.asyncio
+async def test_doc_question_searches_doc_query_only(member, tools, route):
+    route["output"] = RouteOutput(standalone_question="배송비 알려주고 점심도 추천해줘", intent="doc_qa",
+                                  document_name=None, period=None, team=None, doc_query="배송비")
+    await run("배송비 알려주고 점심도 추천해줘")
+    assert tools["searches"] == ["배송비"]
 
 
 @pytest.mark.asyncio
@@ -748,3 +833,191 @@ def test_stream_greeting_has_no_tool_step(client, route):
     events = stream(client, "안녕")
     assert [name for name, _ in events] == ["step", "final"]
     assert events[-1][1]["text"] == nodes.GREETING_ANSWER
+
+
+# ── 가정형 영향 질문 (26.12.17) ──
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("주문번호 형식이 바뀌면 어느 팀이 고쳐야 해?", True),
+        ("TB_REVIEW 내용 길이를 2000자로 늘리면 누구한테 알려야 해?", True),
+        ("세션 만료를 1시간으로 하면 우리 팀 영향 있어?", True),
+        ("주문번호 형식 바뀐 거 우리 팀 영향 있어?", False),  # 이미 일어난 변경
+        ("배송비 바뀌면 얼마야?", False),  # 영향을 묻지 않음
+    ],
+)
+def test_is_hypothetical(question, expected):
+    assert nodes.is_hypothetical(question) is expected
+
+
+def test_after_intent_sends_hypothetical_impact_to_search():
+    assert after_intent({"intent": "impact", "hypothetical": True}) == "rewrite_query"
+
+
+def test_hypothetical_queries_and_best_per_document():
+    assert nodes.hypothetical_queries({"question": "q", "tool_args": {"topic_terms": ["주문번호", "ORD_NO"]}}) == [
+        "주문번호 ORD_NO", "주문번호", "ORD_NO"]
+    assert nodes.hypothetical_queries({"question": "q", "tool_args": {}}) == ["q"]
+    a = {"document_name": "A", "rerank_score": 1.0, "text": "a1"}
+    a2 = {"document_name": "A", "rerank_score": 3.0, "text": "a2"}
+    b = {"document_name": "B", "rerank_score": 2.0, "text": "b"}
+    low = {"document_name": "C", "rerank_score": -3.0, "text": "c"}
+    assert nodes.best_per_document([[a, b], [a2, low]], 6) == [a2, b]
+
+
+@pytest.fixture
+def hypothetical(monkeypatch, tools):
+    """가정형 검색이 쓰는 소유 팀·팀 목록·볼 수 없는 문서 수."""
+    state = {"hidden": 0}
+
+    async def head_owner_teams(db, user, project_id, team_id, version_ids):
+        return {1: "주문·결제", 2: "QA"}
+
+    async def project_teams(db, project_id):
+        return [{"name": "주문·결제", "description": "주문·결제 API", "keywords": ["주문"]},
+                {"name": "QA", "description": "테스트케이스", "keywords": ["테스트"]}]
+
+    async def count_hidden_heads(db, project_id, team_id):
+        return state["hidden"]
+
+    async def list_head_documents(db, user, project_id):
+        head = lambda name, team: (None, SimpleNamespace(name=name), team, "담당", False)
+        return [head("인터페이스정의서.docx", "주문·결제"), head("테스트케이스.xlsx", "QA")]
+
+    monkeypatch.setattr(nodes.queries, "head_owner_teams", head_owner_teams)
+    monkeypatch.setattr(nodes.doc_repo, "list_head_documents", list_head_documents)
+    monkeypatch.setattr(nodes.queries, "project_teams", project_teams)
+    monkeypatch.setattr(nodes.queries, "count_hidden_heads", count_hidden_heads)
+    tools["hits"] = [
+        {**_hit(1, "IF-008 주문번호 ORD_NO VARCHAR(20)", score=2.0), "version_id": 1,
+         "document_name": "인터페이스정의서.docx"},
+        {**_hit(2, "TC-020 주문번호 형식 검증", score=1.0), "version_id": 2, "document_name": "테스트케이스.xlsx"},
+    ]
+    return state
+
+
+@pytest.mark.asyncio
+async def test_hypothetical_impact_answers_from_documents_with_owner_teams(route, member, tools, hypothetical):
+    route["output"] = RouteOutput(standalone_question="주문번호 형식이 바뀌면 어느 팀이 고쳐야 해?", intent="impact",
+                                  document_name=None, period=None, team=None, topic_terms=["주문번호"],
+                                  hypothetical=True)
+    route["answers"] = [AnswerOutput(answer="추정했어요. 주문·결제: IF-008 [1]\nQA: TC-020 [2]", insufficient=False)]
+    hypothetical["hidden"] = 2
+    result = await run("주문번호 형식이 바뀌면 어느 팀이 고쳐야 해?")
+    assert tools["calls"] == []  # 승인 기록(도구)은 부르지 않는다
+    assert tools["searches"] == ["주문번호"]
+    assert route["answer_calls"][0]["mode"] == "hypothetical_impact"
+    materials = route["answer_calls"][0]["materials"]
+    assert materials[0]["content"].startswith("소유 팀: 주문·결제\n")
+    assert materials[-1]["doc"] == "프로젝트 팀 구성" and "QA: 테스트케이스" in materials[-1]["content"]
+    assert result["verified"] and result["answer"].endswith("볼 수 없는 팀 내부 문서 2개는 추정에서 빠졌어요.")
+
+
+@pytest.mark.asyncio
+async def test_hypothetical_impact_without_documents_says_cannot_estimate(route, member, tools, hypothetical):
+    route["output"] = RouteOutput(standalone_question="리뷰 사진 개수 늘리면 누구한테 알려야 해?", intent="impact",
+                                  document_name=None, period=None, team=None, topic_terms=["리뷰 사진"],
+                                  hypothetical=True)
+    tools["hits"] = [_hit(9, "관련 없음", score=-3.0)]
+    result = await run("리뷰 사진 개수 늘리면 누구한테 알려야 해?")
+    assert route["answer_calls"] == [] and result["sources"] == []
+    assert "'리뷰 사진'을 쓰는 곳도 찾지 못해" in result["answer"]
+
+
+@pytest.mark.asyncio
+async def test_hypothetical_rule_route_lists_documents_and_owner_teams(route, member, tools, hypothetical):
+    result = await run("IF-008 응답 항목 바뀌면 누가 고쳐야 해?")  # LLM 없음: 키워드 규칙
+    assert result["intent"] == "impact" and result["hypothetical"] and tools["calls"] == []
+    assert tools["searches"] == ["IF-008"]
+    assert "1. 주문·결제 — 인터페이스정의서.docx" in result["answer"] and result["answer_source"] == "rule"
+
+
+@pytest.mark.asyncio
+async def test_classifier_hypothetical_flag_is_corrected_by_keywords(route, member, tools, hypothetical):
+    # LLM이 가정형을 놓쳐도 표현이 분명하면 가정형으로 본다
+    route["output"] = RouteOutput(standalone_question="장바구니 최대 개수 바뀌면 QA 테스트케이스 바꿔야 해?",
+                                  intent="impact", document_name=None, period=None, team=None,
+                                  topic_terms=["장바구니"], hypothetical=False)
+    result = await run("장바구니 최대 개수 바뀌면 QA 테스트케이스 바꿔야 해?")
+    assert result["hypothetical"] and tools["calls"] == []
+
+
+# ── 영향 질문 개선 (26.12.17) ──
+
+@pytest.mark.parametrize(
+    ("intent", "args", "question", "history", "expected"),
+    [
+        ("impact", {}, "이 변경이 우리 팀에 영향 있어?", False, True),
+        ("impact", {}, "이 변경 우리 팀이 봐야 돼?", False, True),
+        ("impact", {}, "이 변경 우리 팀이 봐야 돼?", True, False),  # 앞 대화가 있으면 분류가 채운다
+        ("impact", {"topic_terms": ["배송비"]}, "이 배송비 변경 영향 있어?", False, False),
+        ("impact", {}, "이번 배송비 정책 변경 영향 있어?", False, False),
+        ("doc_qa", {}, "이 문서 내용 알려줘", False, False),
+    ],
+)
+def test_needs_clarification(intent, args, question, history, expected):
+    assert nodes.needs_clarification(intent, args, question, history) is expected
+
+
+@pytest.mark.asyncio
+async def test_deictic_impact_question_asks_back(route, member, tools):
+    route["output"] = RouteOutput(standalone_question="이 변경 우리 팀이 봐야 돼?", intent="impact",
+                                  document_name=None, period=None, team=None)
+    result = await run("이 변경 우리 팀이 봐야 돼?")
+    assert result["answer"] == nodes.CLARIFY_ANSWER and tools["calls"] == []
+
+
+@pytest.mark.asyncio
+async def test_already_approved_change_is_not_hypothetical(route, member, tools):
+    route["output"] = RouteOutput(standalone_question="비밀번호 10자 변경 우리 팀도 작업해야 돼?", intent="impact",
+                                  document_name=None, period=None, team=None, topic_terms=["비밀번호"],
+                                  hypothetical=True)  # LLM이 잘못 판단해도 조건 표현이 없으면 가정형이 아니다
+    result = await run("비밀번호 10자 변경 우리 팀도 작업해야 돼?")
+    assert not result["hypothetical"] and tools["calls"][0][0] == "impact"
+
+
+@pytest.mark.asyncio
+async def test_impact_with_topic_adds_document_passages_with_owner_team(route, member, tools, monkeypatch):
+    async def head_owner_teams(db, user, project_id, team_id, version_ids):
+        return {1: "주문·결제"}
+
+    monkeypatch.setattr(nodes.queries, "head_owner_teams", head_owner_teams)
+    tools["hits"] = [{**_hit(1, "BR-02 배송비는 3,000원이다.", score=1.0), "version_id": 1}]
+    route["output"] = RouteOutput(standalone_question="배송비 바뀐 거 우리 팀 영향 있어?", intent="impact",
+                                  document_name=None, period=None, team=None, topic_terms=["배송비"])
+    route["answers"] = [AnswerOutput(answer="우리 팀이 대상이에요 [1]. BR-02 배송비를 확인하세요 [2].",
+                                     insufficient=False)]
+    result = await run("배송비 바뀐 거 우리 팀 영향 있어?")
+    assert tools["searches"] == ["배송비"]  # 주제어로 문서 문단을 찾는다
+    materials = route["answer_calls"][0]["materials"]
+    assert materials[0]["section"] == "impact" and materials[1]["content"].startswith("소유 팀: 주문·결제\n")
+    assert result["verified"] and len(result["sources"]) == 2
+
+
+
+def test_with_lead_pins_verdict_once():
+    lead = "우리 팀(QA)은 관련 승인 변경 1건 중 1건의 영향 대상입니다."
+    assert nodes.with_lead(lead, "TC-024를 고치세요 [1].") == f"{lead} TC-024를 고치세요 [1]."
+    assert nodes.with_lead(lead, f"{lead} TC-024를 고치세요 [1].").count("영향 대상입니다") == 1
+    assert nodes.with_lead(None, "답") == "답"
+
+
+@pytest.mark.asyncio
+async def test_impact_answer_starts_with_tool_lead(route, member, tools, monkeypatch):
+    lead = "우리 팀(QA)은 관련 승인 변경 1건 중 1건의 영향 대상입니다 (요구사항정의서 HEAD v2)."
+
+    async def impact(db, user, project_id, team_id, args):
+        tools["calls"].append(("impact", team_id, args))
+        return ToolResult(items=[{"version_id": 7}], sources=[{"doc": "요구사항정의서", "version": "HEAD v2",
+                                                                "section": "영향"}],
+                          text=f"{lead}\n'배송비' 관련 승인된 변경 1건 [1]", lead=lead)
+
+    monkeypatch.setitem(nodes.TOOLS, "impact", impact)
+    route["output"] = RouteOutput(standalone_question="배송비 바뀐 거 우리 팀 영향 있어?", intent="impact",
+                                  document_name=None, period=None, team=None)
+    route["answers"] = [AnswerOutput(answer="요구사항정의서 변경 때문이에요 [1].", insufficient=False)]
+    result = await run("배송비 바뀐 거 우리 팀 영향 있어?")
+    assert result["answer"].startswith(lead) and result["verified"]
+    assert route["answer_calls"][0]["lead"] == lead
+    assert tools["calls"][0][2].question == "배송비 바뀐 거 우리 팀 영향 있어?"
