@@ -809,6 +809,28 @@ def _impact_ready(record: dict) -> tuple[bool, bool]:
     return impact.get("summaryReady", done) is True, impact.get("teamsReady", done) is True
 
 
+# 과거 기록(다음 판정의 past_decisions)에 보여 줄 변경 문장 길이. 판정팀 합의: 근거 행 원문, 없으면 첫 변경 행, 200자
+CHANGE_TEXT_CHARS = 200
+
+
+def _judged_rows(record: dict) -> list[dict]:
+    """판정에 넣은 변경 행 (워커 impact._rows와 같은 순서, 노이즈 행 제외 → 근거 번호 no는 이 목록의 1부터).
+    새 문서는 분석 작업이 넣어 둔 new_document_rows. 그것도 없으면(배포 전 기록) 빈 목록."""
+    rows = list(record.get("result", {}).get("changes") or [])
+    if not rows and not record.get("head"):
+        rows = list(record.get("new_document_rows") or [])
+    return [row for row in rows if not row.get("노이즈")]
+
+
+def _change_text(row: dict) -> str:
+    """변경 행 한 줄 → "위치 항목: 바뀐 뒤 글" (삭제면 바뀌기 전 글). 관련 문단 검색 질문(worker change_queries)과 같은 형식이라
+    이번 변경 행과 같은 모양으로 유사도를 잰다. 행은 마스킹된 문서에서 나온 것이다."""
+    label = " ".join(str(row.get(key) or "") for key in ("위치", "항목")).strip()
+    body = str(row.get("이후 값") or row.get("이전 값") or "")
+    text = f"{label}: {body}" if label and body else (label or body)
+    return text.strip()[:CHANGE_TEXT_CHARS]
+
+
 def _team_impact_rows(
     record: dict,
     version_id: int,
@@ -826,6 +848,7 @@ def _team_impact_rows(
     if not judge.get("teams") or not judge.get("model"):
         return []
     locations = judge.get("change_locations") or {}
+    judged_rows = _judged_rows(record)
     judged_at = judge.get("judged_at")
     now = datetime.now(UTC)
     rows = []
@@ -838,6 +861,11 @@ def _team_impact_rows(
         evidence["change_locations"] = {
             str(no): locations[str(no)] for no in evidence.get("change_nos", []) if str(no) in locations
         }
+        # 과거 기록용 변경 문장: 첫 근거 행, 근거가 없으면('추가' 기록은 AI가 '없음'이라 비어 있다) 첫 변경 행
+        cited = [no for no in evidence.get("change_nos", []) if 1 <= no <= len(judged_rows)]
+        source = judged_rows[cited[0] - 1] if cited else (judged_rows[0] if judged_rows else None)
+        if source is not None and (text := _change_text(source)):
+            evidence["change_text"] = text
         rows.append(VersionTeamImpact(
             version_id=version_id,
             project_team_id=team_id,
