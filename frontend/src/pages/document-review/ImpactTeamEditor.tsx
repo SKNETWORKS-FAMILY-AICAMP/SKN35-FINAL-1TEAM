@@ -19,6 +19,8 @@ function ImpactTeamEditor({ review, onNotify }: ImpactTeamEditorProps) {
   const [selected, setSelected] = useState<string[]>(current)
   const [reason, setReason] = useState('')
   const [error, setError] = useState('')
+  // 영향 팀을 모두 빼면 승인해도 어느 팀에도 알림이 가지 않는다. 실수로 다 빼는 일이 없게 한 번 더 확인한다
+  const [confirmingNone, setConfirmingNone] = useState(false)
 
   const allTeams = [
     ...current,
@@ -30,6 +32,7 @@ function ImpactTeamEditor({ review, onNotify }: ImpactTeamEditorProps) {
   const save = useMutation({
     mutationFn: () => updateImpactTeams(review.approvalId, selected, reason.trim()),
     onSuccess: () => {
+      setConfirmingNone(false)
       // 실서버는 버전 상세(['documents','versions',…]), 목업은 review 조회를 다시 받는다
       queryClient.invalidateQueries({ queryKey: ['documents'] })
       setReason('')
@@ -38,8 +41,18 @@ function ImpactTeamEditor({ review, onNotify }: ImpactTeamEditorProps) {
     onError: (err) => setError(errorMessage(err, '영향 팀을 저장하지 못했습니다.')),
   })
 
-  const toggle = (name: string) =>
+  const toggle = (name: string) => {
+    setConfirmingNone(false)
     setSelected((prev) => (prev.includes(name) ? prev.filter((n) => n !== name) : [...prev, name]))
+  }
+
+  const submit = () => {
+    if (selected.length === 0 && !confirmingNone) {
+      setConfirmingNone(true)
+      return
+    }
+    save.mutate()
+  }
 
   return (
     <div className="mt-5 rounded-md border border-background-700/70 bg-background-900/40 p-4">
@@ -79,19 +92,51 @@ function ImpactTeamEditor({ review, onNotify }: ImpactTeamEditorProps) {
           />
           <button
             type="button"
-            onClick={() => save.mutate()}
-            disabled={save.isPending}
+            onClick={submit}
+            disabled={save.isPending || confirmingNone}
             className="h-9 cursor-pointer whitespace-nowrap rounded-md bg-foreground-50 px-4 text-small font-medium text-background-950 transition hover:bg-foreground-100 disabled:cursor-default disabled:opacity-60"
           >
             영향 팀 저장
           </button>
           <button
             type="button"
-            onClick={() => setSelected(current)}
+            onClick={() => {
+              setConfirmingNone(false)
+              setSelected(current)
+            }}
             className="h-9 cursor-pointer whitespace-nowrap rounded-md px-3 text-small text-foreground-400 transition hover:text-foreground-100"
           >
             되돌리기
           </button>
+        </div>
+      )}
+      {changed && confirmingNone && (
+        <div
+          role="alertdialog"
+          aria-label="영향 팀 없음 확인"
+          className="mt-3 rounded-md border border-amber-500/30 bg-amber-500/10 p-3"
+        >
+          <p className="text-small text-amber-200">
+            <i className="ri-error-warning-line mr-1" />
+            영향 팀을 모두 뺐습니다. 승인해도 어느 팀에도 변경 알림이 가지 않습니다.
+          </p>
+          <div className="mt-2 flex gap-2">
+            <button
+              type="button"
+              onClick={() => save.mutate()}
+              disabled={save.isPending}
+              className="h-8 cursor-pointer whitespace-nowrap rounded-md bg-amber-400/90 px-3 text-small font-medium text-background-950 transition hover:bg-amber-300 disabled:cursor-default disabled:opacity-60"
+            >
+              알림 없이 저장
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmingNone(false)}
+              className="h-8 cursor-pointer whitespace-nowrap rounded-md px-3 text-small text-foreground-400 transition hover:text-foreground-100"
+            >
+              취소
+            </button>
+          </div>
         </div>
       )}
       {error && <p className="mt-2 text-small text-red-300">{error}</p>}
