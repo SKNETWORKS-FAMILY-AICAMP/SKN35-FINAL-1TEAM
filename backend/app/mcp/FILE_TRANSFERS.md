@@ -30,10 +30,14 @@
 | `get_document_upload_options` | `project_id` | `documents:upload` | 업로드 필수 인자·제한과 웹 후속 단계의 팀·승인자·문서 선택지 |
 | `list_documents` | `project_id` | `documents:read` | 열람 가능한 HEAD 문서 목록 |
 | `list_pending_approval_requests` | 선택 `project_id` | `documents:read` | 본인에게 지정된 승인 대기 문서와 상세 조회용 DB version_id |
+| `list_my_approval_requests` | 선택 `project_id`, `document_name`, `status`, `limit` | `documents:read` | 본인이 제출한 요청의 승인·대기·반려·취소 상태, 승인권자·반려 사유 직접 조회 |
 | `get_document_version_detail` | `version_id` | `documents:read` | 저장된 제출본 상세·승인 상태·요약·변경 전후·덮어쓰기 경고 |
 | `upload_document` | `project_id`, `file`, 선택 `filename`, `analysis` | `documents:upload` | 검사·저장 후 분석 시작 또는 부족한 인자 안내 |
 | `analyze_uploaded_document` | `project_id`, `upload_id`, 선택 `analysis` | `documents:upload` | 재업로드 없이 분석 재개·기존 분석 재사용 |
 | `get_document_analysis` | `analysis_id`, 선택 `wait_seconds`(0~20, 기본 10) | `documents:upload` | 진행 상태·변경 분석·영향 팀·3줄 요약·실패 사유 |
+| `ask_head_documents` | `project_id`, `question` | `search:read` + `documents:read` | HEAD RAG 질의응답·근거 검증·인용 발췌문 ([검색 가이드](RAG_SEARCH.md)) |
+| `approve_document` | `approval_id` | `documents:approve` | 지정 승인권자의 승인·HEAD 반영·결과 및 영향 팀 알림 |
+| `reject_document` | `approval_id`, `reject_reason` | `documents:approve` | 지정 승인권자의 사유 필수 반려·결과 알림 |
 | `request_document_approval` | `analysis_id`, `teams`, 선택 `exclude_reason`, `summary_override` | `documents:submit` | 승인 요청·지정 승인권자 알림 또는 기존 정책에 따른 즉시 반영 |
 | `download_document` | `version_id` | `documents:read` | 다운로드 URL·만료 시각·resource_link |
 
@@ -142,6 +146,25 @@ MCP 인증 사용자와 같은 서비스 함수를 사용한다. 웹의 처리 �
 이미 시작한 분석의 조건을 바꾸면 409를 반환한다. 결과 조회는 작업을 다시 등록하지 않는다.
 실행에는 기존 Celery 분석·파싱·기본 큐 워커와 Redis가 필요하다.
 요약·판정 LLM이 설정되지 않거나 실패한 경우 빈 요약/대체 팀 목록을 전체 성공으로 처리하지 않는다.
+
+## 승인권자의 승인·반려
+
+사용자가 승인 또는 반려를 명시적으로 지시하면 목록의 `approval_id`로 아래 도구를 호출한다.
+`version_id`나 임시 `analysis_id`와 혼동하지 않는다. 먼저 `get_document_version_detail`로
+제출본·변경점·덮어쓰기 경고를 확인하고 반려 사유가 없으면 사용자에게 묻는다.
+
+```json
+{"name": "approve_document", "arguments": {"approval_id": 20}}
+{"name": "reject_document", "arguments": {"approval_id": 20, "reject_reason": "요구사항 누락을 보완해주세요."}}
+```
+
+두 도구는 `documents:approve` 권한이 필요하다. 기존 연결은 이 권한을 포함하여 OAuth로
+재연결해야 하며 클라이언트의 등록된 허용 scope에도 포함되어야 한다.
+웹 승인·반려 서비스의 지정 승인권자·회사·현재 역할·소속 검사, 잠금, 파일 처리 및 알림을
+그대로 사용한다. 승인은 새 HEAD와 버전 번호를 반영하고 반려는 기존 HEAD를 유지한다.
+감사 로그는 `APPROVE`/`REJECT`, `channel=MCP`로 기록한다.
+공백뿐인 반려 사유는 400, 권한 부족은 403, 없는 요청은 404,
+이미 승인·반려·취소된 요청의 재처리는 409를 반환한다. 재시도로 알림과 감사 로그를 중복 생성하지 않는다.
 
 ## 지정 승인권자에게 승인 요청
 
