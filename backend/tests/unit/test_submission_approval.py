@@ -899,13 +899,37 @@ async def test_pending_analysis_is_scoped_to_participants_and_owner_team(env, us
 
 
 @pytest.mark.asyncio
-async def test_team_private_analysis_stays_private_after_approval(env):
+@pytest.mark.parametrize("legacy_target", [False, True])
+async def test_team_private_analysis_stays_private_after_approval(env, monkeypatch, legacy_target):
     started = await analyzed(env, 3, 101, 10, document_grade=DocumentGrade.TEAM_PRIVATE)
-    response = await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
+    await _set_impact(env, started.version_id, summaryReady=True, teamsReady=False)
+    body = ApprovalRequest(teams=["team 20"] if legacy_target else [], excludeReason="", summaryOverride="요약")
+    response = await service.request_document_approval(env.db, started.version_id, body, env.user(3))
+    version = env.session.get(DocumentVersion, response.version_id)
+    assert version.analysis_metadata["notification_targets"]["team_ids"] == []
+    updated = await service.update_approval_impact_teams(
+        env.db, response.approval_id, ImpactTeamsUpdateRequest(teams=["team 20"]), env.user(1),
+    )
+    assert updated.teams == []
+    if legacy_target:
+        version.analysis_metadata = {
+            **version.analysis_metadata,
+            "notification_targets": {"project_id": 1, "team_ids": [20], "summary": "요약"},
+        }
+        env.session.commit()
+    sender = AsyncMock(return_value=1)
+    monkeypatch.setattr(notification_service.manager, "send_to_user", sender)
     await service.approve_document(env.db, response.approval_id, env.user(1))
+    events = [(call.args[0], call.args[1]["data"]["type"])
+              for call in sender.await_args_list if call.args[1]["type"] == "notification"]
+    assert set(events) == {(2, "APPROVAL_RESULT"), (3, "APPROVAL_RESULT")}
+    assert len(events) == 2
+    assert version.analysis_metadata["notification_targets"]["team_ids"] == []
     with pytest.raises(ForbiddenError):
         await service.get_version_analysis(env.db, response.version_id, env.user(4))
-    assert (await service.get_version_analysis(env.db, response.version_id, env.user(1))).approval_status == ApprovalStatus.APPROVED
+    detail = await service.get_version_analysis(env.db, response.version_id, env.user(1))
+    assert detail.approval_status == ApprovalStatus.APPROVED
+    assert detail.impact_teams == [] and detail.impact_target_teams == []
 
 
 @pytest.mark.asyncio

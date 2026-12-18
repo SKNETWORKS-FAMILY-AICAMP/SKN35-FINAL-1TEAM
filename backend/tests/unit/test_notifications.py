@@ -9,7 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user
-from app.core.enums import YN, ApprovalMode, ApprovalStatus, NotificationType
+from app.core.enums import YN, ApprovalMode, ApprovalStatus, DocumentGrade, NotificationType
 from app.core.exceptions import (
     AppError,
     NotFoundError,
@@ -442,7 +442,9 @@ async def test_bulk_impact_notifications_filter_project_team_and_deleted_users(
     targets = ImpactNotificationTargets(
         project_id=1, team_ids=[1, 1, 999], summary="요약"
     )
-    version = SimpleNamespace(name="설계서", project_team_id=None)
+    version = SimpleNamespace(
+        name="설계서", project_team_id=None, document_grade=DocumentGrade.PROJECT_PRIVATE
+    )
     deliveries = await service.create_impact_notifications(
         database, approval, version, targets
     )

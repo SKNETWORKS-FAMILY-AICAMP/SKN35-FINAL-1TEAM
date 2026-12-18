@@ -117,6 +117,7 @@ function TeamsLoading() {
 interface ReviewStepProps {
   analysis: VersionAnalysis
   isNewDocument: boolean
+  teamPrivate: boolean
   impact: ImpactSuggestion | undefined
   impactError: boolean
   approvalMode: ApprovalMode
@@ -183,6 +184,7 @@ function JudgeFailedNotice({
 function ReviewStep({
   analysis,
   isNewDocument,
+  teamPrivate,
   impact,
   impactError,
   approvalMode,
@@ -206,15 +208,15 @@ function ReviewStep({
   const summaryPending = impact != null && !impact.summaryReady
   // 요약 작업이 끝났는데 문장이 없으면 (검증 실패 등) 바뀐 문단 원문을 대신 보여 준다
   const summaryMissing = impact != null && impact.summaryReady && impact.summary.length === 0
-  const teamsPending = impact != null && !impact.teamsReady
-  const teams = editedTeams ?? impact?.impactTeams ?? []
+  const teamsPending = !teamPrivate && impact != null && !impact.teamsReady
+  const teams = teamPrivate ? [] : (editedTeams ?? impact?.impactTeams ?? [])
   const rows = analysis.changes
   // 표지·개정 이력 변경 (작성자·문서 버전 등). 판정·요약에는 안 쓰지만 제출자가 보도록 따로 보여 준다
   const meta = analysis.view?.meta ?? []
 
   const included = teams.filter((t) => t.checked)
   const excluded = teams.filter((t) => !t.checked)
-  const judgeError = impact?.teamsReady ? (impact.teamsError ?? null) : null
+  const judgeError = !teamPrivate && impact?.teamsReady ? (impact.teamsError ?? null) : null
   // AI 판단(영향 있음/없음)은 체크와 따로 본다. 체크는 제출자가 바꿀 수 있어서 판정 원본(impact.impactTeams)을 기준으로 한다.
   // 판정 실패면 AI 판단이 없다 (undefined)
   const aiAffected = new Map(
@@ -315,7 +317,7 @@ function ReviewStep({
             )}
           </div>
 
-          <div className="panel p-4 md:p-5">
+          {!teamPrivate && <div className="panel p-4 md:p-5">
             <h2 className="text-subtitle font-semibold text-foreground-50">영향 팀 확인</h2>
             {judgeError && (
               <JudgeFailedNotice
@@ -439,7 +441,7 @@ function ReviewStep({
                 <span>영향 받는 팀이 없습니다. 다른 팀에 알림을 보내지 않고 진행합니다.</span>
               </label>
             )}
-          </div>
+          </div>}
         </section>
 
         <aside className="space-y-3">
@@ -570,7 +572,9 @@ function ReviewStep({
                 : approvalMode === 'self'
                   ? '본인 승인: PM·PL은 자기 문서를 바로 승인합니다. 감사 로그에 "자기 승인"으로 남습니다.'
                   : approvalMode === 'skip'
-                    ? '승인 생략 문서라 승인 없이 반영됩니다. 영향 팀 알림은 똑같이 갑니다.'
+                    ? teamPrivate
+                      ? '승인 생략 문서라 바로 반영되며 소유 팀에 알림이 갑니다.'
+                      : '승인 생략 문서라 승인 없이 반영됩니다. 영향 팀 알림은 똑같이 갑니다.'
                     : `승인자: ${approverName}. 제출 뒤에도 승인권자를 바꾸거나 제출을 취소할 수 있습니다.`}
             </p>
             <button

@@ -1041,11 +1041,12 @@ async def request_document_approval(
                 approval_mode=approval.approval_mode,
             )
         else:
+            team_private = record["document_grade"] == DocumentGrade.TEAM_PRIVATE
             # 판정·요약이 끝나기 전에 보내면 영향 팀 0개·빈 요약으로 확정된다. 경미한 변경은 둘 다 쓰지 않는다.
             # 요약은 제출자가 직접 작성했으면 기다리지 않는다 (재시도 경로는 이미 확정된 제출이라 검사하지 않는다)
             if not _is_minor(record):
                 summary_ready, teams_ready = _impact_ready(record)
-                if not teams_ready:
+                if not team_private and not teams_ready:
                     raise ConflictError("영향 팀 판정이 끝난 뒤 승인 요청을 보내주세요.")
                 if not summary_ready and not body.summaryOverride.strip():
                     raise ConflictError(
@@ -1053,7 +1054,8 @@ async def request_document_approval(
                     )
                 # 판정이 실패했으면 AI 제안이 없다. 팀 0개는 제출자가 '영향 팀 없음'을 직접 확인했을 때만 받는다
                 if (
-                    (record.get("impact") or {}).get("teamsError")
+                    not team_private
+                    and (record.get("impact") or {}).get("teamsError")
                     and not body.teams
                     and not body.confirmNoImpact
                 ):
@@ -1106,7 +1108,7 @@ async def request_document_approval(
                 team_ids=[
                     team.project_team_id
                     for team in teams
-                    if team.name in body.teams
+                    if not team_private and team.name in body.teams
                     and team.project_team_id != record["project_team_id"]
                 ],
                 summary="\n".join(_final_summary(record, body)),
@@ -1148,7 +1150,7 @@ async def request_document_approval(
                 },
             )
             # AI 판정과 제출자의 최종 선택을 팀마다 남긴다 (추가/제외 기록 → 다음 판정의 과거 기록)
-            if not _is_minor(record):
+            if not _is_minor(record) and not team_private:
                 await doc_repo.add_team_impacts(
                     db,
                     _team_impact_rows(
@@ -1695,7 +1697,11 @@ async def update_approval_impact_teams(
             raise AppError("프로젝트의 영향 팀을 중복 없이 선택해주세요.")
         targets = notification_service.load_impact_targets(version, document.project_id)
         before = set(targets.team_ids)
-        selected = [name for name in body.teams if by_name[name] != version.project_team_id]
+        selected = [
+            name for name in body.teams
+            if version.document_grade != DocumentGrade.TEAM_PRIVATE
+            and by_name[name] != version.project_team_id
+        ]
         after = {by_name[name] for name in selected}
         names = {team_id: name for name, team_id in by_name.items()}
 

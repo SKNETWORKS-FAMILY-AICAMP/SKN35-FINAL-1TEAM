@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.enums import ApprovalStatus, NotificationType
+from app.core.enums import ApprovalStatus, DocumentGrade, NotificationType
 from app.core.exceptions import ConflictError, NotFoundError
 from app.documents.models import DocumentApproval, DocumentVersion
 from app.notifications import repository
@@ -127,11 +127,13 @@ async def create_impact_notifications(
 
     owner_team_id = version.project_team_id
     # 이전에 제출된 승인 요청에 소유 팀이 들어 있어도 영향 팀으로 집계하지 않는다.
-    if owner_team_id in targets.team_ids:
+    impact_team_ids = [
+        team_id for team_id in targets.team_ids
+        if version.document_grade != DocumentGrade.TEAM_PRIVATE and team_id != owner_team_id
+    ]
+    if impact_team_ids != targets.team_ids:
         targets = targets.model_copy(
-            update={
-                "team_ids": [team_id for team_id in targets.team_ids if team_id != owner_team_id]
-            }
+            update={"team_ids": impact_team_ids}
         )
         version.analysis_metadata = {
             **(version.analysis_metadata or {}),
@@ -358,6 +360,8 @@ async def get_impact_target_names(
     db: AsyncSession, version: DocumentVersion, project_id: int
 ) -> list[str]:
     """알림 대상 영향 팀 이름 (확정 순서). 승인 전에도 읽는다 — 승인권자가 제출자가 고른 팀을 보고 바꾼다."""
+    if version.document_grade == DocumentGrade.TEAM_PRIVATE:
+        return []
     try:
         targets = load_impact_targets(version, project_id)
     except ConflictError:
