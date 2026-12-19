@@ -24,6 +24,12 @@ from app.core.exceptions import (
 from app.db import models  # noqa: F401
 from app.db.base import Base
 from app.db.session import get_db
+from app.documents import (
+    approval_state,
+    storage_service,
+    submission_service,
+    workflow_state,
+)
 from app.documents import service as document_service
 from app.documents.models import Document, DocumentApproval, DocumentVersion
 from app.notifications import repository, service
@@ -518,7 +524,7 @@ async def test_approver_can_still_decide_after_submitter_left(database):
     database.session.flush()
     approver = SimpleNamespace(user_id=22, company_id=1)
 
-    document, version, approval = await document_service._get_pending_approval(
+    document, version, approval = await approval_state.load_pending_approval(
         database, 1, approver
     )
     assert (document.document_id, version.version_id, approval.approval_id) == (1, 1, 1)
@@ -533,14 +539,14 @@ async def test_decision_commits_without_result_notification_when_submitter_left(
 
     from app.storage.local import LocalStorage
 
-    monkeypatch.setattr(document_service, "redis_client", FakeRedis(decode_responses=True))
-    monkeypatch.setattr(document_service.doc_repo, "lock_upload_submission", AsyncMock())
+    monkeypatch.setattr(workflow_state, "redis_client", FakeRedis(decode_responses=True))
+    monkeypatch.setattr(workflow_state.doc_repo, "lock_upload_submission", AsyncMock())
 
     storage = LocalStorage(tmp_path)
     source = tmp_path / "company_1/temp/document.txt"
     source.parent.mkdir(parents=True)
     source.write_text("content", encoding="utf-8")
-    monkeypatch.setattr(document_service, "get_storage", lambda: storage)
+    monkeypatch.setattr(storage_service, "get_storage", lambda: storage)
     document = SimpleNamespace(document_id=1, project_id=1, head_version_id=None)
     version = SimpleNamespace(
         version_id=1, base_version_id=None, name="설계서",
@@ -549,14 +555,14 @@ async def test_decision_commits_without_result_notification_when_submitter_left(
     )
     approval = SimpleNamespace(approval_id=8, status=ApprovalStatus.PENDING)
     monkeypatch.setattr(
-        document_service, "_get_pending_approval",
+        approval_state, "load_pending_approval",
         AsyncMock(return_value=(document, version, approval)),
     )
-    monkeypatch.setattr(document_service.doc_repo, "next_version_number", AsyncMock(return_value=1))
+    monkeypatch.setattr(workflow_state.doc_repo, "next_version_number", AsyncMock(return_value=1))
     monkeypatch.setattr(service, "create_decision_notification", AsyncMock(return_value=None))
     monkeypatch.setattr(service, "create_impact_notifications", AsyncMock(return_value=[]))
     monkeypatch.setattr(service, "close_approval_request", AsyncMock(return_value=[]))
-    monkeypatch.setattr(document_service, "_send_task", AsyncMock())
+    monkeypatch.setattr(workflow_state, "send_task", AsyncMock())
     sent = AsyncMock()
     monkeypatch.setattr(service.manager, "send_to_user", sent)
     db = SimpleNamespace(flush=AsyncMock(), commit=AsyncMock(), rollback=AsyncMock())
@@ -586,15 +592,15 @@ async def test_decision_transaction_order_and_file_recovery(
 
     from app.storage.local import LocalStorage
 
-    monkeypatch.setattr(document_service, "redis_client", FakeRedis(decode_responses=True))
-    monkeypatch.setattr(document_service.doc_repo, "lock_upload_submission", AsyncMock())
+    monkeypatch.setattr(workflow_state, "redis_client", FakeRedis(decode_responses=True))
+    monkeypatch.setattr(workflow_state.doc_repo, "lock_upload_submission", AsyncMock())
 
     storage = LocalStorage(tmp_path)
     temp = tmp_path / "company_1/temp"
     temp.mkdir(parents=True)
     source = temp / "document.txt"
     source.write_text("content", encoding="utf-8")
-    monkeypatch.setattr(document_service, "get_storage", lambda: storage)
+    monkeypatch.setattr(storage_service, "get_storage", lambda: storage)
     document = SimpleNamespace(document_id=1, project_id=1, head_version_id=None)
     version = SimpleNamespace(
         version_id=1,
@@ -613,12 +619,12 @@ async def test_decision_transaction_order_and_file_recovery(
     )
     approval = SimpleNamespace(approval_id=8, status=ApprovalStatus.PENDING)
     monkeypatch.setattr(
-        document_service,
-        "_get_pending_approval",
+        approval_state,
+        "load_pending_approval",
         AsyncMock(return_value=(document, version, approval)),
     )
     monkeypatch.setattr(
-        document_service.doc_repo, "next_version_number", AsyncMock(return_value=1)
+        workflow_state.doc_repo, "next_version_number", AsyncMock(return_value=1)
     )
 
     async def create(*args):
@@ -644,7 +650,7 @@ async def test_decision_transaction_order_and_file_recovery(
     monkeypatch.setattr(service, "create_impact_notifications", impact)
     monkeypatch.setattr(service, "close_approval_request", AsyncMock(return_value=[]))
     monkeypatch.setattr(service.manager, "send_to_user", AsyncMock(side_effect=send))
-    monkeypatch.setattr(document_service, "_send_task", AsyncMock())
+    monkeypatch.setattr(workflow_state, "send_task", AsyncMock())
     db = SimpleNamespace(
         flush=AsyncMock(), commit=AsyncMock(side_effect=commit), rollback=AsyncMock()
     )
@@ -691,12 +697,12 @@ async def test_approval_request_notification_is_atomic_and_retry_does_not_duplic
     source = tmp_path / "company_1/temp/document.txt"
     source.parent.mkdir(parents=True)
     source.write_text("content", encoding="utf-8")
-    monkeypatch.setattr(document_service, "get_storage", lambda: storage)
-    monkeypatch.setattr(document_service, "_verify_file_hash", AsyncMock())
+    monkeypatch.setattr(storage_service, "get_storage", lambda: storage)
+    monkeypatch.setattr(storage_service, "verify_file_hash", AsyncMock())
     body = ApprovalRequest(teams=["team"], excludeReason="", summaryOverride="요약")
     record = {
         "result": {"version_id": 100, "status": "COMPLETED"},
-        "minor_policy_version": document_service.MINOR_POLICY_VERSION,
+        "minor_policy_version": submission_service.MINOR_POLICY_VERSION,
         "impact": {"impactTeams": [{"name": "team"}], "summaryReady": True, "teamsReady": True},
         "file_path": "company_1/temp/document.txt",
         "file_size": 7,
@@ -712,10 +718,10 @@ async def test_approval_request_notification_is_atomic_and_retry_does_not_duplic
         "approval_request": body.model_dump(),
     }
     monkeypatch.setattr(
-        document_service, "_load_owned_analysis", AsyncMock(return_value=record)
+        workflow_state, "load_owned_analysis", AsyncMock(return_value=record)
     )
     monkeypatch.setattr(
-        document_service, "_save_analysis", AsyncMock(return_value=True)
+        workflow_state, "save_analysis", AsyncMock(return_value=True)
     )
     document = SimpleNamespace(document_id=1, project_id=1, need_approval=YN.Y)
     version = SimpleNamespace(
@@ -730,16 +736,16 @@ async def test_approval_request_notification_is_atomic_and_retry_does_not_duplic
     member = SimpleNamespace(project_member_id=10)
     approver = SimpleNamespace(project_member_id=20)
     monkeypatch.setattr(
-        document_service,
-        "_validate_submission",
+        workflow_state,
+        "validate_submission",
         AsyncMock(return_value=(None, member, approver)),
     )
-    project_repo = document_service.project_repo
+    project_repo = workflow_state.project_repo
     monkeypatch.setattr(project_repo, "get_project_member", AsyncMock(return_value=member))
     monkeypatch.setattr(
         project_repo, "get_project_teams", AsyncMock(return_value=[SimpleNamespace(name="team", project_team_id=3)])
     )
-    repo = document_service.doc_repo
+    repo = workflow_state.doc_repo
     for name, value in {
         "lock_analysis_submission": None,
         "get_submission_by_path": (document, version, approval)

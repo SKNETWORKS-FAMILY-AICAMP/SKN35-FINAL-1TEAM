@@ -15,7 +15,7 @@ from sqlalchemy import JSON, func, select, text, update
 
 from app.core.enums import YN, ApprovalStatus, DocumentGrade
 from app.db.base import Base
-from app.documents import service
+from app.documents import service, storage_service, upload_service, workflow_state
 from app.documents.models import Document, DocumentApproval, DocumentVersion
 from app.mcp import attachments, transfers
 from app.mcp.tests.test_server import rpc
@@ -122,12 +122,12 @@ def files(connection, monkeypatch, tmp_path, request):
             "test-bucket", client=FakeS3Client(), kms_key_id="", require_versioning=True
         )
     storage.save(version.s3_path, io.BytesIO(b"Original document\n"))
-    monkeypatch.setattr(service, "get_storage", lambda: storage)
-    monkeypatch.setattr(service.settings, "STORAGE_BACKEND", request.param)
-    monkeypatch.setattr(service.settings, "CLAMAV_ENABLED", False)
-    monkeypatch.setattr(service, "_send_task", AsyncMock(return_value=True))
+    monkeypatch.setattr(storage_service, "get_storage", lambda: storage)
+    monkeypatch.setattr(storage_service.settings, "STORAGE_BACKEND", request.param)
+    monkeypatch.setattr(storage_service.settings, "CLAMAV_ENABLED", False)
+    monkeypatch.setattr(workflow_state, "send_task", AsyncMock(return_value=True))
     redis = FakeRedis(decode_responses=True)
-    monkeypatch.setattr(service, "redis_client", redis)
+    monkeypatch.setattr(workflow_state, "redis_client", redis)
     monkeypatch.setattr(transfers, "redis_client", redis)
     connection.token, connection.token_id = db.issue_token(
         scopes=[
@@ -268,7 +268,7 @@ def test_direct_upload_saves_exact_original_with_oauth_without_ticket(files, sou
         ("GET", "/file-test?sig=private-signature", {"Accept-Encoding": "identity"})
     ]
     assert all(item.closed for item in source.connections + source.responses)
-    service._send_task.assert_awaited_once()
+    workflow_state.send_task.assert_awaited_once()
 
 
 @pytest.mark.parametrize(
@@ -298,7 +298,7 @@ def test_attachment_rejection_reports_reason_before_download_or_storage(
     assert "original.txt" not in json.dumps(result)
     assert source.requests == []
     save.assert_not_awaited()
-    service._send_task.assert_not_awaited()
+    workflow_state.send_task.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -326,7 +326,7 @@ def test_attachment_from_configured_host_reaches_common_storage(
     ))
     with files.storage.open(record["storage_key"]) as path:
         assert path.read_bytes() == source.body
-    service._send_task.assert_awaited_once()
+    workflow_state.send_task.assert_awaited_once()
 
 
 @pytest.mark.parametrize(
@@ -410,7 +410,7 @@ def test_upload_options_use_web_permissions_and_real_ids(files, source):
     assert not result.get("isError"), result
     options = result["structuredContent"]
     assert options["upload"]["required_fields"] == ["project_id", "file"]
-    assert options["upload"]["max_file_size_bytes"] == service.MAX_FILE_SIZE
+    assert options["upload"]["max_file_size_bytes"] == upload_service.MAX_FILE_SIZE
     assert "pdf" in options["upload"]["allowed_extensions"]
     analysis = options["web_analysis"]
     assert analysis["available_via_mcp"] is True
@@ -528,7 +528,7 @@ def test_mcp_and_web_reject_files_through_the_same_guardrails(
         source.body = stream.getvalue()
     scanner = Mock()
     scanner.scan.return_value = "test-virus" if kind == "virus" else None
-    monkeypatch.setattr(service, "make_scanner", Mock(return_value=scanner))
+    monkeypatch.setattr(upload_service, "make_scanner", Mock(return_value=scanner))
     mcp = call(
         files.connection, "upload_document", project_id=10, file=source_ref(filename)
     )
@@ -543,7 +543,7 @@ def test_mcp_and_web_reject_files_through_the_same_guardrails(
     assert mcp["structuredContent"]["message"] == web.json()["detail"]
     assert scanner.scan.call_count == 2  # 각 경로에서 한 번씩만 검사한다.
     assert files.portal.call(files.redis.keys, "documents:upload:*") == []
-    service._send_task.assert_not_awaited()
+    workflow_state.send_task.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -604,7 +604,7 @@ def test_original_document_validation_still_applies(files, source, name, content
 def test_oversize_file_is_blocked_with_or_without_content_length(
     files, source, monkeypatch, content_length
 ):
-    monkeypatch.setattr(service, "MAX_FILE_SIZE", 4)
+    monkeypatch.setattr(upload_service, "MAX_FILE_SIZE", 4)
     source.body = b"12345"
     source.headers["content-length"] = content_length
     result = upload(files)

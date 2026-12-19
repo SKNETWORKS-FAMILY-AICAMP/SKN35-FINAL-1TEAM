@@ -38,7 +38,16 @@ from app.core.exceptions import (
 from app.db import models  # noqa: F401
 from app.db.base import Base
 from app.db.session import get_db
-from app.documents import service
+from app.documents import (
+    analysis_service,
+    approval_service,
+    approval_state,
+    service,
+    storage_service,
+    submission_service,
+    version_service,
+    workflow_state,
+)
 from app.documents.models import (
     Document,
     DocumentApproval,
@@ -133,11 +142,11 @@ async def env(sqlite_schema, monkeypatch, tmp_path, request):
             from app.storage.s3 import S3Storage
 
             storage = S3Storage("test-bucket", client=FakeS3Client(), kms_key_id="", require_versioning=True)
-        monkeypatch.setattr(service, "get_storage", lambda: storage)
-        monkeypatch.setattr(service.settings, "STORAGE_BACKEND", request.param)
-        monkeypatch.setattr(service.settings, "PII_MASK_KEY", "test-only-fixed-key")
+        monkeypatch.setattr(storage_service, "get_storage", lambda: storage)
+        monkeypatch.setattr(storage_service.settings, "STORAGE_BACKEND", request.param)
+        monkeypatch.setattr(storage_service.settings, "PII_MASK_KEY", "test-only-fixed-key")
         redis = FakeRedis(decode_responses=True)
-        monkeypatch.setattr(service, "redis_client", redis)
+        monkeypatch.setattr(workflow_state, "redis_client", redis)
         sent = []
 
         async def fake_send_task(name, *args):
@@ -145,15 +154,15 @@ async def env(sqlite_schema, monkeypatch, tmp_path, request):
             sent.append((name, args))
             return True
 
-        monkeypatch.setattr(service, "_send_task", fake_send_task)
-        unconnected_analysis = service._run_document_analysis
+        monkeypatch.setattr(workflow_state, "send_task", fake_send_task)
+        unconnected_analysis = analysis_service._run_document_analysis
 
         async def completed_analysis(record):
             """승인 흐름 테스트에서만 향후 연결될 파이프라인의 완료 결과를 주입한다."""
             assert record["file_path"].startswith("company_1/temp/")
             assert storage.exists(record["file_path"])
             changed = record["base_version_id"] is not None
-            record["minor_policy_version"] = service.MINOR_POLICY_VERSION
+            record["minor_policy_version"] = submission_service.MINOR_POLICY_VERSION
             return DocumentAnalysisResult.model_validate({
                 "version_id": 0, "status": "COMPLETED", "placeholder": False,
                 "parser": {"name": "test-parser", "version": "1"},
@@ -167,13 +176,13 @@ async def env(sqlite_schema, monkeypatch, tmp_path, request):
                 }]}], "skipped_after": 0} if changed else None,
             })
 
-        monkeypatch.setattr(service, "_run_document_analysis", completed_analysis)
+        monkeypatch.setattr(analysis_service, "_run_document_analysis", completed_analysis)
 
         async def finished_impact(record):
             """워커가 판정·요약을 다 채운 상태. 판정 중 거절은 해당 테스트에서 record["impact"]를 되돌려 확인한다."""
             return DocumentImpactResult(summaryReady=True, teamsReady=True, placeholder=False)
 
-        monkeypatch.setattr(service, "_judge_document_impact", finished_impact)
+        monkeypatch.setattr(analysis_service, "_judge_document_impact", finished_impact)
         yield SimpleNamespace(session=session, db=AsyncSessionAdapter(session), redis=redis,
                               user=lambda i: session.get(User, i), root=tmp_path, storage=storage,
                               unconnected_analysis=unconnected_analysis, sent=sent)
@@ -202,7 +211,7 @@ async def test_removed_member_cannot_read_or_submit_after_analysis(env):
     env.session.get(ProjectMember, 103).is_deleted = YN.Y
     env.session.commit()
 
-    assert not await service.doc_repo.list_head_documents(env.db, user, 1)
+    assert not await workflow_state.doc_repo.list_head_documents(env.db, user, 1)
     with pytest.raises(NotFoundError):
         await service.list_documents(env.db, user, 1)
     with pytest.raises(NotFoundError):
@@ -226,8 +235,8 @@ async def test_removed_pm_cannot_submit_or_approve(env):
     env.session.commit()
 
     project = env.session.get(Project, 1)
-    assert not service.can_upload(project, pm, None)
-    assert not service.can_approve(project, pm, env.session.get(ProjectMember, 103))
+    assert not workflow_state.can_upload(project, pm, None)
+    assert not workflow_state.can_approve(project, pm, env.session.get(ProjectMember, 103))
     with pytest.raises(ForbiddenError):
         await analyzed(env, 1, 101, None)
     with pytest.raises(NotFoundError):
@@ -249,11 +258,11 @@ async def test_deleted_team_excluded_from_submission_and_impact_but_history_surv
 
     with pytest.raises(NotFoundError):
         await analyzed(env, 1, 101, 10)
-    teams = await service.project_repo.get_project_teams(env.db, 1)
+    teams = await workflow_state.project_repo.get_project_teams(env.db, 1)
     assert [team.project_team_id for team in teams] == [20]
-    assert not await service.doc_repo.list_team_head_versions(env.db, 1)
+    assert not await workflow_state.doc_repo.list_team_head_versions(env.db, 1)
     assert await service.list_documents(env.db, env.user(1), 1)
-    detail = await service.doc_repo.get_version_detail(env.db, document.head_version_id)
+    detail = await workflow_state.doc_repo.get_version_detail(env.db, document.head_version_id)
     assert (detail.submitter, detail.approver, detail.team) == ("user 2", "user 1", "team 10")
 
 
@@ -375,10 +384,10 @@ async def test_immediate_approval_notifies_owner_and_impact_teams(env, monkeypat
 
 async def mark_minor(env, analysis_id, is_minor=True):
     """워커가 저장한 경미 판단을 흉내 낸다 (판단 규칙 자체는 test_minor_change.py)."""
-    record = json.loads(await env.redis.get(service._analysis_key(analysis_id)))
+    record = json.loads(await env.redis.get(workflow_state.analysis_key(analysis_id)))
     record["result"]["minor"] = {"is_minor": is_minor, "reason": "테스트", "typos": 0}
-    record["minor_policy_version"] = service.MINOR_POLICY_VERSION
-    await service._save_analysis(analysis_id, record)
+    record["minor_policy_version"] = submission_service.MINOR_POLICY_VERSION
+    await workflow_state.save_analysis(analysis_id, record)
 
 
 @pytest.mark.asyncio
@@ -438,7 +447,7 @@ async def upload_named(env, user_id, filename, content=b"Updated document conten
 async def test_upload_is_registered_for_cleanup_even_when_prepare_enqueue_fails(env, monkeypatch):
     from app.core.redis_keys import UPLOAD_REGISTRY, upload_key
 
-    monkeypatch.setattr(service, "_send_task", AsyncMock(return_value=False))
+    monkeypatch.setattr(workflow_state, "send_task", AsyncMock(return_value=False))
     uploaded = await upload_named(env, 3, "document.txt")
     record = json.loads(await env.redis.get(upload_key(uploaded.upload_id)))
     key = record["storage_key"]
@@ -554,7 +563,7 @@ def existing_document(env, *, team_id=10, skip=False):
     env.session.flush()
     env.session.add(DocumentApproval(version_id=version.version_id, to_user_id=101,
                                      from_user_id=102, status=ApprovalStatus.APPROVED,
-                                     decided_at=service.datetime.now(service.UTC)))
+                                     decided_at=approval_service.datetime.now(approval_service.UTC)))
     document.head_version_id = version.version_id
     env.session.commit()
     return document
@@ -577,7 +586,7 @@ async def test_head_soft_delete_preserves_storage_and_blocks_analysis_access(env
     assert all(env.storage.exists(key) for key in keys)
     assert document.head_version_id == published.version_id
     assert not await service.list_documents(env.db, env.user(2), 1)
-    assert not await service.doc_repo.list_team_head_versions(env.db, 1)
+    assert not await workflow_state.doc_repo.list_team_head_versions(env.db, 1)
     for version in versions:
         with pytest.raises(NotFoundError):
             await service.resolve_document_download(env.db, env.user(2), version_id=version.version_id)
@@ -609,9 +618,9 @@ async def test_pm_pl_self_approval_is_immediate(env, user_id, team_id):
     assert env.storage.exists(version.s3_path)
     assert version.s3_path.startswith("company_1/head/")
     # Redis 응답 유실 후에도 HEAD 경로와 무관하게 analysis_id로 같은 제출을 찾는다.
-    record = json.loads(await env.redis.get(service._analysis_key(started.version_id)))
+    record = json.loads(await env.redis.get(workflow_state.analysis_key(started.version_id)))
     record.pop("approval_response")
-    await service._save_analysis(started.version_id, record)
+    await workflow_state.save_analysis(started.version_id, record)
     retry = await service.request_document_approval(env.db, started.version_id, BODY, env.user(user_id))
     assert retry == response
     assert env.session.scalar(select(func.count()).select_from(DocumentApproval)) == 1
@@ -689,7 +698,7 @@ async def test_teamless_pm_cannot_choose_team_private_scope(env):
 @pytest.mark.parametrize("failure", ["flush", "commit"])
 async def test_direct_approval_failure_rolls_back_db_and_restores_file(env, monkeypatch, failure):
     started = await analyzed(env, 1, 101, None)
-    record = json.loads(await env.redis.get(service._analysis_key(started.version_id)))
+    record = json.loads(await env.redis.get(workflow_state.analysis_key(started.version_id)))
     original_flush = env.db.flush
 
     async def fail_after_file_move():
@@ -712,7 +721,7 @@ async def test_direct_approval_failure_rolls_back_db_and_restores_file(env, monk
 @pytest.mark.asyncio
 async def test_postcommit_redis_failure_retries_without_duplicate_approval(env, monkeypatch):
     started = await analyzed(env, 1, 101, None)
-    save = service._save_analysis
+    save = workflow_state.save_analysis
 
     async def fail_response(version_id, record, **kwargs):
         if "approval_response" in record:
@@ -720,7 +729,7 @@ async def test_postcommit_redis_failure_retries_without_duplicate_approval(env, 
         return await save(version_id, record, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(service, "_save_analysis", fail_response)
+        patch.setattr(workflow_state, "save_analysis", fail_response)
         with pytest.raises(ServiceUnavailableError):
             await service.request_document_approval(env.db, started.version_id, BODY, env.user(1))
     assert env.session.scalar(select(func.count()).select_from(DocumentApproval)) == 1
@@ -793,11 +802,11 @@ async def test_analysis_snapshot_is_saved_with_submission(env, mode, override):
     assert started.status == "COMPLETED"
     before = await service.get_document_analysis_result(env.db, started.version_id, env.user(submitter_id))
     assert before.view is not None and before.view.hunks
-    record = json.loads(await env.redis.get(service._analysis_key(started.version_id)))
+    record = json.loads(await env.redis.get(workflow_state.analysis_key(started.version_id)))
     record["impact"]["summary"] = ["AI 요약 1", "AI 요약 2", "AI 요약 3"]
     record["result"]["warnings"] = ["파싱 경고"]
     record["result"]["overwrite"] = {"count": 2, "message": "덮어쓰기 경고"}
-    await service._save_analysis(started.version_id, record)
+    await workflow_state.save_analysis(started.version_id, record)
     body = ApprovalRequest(teams=["team 20"], excludeReason="제외 사유", summaryOverride=override)
     expected_summary = ["최종 요약 1", "최종 요약 2", "최종 요약 3"] if override.strip() else record["impact"]["summary"]
     response = await service.request_document_approval(env.db, started.version_id, body, env.user(submitter_id))
@@ -890,10 +899,10 @@ async def test_version_snapshot_does_not_follow_later_head_or_redis_edits(env):
     body = ApprovalRequest(teams=[], excludeReason="", summaryOverride="첫 요약")
     response = await service.request_document_approval(env.db, first.version_id, body, env.user(2))
     snapshot = await service.get_version_analysis(env.db, response.version_id, env.user(2))
-    record = json.loads(await env.redis.get(service._analysis_key(first.version_id)))
+    record = json.loads(await env.redis.get(workflow_state.analysis_key(first.version_id)))
     record["result"]["changes"] = []
     record["result"]["view"] = None
-    await service._save_analysis(first.version_id, record)
+    await workflow_state.save_analysis(first.version_id, record)
     with pytest.raises(ConflictError):
         await service.request_document_approval(env.db, first.version_id,
             body.model_copy(update={"summaryOverride": "다른 요약"}), env.user(2))
@@ -959,7 +968,7 @@ async def test_version_analysis_api_reads_db_without_redis(env, monkeypatch):
     started = await analyzed(env, 2, 102, 10, document)
     response = await service.request_document_approval(env.db, started.version_id, BODY, env.user(2))
     # 저장 결과 조회에는 Redis가 완전히 중단되어도 영향이 없다.
-    monkeypatch.setattr(service, "redis_client", SimpleNamespace(get=AsyncMock(side_effect=AssertionError("Redis accessed"))))
+    monkeypatch.setattr(workflow_state, "redis_client", SimpleNamespace(get=AsyncMock(side_effect=AssertionError("Redis accessed"))))
     app = FastAPI()
     app.add_exception_handler(AppError, app_error_handler)
     app.include_router(router, prefix="/api/v1")
@@ -997,7 +1006,7 @@ async def test_retained_analysis_expires_after_approval_with_db_snapshot(env):
 
     started = await analyzed(env, 3, 102, 10)
     response = await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
-    key = service._analysis_key(started.version_id)
+    key = workflow_state.analysis_key(started.version_id)
     redis = fakeredis.FakeRedis(decode_responses=True)
     redis.set(key, await env.redis.get(key))
     now = datetime.now(UTC)
@@ -1079,7 +1088,7 @@ async def test_download_uses_storage_permissions_and_keeps_temp_file_until_sent(
 async def test_legacy_keys_are_supported_only_by_local_storage(env):
     if env.storage.name != "local":
         with pytest.raises(AppError):
-            service._document_key("storage/head/original.txt", 1, area="head")
+            storage_service.resolve_document_key("storage/head/original.txt", 1, area="head")
         return
     document = existing_document(env)
     version = env.session.get(DocumentVersion, document.head_version_id)
@@ -1190,7 +1199,7 @@ async def test_unconnected_pipeline_keeps_analysis_pending_after_first_temp_uplo
         observed.append(key)
         return await env.unconnected_analysis(record)
 
-    monkeypatch.setattr(service, "_run_document_analysis", unconnected_analysis)
+    monkeypatch.setattr(analysis_service, "_run_document_analysis", unconnected_analysis)
     started = await service.start_document_analysis(env.db, DocumentAnalysisRequest(
         project_id=1, project_team_id=10, to_user_id=102, **payload,
     ), env.user(3))
@@ -1199,8 +1208,8 @@ async def test_unconnected_pipeline_keeps_analysis_pending_after_first_temp_uplo
     # 업로드 직후 미리 파싱, 분석 기록 저장 뒤 분석 작업이 등록된다 (워커가 result를 갱신)
     assert (service.PREPARE_TASK, (started.file_path, ANY)) in env.sent
     assert env.sent[-1] == (service.ANALYZE_TASK, (started.version_id,))
-    record = json.loads(await env.redis.get(service._analysis_key(started.version_id)))
-    assert 0 < await env.redis.ttl(service._analysis_key(started.version_id)) <= service.ANALYSIS_TTL
+    record = json.loads(await env.redis.get(workflow_state.analysis_key(started.version_id)))
+    assert 0 < await env.redis.ttl(workflow_state.analysis_key(started.version_id)) <= service.ANALYSIS_TTL
     assert "head" in record and record["base"] is None
     result = await service.get_document_analysis_result(env.db, started.version_id, env.user(3))
     assert result.status == "PENDING" and not result.placeholder
@@ -1222,7 +1231,7 @@ async def test_missing_temp_upload_cannot_start_pipeline(env, monkeypatch):
     upload = json.loads(await env.redis.get(f"documents:upload:{uploaded.upload_id}"))
     env.storage.delete(upload["storage_key"])
     runner = AsyncMock(side_effect=AssertionError("pipeline called without uploaded file"))
-    monkeypatch.setattr(service, "_run_document_analysis", runner)
+    monkeypatch.setattr(analysis_service, "_run_document_analysis", runner)
     with pytest.raises(NotFoundError):
         await service.start_document_analysis(env.db, DocumentAnalysisRequest(
             upload_id=uploaded.upload_id, project_id=1, project_team_id=10, to_user_id=102,
@@ -1233,17 +1242,17 @@ async def test_missing_temp_upload_cannot_start_pipeline(env, monkeypatch):
 @pytest.mark.asyncio
 async def test_analysis_records_head_and_fails_when_task_cannot_be_queued(env, monkeypatch):
     """수정본은 HEAD 파일 정보를 기록에 넣고, 분석 작업 등록에 실패하면 결과를 FAILED로 둔다."""
-    monkeypatch.setattr(service, "_run_document_analysis", env.unconnected_analysis)
+    monkeypatch.setattr(analysis_service, "_run_document_analysis", env.unconnected_analysis)
 
     async def broker_down(name, *args):
         return name != service.ANALYZE_TASK
 
-    monkeypatch.setattr(service, "_send_task", broker_down)
+    monkeypatch.setattr(workflow_state, "send_task", broker_down)
     document = existing_document(env)
     started = await analyzed(env, 3, 102, 10, document)
     assert started.status == "FAILED"
 
-    record = json.loads(await env.redis.get(service._analysis_key(started.version_id)))
+    record = json.loads(await env.redis.get(workflow_state.analysis_key(started.version_id)))
     head = env.session.get(DocumentVersion, record["base_version_id"])
     assert record["head"] == {
         "storage_key": head.s3_path, "file_hash": head.file_hash, "label": f"v{head.version_number}",
@@ -1264,7 +1273,7 @@ async def test_analysis_records_head_and_fails_when_task_cannot_be_queued(env, m
 @pytest.mark.asyncio
 async def test_exclude_reason_is_optional_even_when_ai_checked_team_is_dropped(env):
     started = await analyzed(env, 3, 102, 10)
-    key = service._analysis_key(started.version_id)
+    key = workflow_state.analysis_key(started.version_id)
     record = json.loads(await env.redis.get(key))
     record["impact"] = {
         "summary": [], "summaryReady": True, "teamsReady": True, "placeholder": False,
@@ -1282,7 +1291,7 @@ async def test_exclude_reason_is_optional_even_when_ai_checked_team_is_dropped(e
 
 
 async def _set_impact(env, analysis_id, **impact):
-    key = service._analysis_key(analysis_id)
+    key = workflow_state.analysis_key(analysis_id)
     record = json.loads(await env.redis.get(key))
     record["impact"] = {"summary": [], "impactTeams": [], **impact}
     await env.redis.set(key, json.dumps(record, ensure_ascii=False))
@@ -1357,7 +1366,7 @@ async def test_failed_judgment_accepts_teams_chosen_by_submitter(env):
 @pytest.mark.asyncio
 async def test_retry_failed_judgment_requeues_and_is_limited(env):
     started = await analyzed(env, 3, 102, 10, existing_document(env))
-    key = service._analysis_key(started.version_id)
+    key = workflow_state.analysis_key(started.version_id)
     await _set_impact(env, started.version_id, **FAILED_IMPACT)
     record = json.loads(await env.redis.get(key))
     record["impact_log"] = {"judge_error": "ValueError", "summary": {"calls": 1}}
@@ -1410,10 +1419,10 @@ async def test_retry_restores_failure_when_task_cannot_be_queued(env, monkeypatc
     async def broker_down(name, *args):
         return False
 
-    monkeypatch.setattr(service, "_send_task", broker_down)
+    monkeypatch.setattr(workflow_state, "send_task", broker_down)
     with pytest.raises(ServiceUnavailableError):
         await service.retry_document_impact(env.db, started.version_id, env.user(3))
-    record = json.loads(await env.redis.get(service._analysis_key(started.version_id)))
+    record = json.loads(await env.redis.get(workflow_state.analysis_key(started.version_id)))
     assert record["impact"]["teamsError"] == "failed" and "impact_retries" not in record
 
 
@@ -1431,7 +1440,7 @@ async def _set_judged(env, analysis_id, *, affected=True, change_nos=(1,)):
         env, analysis_id, summary=["요약"], summaryReady=True, teamsReady=True, placeholder=False,
         impactTeams=[{"name": "team 20", "checked": affected, "confidence": "보통", "reason": "주문 API 영향"}],
     )
-    key = service._analysis_key(analysis_id)
+    key = workflow_state.analysis_key(analysis_id)
     record = json.loads(await env.redis.get(key))
     record["impact_log"] = {"judge": {
         "model": "gpt-test", "prompt_version": "judge_v1", "prompt_hash": "abcd1234",
@@ -1550,7 +1559,7 @@ async def test_minor_change_does_not_wait_for_impact(env):
 @pytest.mark.asyncio
 async def test_change_text_falls_back_to_first_row_and_is_cut(env):
     started = await analyzed(env, 3, 102, 10, existing_document(env))
-    key = service._analysis_key(started.version_id)
+    key = workflow_state.analysis_key(started.version_id)
     record = json.loads(await env.redis.get(key))
     record["result"]["changes"] = [
         {"유형": "수정", "위치": "0", "항목": "", "이전 값": "", "이후 값": "노이즈", "노이즈": True},
@@ -1637,9 +1646,9 @@ async def test_approval_rechecks_original_hash_after_request(env):
 async def test_old_minor_result_requires_fresh_analysis(env):
     started = await analyzed(env, 3, 102, 10, existing_document(env))
     await mark_minor(env, started.version_id)
-    record = json.loads(await env.redis.get(service._analysis_key(started.version_id)))
+    record = json.loads(await env.redis.get(workflow_state.analysis_key(started.version_id)))
     record.pop("minor_policy_version")
-    await service._save_analysis(started.version_id, record)
+    await workflow_state.save_analysis(started.version_id, record)
     with pytest.raises(ConflictError, match="다시 분석"):
         await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
 
@@ -1668,42 +1677,42 @@ async def test_approval_does_not_overwrite_or_register_unrelated_head_copy(env):
     with pytest.raises(ConflictError, match="원본이 다릅니다"):
         await service.approve_document(env.db, response.approval_id, env.user(2))
     assert env.storage.exists(started.file_path)
-    assert await env.redis.hget(service.PROMOTION_REGISTRY, target) is None
+    assert await env.redis.hget(approval_state.PROMOTION_REGISTRY, target) is None
     with env.storage.open(target) as path:
         assert path.read_bytes() == b"unrelated file"
 
 
 @pytest.mark.asyncio
 async def test_enqueue_failure_does_not_overwrite_started_analysis(env, monkeypatch):
-    monkeypatch.setattr(service, "_run_document_analysis", env.unconnected_analysis)
+    monkeypatch.setattr(analysis_service, "_run_document_analysis", env.unconnected_analysis)
 
     async def broker_response_lost(name, *args):
         if name == service.ANALYZE_TASK:
-            key = service._analysis_key(args[0])
+            key = workflow_state.analysis_key(args[0])
             record = json.loads(await env.redis.get(key))
             record["result"]["status"] = "RUNNING"
             await env.redis.set(key, json.dumps(record), keepttl=True)
             return False
         return True
 
-    monkeypatch.setattr(service, "_send_task", broker_response_lost)
+    monkeypatch.setattr(workflow_state, "send_task", broker_response_lost)
     started = await analyzed(env, 3, 102, 10)
     assert started.status == "RUNNING"
-    assert json.loads(await env.redis.get(service._analysis_key(started.version_id)))["result"]["status"] == "RUNNING"
+    assert json.loads(await env.redis.get(workflow_state.analysis_key(started.version_id)))["result"]["status"] == "RUNNING"
 
 
 def test_embedding_status_does_not_change_legacy_snapshot_availability():
     from app.core.document_workflow import with_embedding_status
 
-    assert service._has_analysis_snapshot(with_embedding_status({}, "READY"))
-    assert not service._has_analysis_snapshot(with_embedding_status(None, "READY"))
+    assert version_service.has_analysis_snapshot(with_embedding_status({}, "READY"))
+    assert not version_service.has_analysis_snapshot(with_embedding_status(None, "READY"))
 
 
 @pytest.mark.asyncio
 async def test_stale_general_analysis_requires_fresh_analysis(env):
     started = await analyzed(env, 3, 102, 10, existing_document(env))
-    record = json.loads(await env.redis.get(service._analysis_key(started.version_id)))
-    record["minor_policy_version"] = service.MINOR_POLICY_VERSION - 1
-    await service._save_analysis(started.version_id, record)
+    record = json.loads(await env.redis.get(workflow_state.analysis_key(started.version_id)))
+    record["minor_policy_version"] = submission_service.MINOR_POLICY_VERSION - 1
+    await workflow_state.save_analysis(started.version_id, record)
     with pytest.raises(ConflictError, match="다시 분석"):
         await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))

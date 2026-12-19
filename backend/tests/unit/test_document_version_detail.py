@@ -17,7 +17,7 @@ from app.core.exceptions import (
     app_error_handler,
 )
 from app.db.session import get_db
-from app.documents import service
+from app.documents import service, storage_service, workflow_state
 from app.documents.models import DocumentApproval, DocumentVersion
 from app.documents.router import router
 from app.documents.schemas import ApprovalApproverUpdateRequest
@@ -36,10 +36,10 @@ async def test_pending_version_detail_http_contract_without_redis_or_files(env, 
     approval.created_at = requested_at
     env.session.get(DocumentVersion, response.version_id).created_at = requested_at - timedelta(days=1)
     env.session.commit()
-    monkeypatch.setattr(service, "redis_client", SimpleNamespace(
+    monkeypatch.setattr(workflow_state, "redis_client", SimpleNamespace(
         get=AsyncMock(side_effect=AssertionError("Redis accessed")),
     ))
-    monkeypatch.setattr(service, "_storage_call", AsyncMock(side_effect=AssertionError("Storage accessed")))
+    monkeypatch.setattr(storage_service, "storage_call", AsyncMock(side_effect=AssertionError("Storage accessed")))
     app = FastAPI()
     app.add_exception_handler(AppError, app_error_handler)
     app.include_router(router, prefix="/api/v1")
@@ -79,7 +79,7 @@ async def test_pending_version_detail_http_contract_without_redis_or_files(env, 
             assert payload["changes"] == [] and payload["view"] is None
         del app.dependency_overrides[get_current_user]
         assert client.get(f"/api/v1/documents/document-version/{response.version_id}").status_code == 401
-    service._storage_call.assert_not_awaited()
+    storage_service.storage_call.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -179,8 +179,8 @@ async def test_detail_uses_current_approver_and_preserves_visibility_checks(env,
     )
     result = await service.get_version_analysis(env.db, response.version_id, env.user(1))
     assert result.approver == "user 1"
-    lookup = AsyncMock(wraps=service.doc_repo.get_version_detail)
-    monkeypatch.setattr(service.doc_repo, "get_version_detail", lookup)
+    lookup = AsyncMock(wraps=workflow_state.doc_repo.get_version_detail)
+    monkeypatch.setattr(workflow_state.doc_repo, "get_version_detail", lookup)
     for user_id, error in ((4, ForbiddenError), (5, NotFoundError), (7, NotFoundError)):
         with pytest.raises(error):
             await service.get_version_analysis(env.db, response.version_id, env.user(user_id))
