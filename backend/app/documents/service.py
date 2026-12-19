@@ -13,11 +13,22 @@ from uuid import uuid4
 import anyio
 from fastapi import UploadFile
 from fastapi.responses import FileResponse
-from redis.exceptions import RedisError
+from redis.exceptions import RedisError, WatchError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
 
 from app.core.config import settings
+from app.core.document_workflow import (
+    IMPACT_TASK,
+    MINOR_POLICY_VERSION,
+    format_change_text,
+    ready_flags,
+    stored_change_rows,
+    with_embedding_status,
+)
+from app.core.document_workflow import (
+    is_minor as _is_minor,
+)
 from app.core.enums import (
     YN,
     AnalysisStatus,
@@ -34,8 +45,8 @@ from app.core.exceptions import (
     NotFoundError,
     ServiceUnavailableError,
 )
+from app.core.redis_keys import PROMOTION_REGISTRY, UPLOAD_REGISTRY, upload_key
 from app.core.redis_keys import analysis_key as _analysis_key
-from app.core.redis_keys import UPLOAD_REGISTRY, upload_key
 from app.db.redis import redis_client
 from app.documents import repository as doc_repo
 from app.documents.models import VersionTeamImpact
@@ -73,6 +84,7 @@ from app.safety.guardrails.doc_guard.file_guard import (
 )
 from app.safety.guardrails.virus import make_scanner
 from app.storage import InvalidStorageKey, get_storage
+from app.storage.base import file_sha256
 from app.storage.keys import company_key, document_key
 from app.worker.celery_app import celery_app
 
@@ -325,15 +337,8 @@ async def _save_uploaded_file(
 
 
 async def _verify_file_hash(path: Path, expected_hash: str) -> None:
-    def digest():
-        value = hashlib.sha256()
-        with path.open("rb") as stream:
-            while chunk := stream.read(CHUNK_SIZE):
-                value.update(chunk)
-        return value.hexdigest()
-
     try:
-        actual = await anyio.to_thread.run_sync(digest)
+        actual = await anyio.to_thread.run_sync(file_sha256, path)
     except FileNotFoundError as exc:
         raise NotFoundError("분석할 업로드 파일을 찾을 수 없습니다.") from exc
     except OSError as exc:
@@ -352,7 +357,6 @@ def _submitted_temp_key(record: dict, company_id: int) -> str:
 PREPARE_TASK = "documents.prepare_upload"
 ANALYZE_TASK = "documents.analyze_version"
 # 영향 팀 판정 작업 (app/worker/tasks/impact.py). 판정이 실패했을 때 제출자가 다시 시도하면 다시 등록한다
-IMPACT_TASK = "impact.judge"
 # 판정 다시 시도 횟수 상한. 시간 초과는 같은 입력이면 또 넘기 쉬워서 많이 열어 두지 않는다
 IMPACT_RETRY_LIMIT = 2
 EMBED_TASK = "documents.embed_version"
@@ -393,6 +397,7 @@ async def _head_source(
         "storage_key": _document_key(head.s3_path, company_id),
         "file_hash": head.file_hash,
         "label": f"v{head.version_number}",
+        "document_grade": head.document_grade.value,
     }
 
 
@@ -446,13 +451,32 @@ async def _start_analysis_task(version_id: int, record: dict) -> DocumentAnalysi
         error=ENQUEUE_FAILED_MESSAGE,
         placeholder=False,
     )
-    record["result"] = failed.model_dump(by_alias=True)
-    await _save_analysis(version_id, record)
-    return failed
+    # 브로커 응답만 유실된 경우 이미 워커가 시작했을 수 있다. 대기 상태만 실패로 전환한다.
+    key = _analysis_key(version_id)
+    try:
+        async with redis_client.pipeline() as pipe:
+            while True:
+                try:
+                    await pipe.watch(key)
+                    raw = await pipe.get(key)
+                    if raw is None:
+                        return failed
+                    current = json.loads(raw)
+                    if current["result"]["status"] != AnalysisStatus.PENDING:
+                        return DocumentAnalysisResult.model_validate(current["result"])
+                    current["result"] = failed.model_dump(by_alias=True)
+                    pipe.multi()
+                    pipe.set(key, json.dumps(current, ensure_ascii=False), keepttl=True)
+                    await pipe.execute()
+                    return failed
+                except WatchError:
+                    continue
+    except RedisError as exc:
+        raise ServiceUnavailableError("문서 분석 저장소에 연결할 수 없습니다.") from exc
 
 
 async def _judge_document_impact(record: dict) -> DocumentImpactResult:
-    """대기 상태만 만든다. 분석이 끝나면 워커(impact.judge)가 판정·요약해 record["impact"]를 채운다
+    """대기 상태만 만든다. 분석이 끝나면 워커(impact.summarize, impact.judge)가 record["impact"]를 채운다
     (placeholder=False). 판정 재료는 record["impact_input"]."""
     return DocumentImpactResult(placeholder=True)
 
@@ -630,6 +654,7 @@ async def start_document_analysis(
                 company_id=current_user.company_id,
             ),
             "created_at": datetime.now(UTC).isoformat(),
+            "analysis_queued_at": time.time(),
         }
         # JS Number의 정수 정밀도 범위 안에서 발급하는 Redis 전용 ID.
         # DB sequence는 승인 요청 전까지 사용하지 않는다.
@@ -669,9 +694,7 @@ async def start_document_analysis(
 
 def _has_analysis_snapshot(metadata: dict | None) -> bool:
     # 레거시 버전의 취소·반려 파일 정리 정보만 저장된 경우에는 분석 결과가 없다.
-    return metadata is not None and set(metadata) not in (
-        {"canceled_storage_key"}, {"rejected_storage_keys"},
-    )
+    return metadata is not None and (not metadata or bool(set(metadata) - {"canceled_storage_key", "rejected_storage_keys", "embedding"}))
 
 
 async def get_document_analysis_result(
@@ -759,6 +782,9 @@ async def get_version_analysis(
         db, version, document.project_id
     )
 
+    embedding = (metadata.get("embedding") or {}) if approval and approval.status == ApprovalStatus.APPROVED else {}
+    if approval and approval.status == ApprovalStatus.APPROVED and not embedding and version.s3_path:
+        embedding = {"status": "READY" if await doc_repo.version_has_chunks(db, version_id) else "PENDING"}
     return DocumentVersionAnalysisResult.model_validate(
         {
             "version_id": version.version_id,
@@ -766,6 +792,8 @@ async def get_version_analysis(
             "analysis_version_id": version.analysis_id,
             "approval_id": approval.approval_id if approval else None,
             "approval_status": approval.status if approval else None,
+            "embedding_status": embedding.get("status"),
+            "embedding_error": embedding.get("error"),
             "status": AnalysisStatus.COMPLETED,
             "changes": version.analysis_changes,
             "view": version.change_view,
@@ -803,20 +831,6 @@ async def get_version_analysis(
     )
 
 
-def _is_minor(record: dict) -> bool:
-    """워커가 저장한 경미 판단. 예전 기록(판단 없음)·새 문서는 경미가 아니다.
-    기준 버전 = 현재 HEAD는 _validate_submission이 승인 요청 시점에 다시 확인한다 (분석 뒤 HEAD가 바뀌면 거절)."""
-    minor = record["result"].get("minor") or {}
-    return minor.get("is_minor") is True and record.get("base_version_id") is not None
-
-
-def _impact_ready(record: dict) -> tuple[bool, bool]:
-    """(요약 완료, 판정 완료). 나누기 전 기록(플래그 없음)은 placeholder=False면 둘 다 끝난 것으로 본다."""
-    impact = record.get("impact") or {}
-    done = impact.get("placeholder") is False
-    return impact.get("summaryReady", done) is True, impact.get("teamsReady", done) is True
-
-
 # 과거 기록(다음 판정의 past_decisions)에 보여 줄 변경 문장 길이. 판정팀 합의: 근거 행 원문, 없으면 첫 변경 행, 200자
 CHANGE_TEXT_CHARS = 200
 
@@ -824,18 +838,12 @@ CHANGE_TEXT_CHARS = 200
 def _judged_rows(record: dict) -> list[dict]:
     """판정에 넣은 변경 행 (워커 impact._rows와 같은 순서, 노이즈 행 제외 → 근거 번호 no는 이 목록의 1부터).
     새 문서는 분석 작업이 넣어 둔 new_document_rows. 그것도 없으면(배포 전 기록) 빈 목록."""
-    rows = list(record.get("result", {}).get("changes") or [])
-    if not rows and not record.get("head"):
-        rows = list(record.get("new_document_rows") or [])
-    return [row for row in rows if not row.get("노이즈")]
+    return [row for row in stored_change_rows(record) or [] if not row.get("노이즈")]
 
 
 def _change_text(row: dict) -> str:
-    """변경 행 한 줄 → "위치 항목: 바뀐 뒤 글" (삭제면 바뀌기 전 글). 관련 문단 검색 질문(worker change_queries)과 같은 형식이라
-    이번 변경 행과 같은 모양으로 유사도를 잰다. 행은 마스킹된 문서에서 나온 것이다."""
-    label = " ".join(str(row.get(key) or "") for key in ("위치", "항목")).strip()
-    body = str(row.get("이후 값") or row.get("이전 값") or "")
-    text = f"{label}: {body}" if label and body else (label or body)
+    """판정 근거 문장을 관련 문단 검색과 같은 형식으로 보관한다."""
+    text = format_change_text(*(str(row.get(key) or "") for key in ("위치", "항목", "이전 값", "이후 값")))
     return text.strip()[:CHANGE_TEXT_CHARS]
 
 
@@ -950,13 +958,16 @@ async def retry_document_impact(db: AsyncSession, version_id: int, current_user:
         "placeholder": True,
     }
     record["impact_retries"] = retries + 1
+    record.setdefault("impact_running", {}).pop("judge", None)
+    record.setdefault("impact_dispatch", {})["judge"] = {"generation": retries + 1, "published_at": time.time()}
+    record["impact_queued_at"] = time.time()
     # 멈춘 판정 정리(maintenance)가 만든 시각이 아니라 이 시각부터 재도록
     record["impact_retried_at"] = datetime.now(UTC).isoformat()
     log = record.get("impact_log") or {}
     log.pop("judge_error", None)
     record["impact_log"] = log
     await _save_analysis(version_id, record)
-    if not await _send_task(IMPACT_TASK, version_id):
+    if not await _send_task(IMPACT_TASK, version_id, retries + 1):
         await _save_analysis(version_id, previous)
         raise ServiceUnavailableError("영향 팀 판정을 다시 시작하지 못했습니다. 잠시 후 다시 시도해주세요.")
     return DocumentImpactResult.model_validate(record["impact"])
@@ -1018,7 +1029,7 @@ async def request_document_approval(
     record = await _load_owned_analysis(db, version_id, current_user)
     if record["result"]["status"] != AnalysisStatus.COMPLETED:
         raise ConflictError("문서 분석이 완료된 후 승인 요청을 보내주세요.")
-    file_moves = []
+    promotion = None
     deliveries = []
     try:
         # 같은 Redis ID의 동시 요청을 DB 트랜잭션 잠금으로 직렬화한다.
@@ -1038,22 +1049,15 @@ async def request_document_approval(
                 raise ForbiddenError("제출자만 승인 요청을 처리할 수 있습니다.")
             if record.get("approval_request") != body.model_dump():
                 raise ConflictError("이미 다른 내용으로 승인 요청한 제출입니다.")
-            response = ApprovalRequestResponse(
-                analysis_version_id=version_id,
-                document_id=document.document_id,
-                version_id=version.version_id,
-                approval_id=approval.approval_id,
-                version_number=version.version_number,
-                status=approval.status,
-                is_self_approval=approval.is_self_approval,
-                approval_mode=approval.approval_mode,
-            )
         else:
             team_private = record["document_grade"] == DocumentGrade.TEAM_PRIVATE
+            minor = _is_minor(record)
+            if minor and record.get("minor_policy_version") != MINOR_POLICY_VERSION:
+                raise ConflictError("경미한 변경 판단 기준이 업데이트되었습니다. 문서를 다시 분석해주세요.")
             # 판정·요약이 끝나기 전에 보내면 영향 팀 0개·빈 요약으로 확정된다. 경미한 변경은 둘 다 쓰지 않는다.
             # 요약은 제출자가 직접 작성했으면 기다리지 않는다 (재시도 경로는 이미 확정된 제출이라 검사하지 않는다)
-            if not _is_minor(record):
-                summary_ready, teams_ready = _impact_ready(record)
+            if not minor:
+                summary_ready, teams_ready = ready_flags(record.get("impact") or {})
                 if not team_private and not teams_ready:
                     raise ConflictError("영향 팀 판정이 끝난 뒤 승인 요청을 보내주세요.")
                 if not summary_ready and not body.summaryOverride.strip():
@@ -1111,6 +1115,7 @@ async def request_document_approval(
             analysis = DocumentAnalysisResult.model_validate(
                 record["result"]
             ).model_dump(mode="json", by_alias=True)
+            final_summary = _final_summary(record, body)
             targets = ImpactNotificationTargets(
                 project_id=record["project_id"],
                 team_ids=[
@@ -1119,7 +1124,7 @@ async def request_document_approval(
                     if not team_private and team.name in body.teams
                     and team.project_team_id != record["project_team_id"]
                 ],
-                summary="\n".join(_final_summary(record, body)),
+                summary="\n".join(final_summary),
             )
             version = await doc_repo.create_document_version(
                 db,
@@ -1135,7 +1140,7 @@ async def request_document_approval(
                 analysis_id=version_id,
                 analysis_changes=analysis["changes"],
                 change_view=analysis["view"],
-                summary=_final_summary(record, body),
+                summary=final_summary,
                 analysis_metadata={
                     "schema_version": ANALYSIS_SCHEMA_VERSION,
                     "upload_id": record.get("upload_id"),
@@ -1158,7 +1163,7 @@ async def request_document_approval(
                 },
             )
             # AI 판정과 제출자의 최종 선택을 팀마다 남긴다 (추가/제외 기록 → 다음 판정의 과거 기록)
-            if not _is_minor(record) and not team_private:
+            if not minor and not team_private:
                 await doc_repo.add_team_impacts(
                     db,
                     _team_impact_rows(
@@ -1176,7 +1181,6 @@ async def request_document_approval(
             skip = document.need_approval == YN.N
             self_approval = approver.project_member_id == member.project_member_id
             # 경미한 변경은 문서 설정·승인권자와 관계없이 바로 반영한다. 클라이언트 값이 아니라 워커가 저장한 분석 결과로 판단한다
-            minor = _is_minor(record)
             mode = (
                 ApprovalMode.MINOR
                 if minor
@@ -1196,10 +1200,9 @@ async def request_document_approval(
                 approval_mode=mode,
             )
             if mode != ApprovalMode.NORMAL:
-                moved_from, moved_to = await _move_submission_to_head(
-                    document, version, current_user.company_id
+                promotion = await _promote_submission_to_head(
+                    db, document, version, current_user.company_id
                 )
-                file_moves.append((moved_from, moved_to))
                 await _complete_approval(db, document, version, approval)
                 # 경미한 변경은 영향 팀 알림을 보내지 않는다 (오타마다 알림이 가면 알림 피로). 기록에는 '자동 반영(경미)'로 남는다
                 if mode != ApprovalMode.MINOR:
@@ -1214,27 +1217,24 @@ async def request_document_approval(
                         db, approval, version.name
                     )
                 )
-            response = ApprovalRequestResponse(
-                analysis_version_id=version_id,
-                document_id=document.document_id,
-                version_id=version.version_id,
-                approval_id=approval.approval_id,
-                version_number=version.version_number,
-                status=approval.status,
-                is_self_approval=approval.is_self_approval,
-                approval_mode=approval.approval_mode,
-            )
+        response = ApprovalRequestResponse(
+            analysis_version_id=version_id,
+            document_id=document.document_id,
+            version_id=version.version_id,
+            approval_id=approval.approval_id,
+            version_number=version.version_number,
+            status=approval.status,
+            is_self_approval=approval.is_self_approval,
+            approval_mode=approval.approval_mode,
+        )
         await db.commit()
-        # 자기 승인·승인 생략은 바로 HEAD가 된다. 재시도 경로(existing)에서도 approval이 있어 같은 값으로 판단한다.
-        if approval.approval_mode != ApprovalMode.NORMAL:
-            await _send_task(EMBED_TASK, version.version_id)
     except Exception:
-        try:
-            await db.rollback()
-        finally:
-            for source, target in reversed(file_moves):
-                await _storage_call("move", target, source)
+        await db.rollback()
         raise
+    await _after_approval_commit(
+        promotion, version.version_id,
+        approved=approval.approval_mode != ApprovalMode.NORMAL and approval.status == ApprovalStatus.APPROVED,
+    )
     await notification_service.send_notifications(deliveries)
     # DB commit 이후 Redis 실패 시 DB를 취소하지 않는다. 재요청은 위 DB 조회로 복구한다.
     record["approval_response"] = response.model_dump(mode="json")
@@ -1242,21 +1242,29 @@ async def request_document_approval(
     return response
 
 
-async def _load_submitted_approval(
-    db: AsyncSession, approval_id: int, current_user: User
-):
-    """DB 승인 ID로 제출을 찾고 문서를 먼저 잠가 승인·반려와 직렬화한다."""
+async def _lock_approval_rows(db: AsyncSession, approval_id: int):
+    """문서 → 버전 → 승인 순으로 잠그고 대기 중 변경된 값을 다시 읽는다."""
     approval = await doc_repo.get_approval(db, approval_id)
     if approval is None:
         raise NotFoundError("승인 요청을 찾을 수 없습니다.")
-
     version = await doc_repo.get_version(db, approval.version_id)
     if version is None:
         raise NotFoundError("제출 버전을 찾을 수 없습니다.")
     document = await doc_repo.get_document_for_update(db, version.document_id)
     if document is None:
         raise NotFoundError("문서를 찾을 수 없습니다.")
+    version = await doc_repo.get_version_for_update(db, version.version_id)
+    if version is None:
+        raise NotFoundError("제출 버전을 찾을 수 없습니다.")
+    approval = await doc_repo.get_approval_for_version(db, version.version_id)
+    if approval is None:
+        raise NotFoundError("승인 요청을 찾을 수 없습니다.")
+    return document, version, approval
 
+
+async def _load_submitted_approval(db: AsyncSession, approval_id: int, current_user: User):
+    """제출자 권한으로 승인 요청을 변경하거나 취소할 때 사용한다."""
+    document, version, approval = await _lock_approval_rows(db, approval_id)
     project = await project_repo.get_company_project(db, document.project_id, current_user.company_id)
     if project is None:
         raise NotFoundError("프로젝트를 찾을 수 없습니다.")
@@ -1264,15 +1272,6 @@ async def _load_submitted_approval(
     member = await project_repo.get_project_member(
         db, document.project_id, current_user.user_id
     )
-    # 문서 잠금을 기다리는 동안 변경된 파일 경로·분석 메타데이터를 다시 읽는다.
-    version = await doc_repo.get_version_for_update(db, version.version_id)
-    if version is None:
-        raise NotFoundError("제출 버전을 찾을 수 없습니다.")
-    approval = await doc_repo.get_approval_for_version(db, version.version_id)
-
-    if approval is None:
-        raise NotFoundError("승인 요청을 찾을 수 없습니다.")
-
     if document.is_deleted == YN.Y and not (
         approval.status == ApprovalStatus.CANCELED
         and version.base_version_id is None
@@ -1317,8 +1316,7 @@ async def update_approval_request_approver(
     body: ApprovalApproverUpdateRequest,
     current_user: User,
 ) -> ApprovalApproverUpdateResponse:
-    moved_from = None
-    moved_to = None
+    promotion = None
     try:
         document, version, approval = await _load_submitted_approval(
             db, approval_id, current_user
@@ -1347,8 +1345,8 @@ async def update_approval_request_approver(
         )
         # 최초 요청과 동일하게 PM·PL의 자기 승인은 즉시 확정한다.
         if self_approval:
-            moved_from, moved_to = await _move_submission_to_head(
-                document, version, current_user.company_id
+            promotion = await _promote_submission_to_head(
+                db, document, version, current_user.company_id
             )
             await _complete_approval(db, document, version, approval)
             deliveries = await notification_service.create_impact_notifications(
@@ -1375,15 +1373,10 @@ async def update_approval_request_approver(
             version_number=version.version_number,
         )
         await db.commit()
-        if self_approval:
-            await _send_task(EMBED_TASK, version.version_id)
     except Exception:
-        try:
-            await db.rollback()
-        finally:
-            if moved_to is not None:
-                await _storage_call("move", moved_to, moved_from)
+        await db.rollback()
         raise
+    await _after_approval_commit(promotion, version.version_id, approved=self_approval)
 
     await notification_service.send_notifications(deliveries)
     await notification_service.send_updates(refresh_user_ids)
@@ -1645,17 +1638,8 @@ async def download_document(
 
 
 async def _get_pending_approval(db: AsyncSession, approval_id: int, current_user: User):
-    approval = await doc_repo.get_approval(db, approval_id)
-    if approval is None:
-        raise NotFoundError("승인 요청을 찾을 수 없습니다.")
-
-    version = await doc_repo.get_version(db, approval.version_id)
-    if version is None:
-        raise NotFoundError("제출 버전을 찾을 수 없습니다.")
-
-    # 승인·반려·재제출은 같은 순서로 문서와 승인 요청을 잠근다.
-    document = await doc_repo.get_document_for_update(db, version.document_id)
-    if document is None or document.is_deleted == YN.Y:
+    document, version, approval = await _lock_approval_rows(db, approval_id)
+    if document.is_deleted == YN.Y:
         raise NotFoundError("문서를 찾을 수 없습니다.")
 
     project = await project_repo.get_company_project(db, document.project_id, current_user.company_id)
@@ -1670,9 +1654,6 @@ async def _get_pending_approval(db: AsyncSession, approval_id: int, current_user
     submitter = await project_repo.get_project_member_by_id_including_deleted(
         db, document.project_id, version.upload_user
     )
-    approval = await doc_repo.get_approval_for_version(db, version.version_id)
-    if approval is None:
-        raise NotFoundError("승인 요청을 찾을 수 없습니다.")
     if (
         approver is None
         or submitter is None
@@ -1758,16 +1739,57 @@ async def update_approval_impact_teams(
     return response
 
 
-async def _move_submission_to_head(document, version, company_id: int):
+async def _promote_submission_to_head(db, document, version, company_id: int):
     if document.head_version_id != version.base_version_id:
         raise ConflictError("현재 HEAD와 기준 버전이 다릅니다.")
     if not version.s3_path:
         raise NotFoundError("제출 파일을 찾을 수 없습니다.")
     source = _document_key(version.s3_path, company_id, area="temp")
     target = company_key(company_id, "head", PurePosixPath(source).name)
-    await _storage_call("move", source, target)
+    await doc_repo.lock_upload_submission(db, PurePosixPath(source).stem)
+    source_exists = await _storage_call("exists", source)
+    if source_exists:
+        async with _open_storage(source) as path:
+            if version.file_hash:
+                await _verify_file_hash(path, version.file_hash)
+            else:
+                version.file_hash = await anyio.to_thread.run_sync(file_sha256, path)
+    elif not version.file_hash:
+        raise NotFoundError("제출 파일을 찾을 수 없습니다.")
+
+    target_exists = await _storage_call("exists", target)
+    if target_exists:
+        if await doc_repo.storage_key_is_referenced(db, target):
+            raise ConflictError("다른 버전이 사용하는 승인 원본 경로입니다.")
+        # 이전 시도가 복사를 끝냈다면 같은 해시의 미확정 사본만 재사용한다.
+        async with _open_storage(target) as path:
+            await _verify_file_hash(path, version.file_hash)
+    elif not source_exists:
+        raise NotFoundError("제출 파일을 찾을 수 없습니다.")
+
+    # Redis가 일시 중단되어도 원본 두 개와 DB 경로로 복구할 수 있다.
+    try:
+        await redis_client.hset(PROMOTION_REGISTRY, target, source)
+    except RedisError:
+        logger.exception("승인 파일 복구 목록 등록 실패: version=%s", version.version_id)
+    if not target_exists:
+        await _storage_call("copy", source, target)
+        async with _open_storage(target) as path:
+            await _verify_file_hash(path, version.file_hash)
     version.s3_path = target
     return source, target
+
+
+async def _after_approval_commit(promotion, version_id: int, *, approved: bool) -> None:
+    if promotion is not None:
+        source, target = promotion
+        try:
+            await _storage_call("delete", source)
+            await redis_client.hdel(PROMOTION_REGISTRY, target)
+        except (AppError, RedisError):
+            logger.exception("승인 임시 원본 정리 실패: version=%s", version_id)
+    if approved:
+        await _send_task(EMBED_TASK, version_id)
 
 
 async def _complete_approval(db, document, version, approval):
@@ -1775,6 +1797,7 @@ async def _complete_approval(db, document, version, approval):
         db, document.document_id
     )
     approval.status = ApprovalStatus.APPROVED
+    version.analysis_metadata = with_embedding_status(version.analysis_metadata, "PENDING")
     approval.decided_at = datetime.now(UTC)
     document.head_version_id = version.version_id
     await db.flush()
@@ -1785,15 +1808,14 @@ async def approve_document(
     approval_id: int,
     current_user: User,
 ):
-    moved_from = None
-    moved_to = None
+    promotion = None
 
     try:
         document, version, approval = await _get_pending_approval(
             db, approval_id, current_user
         )
-        moved_from, moved_to = await _move_submission_to_head(
-            document, version, current_user.company_id
+        promotion = await _promote_submission_to_head(
+            db, document, version, current_user.company_id
         )
         await _complete_approval(db, document, version, approval)
         refresh_user_ids = await notification_service.close_approval_request(
@@ -1824,15 +1846,11 @@ async def approve_document(
         )
 
         await db.commit()
-        await _send_task(EMBED_TASK, version.version_id)
     except Exception:
-        try:
-            await db.rollback()
-        finally:
-            if moved_to is not None:
-                await _storage_call("move", moved_to, moved_from)
+        await db.rollback()
         raise
 
+    await _after_approval_commit(promotion, version.version_id, approved=True)
     await notification_service.send_notifications(deliveries)
     await notification_service.send_updates(refresh_user_ids)
     return response
