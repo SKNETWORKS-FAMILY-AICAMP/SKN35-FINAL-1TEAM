@@ -153,6 +153,7 @@ async def env(sqlite_schema, monkeypatch, tmp_path, request):
             assert record["file_path"].startswith("company_1/temp/")
             assert storage.exists(record["file_path"])
             changed = record["base_version_id"] is not None
+            record["minor_policy_version"] = service.MINOR_POLICY_VERSION
             return DocumentAnalysisResult.model_validate({
                 "version_id": 0, "status": "COMPLETED", "placeholder": False,
                 "parser": {"name": "test-parser", "version": "1"},
@@ -1696,3 +1697,13 @@ def test_embedding_status_does_not_change_legacy_snapshot_availability():
 
     assert service._has_analysis_snapshot(with_embedding_status({}, "READY"))
     assert not service._has_analysis_snapshot(with_embedding_status(None, "READY"))
+
+
+@pytest.mark.asyncio
+async def test_stale_general_analysis_requires_fresh_analysis(env):
+    started = await analyzed(env, 3, 102, 10, existing_document(env))
+    record = json.loads(await env.redis.get(service._analysis_key(started.version_id)))
+    record["minor_policy_version"] = service.MINOR_POLICY_VERSION - 1
+    await service._save_analysis(started.version_id, record)
+    with pytest.raises(ConflictError, match="다시 분석"):
+        await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))

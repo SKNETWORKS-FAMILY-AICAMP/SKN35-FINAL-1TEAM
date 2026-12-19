@@ -599,3 +599,14 @@ def test_stale_impact_attempt_cannot_overwrite_retry(env):
     assert not impact_of(env, 301)[0].teamsReady
     assert tasks._store(301, tasks.TEAMS_PART, [], {}, generation=1, token="new")
     assert impact_of(env, 301)[0].teamsReady
+
+
+def test_formula_punctuation_change_runs_summary_and_impact(env):
+    client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, True), judgment(6, False)]),
+                     summary=SummaryOutput(lines=["계산식 변경"]))
+    use_llm(env, client)
+    analyzed(env, 302, head="# 계산 규칙\n\n계산식 (1+2)*3\n", new="# 계산 규칙\n\n계산식 1+2*3\n")
+    assert run(302) == "COMPLETED"
+    _, record = impact_of(env, 302)
+    assert not record["result"]["minor"]["is_minor"]
+    assert client.calls == {"SummaryOutput": 1, "JudgeOutput": 1}

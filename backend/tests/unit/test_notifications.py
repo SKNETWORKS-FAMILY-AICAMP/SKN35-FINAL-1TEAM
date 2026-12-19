@@ -696,6 +696,7 @@ async def test_approval_request_notification_is_atomic_and_retry_does_not_duplic
     body = ApprovalRequest(teams=["team"], excludeReason="", summaryOverride="요약")
     record = {
         "result": {"version_id": 100, "status": "COMPLETED"},
+        "minor_policy_version": document_service.MINOR_POLICY_VERSION,
         "impact": {"impactTeams": [{"name": "team"}], "summaryReady": True, "teamsReady": True},
         "file_path": "company_1/temp/document.txt",
         "file_size": 7,
