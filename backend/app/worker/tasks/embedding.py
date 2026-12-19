@@ -7,8 +7,7 @@ import logging
 
 from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import and_, delete, exists, func, or_, select
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from sqlalchemy.pool import NullPool
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.document_workflow import with_embedding_status
@@ -36,7 +35,7 @@ from app.projects.models import Project
 from app.storage import get_storage
 from app.storage.base import file_sha256
 from app.worker.celery_app import EMBEDDING_TIME_LIMIT, celery_app
-from app.worker.tasks.documents import get_sync_redis
+from app.worker.runtime import create_worker_engine, get_sync_redis
 
 logger = logging.getLogger(__name__)
 EMBED_BATCH = 16
@@ -133,7 +132,7 @@ async def _record_version_status(engine, version_id: int, status: str, error: st
 
 
 async def _embed_version(version_id: int) -> int:
-    engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
+    engine = create_worker_engine()
     try:
         # The connection owns a session advisory lock without an open transaction.
         # Closing it releases the lock, including after worker loss.
@@ -255,7 +254,7 @@ async def _store(engine, version_id, company_id, chunks, embedder) -> int:
 
 
 async def _missing_versions(after: int, revision: str) -> list[int]:
-    engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
+    engine = create_worker_engine()
     try:
         async with AsyncSession(engine) as db:
             # shortcut: 청크가 0개인 버전은 매번 다시 파싱된다. 많아지면 완료 기록을 따로 둔다.

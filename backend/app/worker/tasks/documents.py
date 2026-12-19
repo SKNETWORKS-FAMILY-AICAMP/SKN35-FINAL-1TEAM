@@ -23,35 +23,33 @@ analyze_version(analysis_id)
 Redis는 동기 클라이언트를 쓴다 (app.db.redis의 비동기 클라이언트는 FastAPI 이벤트 루프 전용).
 """
 
-import json
 import logging
 import time
-from functools import lru_cache
 
 from celery.exceptions import SoftTimeLimitExceeded
 from redis import Redis
-from redis.exceptions import RedisError, WatchError
+from redis.exceptions import RedisError
 
 from app.core.config import settings
 from app.core.document_workflow import (
-    DISPATCH_LEASE_SECONDS,
-    DISPATCH_RETRY_SECONDS,
-    IMPACT_PARTS,
     MINOR_POLICY_VERSION,
-    impact_generation,
-    impact_ready,
 )
 from app.core.enums import AnalysisStatus
 from app.core.redis_keys import UPLOAD_REGISTRY, analysis_key
 from app.pipeline.analyze import ParseError, analyze
 from app.pipeline.chunking.hashing import CONTENT_HASH_VERSION, content_hash
-from app.pipeline.diff.diff import diff_documents, to_rows
 from app.pipeline.diff.minor import NOT_MINOR
 from app.pipeline.models import ParsedDocument
 from app.pipeline.normalizing.normalize import finalize_blocks
 from app.storage import StorageError, get_storage
+from app.worker.analysis_state import (
+    dispatch_pending_impact,
+    new_document_rows,
+    update_record,
+)
 from app.worker.celery_app import celery_app
 from app.worker.parsed_cache import SourceFile, get_prepared
+from app.worker.runtime import get_sync_redis
 
 logger = logging.getLogger(__name__)
 
@@ -69,13 +67,6 @@ FINISHED = {AnalysisStatus.COMPLETED, AnalysisStatus.FAILED}
 # 미리 파싱 시작 횟수 (저장 키별). 워커를 죽이는 파일이 끝없이 재전달되지 않게 센다
 PREPARE_STARTS = "documents:prepare_starts:{}"
 PREPARE_STARTS_TTL = 24 * 60 * 60
-
-
-
-@lru_cache(maxsize=1)
-def get_sync_redis() -> Redis:
-    # redis-py 연결 풀은 fork된 자식 프로세스에서 알아서 새로 연결한다
-    return Redis.from_url(settings.REDIS_URL, decode_responses=True)
 
 
 def _prepare_redelivered(storage_key: str, retries: int) -> bool:
@@ -142,27 +133,6 @@ def _prepare(storage_key: str, file_hash: str | None) -> str:
     return "FAILED"
 
 
-def update_record(redis: Redis, key: str, change) -> dict | None:
-    """기록을 읽어 change(record)로 고쳐 쓴다. 그사이 다른 곳이 고치면 다시 읽는다 (WATCH).
-    change가 None을 돌려주면 쓰지 않는다. 남은 만료 시간은 그대로 둔다."""
-    with redis.pipeline() as pipe:
-        while True:
-            try:
-                pipe.watch(key)
-                raw = pipe.get(key)
-                record = json.loads(raw) if raw is not None else None
-                updated = change(record) if record is not None else None
-                if updated is None:
-                    pipe.unwatch()
-                    return None
-                pipe.multi()
-                pipe.set(key, json.dumps(updated, ensure_ascii=False), keepttl=True)
-                pipe.execute()
-                return updated
-            except WatchError:
-                continue
-
-
 def _set_result(redis: Redis, key: str, result: dict, **extra) -> bool:
     def change(record):
         if record.get("result", {}).get("status") in FINISHED:
@@ -176,16 +146,6 @@ def _set_result(redis: Redis, key: str, result: dict, **extra) -> bool:
 
 def _failed(analysis_id: int, message: str) -> dict:
     return {"version_id": analysis_id, "status": AnalysisStatus.FAILED, "error": message, "placeholder": False}
-
-
-def new_document_rows(document: ParsedDocument) -> list[dict]:
-    """새 문서(HEAD 없음)의 판정·요약용 변경 행: 빈 문서와 비교해 문서 전체를 '추가'로.
-
-    자르지 않는다. 앞부분만 넘기면 뒤에만 관련된 팀을 '영향 없음'으로 조용히 놓친다. 판정은 상한을 넘으면 나눠서 보고
-    (judge/split.py), 요약은 자체로 앞쪽 일부만 쓴다 (summary/llm.py MAX_CHANGES).
-    """
-    empty = ParsedDocument(blocks=(), source_format=document.source_format)
-    return to_rows(diff_documents(empty, document), include_meta=False)
 
 
 def _new_rows_extra(analysis_id: int, record: dict, document: ParsedDocument) -> dict:
@@ -239,49 +199,6 @@ def _run_analysis(analysis_id: int, record: dict) -> tuple[dict, dict, dict]:
     if head_info and record.get("document_grade") and head_info.get("document_grade") != record["document_grade"]:
         payload["minor"] = NOT_MINOR.as_dict()
     return payload, content, {**_new_rows_extra(analysis_id, record, new.document), "minor_policy_version": MINOR_POLICY_VERSION}
-
-
-def dispatch_pending_impact(redis: Redis, analysis_id: int) -> None:
-    """등록이 끊긴 후속 작업을 재등록한다. 실행 측에서도 세대별 중복을 막는다."""
-    key = analysis_key(analysis_id)
-    for part, task in IMPACT_PARTS:
-        now = time.time()
-
-        def reserve(record, part=part, now=now):
-            if (record.get("result", {}).get("status") != AnalysisStatus.COMPLETED
-                    or "impact_dispatch" not in record or "approval_request" in record
-                    or impact_ready(record, part) or part in record.get("impact_running", {})):
-                return None
-            generation = impact_generation(record, part)
-            dispatch = record["impact_dispatch"].get(part, {})
-            if dispatch.get("generation") == generation:
-                published_at = dispatch.get("published_at")
-                previous = published_at or dispatch.get("reserved_at") or 0
-                delay = DISPATCH_RETRY_SECONDS if published_at else DISPATCH_LEASE_SECONDS
-                if now - previous < delay:
-                    return None
-            record["impact_dispatch"][part] = {"generation": generation, "reserved_at": now}
-            return record
-
-        record = update_record(redis, key, reserve)
-        if record is None:
-            continue
-        generation = impact_generation(record, part)
-        try:
-            args = [analysis_id, generation] if generation else [analysis_id]
-            celery_app.send_task(task, args=args)
-        except Exception:
-            logger.exception("작업 등록 실패 (%s): analysis_id=%s", task, analysis_id)
-            continue
-
-        def published(current, part=part, generation=generation, now=now):
-            dispatch = current.get("impact_dispatch", {}).get(part, {})
-            if dispatch.get("generation") != generation or dispatch.get("reserved_at") != now:
-                return None
-            dispatch["published_at"] = time.time()
-            return current
-
-        update_record(redis, key, published)
 
 
 @celery_app.task(

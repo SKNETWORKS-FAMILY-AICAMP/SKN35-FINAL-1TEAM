@@ -15,6 +15,7 @@ from app.core.redis_keys import (
     ANALYSIS_PREFIX,
     EMBED_STATE,
     PARSED_CACHE_REGISTRY,
+    UPLOAD_REGISTRY,
     analysis_key,
     upload_key,
 )
@@ -30,7 +31,6 @@ from app.projects.models import Project
 from app.storage import FileStorage
 from app.storage.base import file_sha256
 from app.storage.keys import company_key, document_key
-from app.worker.tasks.documents import UPLOAD_REGISTRY
 
 logger = logging.getLogger(__name__)
 RETENTION_DAYS = 30

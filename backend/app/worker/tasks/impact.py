@@ -59,7 +59,6 @@ from app.core.document_workflow import (
     impact_generation,
     impact_ready,
     is_minor,
-    ready_flags,
     stored_change_rows,
 )
 from app.core.enums import AnalysisStatus
@@ -77,12 +76,20 @@ from app.intelligence.summary.llm import build_summary_input, summarize
 from app.pipeline.entities.extract import extract_entities
 from app.pipeline.models import ParsedDocument
 from app.storage import get_storage
+from app.worker.analysis_state import (
+    TEAMS_FAILED,
+    _candidates,
+    failed_teams,
+    fill_impact,
+    new_document_rows,
+    update_record,
+)
 from app.worker.celery_app import celery_app
 from app.worker.parsed_cache import SourceFile, get_prepared
 from app.worker.past_decisions import past_signals
 from app.worker.reference_signals import reference_signals
 from app.worker.related_paragraphs import embed_changes, related_signals
-from app.worker.tasks.documents import get_sync_redis, new_document_rows, update_record
+from app.worker.runtime import get_sync_redis
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +103,6 @@ REASONING_MODEL = re.compile(r"^(gpt-5|gpt-6|o\d)")
 # 판정 모듈은 '중간', API·화면은 '보통'
 CONFIDENCE_TO_API = {"높음": "높음", "중간": "보통", "낮음": "낮음"}
 # 판정 실패 종류 (impact.teamsError). not_configured는 다시 시도해도 같으므로 화면이 다시 시도 버튼을 숨긴다
-TEAMS_FAILED = "failed"
 TEAMS_NOT_CONFIGURED = "not_configured"
 NO_CHANGE_REASON = "바뀐 내용이 없어 영향이 없습니다."
 MINOR_REASON = "경미한 변경(공백·문장 부호·받침 오타)이라 판정하지 않았습니다."
@@ -217,22 +223,6 @@ def _rows(record: dict) -> list[dict]:
     return new_document_rows(new.document)
 
 
-def _candidates(info: dict) -> list[dict]:
-    """판정 대상 팀 (소유 팀 제외). '팀 내부' 문서면 다른 팀에 알리지 않으므로 없다 (IMP-06)."""
-    if info.get("document_team_private"):
-        return []
-    owner = info.get("owner_team_id")
-    return [team for team in info.get("teams", []) if team["team_id"] != owner and not team.get("judge_excluded")]
-
-
-def failed_teams(info: dict) -> list[dict]:
-    """판정 실패: 후보 팀을 체크 해제·확신도 없음으로 둔다. 제출자가 이 목록에서 직접 고른다."""
-    return [
-        {"name": team["name"], "checked": False, "confidence": None, "reason": ""}
-        for team in _candidates(info)
-    ]
-
-
 def _judge(
     info: dict, rows: list[dict], client: openai.OpenAI, signals: dict[int, TeamSignals] | None = None,
     loaded: list[tuple[dict, ParsedDocument]] | None = None,
@@ -329,26 +319,6 @@ def _summarize(info: dict, rows: list[dict], is_new: bool, client: openai.OpenAI
 # impact 안에서 작업마다 채우는 칸
 SUMMARY_PART = {"ready": "summaryReady", "value": "summary", "log": "summary"}
 TEAMS_PART = {"ready": "teamsReady", "value": "impactTeams", "log": "judge"}
-
-
-def fill_impact(
-    impact: dict, *, summary: list[str] | None = None, teams: list[dict] | None = None,
-    teams_error: str | None = None,
-) -> dict:
-    """impact에 요약이나 판정을 채우고 placeholder를 다시 계산한 새 dict.
-    teams_error: 판정을 채울 때 실패 종류 (성공이면 None). 판정을 채우지 않으면 기존 값을 둔다."""
-    summary_ready, teams_ready = ready_flags(impact)
-    out = {
-        "summary": impact.get("summary", []),
-        "impactTeams": impact.get("impactTeams", []),
-        "teamsError": impact.get("teamsError"),
-    }
-    if summary is not None:
-        out["summary"], summary_ready = summary, True
-    if teams is not None:
-        out["impactTeams"], out["teamsError"], teams_ready = teams, teams_error, True
-    out.update(summaryReady=summary_ready, teamsReady=teams_ready, placeholder=not (summary_ready and teams_ready))
-    return out
 
 
 def _store(analysis_id: int, part: dict, value, log: dict, teams_error: str | None = None,

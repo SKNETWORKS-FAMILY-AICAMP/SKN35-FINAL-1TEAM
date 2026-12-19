@@ -26,7 +26,7 @@ from app.pipeline.entities.references import (
 from app.pipeline.models import Entity, ParsedDocument
 from app.storage import get_storage
 from app.worker.parsed_cache import SourceFile, get_prepared
-from app.worker.tasks.documents import get_sync_redis
+from app.worker.runtime import get_sync_redis
 
 logger = logging.getLogger(__name__)
 
