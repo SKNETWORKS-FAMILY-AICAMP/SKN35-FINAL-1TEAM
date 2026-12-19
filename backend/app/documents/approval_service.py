@@ -3,7 +3,6 @@
 import logging
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
-from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -138,9 +137,7 @@ async def update_approval_request_approver(
 async def cancel_approval_request(
     db: AsyncSession, approval_id: int, current_user: User
 ) -> None:
-    original_path = None
-    staged_path = None
-    cleanup_path = None
+    cleanup_keys = []
     refresh_user_ids: list[int] = []
 
     try:
@@ -155,75 +152,44 @@ async def cancel_approval_request(
             submitted_key = storage_service.resolve_document_key(
                 submitted_key, current_user.company_id, area="temp"
             )
+            # 이전 배포에서 이동해 둔 취소 파일도 반복 요청으로 정리한다.
+            staged = company_key(
+                current_user.company_id,
+                "temp",
+                f".{PurePosixPath(submitted_key).name}.{version.version_id}.canceled",
+            )
+            cleanup_keys = [submitted_key, staged]
 
         if approval.status == ApprovalStatus.PENDING:
             if document.head_version_id == version.version_id:
                 raise ConflictError("현재 HEAD 버전은 취소할 수 없습니다.")
-
-            if version.s3_path:
-                source = storage_service.resolve_document_key(
-                    version.s3_path, current_user.company_id, area="temp"
-                )
-                staged = company_key(
-                    current_user.company_id,
-                    "temp",
-                    f".{PurePosixPath(source).name}.{version.version_id}.canceled",
-                )
-                if await storage_service.storage_call("exists", staged):
-                    raise ConflictError("취소 파일 정리가 진행 중입니다.")
-
-                if await storage_service.storage_call("exists", source):
-                    await storage_service.storage_call("move", source, staged)
-                    original_path, staged_path = source, staged
-                    cleanup_path = staged
-
             approval.status = ApprovalStatus.CANCELED
             approval.decided_at = datetime.now(UTC)
             refresh_user_ids = await notification_service.close_approval_request(
                 db, approval.approval_id
             )
-            # Redis 없이도 파일 삭제 실패 후 같은 승인 ID로 정리를 재시도한다.
             if submitted_key is not None:
                 version.analysis_metadata = {
                     **metadata,
                     "canceled_storage_key": submitted_key,
                 }
             version.s3_path = None
-
             if version.base_version_id is None:
                 document.is_deleted = YN.Y
-        elif approval.status == ApprovalStatus.CANCELED:
-            # DB 확정 후 파일 삭제가 실패한 경우, 반복 취소로 잔여 파일을 정리한다.
-            if submitted_key is not None:
-                cleanup_path = company_key(
-                    current_user.company_id,
-                    "temp",
-                    f".{PurePosixPath(submitted_key).name}.{version.version_id}.canceled",
-                )
-        else:
-            raise ConflictError("승인 대기 중인 요청만 취소할 수 있습니다.")
 
-        # 승인 이력과 기존 HEAD는 유지한다. 파일은 DB commit 이후 실제 삭제한다.
+        # 원본 경로를 기록한 뒤 DB를 확정한다. 실패하거나 프로세스가 종료돼도
+        # 승인 대기 원본이 다른 경로로 이동하지 않는다.
         await db.flush()
         await db.commit()
     except Exception:
-        try:
-            await db.rollback()
-        finally:
-            if staged_path is not None:
-                await storage_service.storage_call("move", staged_path, original_path)
+        await db.rollback()
         raise
 
     await notification_service.send_updates(refresh_user_ids)
-
     try:
-        if cleanup_path is not None:
-            await storage_service.storage_call("delete", cleanup_path)
-        # S3의 현재 객체가 없어도 남아 있는 이전 버전·삭제 마커를 모두 파기한다.
-        if submitted_key is not None:
-            await storage_service.storage_call("delete", submitted_key)
+        await approval_state.delete_submission_files(cleanup_keys)
     except ServiceUnavailableError as exc:
-        logger.exception("취소된 임시 파일 삭제 실패: %s", cleanup_path)
+        logger.exception("취소된 임시 파일 삭제 실패: %s", cleanup_keys)
         raise ServiceUnavailableError(
             "승인 요청은 취소되었으나 임시 파일을 삭제하지 못했습니다. 다시 시도해주세요."
         ) from exc
@@ -242,9 +208,7 @@ async def update_approval_impact_teams(
         document, version, approval = await approval_state.load_pending_approval(db, approval_id, current_user)
         approver = await project_repo.get_project_member(db, document.project_id, current_user.user_id)
         teams = await project_repo.get_project_teams(db, document.project_id)
-        by_name = {team.name: team.project_team_id for team in teams}
-        if len(set(body.teams)) != len(body.teams) or any(name not in by_name for name in body.teams):
-            raise AppError("프로젝트의 영향 팀을 중복 없이 선택해주세요.")
+        by_name = approval_state.validate_impact_teams(teams, body.teams)
         targets = notification_service.load_impact_targets(version, document.project_id)
         before = set(targets.team_ids)
         selected = [
@@ -359,8 +323,7 @@ async def reject_document(
     reject_reason: str,
     current_user: User,
 ):
-    original_path = None
-    staged_path = None
+    cleanup_keys = []
 
     try:
         reject_reason = reject_reason.strip()
@@ -377,18 +340,11 @@ async def reject_document(
                 version.s3_path, current_user.company_id, area="temp"
             )
 
-            # commit 전에는 이름만 바꿔두고, 실패하면 복구한다.
-            if await storage_service.storage_call("exists", source):
-                staged = company_key(
-                    current_user.company_id, "temp", f".{uuid4().hex}.rejected"
-                )
-                await storage_service.storage_call("move", source, staged)
-                original_path, staged_path = source, staged
-
-            # 반려 후 저장소 정리가 실패해도 문서 영구 삭제 때 원본과 잔여 파일을 찾을 수 있게 보관한다.
+            cleanup_keys = [source]
+            # DB 확정 후 정리에 실패해도 원본 경로를 영구 삭제 작업에서 찾을 수 있다.
             version.analysis_metadata = {
                 **(version.analysis_metadata or {}),
-                "rejected_storage_keys": [key for key in (source, staged_path) if key is not None],
+                "rejected_storage_keys": cleanup_keys,
             }
 
         version.s3_path = None
@@ -417,22 +373,16 @@ async def reject_document(
         )
         await db.commit()
     except Exception:
-        try:
-            await db.rollback()
-        finally:
-            if staged_path is not None:
-                await storage_service.storage_call("move", staged_path, original_path)
+        await db.rollback()
         raise
 
     # DB에서 반려가 확정된 뒤 실제 파일을 삭제한다.
     # 제출자가 빠졌으면 delivery가 None이다 (알림 없이 반려만 확정)
     await notification_service.send_notifications([delivery] if delivery else [])
     await notification_service.send_updates(refresh_user_ids)
-    # 삭제 실패를 승인 상태 rollback으로 취급하지 않고, 잔여 경로를 로그로 남긴다.
-    if staged_path is not None:
-        try:
-            await storage_service.storage_call("delete", staged_path)
-        except ServiceUnavailableError:
-            logger.exception("반려된 임시 파일 삭제 실패: %s", staged_path)
+    try:
+        await approval_state.delete_submission_files(cleanup_keys)
+    except ServiceUnavailableError:
+        logger.exception("반려된 임시 파일 삭제 실패: %s", cleanup_keys)
 
     return response

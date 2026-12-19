@@ -171,3 +171,18 @@ async def complete_approval(db, document, version, approval):
     approval.decided_at = datetime.now(UTC)
     document.head_version_id = version.version_id
     await db.flush()
+
+
+
+async def delete_submission_files(keys: list[str]) -> None:
+    """Delete temp objects only after the approval decision has committed."""
+    for key in keys:
+        await storage_service.storage_call("delete", key)
+
+
+
+def validate_impact_teams(teams, selected: list[str]) -> dict[str, int]:
+    by_name = {team.name: team.project_team_id for team in teams}
+    if len(set(selected)) != len(selected) or any(name not in by_name for name in selected):
+        raise AppError("프로젝트의 영향 팀을 중복 없이 선택해주세요.")
+    return by_name

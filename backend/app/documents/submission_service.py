@@ -21,7 +21,6 @@ from app.core.enums import (
     DocumentGrade,
 )
 from app.core.exceptions import (
-    AppError,
     ConflictError,
     ForbiddenError,
     NotFoundError,
@@ -202,11 +201,7 @@ async def request_document_approval(
                 current_user,
             )
             teams = await project_repo.get_project_teams(db, record["project_id"])
-            allowed_names = {team.name for team in teams}
-            if len(set(body.teams)) != len(body.teams) or any(
-                name not in allowed_names for name in body.teams
-            ):
-                raise AppError("프로젝트의 영향 팀을 중복 없이 선택해주세요.")
+            approval_state.validate_impact_teams(teams, body.teams)
             # 제외 사유(excludeReason)는 선택 입력이다 (판정 개선용). 없어도 승인 요청을 막지 않는다
             source = storage_service.resolve_document_key(record["file_path"], current_user.company_id)
             target = _submitted_temp_key(record, current_user.company_id)
