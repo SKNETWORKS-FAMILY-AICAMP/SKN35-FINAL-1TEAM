@@ -6,6 +6,7 @@ import json
 import fakeredis
 import pytest
 
+from app.core.document_workflow import IMPACT_TASK, SUMMARY_TASK
 from app.documents.schemas import DocumentAnalysisResult
 from app.storage.local import LocalStorage
 from app.worker import parsed_cache
@@ -389,3 +390,51 @@ def test_references_py_is_outside_chunking_fingerprint():
     covered |= {p.resolve() for p in analyze._CHUNKING_FILES}
     assert (analyze._PIPELINE_DIR / "entities" / "references.py").resolve() not in covered
     assert (analyze._PIPELINE_DIR / "entities" / "extract.py").resolve() in covered
+
+
+def test_cache_does_not_accept_unverified_bytes(env):
+    from app.pipeline.analyze import ParseError
+
+    storage, redis = env
+    key = f"{COMPANY}/temp/mismatch.md"
+    expected = hashlib.sha256(TEXT.encode()).hexdigest()
+    put(storage, key, MINE)
+    with pytest.raises(ParseError, match="해시"):
+        parsed_cache.get_prepared(storage, parsed_cache.SourceFile(key, expected), submitted=True, redis=redis)
+    assert cache_files(storage) == []
+    put(storage, key, TEXT)
+    result = parsed_cache.get_prepared(storage, parsed_cache.SourceFile(key, expected), submitted=True, redis=redis)
+    assert any("30,000원" in block.text for block in result.document.blocks)
+
+
+def test_lost_followup_dispatch_can_be_recovered(env, monkeypatch):
+    storage, redis = env
+    make_record(storage, redis, 201, new=TEXT)
+    sent = []
+
+    def publish(name, args):
+        if name == IMPACT_TASK:
+            raise ConnectionError("broker disconnected")
+        sent.append(name)
+
+    monkeypatch.setattr(tasks.celery_app, "send_task", publish)
+    assert tasks.analyze_version.apply(args=[201]).get() == "COMPLETED"
+    key = tasks.analysis_key(201)
+    record = load_record(redis, 201)
+    record["impact_dispatch"]["judge"]["reserved_at"] = 0
+    redis.set(key, json.dumps(record), keepttl=True)
+    monkeypatch.setattr(tasks.celery_app, "send_task", lambda name, args: sent.append(name))
+    tasks.dispatch_pending_impact(redis, 201)
+    assert sent == [SUMMARY_TASK, IMPACT_TASK]
+    tasks.dispatch_pending_impact(redis, 201)
+    assert sent == [SUMMARY_TASK, IMPACT_TASK]
+
+
+def test_grade_change_never_counts_as_minor(env):
+    storage, redis = env
+    record = make_record(storage, redis, 202, new=TEXT.replace("가능합니다.", "가능합니다"), head=TEXT)
+    record["head"]["document_grade"] = "TEAM_PRIVATE"
+    record["document_grade"] = "PROJECT_PRIVATE"
+    redis.set(tasks.analysis_key(202), json.dumps(record), keepttl=True)
+    assert tasks.analyze_version.apply(args=[202]).get() == "COMPLETED"
+    assert not load_record(redis, 202)["result"]["minor"]["is_minor"]

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import fakeredis
 import pytest
 
+from app.core.document_workflow import IMPACT_TASK, SUMMARY_TASK
 from app.storage.local import LocalStorage
 from app.worker.celery_app import celery_app
 from app.worker.tasks import documents as doc_tasks
@@ -212,7 +213,7 @@ def test_beat_schedule_and_queue():
         "maintenance.expire_stuck_analyses", "maintenance.cleanup_abandoned_uploads",
         "maintenance.cleanup_stale_parsed_cache", "documents.embed_missing",
         "notifications.send_due_reminders", "maintenance.cleanup_deleted_documents",
-        "maintenance.cleanup_retained_analyses",
+        "maintenance.cleanup_retained_analyses", "maintenance.reconcile_promotions",
     }
     assert {entry["task"] for entry in schedule.values()} == names
     for name in names - {"documents.embed_missing"}:
@@ -324,3 +325,39 @@ def test_running_analysis_is_judged_from_its_start_time(env):
 
     assert load(redis, 41)["result"]["status"] == "RUNNING"
     assert load(redis, 42)["result"]["status"] == "FAILED"
+
+
+def test_queued_impact_gets_own_timeout_and_is_republished(env):
+    _, redis, monkeypatch = env
+    sent = []
+    monkeypatch.setattr(celery_app, "send_task", lambda name, args: sent.append(name))
+    analysis(redis, 81, minutes_ago=40, status="COMPLETED", impact_dispatch={}, impact_queued_at=time.time() - 30)
+    counts = tasks.expire_stuck_analyses()
+    assert counts == {"analysis_failed": 0, "impact_filled": 0}
+    assert sent == [SUMMARY_TASK, IMPACT_TASK]
+    assert not load(redis, 81)["impact"].get("teamsReady")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("committed", [True, False])
+async def test_promotion_recovery_preserves_db_referenced_file(env, committed):
+    storage, redis, _ = env
+    source, target = f"{COMPANY}/temp/file.txt", f"{COMPANY}/head/file.txt"
+    put(storage, source)
+    storage.copy(source, target)
+    redis.hset(tasks.PROMOTION_REGISTRY, target, source)
+    db = SimpleNamespace(scalars=AsyncMock(return_value=[target if committed else source]))
+    assert await tasks.reconcile_promotion(db, storage, redis, target, source)
+    assert storage.exists(target) is committed
+    assert storage.exists(source) is not committed
+
+
+def test_redis_loss_rediscovers_staged_head_copy(env):
+    storage, redis, monkeypatch = env
+    source = f"{COMPANY}/temp/{'a' * 32}.txt"
+    target = source.replace('/temp/', '/head/', 1)
+    put(storage, source)
+    storage.copy(source, target)
+    monkeypatch.setattr(tasks, "referenced_keys", lambda keys: {source} & set(keys))
+    tasks._discover_abandoned_uploads(storage, redis, time.time())
+    assert redis.hget(tasks.PROMOTION_REGISTRY, target) == source

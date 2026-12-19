@@ -376,6 +376,7 @@ async def mark_minor(env, analysis_id, is_minor=True):
     """워커가 저장한 경미 판단을 흉내 낸다 (판단 규칙 자체는 test_minor_change.py)."""
     record = json.loads(await env.redis.get(service._analysis_key(analysis_id)))
     record["result"]["minor"] = {"is_minor": is_minor, "reason": "테스트", "typos": 0}
+    record["minor_policy_version"] = service.MINOR_POLICY_VERSION
     await service._save_analysis(analysis_id, record)
 
 
@@ -804,7 +805,12 @@ async def test_analysis_snapshot_is_saved_with_submission(env, mode, override):
     assert version.analysis_changes == record["result"]["changes"]
     assert version.change_view == record["result"]["view"]
     assert version.summary == expected_summary
-    assert version.analysis_metadata == {
+    metadata = dict(version.analysis_metadata)
+    if mode != "NORMAL":
+        embedding = metadata.pop("embedding")
+        assert embedding["status"] == "PENDING" and embedding["error"] is None
+        assert datetime.fromisoformat(embedding["updated_at"])
+    assert metadata == {
         "schema_version": service.ANALYSIS_SCHEMA_VERSION,
         "upload_id": record["upload_id"],
         "file_size": record["file_size"],
@@ -983,7 +989,10 @@ async def test_version_analysis_api_reads_db_without_redis(env, monkeypatch):
 async def test_retained_analysis_expires_after_approval_with_db_snapshot(env):
     import fakeredis
 
-    from app.worker.tasks.maintenance import RETAINED_ANALYSIS_TTL, expire_retained_analysis
+    from app.worker.tasks.maintenance import (
+        RETAINED_ANALYSIS_TTL,
+        expire_retained_analysis,
+    )
 
     started = await analyzed(env, 3, 102, 10)
     response = await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
@@ -1150,11 +1159,11 @@ async def test_request_commit_failure_keeps_unapproved_original_in_temp(env, mon
 
 
 @pytest.mark.asyncio
-async def test_failed_move_does_not_create_submission_or_remove_original(env, monkeypatch):
+async def test_failed_copy_does_not_create_submission_or_remove_original(env, monkeypatch):
     started = await analyzed(env, 1, 101, None)
     source = started.file_path
     with monkeypatch.context() as patch:
-        patch.setattr(env.storage, "move", lambda *args: (_ for _ in ()).throw(OSError("storage failed")))
+        patch.setattr(env.storage, "copy", lambda *args: (_ for _ in ()).throw(OSError("storage failed")))
         with pytest.raises(ServiceUnavailableError):
             await service.request_document_approval(env.db, started.version_id, BODY, env.user(1))
     assert env.storage.exists(source)
@@ -1237,6 +1246,7 @@ async def test_analysis_records_head_and_fails_when_task_cannot_be_queued(env, m
     head = env.session.get(DocumentVersion, record["base_version_id"])
     assert record["head"] == {
         "storage_key": head.s3_path, "file_hash": head.file_hash, "label": f"v{head.version_number}",
+        "document_grade": head.document_grade.value,
     }
     result = await service.get_document_analysis_result(env.db, started.version_id, env.user(3))
     assert result.status == "FAILED" and result.error == service.ENQUEUE_FAILED_MESSAGE
@@ -1357,7 +1367,7 @@ async def test_retry_failed_judgment_requeues_and_is_limited(env):
 
     assert impact.teamsReady is False and impact.teamsError is None and impact.impactTeams == []
     assert impact.summary == ["요약"]  # 요약은 그대로 둔다
-    assert env.sent == [("impact.judge", (started.version_id,))]
+    assert env.sent == [("impact.judge", (started.version_id, 1))]
     record = json.loads(await env.redis.get(key))
     assert record["impact_retries"] == 1 and record["impact_retried_at"]
     assert record["impact_log"] == {"summary": {"calls": 1}}  # 지난 실패 표시는 지운다
@@ -1594,3 +1604,95 @@ async def test_approver_correction_back_to_ai_leaves_no_past_impact(env):
     )
     await service.approve_document(env.db, response.approval_id, env.user(2))
     assert await doc_repo.list_past_team_impacts(env.db, 1, {20}) == []
+
+
+@pytest.mark.asyncio
+async def test_approval_retries_after_copy_without_losing_temp(env):
+    started = await analyzed(env, 3, 102, 10)
+    response = await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
+    source = started.file_path
+    target = source.replace('/temp/', '/head/', 1)
+    # 시뮬레이션: 복사 완료 직후 프로세스 종료, DB에는 아직 temp 경로가 남아 있다.
+    env.storage.copy(source, target)
+    assert env.storage.exists(source) and env.storage.exists(target)
+    approved = await service.approve_document(env.db, response.approval_id, env.user(2))
+    assert approved.status == ApprovalStatus.APPROVED
+    assert env.storage.exists(target) and not env.storage.exists(source)
+    assert (await service.get_version_analysis(env.db, response.version_id, env.user(2))).embedding_status == "PENDING"
+
+
+@pytest.mark.asyncio
+async def test_approval_rechecks_original_hash_after_request(env):
+    started = await analyzed(env, 3, 102, 10)
+    response = await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
+    env.storage.delete(started.file_path)
+    env.storage.save(started.file_path, io.BytesIO(b"tampered after submission"))
+    with pytest.raises(ConflictError, match="원본이 다릅니다"):
+        await service.approve_document(env.db, response.approval_id, env.user(2))
+    assert env.session.get(DocumentApproval, response.approval_id).status == ApprovalStatus.PENDING
+
+
+@pytest.mark.asyncio
+async def test_old_minor_result_requires_fresh_analysis(env):
+    started = await analyzed(env, 3, 102, 10, existing_document(env))
+    await mark_minor(env, started.version_id)
+    record = json.loads(await env.redis.get(service._analysis_key(started.version_id)))
+    record.pop("minor_policy_version")
+    await service._save_analysis(started.version_id, record)
+    with pytest.raises(ConflictError, match="다시 분석"):
+        await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
+
+
+@pytest.mark.asyncio
+async def test_approved_history_remains_embedding_eligible_before_first_index(env):
+    from app.worker.tasks.embedding import _eligible_version
+
+    document = existing_document(env)
+    previous = document.head_version_id
+    started = await analyzed(env, 2, 102, 10, document)
+    response = await service.request_document_approval(env.db, started.version_id, BODY, env.user(2))
+    query = select(DocumentVersion.version_id).join(Document, DocumentVersion.document_id == Document.document_id).where(_eligible_version())
+    assert set(env.session.scalars(query)) == {previous, response.version_id}
+    document.is_deleted = YN.Y
+    env.session.flush()
+    assert not list(env.session.scalars(query))
+
+
+@pytest.mark.asyncio
+async def test_approval_does_not_overwrite_or_register_unrelated_head_copy(env):
+    started = await analyzed(env, 3, 102, 10)
+    response = await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
+    target = started.file_path.replace('/temp/', '/head/', 1)
+    env.storage.save(target, io.BytesIO(b"unrelated file"))
+    with pytest.raises(ConflictError, match="원본이 다릅니다"):
+        await service.approve_document(env.db, response.approval_id, env.user(2))
+    assert env.storage.exists(started.file_path)
+    assert await env.redis.hget(service.PROMOTION_REGISTRY, target) is None
+    with env.storage.open(target) as path:
+        assert path.read_bytes() == b"unrelated file"
+
+
+@pytest.mark.asyncio
+async def test_enqueue_failure_does_not_overwrite_started_analysis(env, monkeypatch):
+    monkeypatch.setattr(service, "_run_document_analysis", env.unconnected_analysis)
+
+    async def broker_response_lost(name, *args):
+        if name == service.ANALYZE_TASK:
+            key = service._analysis_key(args[0])
+            record = json.loads(await env.redis.get(key))
+            record["result"]["status"] = "RUNNING"
+            await env.redis.set(key, json.dumps(record), keepttl=True)
+            return False
+        return True
+
+    monkeypatch.setattr(service, "_send_task", broker_response_lost)
+    started = await analyzed(env, 3, 102, 10)
+    assert started.status == "RUNNING"
+    assert json.loads(await env.redis.get(service._analysis_key(started.version_id)))["result"]["status"] == "RUNNING"
+
+
+def test_embedding_status_does_not_change_legacy_snapshot_availability():
+    from app.core.document_workflow import with_embedding_status
+
+    assert service._has_analysis_snapshot(with_embedding_status({}, "READY"))
+    assert not service._has_analysis_snapshot(with_embedding_status(None, "READY"))

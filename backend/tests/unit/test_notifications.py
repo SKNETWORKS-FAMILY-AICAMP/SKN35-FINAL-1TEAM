@@ -9,7 +9,13 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user
-from app.core.enums import YN, ApprovalMode, ApprovalStatus, DocumentGrade, NotificationType
+from app.core.enums import (
+    YN,
+    ApprovalMode,
+    ApprovalStatus,
+    DocumentGrade,
+    NotificationType,
+)
 from app.core.exceptions import (
     AppError,
     NotFoundError,
@@ -523,7 +529,12 @@ async def test_approver_can_still_decide_after_submitter_left(database):
 async def test_decision_commits_without_result_notification_when_submitter_left(
     tmp_path, monkeypatch, decision
 ):
+    from fakeredis.aioredis import FakeRedis
+
     from app.storage.local import LocalStorage
+
+    monkeypatch.setattr(document_service, "redis_client", FakeRedis(decode_responses=True))
+    monkeypatch.setattr(document_service.doc_repo, "lock_upload_submission", AsyncMock())
 
     storage = LocalStorage(tmp_path)
     source = tmp_path / "company_1/temp/document.txt"
@@ -533,7 +544,7 @@ async def test_decision_commits_without_result_notification_when_submitter_left(
     document = SimpleNamespace(document_id=1, project_id=1, head_version_id=None)
     version = SimpleNamespace(
         version_id=1, base_version_id=None, name="설계서",
-        s3_path="company_1/temp/document.txt", version_number=None,
+        s3_path="company_1/temp/document.txt", version_number=None, file_hash=None,
         analysis_metadata={"notification_targets": {"project_id": 1, "team_ids": [], "summary": ""}},
     )
     approval = SimpleNamespace(approval_id=8, status=ApprovalStatus.PENDING)
@@ -571,7 +582,12 @@ async def test_decision_transaction_order_and_file_recovery(
     tmp_path, monkeypatch, decision, failure
 ):
     events = []
+    from fakeredis.aioredis import FakeRedis
+
     from app.storage.local import LocalStorage
+
+    monkeypatch.setattr(document_service, "redis_client", FakeRedis(decode_responses=True))
+    monkeypatch.setattr(document_service.doc_repo, "lock_upload_submission", AsyncMock())
 
     storage = LocalStorage(tmp_path)
     temp = tmp_path / "company_1/temp"
@@ -586,6 +602,7 @@ async def test_decision_transaction_order_and_file_recovery(
         name="설계서",
         s3_path="company_1/temp/document.txt",
         version_number=None,
+        file_hash=None,
         analysis_metadata={
             "notification_targets": {
                 "project_id": 1,
@@ -627,6 +644,7 @@ async def test_decision_transaction_order_and_file_recovery(
     monkeypatch.setattr(service, "create_impact_notifications", impact)
     monkeypatch.setattr(service, "close_approval_request", AsyncMock(return_value=[]))
     monkeypatch.setattr(service.manager, "send_to_user", AsyncMock(side_effect=send))
+    monkeypatch.setattr(document_service, "_send_task", AsyncMock())
     db = SimpleNamespace(
         flush=AsyncMock(), commit=AsyncMock(side_effect=commit), rollback=AsyncMock()
     )

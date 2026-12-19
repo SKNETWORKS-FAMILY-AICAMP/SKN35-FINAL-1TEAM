@@ -9,6 +9,7 @@ import httpx
 import openai
 import pytest
 
+from app.core.document_workflow import IMPACT_TASK, SUMMARY_TASK
 from app.documents.schemas import DocumentImpactResult
 from app.intelligence.judge.schemas import Evidence, JudgeOutput, TeamJudgment
 from app.intelligence.summary.llm import (
@@ -132,7 +133,7 @@ def run(analysis_id):
 
 def test_completed_analysis_queues_summary_then_judgment(env):
     analyzed(env, 1)
-    assert env.sent == [(doc_tasks.SUMMARY_TASK, [1]), (doc_tasks.IMPACT_TASK, [1])]
+    assert env.sent == [(SUMMARY_TASK, [1]), (IMPACT_TASK, [1])]
 
 
 def test_summary_shows_before_judgment_finishes(env):
@@ -583,3 +584,18 @@ def test_embedding_failure_judges_without_related_and_past(env):
         "RuntimeError", {"skipped": "no_embedding"}, {"skipped": "no_embedding"},
     )
     assert "judge_error" not in log
+
+
+def test_stale_impact_attempt_cannot_overwrite_retry(env):
+    analyzed(env, 301)
+    key = doc_tasks.analysis_key(301)
+    record = json.loads(env.redis.get(key))
+    record["impact_retries"] = 1
+    record["impact_running"] = {"judge": {"token": "new", "started_at": 1}}
+    env.redis.set(key, json.dumps(record), keepttl=True)
+    assert tasks.judge_impact.apply(args=[301]).get() == "SKIPPED"
+    assert tasks.judge_impact.apply(args=[301, 1]).get() == "SKIPPED"
+    assert not tasks._store(301, tasks.TEAMS_PART, [], {}, generation=0, token="old")
+    assert not impact_of(env, 301)[0].teamsReady
+    assert tasks._store(301, tasks.TEAMS_PART, [], {}, generation=1, token="new")
+    assert impact_of(env, 301)[0].teamsReady
