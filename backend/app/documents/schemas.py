@@ -199,6 +199,8 @@ class DocumentVersionAnalysisResult(DocumentAnalysisResult):
     analysis_version_id: int | None = None
     approval_id: int | None = None
     approval_status: ApprovalStatus | None = None
+    embedding_status: Literal["PENDING", "RUNNING", "READY", "EMPTY", "FAILED"] | None = None
+    embedding_error: str | None = None
     summary: list[str] = Field(default_factory=list)
     name: str
     team: str = Field(description="문서 소유 팀 이름. 팀 없는 문서는 'PM 문서'")
