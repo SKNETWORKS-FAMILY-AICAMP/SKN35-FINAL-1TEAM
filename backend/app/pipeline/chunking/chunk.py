@@ -15,6 +15,8 @@ from itertools import pairwise
 # 유니코드 문자 묶음을 찾고 모델별 토크나이저를 불러온다.
 import regex
 
+from app.pipeline.chunking.hashing import embedding_input_hash
+
 # 프로젝트 공용 문서 모델과 문단 추적, 엔티티 추출, 정규화·마스킹 도구를 사용한다.
 from app.pipeline.diff.diff import ParagraphRef, paragraph_refs
 from app.pipeline.entities.extract import extract_entities, find_ids
@@ -25,7 +27,6 @@ from app.safety.pii.detector import detect_pii
 from app.safety.pii.masker import mask_pii
 from app.safety.pii.models import PiiFinding, PiiType
 from app.safety.pii.patterns import MASK_TOKEN
-from app.pipeline.chunking.hashing import embedding_input_hash
 
 TARGET_TOKENS = 512  # 여러 문단·행을 한 청크에 묶는 목표
 MAX_TOKENS = 1024  # 문단·행 하나를 유지할 수 있는 최종 임베딩 입력 상한
@@ -219,7 +220,7 @@ def _split_range(text: str, start: int, end: int, fits: Callable[[str], bool]) -
     words = array("Q", (match.start() for match in re.finditer(r"\s+", value) if match.start()))
     offset = 0
     while offset < len(value):
-        def fits_at(index: int) -> bool:
+        def fits_at(index: int, offset: int = offset) -> bool:
             return fits(value[offset:index].strip())
 
         cut = _largest_fitting(boundaries, fits_at, bisect_right(boundaries, offset))
@@ -238,6 +239,70 @@ def _split_range(text: str, start: int, end: int, fits: Callable[[str], bool]) -
         # 구간 시작 위치를 더해 입력 문자열 기준의 오프셋을 반환한다.
         yield start + offset, start + cut
         offset = cut
+
+
+def _parent_context(
+    location: Location, table_rows: dict, document: ParsedDocument, mask_text,
+) -> list[str]:
+    parts = []
+    visited = {location.table_key}
+    while location.parent_table_index is not None:
+        address = (location.parent_table_cell or "").upper()
+        match = re.fullmatch(r"[A-Z]+([1-9][0-9]*)", address)
+        key = (*location.table_key[:3], location.parent_table_index)
+        if match is None or key in visited:
+            break
+        visited.add(key)
+        for parent in table_rows.get(key, ()):
+            label = _parent_row_label(parent, document, address, int(match[1]), mask_text)
+            if label:
+                parts.append(label)
+                location = parent.location
+                break
+        else:
+            break
+    return parts[::-1]
+
+
+def _chunk_titles(document: ParsedDocument, refs: list[ParagraphRef], mask_text):
+    # 항목 정의 블록을 미리 찾아 청크를 끊는 데 사용한다.
+    item_starts = {
+        entity.block_order for entity in extract_entities(document)
+        if entity.role == "define" and not document.blocks[entity.block_order].kind.is_table
+    }
+    # 표 번호별로 처음 발견한 비어 있지 않은 제목을 저장한다.
+    titles: dict[int, str] = {}
+    for ref in refs:
+        block = document.blocks[ref.order]
+        if block.kind is BlockKind.TABLE_TITLE and block.table_number is not None and (title := mask_text(ref.text)):
+            titles.setdefault(block.table_number, title)
+    # 표 바로 앞의 짧은 라벨 문단("요청 항목", "오류·예외 처리")은 그 표의 제목으로 쓴다.
+    # 따로 두면 본문 없는 청크가 되고, 표 청크는 무엇에 대한 표인지 잃는다.
+    # 같은 절(시트·슬라이드·제목 경로)의 바로 다음 블록이 제목 없는 표일 때만. 항목 정의(ID로 시작하는 문단)는 그대로 둔다.
+    labels: set[int] = set()
+    for ref, following in pairwise(refs):
+        block, table = document.blocks[ref.order], document.blocks[following.order]
+        if (block.kind is BlockKind.PARAGRAPH and table.kind.is_table and table.table_number is not None
+                and table.table_number not in titles and ref.order not in item_starts
+                and (ref.location.sheet, ref.location.slide, ref.heading_path)
+                == (following.location.sheet, following.location.slide, following.heading_path)
+                and _is_label(text := mask_text(ref.text))):
+            titles[table.table_number] = text.rstrip(":：").strip()
+            labels.add(ref.order)
+    return item_starts, titles, labels
+
+
+def _parent_sections(document: ParsedDocument, all_refs: list[ParagraphRef]):
+    # 본문이나 하위 제목이 있는 제목 경로를 시트와 슬라이드별로 찾는다.
+    # 제목 블록의 경로는 자기 자신으로 끝나므로 상위까지만 센다.
+    # 표지·개정 이력만 있는 제목도 빼야 해서 meta 문단까지 본다.
+    parent_sections = {
+        (ref.location.sheet, ref.location.slide, ref.heading_path[:depth])
+        for ref in all_refs
+        if document.blocks[ref.order].kind not in (BlockKind.TABLE_TITLE, BlockKind.TABLE_HEADER)
+        for depth in range(1, len(ref.heading_path) + (document.blocks[ref.order].kind is not BlockKind.HEADING))
+    }
+    return parent_sections
 
 
 def build_chunks(
@@ -306,58 +371,8 @@ def build_chunks(
         if document.blocks[ref.order].kind in (BlockKind.TABLE_ROW, BlockKind.TABLE_ROW_GROUP):
             table_rows.setdefault(ref.location.table_key, []).append(ref)
 
-    def parent_context(location: Location) -> list[str]:
-        parts = []
-        visited = {location.table_key}
-        while location.parent_table_index is not None:
-            address = (location.parent_table_cell or "").upper()
-            match = re.fullmatch(r"[A-Z]+([1-9][0-9]*)", address)
-            key = (*location.table_key[:3], location.parent_table_index)
-            if match is None or key in visited:
-                break
-            visited.add(key)
-            for parent in table_rows.get(key, ()):
-                label = _parent_row_label(parent, document, address, int(match[1]), mask_text)
-                if label:
-                    parts.append(label)
-                    location = parent.location
-                    break
-            else:
-                break
-        return parts[::-1]
-    # 항목 정의 블록을 미리 찾아 청크를 끊는 데 사용한다.
-    item_starts = {
-        entity.block_order for entity in extract_entities(document)
-        if entity.role == "define" and not document.blocks[entity.block_order].kind.is_table
-    }
-    # 표 번호별로 처음 발견한 비어 있지 않은 제목을 저장한다.
-    titles: dict[int, str] = {}
-    for ref in refs:
-        block = document.blocks[ref.order]
-        if block.kind is BlockKind.TABLE_TITLE and block.table_number is not None and (title := mask_text(ref.text)):
-            titles.setdefault(block.table_number, title)
-    # 표 바로 앞의 짧은 라벨 문단("요청 항목", "오류·예외 처리")은 그 표의 제목으로 쓴다.
-    # 따로 두면 본문 없는 청크가 되고, 표 청크는 무엇에 대한 표인지 잃는다.
-    # 같은 절(시트·슬라이드·제목 경로)의 바로 다음 블록이 제목 없는 표일 때만. 항목 정의(ID로 시작하는 문단)는 그대로 둔다.
-    labels: set[int] = set()
-    for ref, following in pairwise(refs):
-        block, table = document.blocks[ref.order], document.blocks[following.order]
-        if (block.kind is BlockKind.PARAGRAPH and table.kind.is_table and table.table_number is not None
-                and table.table_number not in titles and ref.order not in item_starts
-                and (ref.location.sheet, ref.location.slide, ref.heading_path)
-                == (following.location.sheet, following.location.slide, following.heading_path)
-                and _is_label(text := mask_text(ref.text))):
-            titles[table.table_number] = text.rstrip(":：").strip()
-            labels.add(ref.order)
-    # 본문이나 하위 제목이 있는 제목 경로를 시트와 슬라이드별로 찾는다.
-    # 제목 블록의 경로는 자기 자신으로 끝나므로 상위까지만 센다.
-    # 표지·개정 이력만 있는 제목도 빼야 해서 meta 문단까지 본다.
-    parent_sections = {
-        (ref.location.sheet, ref.location.slide, ref.heading_path[:depth])
-        for ref in all_refs
-        if document.blocks[ref.order].kind not in (BlockKind.TABLE_TITLE, BlockKind.TABLE_HEADER)
-        for depth in range(1, len(ref.heading_path) + (document.blocks[ref.order].kind is not BlockKind.HEADING))
-    }
+    item_starts, titles, labels = _chunk_titles(document, refs, mask_text)
+    parent_sections = _parent_sections(document, all_refs)
     # 확정된 결과와 현재 그룹에서 모으는 조각을 별도로 보관한다.
     chunks: list[Chunk] = []
     heading = ""
@@ -420,7 +435,7 @@ def build_chunks(
             # 시트부터 표 제목까지 제목 접두어 후보를 순서대로 모은다.
             parts = [mask_text(ref.location.sheet or ""),
                      *(mask_text(title) for title in path),
-                     *parent_context(ref.location),
+                     *_parent_context(ref.location, table_rows, document, mask_text),
                      titles.get(block.table_number, "")]
             # 빈 제목과 앞서 나온 중복 제목을 제거한다.
             parts = [part for index, part in enumerate(parts) if part and part not in parts[:index]]
@@ -443,6 +458,7 @@ def build_chunks(
         def source_at(
             start: int, end: int, changes: list[tuple[str, int, int, int, int]],
             cell: tuple[int, int] | None = None, ref: ParagraphRef = ref,
+            raw_block=raw_block, block=block, original_changes=original_changes,
         ) -> ChunkSource:
             sheet_number = ref.location.sheet_number or sheet_numbers.get(ref.location.sheet)
             location = (replace(ref.location, sheet=None, sheet_number=sheet_number)
@@ -516,7 +532,7 @@ def build_chunks(
                     if count(join(prefix)) > target:
                         end = _largest_fitting(
                             _atomic_ends(label),
-                            lambda end, label=label: count(join(f"{item_prefix}{label[:end]}: ")) <= target,
+                            lambda end, label=label, item_prefix=item_prefix: count(join(f"{item_prefix}{label[:end]}: ")) <= target,
                         )
                         prefix = item_prefix + (f"{label[:end]}: " if end else f"열 {cell[1] + 1}: ")
                     # 항목 ID와 열 제목 공간을 포함해 계산하고 필요할 때만 셀 값을 나눈다.

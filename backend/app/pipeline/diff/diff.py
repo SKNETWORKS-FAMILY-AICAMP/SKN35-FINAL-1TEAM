@@ -338,6 +338,34 @@ def _pair_similar(olds: list[ParagraphRef], news: list[ParagraphRef]) -> tuple[l
 
 # ───────────── 본체 ─────────────
 
+def _match_changed_regions(regions, moved_old, moved_new):
+    """Pair modifications within and across regions, then emit additions and deletions."""
+    changes: list[Change] = []
+    pairs: list[tuple[int, int]] = []
+    # ③④ 구간마다 수정 짝을 찾고 나머지는 추가·삭제
+    leftovers_o: list[ParagraphRef] = []
+    leftovers_n: list[ParagraphRef] = []
+    limited = False
+    for olds, news in regions:
+        olds = [o for o in olds if o.order not in moved_old]
+        news = [n for n in news if n.order not in moved_new]
+        limited |= _too_large(olds, news)
+        mods, rest_o, rest_n = _pair_similar(olds, news)
+        changes.extend(mods)
+        pairs.extend((c.old.order, c.new.order) for c in mods)
+        leftovers_o.extend(rest_o)
+        leftovers_n.extend(rest_n)
+
+    # 구간을 넘어 옮겨진 뒤 고친 문단: 아주 비슷할 때만 (이동+수정 → 수정으로 낸다)
+    limited |= _too_large(leftovers_o, leftovers_n)
+    cross, leftovers_o, leftovers_n = _pair_cross(leftovers_o, leftovers_n)
+    changes.extend(cross)
+    pairs.extend((c.old.order, c.new.order) for c in cross)
+    changes.extend(Change(ChangeType.DELETED, o, None) for o in leftovers_o)
+    changes.extend(Change(ChangeType.ADDED, None, n) for n in leftovers_n)
+    return changes, pairs, limited
+
+
 def diff_documents(old: ParsedDocument, new: ParsedDocument) -> DocumentDiff:
     """이전 버전(old, 보통 HEAD) → 새 파일(new)의 문단 변경."""
     a, b = paragraph_refs(old), paragraph_refs(new)
@@ -393,30 +421,12 @@ def diff_documents(old: ParsedDocument, new: ParsedDocument) -> DocumentDiff:
                 else:
                     changes.append(Change(ChangeType.MOVED, o, n))
 
-    # ③④ 구간마다 수정 짝을 찾고 나머지는 추가·삭제
-    leftovers_o: list[ParagraphRef] = []
-    leftovers_n: list[ParagraphRef] = []
-    limited = False
-    for olds, news in regions:
-        olds = [o for o in olds if o.order not in moved_old]
-        news = [n for n in news if n.order not in moved_new]
-        limited |= _too_large(olds, news)
-        mods, rest_o, rest_n = _pair_similar(olds, news)
-        changes.extend(mods)
-        pairs.extend((c.old.order, c.new.order) for c in mods)
-        leftovers_o.extend(rest_o)
-        leftovers_n.extend(rest_n)
-
-    # 구간을 넘어 옮겨진 뒤 고친 문단: 아주 비슷할 때만 (이동+수정 → 수정으로 낸다)
-    limited |= _too_large(leftovers_o, leftovers_n)
-    cross, leftovers_o, leftovers_n = _pair_cross(leftovers_o, leftovers_n)
+    matched_changes, matched_pairs, limited = _match_changed_regions(regions, moved_old, moved_new)
+    changes.extend(matched_changes)
+    pairs.extend(matched_pairs)
     if limited:
         warnings.append("바뀐 부분이 너무 많아 수정된 문단은 가까운 위치끼리만 찾았습니다. "
                         "멀리 옮긴 뒤 고친 문단은 삭제와 추가로 나올 수 있습니다.")
-    changes.extend(cross)
-    pairs.extend((c.old.order, c.new.order) for c in cross)
-    changes.extend(Change(ChangeType.DELETED, o, None) for o in leftovers_o)
-    changes.extend(Change(ChangeType.ADDED, None, n) for n in leftovers_n)
     changes = _mark_moved_modifications(changes, pairs, unstable)
     changes = [_with_cells(c) for c in changes]
 
