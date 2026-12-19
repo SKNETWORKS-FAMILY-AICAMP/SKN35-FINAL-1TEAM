@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.enums import AnalysisStatus, DocumentGrade
 from app.core.exceptions import AppError, ConflictError, ForbiddenError
-from app.documents import service
+from app.documents import service, workflow_state
 from app.documents.schemas import DocumentAnalysisRequest
 from app.projects import service as project_service
 
@@ -180,7 +180,7 @@ async def analyze_upload(db, user, project_id, upload_id, parameters, *, can_rea
     """업로드 소유권을 확인하고, 한 업로드의 같은 입력으로는 분석을 중복 등록하지 않는다."""
     upload = await service.get_uploaded_document_info(db, upload_id, project_id, user)
     key = f"mcp:document-analysis:{upload_id}"
-    cached = await service.redis_client.get(key)
+    cached = await workflow_state.redis_client.get(key)
     if cached and parameters is None:
         return {
             **upload.model_dump(),
@@ -223,14 +223,14 @@ async def analyze_upload(db, user, project_id, upload_id, parameters, *, can_rea
             **upload.model_dump(),
             **await review_progress(db, user, saved["analysis_id"], can_read=can_read),
         }
-    lock = service.redis_client.lock(key + ":lock", timeout=60, blocking=False)
+    lock = workflow_state.redis_client.lock(key + ":lock", timeout=60, blocking=False)
     if not await lock.acquire():
         raise ConflictError(
             "이 업로드의 분석 시작을 처리하고 있습니다. 잠시 후 같은 upload_id로 다시 조회해주세요."
         )
     try:
         # 응답 유실 후 재시도와 동시에 들어온 같은 업로드를 직렬화한다.
-        cached = await service.redis_client.get(key)
+        cached = await workflow_state.redis_client.get(key)
         if cached:
             saved = json.loads(cached)
             if saved["fingerprint"] != fingerprint:
@@ -243,12 +243,12 @@ async def analyze_upload(db, user, project_id, upload_id, parameters, *, can_rea
             }
         with anyio.CancelScope(shield=True):
             started = await service.start_document_analysis(db, body, user)
-            await service.redis_client.set(
+            await workflow_state.redis_client.set(
                 key,
                 json.dumps(
                     {"analysis_id": started.version_id, "fingerprint": fingerprint}
                 ),
-                ex=service.ANALYSIS_TTL,
+                ex=workflow_state.ANALYSIS_TTL,
             )
         return {
             **upload.model_dump(),
