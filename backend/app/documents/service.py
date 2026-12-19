@@ -1052,8 +1052,8 @@ async def request_document_approval(
         else:
             team_private = record["document_grade"] == DocumentGrade.TEAM_PRIVATE
             minor = _is_minor(record)
-            if minor and record.get("minor_policy_version") != MINOR_POLICY_VERSION:
-                raise ConflictError("경미한 변경 판단 기준이 업데이트되었습니다. 문서를 다시 분석해주세요.")
+            if record.get("minor_policy_version") != MINOR_POLICY_VERSION:
+                raise ConflictError("문서 변경 판단 기준이 업데이트되었습니다. 문서를 다시 분석해주세요.")
             # 판정·요약이 끝나기 전에 보내면 영향 팀 0개·빈 요약으로 확정된다. 경미한 변경은 둘 다 쓰지 않는다.
             # 요약은 제출자가 직접 작성했으면 기다리지 않는다 (재시도 경로는 이미 확정된 제출이라 검사하지 않는다)
             if not minor:

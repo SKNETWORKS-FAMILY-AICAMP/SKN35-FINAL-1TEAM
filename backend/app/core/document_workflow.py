@@ -2,7 +2,8 @@
 
 from datetime import UTC, datetime
 
-MINOR_POLICY_VERSION = 2
+# Diff 및 경미 판정 결과를 승인에 재사용할 수 있는 정책 버전.
+MINOR_POLICY_VERSION = 3
 SUMMARY_TASK = "impact.summarize"
 IMPACT_TASK = "impact.judge"
 IMPACT_PARTS = (("summary", SUMMARY_TASK), ("judge", IMPACT_TASK))
