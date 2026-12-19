@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
+from app.core.document_workflow import format_change_text
 from app.core.enums import DocumentGrade
 from app.documents import repository as doc_repo
 from app.intelligence.embedding.factory import get_embedder, model_revision
@@ -97,9 +98,7 @@ def change_queries(rows: Iterable[dict]) -> list[str]:
         if row.get("노이즈"):
             continue
         change = ChangeRow.from_row(row)
-        body = change.after or change.before
-        label = " ".join(part for part in (change.location, change.item) if part)
-        query = f"{label}: {body}" if label and body else (label or body)
+        query = format_change_text(change.location, change.item, change.before, change.after)
         if query.strip():
             queries.append(query[:QUERY_CHARS])
         if len(queries) >= MAX_QUERIES:
