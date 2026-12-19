@@ -73,6 +73,7 @@ celery_app.conf.update(
         "documents.embed_version": {"queue": EMBEDDING_QUEUE},
         "documents.embed_missing": {"queue": EMBEDDING_QUEUE},
         "documents.*": {"queue": PARSE_QUEUE},
+        "impact.*": {"queue": DEFAULT_QUEUE},
     },
     timezone="Asia/Seoul",
     enable_utc=True,
@@ -82,6 +83,10 @@ celery_app.conf.update(
 celery_app.conf.beat_schedule = {
     "expire-stuck-analyses": {
         "task": "maintenance.expire_stuck_analyses",
+        "schedule": 5 * 60,
+    },
+    "reconcile-promotions": {
+        "task": "maintenance.reconcile_promotions",
         "schedule": 5 * 60,
     },
     "cleanup-abandoned-uploads": {

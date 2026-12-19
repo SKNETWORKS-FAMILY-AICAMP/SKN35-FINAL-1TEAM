@@ -47,22 +47,36 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
+from app.core.document_workflow import (
+    DISPATCH_RETRY_SECONDS,
+    IMPACT_RUN_SECONDS,
+    QUEUE_WAIT_SECONDS,
+    ready_flags,
+)
 from app.core.enums import AnalysisStatus, ApprovalStatus
-from app.core.redis_keys import ANALYSIS_PREFIX, PARSED_CACHE_REGISTRY, UPLOAD_REGISTRY, upload_key
+from app.core.redis_keys import (
+    ANALYSIS_PREFIX,
+    PARSED_CACHE_REGISTRY,
+    PROMOTION_REGISTRY,
+    UPLOAD_REGISTRY,
+    upload_key,
+)
 from app.documents import repository as doc_repo
 from app.storage import get_storage
+from app.storage.base import file_sha256
 from app.worker.celery_app import celery_app
 from app.worker.document_purge import purge_expired_documents
 from app.worker.parsed_cache import current_signature_ids
 from app.worker.tasks.documents import (
+    dispatch_pending_impact,
     get_sync_redis,
     update_record,
 )
-from app.worker.tasks.impact import TEAMS_FAILED, failed_teams, fill_impact, ready_flags
+from app.worker.tasks.impact import TEAMS_FAILED, failed_teams, fill_impact
 
 logger = logging.getLogger(__name__)
 
-# 대기(PENDING): 분석은 analyze 큐 맨 앞이라 지금 도는 작업 하나(최대 TASK_TIME_LIMIT 10분)만 기다린다 → 15분이면 워커가 없는 것
+# 이전 레코드에는 큐 대기와 작업 시작 시각이 없으므로 기존 15분 정책을 유지한다.
 STUCK_MINUTES = 15
 # 실행 중(RUNNING): 시작 시각(started_at)부터 작업 시간 제한(10분) + 여유. 그 뒤에도 RUNNING이면 워커가 죽은 것
 RUNNING_STUCK_MINUTES = 12
@@ -92,51 +106,92 @@ def expire_stuck_analyses(stuck_minutes: int = STUCK_MINUTES, running_stuck_minu
     redis = get_sync_redis()
     now = datetime.now(UTC)
     counts = {"analysis_failed": 0, "impact_filled": 0}
-    outcome: list[str] = []  # 이번 기록에서 바꾼 것 (WATCH 재시도 때 다시 채운다)
+    outcome: list[str] = []
+    followups: list[str] = []
 
     def change(record):
         outcome.clear()
+        followups.clear()
         age = _age_minutes(record, now)
-        if record.get("impact_retried_at"):
-            # 판정 다시 시도: 분석은 이미 끝났으므로 다시 시작한 시각부터 잰다
-            age = _age_minutes({"created_at": record["impact_retried_at"]}, now)
         if age is None:
             return None
         result = record.get("result", {})
+        status = result.get("status")
         started_at = record.get("started_at")
-        if result.get("status") == AnalysisStatus.RUNNING and isinstance(started_at, int | float):
-            stuck = (now.timestamp() - started_at) / 60 >= running_stuck_minutes
-        else:
-            stuck = age >= stuck_minutes
-        if not stuck:
+        timestamp = now.timestamp()
+        if status in {AnalysisStatus.PENDING, AnalysisStatus.RUNNING}:
+            queued_at = record.get("analysis_queued_at")
+            if status == AnalysisStatus.RUNNING and isinstance(started_at, int | float):
+                stuck = (timestamp - started_at) / 60 >= running_stuck_minutes
+            elif queued_at is not None:
+                stuck = timestamp - queued_at >= QUEUE_WAIT_SECONDS
+                last_dispatch = record.get("analysis_redispatched_at", queued_at)
+                if not stuck and timestamp - last_dispatch >= DISPATCH_RETRY_SECONDS:
+                    record["analysis_redispatched_at"] = timestamp
+                    followups.append("analysis")
+                    return record
+            else:
+                stuck = age >= stuck_minutes
+            if stuck:
+                record["result"] = {**result, "status": AnalysisStatus.FAILED, "error": STUCK_MESSAGE, "placeholder": False}
+                outcome.append("analysis_failed")
+                return record
             return None
-        if result.get("status") in {AnalysisStatus.PENDING, AnalysisStatus.RUNNING}:
-            record["result"] = {
-                **result, "status": AnalysisStatus.FAILED, "error": STUCK_MESSAGE, "placeholder": False,
-            }
-            outcome.append("analysis_failed")
-            return record
+
         impact = record.get("impact", {})
-        if result.get("status") == AnalysisStatus.COMPLETED and impact.get("placeholder", False) and "approval_request" not in record:
-            summary_ready, teams_ready = ready_flags(impact)
-            record["impact"] = fill_impact(
-                impact,
-                summary=None if summary_ready else [],
-                teams=None if teams_ready else failed_teams(record.get("impact_input") or {}),
-                teams_error=None if teams_ready else TEAMS_FAILED,
-            )
-            log = record.setdefault("impact_log", {})
-            if not summary_ready:
-                log["summary_error"] = "worker_timeout"
-            if not teams_ready:
-                log["judge_error"] = "worker_timeout"
-            outcome.append("impact_filled")
-            return record
-        return None
+        if status != AnalysisStatus.COMPLETED or not impact.get("placeholder", False) or "approval_request" in record:
+            return None
+        summary_ready, teams_ready = ready_flags(impact)
+        if "impact_dispatch" in record:
+            running = record.get("impact_running", {})
+            queued_at = record.get("impact_queued_at", timestamp)
+
+            def timed_out(part):
+                if part in running:
+                    return timestamp - running[part]["started_at"] >= IMPACT_RUN_SECONDS
+                return timestamp - queued_at >= QUEUE_WAIT_SECONDS
+
+            summary_failed = not summary_ready and timed_out("summary")
+            teams_failed = not teams_ready and timed_out("judge")
+            followups.append("impact")
+        else:
+            if record.get("impact_retried_at"):
+                age = _age_minutes({"created_at": record["impact_retried_at"]}, now)
+            if age is None or age < stuck_minutes:
+                return None
+            summary_failed, teams_failed = not summary_ready, not teams_ready
+        if not (summary_failed or teams_failed):
+            return None
+        record["impact"] = fill_impact(
+            impact,
+            summary=[] if summary_failed else None,
+            teams=failed_teams(record.get("impact_input") or {}) if teams_failed else None,
+            teams_error=TEAMS_FAILED if teams_failed else None,
+        )
+        log = record.setdefault("impact_log", {})
+        running = record.get("impact_running", {})
+        if summary_failed:
+            log["summary_error"] = "worker_timeout"
+            running.pop("summary", None)
+        if teams_failed:
+            log["judge_error"] = "worker_timeout"
+            running.pop("judge", None)
+        outcome.append("impact_filled")
+        return record
 
     for key in redis.scan_iter(f"{ANALYSIS_PREFIX}:*", count=200):
-        if update_record(redis, key, change) is not None:
+        updated = update_record(redis, key, change)
+        if updated is not None and outcome:
             counts[outcome[0]] += 1
+        if followups:
+            analysis_id = int(key.rsplit(":", 1)[1])
+            if followups[0] == "impact":
+                dispatch_pending_impact(redis, analysis_id)
+            else:
+                try:
+                    celery_app.send_task("documents.analyze_version", args=[analysis_id])
+                except Exception:
+                    logger.exception("대기 분석 재등록 실패: %s", analysis_id)
     if any(counts.values()):
         logger.warning("멈춘 분석 정리: %s", counts)
     return counts
@@ -178,10 +233,22 @@ def _discover_abandoned_uploads(storage, redis, now: float) -> None:
     """Redis 목록이 유실되어도 예전 파일을 찾는다. 최초 발견일부터 48시간을 다시 센다."""
     for company_id in company_ids():
         prefix = f"company_{company_id}/temp"
+        temp_keys = [key for key in storage.list_keys(prefix) if UPLOAD_FILENAME.fullmatch(key.removeprefix(f"{prefix}/"))]
+        # Redis가 유실되어도 같은 UUID의 temp/head 사본을 다시 정리 목록에 등록한다.
+        head_prefix = f"company_{company_id}/head"
+        heads = set(storage.list_keys(head_prefix)) if temp_keys else set()
+        for source in temp_keys:
+            target = f"{head_prefix}/{PurePosixPath(source).name}"
+            if target not in heads or redis.hexists(PROMOTION_REGISTRY, target):
+                continue
+            try:
+                with storage.open(source) as original, storage.open(target) as copied:
+                    if file_sha256(original) == file_sha256(copied):
+                        redis.hsetnx(PROMOTION_REGISTRY, target, source)
+            except OSError:
+                logger.warning("승인 파일 복구 목록 확인 실패: %s", target, exc_info=True)
         candidates = [
-            key for key in storage.list_keys(prefix)
-            if UPLOAD_FILENAME.fullmatch(key.removeprefix(f"{prefix}/"))
-            and redis.zscore(UPLOAD_REGISTRY, key) is None
+            key for key in temp_keys if redis.zscore(UPLOAD_REGISTRY, key) is None
         ]
         for start in range(0, len(candidates), CLEANUP_BATCH):
             batch = candidates[start:start + CLEANUP_BATCH]
@@ -235,6 +302,47 @@ def cleanup_abandoned_uploads(abandon_hours: int = ABANDON_HOURS) -> dict:
     if not keys:
         return {"deleted": 0, "kept_submitted": 0, "kept_in_use": 0}
     return asyncio.run(_cleanup_registered_uploads_async(storage, redis, keys))
+
+
+async def reconcile_promotion(db, storage, redis, target: str, source: str) -> bool:
+    from app.documents.models import DocumentVersion
+
+    await doc_repo.lock_upload_submission(db, PurePosixPath(source).stem)
+    if redis.hget(PROMOTION_REGISTRY, target) != source:
+        return False
+    referenced = set(await db.scalars(select(DocumentVersion.s3_path).where(DocumentVersion.s3_path.in_([source, target]))))
+    if target in referenced:
+        if source not in referenced:
+            storage.delete(source)
+    elif source in referenced and not storage.exists(source):
+        # 이전 배포에서 이동 도중 종료된 원본을 보존한다.
+        return False
+    else:
+        storage.delete(target)
+    redis.hdel(PROMOTION_REGISTRY, target)
+    return True
+
+
+async def _reconcile_promotions_async() -> int:
+    redis, storage = get_sync_redis(), get_storage()
+    engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
+    count = 0
+    try:
+        async with AsyncSession(engine) as db:
+            for target, source in redis.hscan_iter(PROMOTION_REGISTRY, count=100):
+                try:
+                    async with db.begin():
+                        count += await reconcile_promotion(db, storage, redis, target, source)
+                except OSError:
+                    logger.exception("승인 파일 정리 재시도 예정: %s", target)
+        return count
+    finally:
+        await engine.dispose()
+
+
+@celery_app.task(name="maintenance.reconcile_promotions")
+def reconcile_promotions() -> int:
+    return asyncio.run(_reconcile_promotions_async())
 
 
 @celery_app.task(name="maintenance.cleanup_stale_parsed_cache")
