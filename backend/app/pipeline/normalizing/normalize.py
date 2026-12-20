@@ -13,7 +13,7 @@ import re
 import unicodedata
 from collections import Counter
 
-from app.pipeline.models import Block, Paragraph, ParsedDocument
+from app.pipeline.models import Block, BlockKind, Paragraph, ParsedDocument
 from app.pipeline.normalizing.unicode_space import unify_spaces
 
 # 따옴표·대시 모양 통일 (NFKC가 바꾸지 않는 것만)
@@ -30,12 +30,9 @@ _SCRIPTS = str.maketrans(
     {**{chr(c): f"^{d}" for d, c in enumerate([0x2070, 0xB9, 0xB2, 0xB3, *range(0x2074, 0x207A)])},
      **{chr(0x2080 + d): f"_{d}" for d in range(10)}}
 )
-# '- 3 -', '3 / 10', 'Page 3' 같은 쪽 번호만 있는 줄 → 노이즈
-_PAGE_NUMBER = re.compile(r"^(?:-\s*\d+\s*-|\d+\s*/\s*\d+|(?:page|p\.)\s*\d+(?:\s*/\s*\d+)?)$", re.IGNORECASE)
-# 숫자만 있는 줄: PDF·PPTX에서는 쪽·슬라이드 번호가 본문에 섞여 나오므로 노이즈.
-# 그 밖의 형식(HWP·DOCX·MD·TXT …)은 머리말·꼬리말을 따로 걸러서, 숫자만 있는 문단도 내용(예: 금액 '100')이다
-_BARE_NUMBER = re.compile(r"^\d+$")
-_BARE_NUMBER_NOISE_FORMATS = {"pdf", "pptx"}
+# 페이지·슬라이드 번호는 파서가 머리글/꼬리글과 번호 placeholder를 제거한다.
+# 남은 본문에서는 실제 페이지 번호와 일치하는 명시적인 영문 페이지 표기만 걸러낸다.
+_PAGE_NUMBER = re.compile(r"(?:page|p\.)\s*(\d+)(?:\s*/\s*\d+)?", re.IGNORECASE)
 # 표현 수정 판단용: 문장 부호·공백을 뺀 글자
 _NON_WORD = re.compile(r"[\W_]+")
 # 숫자 덩어리 (부호·소수점·시각·분수·날짜 구분자 포함). 이 안의 기호는 값이라 '표현 수정' 판단에서 지우지 않는다
@@ -65,47 +62,50 @@ def content_key(norm: str) -> str:
     return "".join(parts)
 
 
-# 경미한 변경(표현 수정) 판단에서 지워도 되는 글자: 공백과 '뜻이 없는' 문장 부호만.
-# 허용 목록이다. ○×△☑☐≤≥<>=+%*/|&@#₩$_ 처럼 값·조건·체크 표시가 되는 기호는 지우지 않는다
-_EXPRESSION_IGNORABLE = re.compile(r"[\s.,;:!?·'\"`()\[\]{}〈〉《》「」『』【】…、。\-~]+")
+# 독립적인 영문 식별자도 경로·필드·구두점 및 토큰 경계를 함께 검사한다.
+_TECHNICAL_TOKEN = re.compile(r"[A-Za-z0-9_./:{}\[\]()+%*|&@#\-~?!,;='\"`\\]+")
+_TOPIC_COMMA = re.compile(r"\b(기준은|조건은|대상은|시간은|방식은|정책은),(?=\s)")
+_NUMERIC_RANGE_SPACE = re.compile(r"(?<=\d)\s*(~)\s*(?=\d)")
+_MONEY_GROUP = re.compile(r"(?<![\w.,])\d{1,3}(?:,\d{3})+(?=\s*(?:[천만억조]?원)(?=$|[^가-힣]|입니다|이다|이며|을|를|은|는|이상|이하|부터|까지|으로))")
+_KOREAN_FINAL_PERIOD = re.compile(r"(?<=[가-힣])[.。]$")
+_PROSE_ACRONYM_PERIOD = re.compile(r"(?<=[가-힣] )(API|UI|UX|QA|DB|SQL|HTTP|HTTPS|URL|JSON|CSV|PDF)[.。]$")
+
+
+def _cosmetic_text(norm: str) -> str:
+    # 문장 마지막에 붙은 마침표와 주제 조사 뒤 쉼표만 안전한 표현 차이로 허용한다.
+    text = _KOREAN_FINAL_PERIOD.sub("", norm)
+    text = _PROSE_ACRONYM_PERIOD.sub(r"\1", text)
+    text = _TOPIC_COMMA.sub(r"\1", text)
+    text = _NUMERIC_RANGE_SPACE.sub(r"\1", text)
+    return _MONEY_GROUP.sub(lambda match: match[0].replace(",", ""), text)
+
+
+def technical_tokens(norm: str) -> tuple[str, ...]:
+    return tuple(token for token in _TECHNICAL_TOKEN.findall(_cosmetic_text(norm)) if re.search(r"[A-Za-z]", token))
 
 
 def expression_key(norm: str) -> str:
-    """'표현 수정'(경미한 변경) 비교 키: 공백·문장 부호만 뺀 글자. 둘이 같으면 표현만 바뀐 것이다.
+    """보수적인 표현 비교 키. 값·조건·질문·수식과 단어 경계를 보존한다.
 
-    content_key와 다른 점 (경미 = 승인·알림 없이 바로 반영이라 더 보수적이다):
-    - 기호는 허용 목록(_EXPRESSION_IGNORABLE)만 지운다. '지원 ○'→'지원 ×', '≤ 10'→'≥ 10', '5%'→'5'는 값이 바뀐 것이다
-    - 대소문자를 구분한다. API 명세의 필드명('userId'→'userID')은 다른 값이다
-    - 숫자 덩어리는 content_key와 같이 그대로 둔다 (천 단위 쉼표만 표현 차이)
+    정규화한 공백 수/종류, 확인된 문장부호만 허용한다. 숫자 목록의 쉼표와 금액의 천 단위 쉼표는 구분한다.
     """
-    parts = []
-    pos = 0
-    for m in _NUMBER.finditer(norm):
-        parts.append(_EXPRESSION_IGNORABLE.sub("", _keep_marks(norm[pos:m.start()])))
-        parts.append("\x00" + _THOUSANDS.sub("", m[0]) + "\x00")   # 숫자 경계 표시: '1 2' ≠ '12'
-        pos = m.end()
-    parts.append(_EXPRESSION_IGNORABLE.sub("", _keep_marks(norm[pos:])))
-    return "".join(parts)
-
-
-# 취소선 표시(~~…~~)는 문장 부호가 아니라 '삭제 표시'다 (26.11 합의: 취소선은 변경, diff 경계 X-06·X-08).
-# '~'를 지우는 규칙에 같이 지워지면 취소선만 그은 제출이 경미한 변경이 되어 승인 없이 반영됐다
-_STRIKE_MARK = "\x04"
-
-
-def _keep_marks(text: str) -> str:
-    return text.replace("~~", _STRIKE_MARK)
+    return _cosmetic_text(unify_spaces(norm))
 
 
 def text_hash(norm: str) -> str:
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
 
 
-def is_noise(norm: str, source_format: str | None = None) -> bool:
-    """비교에서 뺄 추출 노이즈: 빈 문단, 쪽 번호만 있는 줄 (숫자만 있는 줄은 PDF·PPTX에서만)."""
-    if not norm or _PAGE_NUMBER.match(norm):
+def is_noise(norm: str, source_format: str | None = None, *, block: Block | None = None) -> bool:
+    """빈 문단과 실제 위치가 확인된 명시적 페이지 번호만 제외한다."""
+    if not norm:
         return True
-    return source_format in _BARE_NUMBER_NOISE_FORMATS and bool(_BARE_NUMBER.match(norm))
+    if (not block or block.kind != BlockKind.PARAGRAPH or block.heading_path or block.context
+            or source_format not in {"pdf", "pptx"}):
+        return False
+    match = _PAGE_NUMBER.fullmatch(norm)
+    page = block.location.page if source_format == "pdf" else block.location.slide
+    return bool(match and page is not None and match[1] == str(page))
 
 
 def finalize_blocks(blocks: ParsedDocument | tuple[Block, ...] | list[Block]) -> list[Paragraph]:
@@ -139,5 +139,5 @@ def _finalize(blocks: tuple[Block, ...] | list[Block], source_format: str | None
         h = text_hash(norm)
         seen[h] += 1
         out.append(Paragraph(order=order, text=norm, hash=h, occurrence=seen[h],
-                             location=block.location, is_noise=is_noise(norm, source_format)))
+                             location=block.location, is_noise=is_noise(norm, source_format, block=block)))
     return out

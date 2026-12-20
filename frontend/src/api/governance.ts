@@ -57,8 +57,19 @@ export interface ProjectOverview {
   documents: DocumentOverview[]
 }
 
-// 백엔드가 기록하는 건 SUBMISSION(업로드·승인·반려)·ACCESS(열람·다운로드). 나머지는 기록 예정
+// 백엔드가 기록하는 건 SUBMISSION(업로드·승인·반려·삭제)·ACCESS(열람·다운로드). 나머지는 기록 예정
 export type AuditCategory = 'SUBMISSION' | 'ACCESS' | 'RESPONSE' | 'SPECIAL' | 'AI'
+
+export const AUDIT_ACTIONS = [
+  { id: 'UPLOAD', label: '업로드' },
+  { id: 'APPROVE', label: '승인' },
+  { id: 'REJECT', label: '반려' },
+  { id: 'DELETE', label: '삭제' },
+  { id: 'VIEW', label: '열람' },
+  { id: 'DOWNLOAD', label: '다운로드' },
+] as const
+
+export type AuditAction = (typeof AUDIT_ACTIONS)[number]['id']
 
 // 기획서 4장 "감사 로그"에서 따로 표시하라고 한 기록
 export type AuditFlag = '자기 승인' | '승인 없는 덮어쓰기' | 'PM 대행' | '자동 반영(경미)' | '롤백'
@@ -80,7 +91,7 @@ export interface AuditLog {
 export const AUDIT_PAGE_SIZE = 50
 
 export interface AuditLogFilter {
-  category: Extract<AuditCategory, 'SUBMISSION' | 'ACCESS'> | null
+  action: AuditAction | null
   q: string
 }
 
@@ -96,7 +107,7 @@ export const governanceQueries = {
       queryKey: ['projects', projectId, 'audit-logs', filter],
       queryFn: ({ pageParam }) => {
         const params = new URLSearchParams({ limit: String(AUDIT_PAGE_SIZE) })
-        if (filter.category) params.set('category', filter.category)
+        if (filter.action) params.set('action', filter.action)
         if (filter.q) params.set('q', filter.q)
         if (pageParam) params.set('before_id', pageParam)
         return request<AuditLog[]>(`/projects/${projectId}/audit-logs?${params}`)

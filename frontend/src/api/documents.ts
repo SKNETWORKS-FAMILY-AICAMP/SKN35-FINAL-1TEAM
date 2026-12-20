@@ -1,8 +1,9 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 
 import { markKind, parseMarks } from '../components/markedText'
-import { request, requestFile } from './client'
-import type { NotificationResponseValue, SentTeamStatusResponse } from './notifications'
+import { expect, expectArray, isRecord, isStringArray, request, requestFile } from './client'
+import type { NotificationResponseValue } from './notifications'
+import { isSentTeamStatus, sentTeamState, type SentTeamStatusResponse } from './teamStatus'
 
 export type Scope = '사내 공개' | '프로젝트 내부' | '팀 내부' | '외부 공유'
 // 공개 범위 뜻 (목록 배지 툴팁·업로드 선택지 설명). 좁은 범위부터 넓은 범위 순서
@@ -59,6 +60,8 @@ export interface DiffHunk {
 export interface ChangeView {
   hunks: DiffHunk[]
   skipped_after: number
+  // 표지·개정 이력 변경 (문서 정보). 문맥 없이 바뀐 것만. 변경 요약·건수에는 넣지 않는다
+  meta?: ParagraphDiff[]
 }
 
 // 기획서 5-1: 읽음 표시 용도. 어느 쪽을 눌러도 팀별 읽음 카운트가 올라간다
@@ -158,15 +161,25 @@ export function formatDateTime(iso: string) {
 }
 
 export function formatFileSize(bytes: number | null) {
-  if (bytes == null) return ''
+  if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return ''
+  if (bytes === 0) return '0 B'
   if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
   return `${Math.max(1, Math.round(bytes / 1024))} KB`
 }
 
 // 백엔드 size "12,345 B" → "12 KB" (숫자가 아니면 그대로)
 function readableSize(size: string) {
-  const bytes = Number(size.replace(/[^\d]/g, ''))
-  return size && Number.isFinite(bytes) ? formatFileSize(bytes) : size
+  const match = /^(\d[\d,]*)\s*B$/i.exec(size.trim())
+  return match ? formatFileSize(Number(match[1].replaceAll(',', ''))) : size
+}
+
+function isDocumentSummary(value: unknown): value is DocumentSummaryResponse {
+  return isRecord(value) && typeof value.id === 'string' && typeof value.documentId === 'number' &&
+    typeof value.headVersionId === 'number' && typeof value.name === 'string' && typeof value.team === 'string' &&
+    (value.projectTeamId == null || typeof value.projectTeamId === 'number') && typeof value.owner === 'string' &&
+    typeof value.version === 'number' && SCOPE_OPTIONS.some((scope) => scope === value.scope) &&
+    typeof value.updatedAt === 'string' && typeof value.changes === 'number' && typeof value.pending === 'boolean' &&
+    typeof value.summary === 'string' && typeof value.ext === 'string' && typeof value.size === 'string'
 }
 
 function toDisplay(doc: DocumentSummaryResponse): DocumentSummary {
@@ -235,6 +248,9 @@ export interface DocumentReview {
   team: string
   owner: string
   submitter: string
+  submitterUserId?: number | null
+  approverUserId?: number | null
+  isSelfApproval?: boolean
   status: SubmissionStatus
   approver: string // 현재 승인권자 (자기 승인이면 제출자와 같다)
   approvalId: number // document_approval.approval_id. 승인·반려 요청에 쓴다
@@ -254,7 +270,7 @@ export interface DocumentReview {
   verification: { passed: boolean; rewrites: number; checkedAt: string; agent: string }
   overwrite: { count: number; message: string }
   pii?: PiiSummary // 승인 화면 "개인정보 N건 감지" (APV-07)
-  parser: { engine: string; paragraphCount: number }
+  parser: { engine: string; paragraphCount: number | null } // 문단 수를 모르면 null (화면에서 숨김)
   view: ChangeView // 변경 보기 (CHG-06). 사이드바 변경 목록은 changeItemsOf(view)로 만든다
   teams: ImpactTeamStatus[]
   // 알림 대상으로 확정된 영향 팀 이름. 승인 전에도 있다 (teams 는 승인 뒤 응답 현황). 없으면 teams 이름을 쓴다
@@ -295,6 +311,8 @@ export interface VersionDetail {
   approval_id: number | null
   approval_status: SubmissionStatus | null
   submitter: string
+  submitter_user_id?: number | null
+  approver_user_id?: number | null
   approver: string | null // 승인권자를 바꿨으면 바뀐 이름
   requested_at: string | null
   need_approval: 'Y' | 'N'
@@ -307,7 +325,8 @@ export interface VersionDetail {
   status: AnalysisStatus
   error: string | null
   summary: string[]
-  parser: { name: string; version: string } | null
+  // paragraph_count: 비교 단위 수 (버전 조회만 채움, 예전 기록은 null)
+  parser: { name: string; version: string; paragraph_count?: number | null } | null
   changes: ChangeRow[]
   view: ChangeView | null
   overwrite: { count: number; message: string } | null
@@ -334,7 +353,7 @@ const TEAM_RESPONSE: Record<NotificationResponseValue, TeamResponse> = {
 
 // 팀원 1명 이상이 응답하면 확인 완료로 본다 (보낸 변경 목록과 같은 기준)
 function teamFromSent(team: SentTeamStatusResponse): ImpactTeamStatus {
-  const responded = team.responded_count > 0
+  const responded = sentTeamState(team) === 'done'
   return {
     name: team.team_name,
     reason: '',
@@ -352,8 +371,6 @@ function teamFromSent(team: SentTeamStatusResponse): ImpactTeamStatus {
 export function reviewFromVersion(detail: VersionDetail, extra?: DocumentReview): DocumentReview {
   const mine = detail.my_change_notification
   return {
-    teams: (detail.impact_teams ?? []).map(teamFromSent),
-    targetTeams: detail.impact_target_teams,
     changeNotification: mine
       ? {
           id: mine.notification_id,
@@ -365,10 +382,15 @@ export function reviewFromVersion(detail: VersionDetail, extra?: DocumentReview)
     owner: detail.team,
     analysisId: detail.analysis_version_id ?? 0,
     ...extra,
+    teams: detail.impact_teams?.map(teamFromSent) ?? extra?.teams ?? [],
+    targetTeams: detail.impact_target_teams ?? extra?.targetTeams,
     id: String(detail.document_id),
     name: detail.name,
     team: detail.team,
     submitter: detail.submitter,
+    submitterUserId: detail.submitter_user_id,
+    approverUserId: detail.approver_user_id,
+    isSelfApproval: detail.is_self_approval == null ? extra?.isSelfApproval : detail.is_self_approval === 'Y',
     status: detail.approval_status ?? 'PENDING',
     approver: detail.approver ?? '',
     approvalId: detail.approval_id ?? 0,
@@ -389,16 +411,59 @@ export function reviewFromVersion(detail: VersionDetail, extra?: DocumentReview)
       engine: detail.parser
         ? `${detail.parser.name} ${detail.parser.version}`
         : (extra?.parser.engine ?? ''),
-      paragraphCount: extra?.parser.paragraphCount ?? 0,
+      paragraphCount: detail.parser?.paragraph_count ?? extra?.parser.paragraphCount ?? null,
     },
     view: detail.view ?? extra?.view ?? EMPTY_VIEW,
   }
 }
 
+function isParagraphDiff(value: unknown): value is ParagraphDiff {
+  return isRecord(value) && typeof value.id === 'string' && typeof value.location === 'string' &&
+    ['unchanged', 'added', 'removed', 'modified', 'moved'].some((type) => type === value.type) &&
+    (value.before == null || typeof value.before === 'string') && (value.after == null || typeof value.after === 'string') &&
+    Array.isArray(value.segments) && value.segments.every((segment) => isRecord(segment) &&
+      ['equal', 'insert', 'delete', 'replace'].includes(String(segment.op)) && typeof segment.old === 'string' && typeof segment.new === 'string') &&
+    Array.isArray(value.cells) && value.cells.every((cell) => isRecord(cell) && typeof cell.column === 'string' &&
+      typeof cell.old === 'string' && typeof cell.new === 'string')
+}
+
+export function isChangeView(value: unknown): value is ChangeView {
+  return isRecord(value) && typeof value.skipped_after === 'number' && Array.isArray(value.hunks) &&
+    value.hunks.every((hunk) => isRecord(hunk) && typeof hunk.skipped === 'number' &&
+      Array.isArray(hunk.paragraphs) && hunk.paragraphs.every(isParagraphDiff)) &&
+    (value.meta == null || (Array.isArray(value.meta) && value.meta.every(isParagraphDiff)))
+}
+
+function isAnalysis(value: unknown): value is VersionAnalysis {
+  return isRecord(value) && typeof value.version_id === 'number' &&
+    ['PENDING', 'RUNNING', 'COMPLETED', 'FAILED'].some((status) => status === value.status) &&
+    Array.isArray(value.changes) && value.changes.every((row) => isRecord(row) &&
+      ['유형', '위치', '항목', '이전 값', '이후 값'].every((key) => typeof row[key] === 'string')) &&
+    (value.view == null || isChangeView(value.view)) &&
+    (value.parser == null || (isRecord(value.parser) && typeof value.parser.name === 'string' && typeof value.parser.version === 'string')) &&
+    (value.overwrite == null || (isRecord(value.overwrite) && typeof value.overwrite.count === 'number' && typeof value.overwrite.message === 'string')) &&
+    (value.warnings == null || isStringArray(value.warnings)) &&
+    (value.error == null || typeof value.error === 'string') &&
+    (value.pii == null || (isRecord(value.pii) && typeof value.pii.total === 'number' && isRecord(value.pii.by_type))) &&
+    (value.minor == null || (isRecord(value.minor) && typeof value.minor.is_minor === 'boolean' && typeof value.minor.reason === 'string')) &&
+    typeof value.placeholder === 'boolean'
+}
+
+function isVersionDetail(value: unknown): value is VersionDetail {
+  return isRecord(value) && isAnalysis(value) && typeof value.document_id === 'number' &&
+    typeof value.name === 'string' && typeof value.team === 'string' && typeof value.submitter === 'string' &&
+    Object.keys(GRADE_TO_SCOPE).some((grade) => grade === value.document_grade) &&
+    (value.approval_status == null || ['PENDING', 'APPROVED', 'REJECTED', 'CANCELED'].some((status) => status === value.approval_status)) &&
+    isStringArray(value.summary) && (value.impact_target_teams == null || isStringArray(value.impact_target_teams)) &&
+    (value.impact_teams == null || (Array.isArray(value.impact_teams) && value.impact_teams.every(isSentTeamStatus))) &&
+    (value.my_change_notification == null || (isRecord(value.my_change_notification) && typeof value.my_change_notification.notification_id === 'number' &&
+      (value.my_change_notification.response == null || value.my_change_notification.response === 'NEED_WORK' || value.my_change_notification.response === 'NOT_NEED')))
+}
+
 const ANALYSIS_POLL_MS = 1000
 
 // /documents/{id}/review 는 목업에만 있다. 실서버 모드에서 부르면 404 만 쌓인다
-export const REVIEW_MOCKED = import.meta.env.DEV && import.meta.env.VITE_API_MOCKING !== 'off'
+export const REVIEW_MOCKED = import.meta.env?.DEV === true && import.meta.env.VITE_API_MOCKING === 'all'
 
 // 문서를 여는 주소. 실서버는 HEAD 버전 상세(/versions/:id), 목업은 문서 기준 검토 화면
 export function documentPath(doc: Pick<DocumentSummary, 'id' | 'headVersionId'>): string {
@@ -450,10 +515,10 @@ export const documentQueries = {
     queryOptions({
       queryKey: ['documents', { projectId }],
       queryFn: async () => {
-        const documents = await request<DocumentSummaryResponse[]>(
+        const documents = await request<unknown>(
           `/documents?project_id=${projectId}`,
         )
-        return documents.map(toDisplay)
+        return expectArray(documents, isDocumentSummary).map(toDisplay)
       },
       enabled: projectId > 0,
     }),
@@ -461,7 +526,7 @@ export const documentQueries = {
   analysis: (versionId: number) =>
     queryOptions({
       queryKey: ['documents', 'versions', versionId, 'analysis'],
-      queryFn: () => request<VersionAnalysis>(`/documents/document-analysis/result/${versionId}`),
+      queryFn: async ({ signal }) => expect(await request<unknown>(`/documents/document-analysis/result/${versionId}`, { signal }), isAnalysis),
       refetchInterval: (query) => {
         const status = query.state.data?.status
         return status === 'COMPLETED' || status === 'FAILED' ? false : ANALYSIS_POLL_MS
@@ -477,7 +542,7 @@ export const documentQueries = {
   version: (versionId: number) =>
     queryOptions({
       queryKey: ['documents', 'versions', versionId, 'detail'],
-      queryFn: () => request<VersionDetail>(`/documents/document-version/${versionId}`),
+      queryFn: async ({ signal }) => expect(await request<unknown>(`/documents/document-version/${versionId}`, { signal }), isVersionDetail),
       enabled: versionId > 0,
     }),
 }
@@ -541,10 +606,10 @@ export function startDocumentAnalysis(body: StartAnalysisBody) {
     form.append('document_id', String(body.documentId))
     form.append('base_version_id', String(body.baseVersionId))
   }
-  return request<DocumentAnalysisStartResponse>('/documents/document-analysis', {
+  return request<unknown>('/documents/document-analysis', {
     method: 'POST',
     body: form,
-  })
+  }).then((value) => expect(value, (item): item is DocumentAnalysisStartResponse => isRecord(item) && typeof item.version_id === 'number' && item.version_id > 0))
 }
 
 // POST /documents/upload-document 응답. 가드레일(형식·크기·매크로·악성 파일)을 통과하면 바로 돌아오고,
@@ -573,7 +638,10 @@ export function uploadDocumentFile(file: File, projectId: number) {
   const form = new FormData()
   form.append('file', file)
   form.append('project_id', String(projectId))
-  return request<UploadResponse>('/documents/upload-document', { method: 'POST', body: form })
+  return request<unknown>('/documents/upload-document', { method: 'POST', body: form }).then((value) => expect(value, (item): item is UploadResponse =>
+    isRecord(item) && typeof item.upload_id === 'string' && !!item.upload_id && typeof item.original_filename === 'string' && typeof item.file_size === 'number' &&
+    (item.duplicates == null || (Array.isArray(item.duplicates) && item.duplicates.every((duplicate) => isRecord(duplicate) &&
+      typeof duplicate.document_id === 'number' && typeof duplicate.name === 'string' && typeof duplicate.team === 'string' && isStringArray(duplicate.reasons))))))
 }
 
 // 문서별 "승인 필수 / 승인 생략" 지정: PM, 그 문서 소유 팀 PL
@@ -582,6 +650,11 @@ export function setApprovalPolicy(docId: string, policy: ApprovalPolicy) {
     method: 'PATCH',
     body: JSON.stringify({ policy }),
   })
+}
+
+// 승인된 HEAD 문서 논리 삭제
+export function deleteDocument(documentId: number) {
+  return request<void>(`/documents/${documentId}`, { method: 'DELETE' })
 }
 
 // 승인 대기 중인 제출 취소. 경로의 ID는 승인 요청 ID (document_approval.approval_id)

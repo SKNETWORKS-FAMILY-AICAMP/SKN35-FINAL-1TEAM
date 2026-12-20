@@ -7,13 +7,15 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from app.audit import repository as audit_repo
+from app.audit.models import AuditLog
 from app.auth.dependencies import get_current_user
-from app.core.enums import YN, DocumentGrade
+from app.core.enums import YN, ApprovalStatus, DocumentGrade
 from app.core.exceptions import AppError, app_error_handler
 from app.db import models  # noqa: F401
 from app.db.base import Base
 from app.db.session import get_db
-from app.documents.models import Document, DocumentVersion
+from app.documents.models import Document, DocumentApproval, DocumentVersion
 from app.documents.router import router
 from app.organizations.models import Company, User
 from app.projects.models import Project, ProjectMember, ProjectMemberRole, ProjectTeam
@@ -22,6 +24,9 @@ from app.projects.models import Project, ProjectMember, ProjectMemberRole, Proje
 class PolicySession:
     def __init__(self, session):
         self.session = session
+
+    def add(self, row):
+        self.session.add(row)
 
     async def get(self, model, identity):
         return self.session.get(model, identity)
@@ -115,7 +120,7 @@ def policy_api(sqlite_schema):
                 raise
 
     app.dependency_overrides[get_db] = override_db
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(**actor)
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(**actor, name=f"user {actor['user_id']}")
     with TestClient(app) as client:
         yield client, engine, actor, app
     engine.dispose()
@@ -189,3 +194,87 @@ def test_new_documents_default_to_required(policy_api):
         session.commit()
         assert session.scalar(select(Document.need_approval).where(Document.document_id == 100)) == YN.Y
         assert Document.__table__.c.need_approval.nullable is False
+
+
+@pytest.mark.parametrize("user_id", [1, 2])
+def test_head_soft_delete_preserves_versions_and_hides_document(policy_api, user_id):
+    client, engine, actor, _ = policy_api
+    actor["user_id"] = user_id
+    with Session(engine) as session:
+        session.get(DocumentVersion, 1).s3_path = "company_1/head/document.txt"
+        session.commit()
+
+    response = client.delete("/api/v1/documents/1")
+    assert response.status_code == 204, response.text
+    with Session(engine) as session:
+        document = session.get(Document, 1)
+        assert document.is_deleted == YN.Y
+        assert document.deleted_at is not None
+        assert document.head_version_id == 1
+        assert session.get(DocumentVersion, 1).s3_path == "company_1/head/document.txt"
+        assert session.get(DocumentVersion, 6) is not None
+        deleted_at = document.deleted_at
+
+    assert client.get("/api/v1/documents?project_id=1").json() == []
+    assert client.get("/api/v1/documents/document-version/1").status_code == 404
+    assert client.get("/api/v1/documents/download-document?version_id=1").status_code == 404
+    assert client.delete("/api/v1/documents/1").status_code == 404
+    with Session(engine) as session:
+        assert session.get(Document, 1).deleted_at == deleted_at
+
+
+@pytest.mark.parametrize("user_id,company_id,expected", [
+    (3, 1, 403), (4, 1, 403), (5, 1, 404), (6, 1, 404), (7, 2, 404),
+])
+def test_head_delete_permissions(policy_api, user_id, company_id, expected):
+    client, engine, actor, _ = policy_api
+    actor.update(user_id=user_id, company_id=company_id)
+    assert client.delete("/api/v1/documents/1").status_code == expected
+    with Session(engine) as session:
+        assert session.get(Document, 1).is_deleted == YN.N
+        assert session.get(Document, 1).deleted_at is None
+
+
+def test_head_delete_requires_no_pending_approval(policy_api):
+    client, engine, _, _ = policy_api
+    with Session(engine) as session:
+        session.add(DocumentApproval(version_id=6, from_user_id=4, to_user_id=1,
+                                     status=ApprovalStatus.PENDING))
+        session.commit()
+    assert client.delete("/api/v1/documents/1").status_code == 409
+    with Session(engine) as session:
+        assert session.get(Document, 1).is_deleted == YN.N
+        assert session.get(Document, 1).deleted_at is None
+
+
+def test_only_pm_can_delete_head_without_owner_team(policy_api):
+    client, engine, actor, _ = policy_api
+    with Session(engine) as session:
+        session.get(DocumentVersion, 1).project_team_id = None
+        session.commit()
+    actor["user_id"] = 2
+    assert client.delete("/api/v1/documents/1").status_code == 403
+    actor["user_id"] = 1
+    assert client.delete("/api/v1/documents/1").status_code == 204
+
+
+@pytest.mark.parametrize("doc_id", [2, 3, 4, 999])
+def test_delete_requires_existing_head(policy_api, doc_id):
+    client, _, _, _ = policy_api
+    assert client.delete(f"/api/v1/documents/{doc_id}").status_code == 404
+
+
+def test_delete_rolls_back_when_audit_record_fails(policy_api, monkeypatch):
+    client, engine, _, _ = policy_api
+
+    async def fail_to_add_log(*args):
+        raise RuntimeError("audit insert failed")
+
+    monkeypatch.setattr(audit_repo, "add_log", fail_to_add_log)
+    with pytest.raises(RuntimeError, match="audit insert failed"):
+        client.delete("/api/v1/documents/1")
+    with Session(engine) as session:
+        document = session.get(Document, 1)
+        assert document.is_deleted == YN.N
+        assert document.deleted_at is None
+        assert session.scalars(select(AuditLog)).all() == []

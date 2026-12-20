@@ -3,6 +3,7 @@
 import json
 import logging
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from functools import wraps
 from typing import Annotated
 
@@ -12,7 +13,13 @@ from mcp.server.mcpserver import Context
 from mcp_types import CallToolResult, ResourceLink, TextContent, ToolAnnotations
 from pydantic import Field
 
-from app.audit.documents import record_upload, record_view
+from app.assistant.tools import queries as assistant_queries
+from app.audit.documents import (
+    record_approve,
+    record_reject,
+    record_upload,
+    record_view,
+)
 from app.core.enums import (
     ApprovalStatus,
     AuditChannel,
@@ -20,7 +27,7 @@ from app.core.enums import (
     ProjectMemberRole,
 )
 from app.core.exceptions import AppError, UnauthorizedError
-from app.documents import service
+from app.documents import service, upload_service
 from app.documents.schemas import ApprovalRequest
 from app.mcp import analysis as document_analysis
 from app.mcp.analysis import AnalysisParameters
@@ -139,10 +146,10 @@ async def get_document_upload_options(
                     "optional_fields": ["filename", "analysis"],
                     "arguments": {"project_id": project_id},
                     "file_source": "host_attachment",
-                    "max_file_size_bytes": service.MAX_FILE_SIZE,
+                    "max_file_size_bytes": upload_service.MAX_FILE_SIZE,
                     "allowed_extensions": sorted(ALLOWED_EXTENSIONS),
                     "result": "analysis_workflow",
-                    "expires_in_seconds": service.UPLOAD_TTL,
+                    "expires_in_seconds": upload_service.UPLOAD_TTL,
                 },
                 "web_analysis": {
                     "available_via_mcp": True,
@@ -257,6 +264,88 @@ async def list_pending_approval_requests(
                 "detail_id_field": "version_id",
             }
         )
+
+
+@_errors
+async def list_my_approval_requests(
+    ctx: Context,
+    project_id: PositiveId | None = None,
+    document_name: Annotated[str | None, Field(max_length=255)] = None,
+    status: ApprovalStatus | None = None,
+    limit: Annotated[int, Field(ge=1, le=100)] = 20,
+) -> CallToolResult:
+    """본인이 제출한 문서 승인 요청의 현재 상태를 DB에서 직접 조회한다.
+
+    '내가 승인 요청한 문서 승인됐어?', '내 제출본 상태', '내 문서 반려 사유'에는
+    ask_head_documents보다 이 도구를 우선 사용한다. documents:read 권한만 필요하다.
+    project_id를 생략하면 현재 소속 프로젝트 전체를 조회한다. document_name은 문서명
+    부분 일치이며 status는 APPROVED/PENDING/REJECTED/CANCELED로 필터링한다.
+    제출자 ID는 OAuth 사용자로 결정한다. 다른 사람의 요청이나 분석만 한 파일은 조회하지 않는다.
+    요청한 version_id의 approval_status를 안내한다. APPROVED는 그 제출본이 승인됐다는 뜻이며
+    현재 HEAD인지 여부를 뜻하지 않는다. version_number가 null이면 확정 버전 번호가 없다.
+    최신 요청부터 최대 limit건을 반환한다. count는 반환 건수이며 전체 건수가 아니다.
+    has_more=true면 일부 결과만 반환됐다고 안내하고 프로젝트·문서명·상태로 범위를 좁힌다.
+    빈 목록은 조건에 맞는 본인 요청이 없다는 뜻이며 반려·미승인이라고 추측하지 않는다.
+    LLM·RAG를 사용하지 않으며 승인·반려·알림 읽음 상태를 변경하지 않는다.
+    """
+    if document_name is not None:
+        document_name = document_name.strip()
+        if not document_name:
+            raise AppError("검색할 문서명을 입력해주세요.")
+
+    def timestamp(value: datetime | None) -> str | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=UTC)
+        return value.astimezone(UTC).isoformat()
+
+    labels = {
+        ApprovalStatus.APPROVED: "승인",
+        ApprovalStatus.PENDING: "승인 대기",
+        ApprovalStatus.REJECTED: "반려",
+        ApprovalStatus.CANCELED: "취소",
+    }
+    async with _document_context(ctx, MCPScope.DOCUMENTS_READ) as (request, db, _):
+        identity = await _live_identity(request, db, MCPScope.DOCUMENTS_READ)
+        user = identity.user
+        if project_id is None:
+            projects = await project_service.get_my_projects(db, user)
+        else:
+            project, _ = await project_service.get_my_project(db, user, project_id)
+            projects = [project]
+        requests = []
+        for project in projects:
+            rows = await assistant_queries.list_my_submissions(
+                db, user, project.project_id,
+                document_name=document_name, status=status, limit=limit + 1,
+            )
+            for approval, version, approver_name in rows:
+                requests.append({
+                    "project_id": project.project_id,
+                    "project_name": project.name,
+                    "document_id": version.document_id,
+                    "document_name": version.name,
+                    "version_id": version.version_id,
+                    "version_number": version.version_number,
+                    "approval_id": approval.approval_id,
+                    "approval_status": approval.status.value,
+                    "approval_status_label": labels[approval.status],
+                    "is_approved": approval.status == ApprovalStatus.APPROVED,
+                    "approver": approver_name,
+                    "reject_reason": approval.reject_reason,
+                    "requested_at": timestamp(approval.created_at),
+                    "decided_at": timestamp(approval.decided_at),
+                })
+        requests.sort(
+            key=lambda item: (item["requested_at"], item["approval_id"]), reverse=True
+        )
+        return _result({
+            "requests": requests[:limit],
+            "count": min(len(requests), limit),
+            "limit": limit,
+            "has_more": len(requests) > limit,
+        })
 
 
 @_errors
@@ -506,6 +595,57 @@ async def request_document_approval(
 
 
 @_errors
+async def approve_document(ctx: Context, approval_id: PositiveId) -> CallToolResult:
+    """지정 승인권자가 승인 대기 요청을 승인하고 문서를 HEAD에 반영한다.
+
+    documents:approve 권한과 사용자의 명시적인 승인 지시가 필요하다.
+    list_pending_approval_requests의 approval_id를 사용한다 (version_id·analysis_id가 아니다).
+    먼저 get_document_version_detail로 제출본과 변경점·덮어쓰기 경고를 확인한다.
+    현재 지정 승인권자와 역할·소속을 재검사하며 이미 처리된 요청은 충돌 오류를 반환한다.
+    기존 웹과 같은 결과·영향 팀 알림을 발송한다.
+    """
+    async with _document_context(ctx, MCPScope.DOCUMENTS_APPROVE) as (request, db, _):
+        identity = await _live_identity(request, db, MCPScope.DOCUMENTS_APPROVE)
+        response = await service.approve_document(db, approval_id, identity.user)
+        await record_approve(db, identity.user, {}, response, channel=AuditChannel.MCP)
+        return _result(
+            {
+                **response.model_dump(mode="json"),
+                "message": "문서를 승인하여 HEAD에 반영했습니다.",
+            }
+        )
+
+
+@_errors
+async def reject_document(
+    ctx: Context,
+    approval_id: PositiveId,
+    reject_reason: Annotated[str, Field(min_length=1)],
+) -> CallToolResult:
+    """지정 승인권자가 승인 대기 요청을 사유와 함께 반려한다.
+
+    documents:approve 권한과 사용자의 명시적인 반려 지시가 필요하다.
+    list_pending_approval_requests의 approval_id를 사용하며 먼저 상세·변경점을 확인한다.
+    reject_reason은 사용자가 지정한 반려 사유이며 비어 있거나 공백뿐이면 거절한다.
+    사유가 없으면 사용자에게 물어보고 임의로 만들지 않는다.
+    기존 웹의 권한 검사·파일 정리·결과 알림을 재사용한다. 기존 HEAD는 유지한다.
+    이미 처리된 요청은 충돌 오류를 반환한다.
+    """
+    async with _document_context(ctx, MCPScope.DOCUMENTS_APPROVE) as (request, db, _):
+        identity = await _live_identity(request, db, MCPScope.DOCUMENTS_APPROVE)
+        response = await service.reject_document(
+            db, approval_id, reject_reason, identity.user
+        )
+        await record_reject(db, identity.user, {}, response, channel=AuditChannel.MCP)
+        return _result(
+            {
+                **response.model_dump(mode="json"),
+                "message": "문서를 반려하고 결과 알림을 생성했습니다.",
+            }
+        )
+
+
+@_errors
 async def download_document(ctx: Context, version_id: PositiveId) -> CallToolResult:
     """열람 가능한 문서 버전의 5분 다운로드 링크를 반환한다.
 
@@ -545,18 +685,21 @@ def register_tools(server: MCPServer) -> None:
         (get_document_upload_options, True),
         (list_documents, True),
         (list_pending_approval_requests, True),
+        (list_my_approval_requests, True),
         (get_document_version_detail, True),
         (upload_document, False),
         (analyze_uploaded_document, False),
         (get_document_analysis, True),
         (request_document_approval, False),
+        (approve_document, False),
+        (reject_document, False),
         (download_document, True),
     ):
         server.add_tool(
             function,
             annotations=ToolAnnotations(
                 read_only_hint=read_only,
-                destructive_hint=False,
+                destructive_hint=function in (approve_document, reject_document),
                 idempotent_hint=read_only or function is request_document_approval,
                 open_world_hint=function is upload_document,
             ),

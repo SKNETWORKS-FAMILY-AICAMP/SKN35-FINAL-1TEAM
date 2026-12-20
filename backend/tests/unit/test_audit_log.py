@@ -140,6 +140,42 @@ async def test_reject_keeps_reason_and_version_after_file_is_removed(env, client
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("user_id,role", [(1, ProjectMemberRole.PM), (2, ProjectMemberRole.PL)])
+async def test_head_delete_records_actor_and_version_once(env, client, user_id, role):
+    document = existing_document(env)
+    url = f"/api/v1/documents/{document.document_id}"
+    version_id = document.head_version_id
+
+    for unauthorized_user in (3, 4, 5, 7):
+        client.actor["user_id"] = unauthorized_user
+        assert client.delete(url).status_code in (403, 404)
+    assert logs(env) == []
+
+    client.actor["user_id"] = user_id
+    assert client.delete(url).status_code == 204
+    assert client.delete(url).status_code == 404
+    rows = logs(env)
+    assert len(rows) == 1
+    deleted = rows[0]
+    assert (deleted.action, deleted.actor_user_id, deleted.actor_role) == (AuditAction.DELETE, user_id, role)
+    assert (deleted.document_id, deleted.version_id, deleted.target_name) == (
+        document.document_id, version_id, "original.txt",
+    )
+    assert deleted.detail == {"version_number": 1, "deletion_mode": "SOFT"}
+    assert deleted.created_at is not None
+
+    audit_url = "/api/v1/projects/1/audit-logs"
+    items = client.get(audit_url, params={"category": "SUBMISSION"}).json()
+    assert len(items) == 1
+    assert (items[0]["actor"], items[0]["action"], items[0]["target"]) == (
+        f"user {user_id}", "삭제", "original.txt v1",
+    )
+    assert items[0]["detail"] == f"{role.value} 권한으로 논리 삭제 · 원본 파일 30일 보존 후 영구 삭제 대상"
+    assert client.get(audit_url).json() == items
+    assert client.get(audit_url, params={"category": "ACCESS"}).json() == []
+
+
+@pytest.mark.asyncio
 async def test_self_approval_records_upload_and_approve_once(env, client):
     started = await analyzed(env, 2, 102, 10)
     first = submit(client, started.version_id, 2)
@@ -279,6 +315,43 @@ def make_log(action, **detail):
         document_id=1, version_id=1, target_name="기능 목록", detail=detail,
         created_at=datetime(2026, 12, 15, tzinfo=UTC),
     )
+
+
+def test_audit_action_filters_all_six_tabs_with_search_and_cursor(env, client):
+    # 각 행위가 섞인 기록에서 필터가 페이지 크기보다 먼저 적용되어야 한다.
+    for action in AuditAction:
+        for name in ("기능 목록", "기능 명세서"):
+            log = make_log(action, version_number=1)
+            log.audit_log_id = None
+            log.target_name = name
+            env.session.add(log)
+    env.session.commit()
+
+    client.actor["user_id"] = 1
+    url = "/api/v1/projects/1/audit-logs"
+    labels = {
+        AuditAction.UPLOAD: "업로드", AuditAction.APPROVE: "승인",
+        AuditAction.REJECT: "반려", AuditAction.DELETE: "삭제",
+        AuditAction.VIEW: "열람", AuditAction.DOWNLOAD: "다운로드",
+    }
+    assert len(client.get(url).json()) == 12
+    for action, label in labels.items():
+        params = {"action": action.value, "limit": 1}
+        page = client.get(url, params=params).json()
+        assert [row["action"] for row in page] == [label]
+        assert "기능 명세서" in page[0]["target"]
+        next_page = client.get(url, params={**params, "before_id": page[0]["id"]}).json()
+        assert [row["action"] for row in next_page] == [label]
+        assert "기능 목록" in next_page[0]["target"]
+        found = client.get(url, params={"action": action.value, "q": "목록"}).json()
+        assert [row["action"] for row in found] == [label]
+        assert "기능 목록" in found[0]["target"]
+
+    assert client.get(url, params={"category": "ACCESS", "action": "DELETE"}).json() == []
+    assert len(client.get(url, params={"category": "SUBMISSION", "action": "DELETE"}).json()) == 2
+    assert client.get(url, params={"action": "INVALID"}).status_code == 422
+    client.actor["user_id"] = 3
+    assert client.get(url, params={"action": "DELETE"}).status_code == 403
 
 
 @pytest.mark.parametrize(

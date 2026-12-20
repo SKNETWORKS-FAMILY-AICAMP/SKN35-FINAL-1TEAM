@@ -1,6 +1,6 @@
 import { queryOptions } from '@tanstack/react-query'
 
-import { request } from './client'
+import { expect, invalidResponse, isRecord, request, waitForRefresh } from './client'
 import type { CompanyUser, Department } from './organizations'
 
 // backend/app/auth/schemas.py 의 password Field(min_length=8, max_length=128)
@@ -18,15 +18,22 @@ export interface TokenResponse {
   token_type: string
 }
 
-export function login(body: LoginRequest) {
-  return request<TokenResponse>('/auth/login', {
+let loggingOut: Promise<void> | null = null
+
+export async function login(body: LoginRequest) {
+  await loggingOut
+  const result = await request<TokenResponse>('/auth/login', {
     method: 'POST',
     body: JSON.stringify(body),
   })
+  if (!result || typeof result.access_token !== 'string' || !result.access_token.trim()) throw invalidResponse()
+  return result
 }
 
 export function logout() {
-  return request<void>('/auth/logout', { method: 'POST' })
+  loggingOut ??= waitForRefresh().then(() => request<void>('/auth/logout', { method: 'POST' }))
+    .catch(() => undefined).finally(() => { loggingOut = null })
+  return loggingOut
 }
 
 // backend/app/auth/schemas.py 의 가입 관련 요청·응답
@@ -107,7 +114,10 @@ export function companySignup(body: CompanyRegisterRequest) {
 
 // 로그인 사용자 본인 (backend GET /users/me)
 function fetchMe() {
-  return request<CompanyUser>('/users/me')
+  return request<unknown>('/users/me').then((value) => expect(value, (item): item is CompanyUser => isRecord(item) &&
+    typeof item.user_id === 'number' && typeof item.name === 'string' && typeof item.email === 'string' &&
+    ['LIMITED', 'MANAGER', 'ADMIN'].some((level) => level === item.user_type) &&
+    ['INVITED', 'ACTIVE'].some((status) => status === item.status)))
 }
 
 export const authQueries = {

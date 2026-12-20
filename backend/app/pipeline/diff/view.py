@@ -5,7 +5,8 @@
   그대로인 문단을 문맥으로 붙인다 → "이 경우", "위 기준"처럼 앞 문단을 가리키는 문장도 읽힌다 (팀 결정 2026-12-04)
 - 새 문서 순서로 늘어놓고, 삭제된 문단은 이전 문서에서 바로 앞에 있던 짝 문단 뒤 자리에 끼운다
 - 문맥이 겹치거나 맞닿은 묶음은 합치고, 묶음 사이에 생략한 그대로인 문단 수(skipped)를 준다
-- 표지·개정 이력(meta) 변경은 변경 목록(to_rows include_meta=False)처럼 변경으로 치지 않는다
+- 표지·개정 이력(meta) 변경은 묶음에 넣지 않고 meta 목록에 따로 담는다 (문맥 없이 바뀐 것만).
+  화면은 '문서 정보'로 본문 변경과 나눠 보여 주고, 변경 목록(to_rows include_meta=False)·판정·요약에는 계속 빠진다
 - 글은 analyze()가 넘긴 마스킹본 그대로. 변경자·버전은 백엔드가 채운다 (그 버전 제출자)
 """
 
@@ -16,6 +17,7 @@ from dataclasses import asdict, dataclass
 
 from app.pipeline.diff.diff import (
     CellChange,
+    Change,
     ChangeType,
     DocumentDiff,
     ParagraphRef,
@@ -60,14 +62,19 @@ class ViewHunk:
 class ChangeView:
     hunks: tuple[ViewHunk, ...]
     skipped_after: int              # 마지막 묶음 뒤에 생략한 그대로인 문단 수
+    meta: tuple[ViewParagraph, ...] = ()    # 표지·개정 이력 변경 (문서 정보). 문맥 없이 바뀐 것만, 문서 위치 순
 
     def as_dict(self) -> dict:
-        return {"hunks": [asdict(h) for h in self.hunks], "skipped_after": self.skipped_after}
+        return {"hunks": [asdict(h) for h in self.hunks], "skipped_after": self.skipped_after,
+                "meta": [asdict(p) for p in self.meta]}
 
 
 def change_view(old: ParsedDocument, new: ParsedDocument, diff: DocumentDiff, context: int = CONTEXT) -> ChangeView:
     """diff(old → new)를 화면용 묶음으로. old·new는 diff에 쓴 문서 그대로(마스킹본)."""
-    changes = [c for c in diff.changes if not (c.new or c.old).meta]
+    changes = [c for c in diff.changes if not c.is_meta]
+    # 문서 정보: diff는 유형별 순서라 문서 위치 순으로 (삭제는 이전 문서 위치 · 표지·개정 이력 몇 줄이라 근사로 충분)
+    meta = tuple(_changed(c) for c in sorted((c for c in diff.changes if c.is_meta),
+                                              key=lambda c: (c.new or c.old).order))
     by_new = {c.new.order: c for c in changes if c.new is not None}
     deleted = sorted((c.old for c in changes if c.type == ChangeType.DELETED), key=lambda r: r.order)
 
@@ -82,16 +89,11 @@ def change_view(old: ParsedDocument, new: ParsedDocument, diff: DocumentDiff, co
 
     seq: list[ViewParagraph] = [_removed(r) for r in after_new.get(None, [])]
     for ref in paragraph_refs(new):
-        c = by_new.get(ref.order)
-        if c is None:
-            seq.append(ViewParagraph(f"n{ref.order}", "unchanged", None, ref.text, location_label(ref)))
-        else:
-            seq.append(ViewParagraph(
-                f"n{ref.order}", _TYPE[c.type],
-                c.old.text if c.old else None, ref.text, location_label(ref),
-                moved_from=location_label(c.old) if c.type == ChangeType.MOVED else None,
-                trivial=c.trivial, segments=_segments(c.old.text, ref.text) if c.segments else (), cells=c.cells,
-            ))
+        # 표지·개정 이력은 본문 문맥으로 쓰지 않는다 (바뀌었으면 meta에만). 그 뒤에 올 삭제 문단은 그대로 끼운다
+        if not ref.meta or ref.order in by_new:
+            c = by_new.get(ref.order)
+            seq.append(_changed(c) if c else
+                       ViewParagraph(f"n{ref.order}", "unchanged", None, ref.text, location_label(ref)))
         seq.extend(_removed(r) for r in after_new.get(ref.order, []))
 
     shown = sorted({
@@ -106,7 +108,19 @@ def change_view(old: ParsedDocument, new: ParsedDocument, diff: DocumentDiff, co
             first = shown[start]
             hunks.append(ViewHunk(first - prev - 1, tuple(seq[first:i + 1])))
             start, prev = k + 1, i
-    return ChangeView(tuple(hunks), len(seq) - prev - 1)
+    return ChangeView(tuple(hunks), len(seq) - prev - 1, meta)
+
+
+def _changed(c: Change) -> ViewParagraph:
+    """바뀐 문단 하나 (묶음·문서 정보가 같은 모양을 쓴다). 삭제는 이전 문서 블록, 나머지는 새 문서 블록 기준"""
+    if c.new is None:
+        return _removed(c.old)
+    return ViewParagraph(
+        f"n{c.new.order}", _TYPE[c.type],
+        c.old.text if c.old else None, c.new.text, location_label(c.new),
+        moved_from=location_label(c.old) if c.type == ChangeType.MOVED else None,
+        trivial=c.trivial, segments=_segments(c.old.text, c.new.text) if c.segments else (), cells=c.cells,
+    )
 
 
 def _removed(ref: ParagraphRef) -> ViewParagraph:

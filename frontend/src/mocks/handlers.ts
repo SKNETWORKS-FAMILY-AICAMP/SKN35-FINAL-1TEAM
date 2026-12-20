@@ -1,14 +1,16 @@
 import { delay, http, HttpResponse } from 'msw'
 
 import type { LoginRequest } from '../api/auth'
+import { SCOPE_TO_GRADE } from '../api/documents'
 import type {
-  DocumentAccessLog,
+  DocumentGrade, DocumentAccessLog,
   AnalysisStatus,
   ApprovalPolicy,
   TeamResponse,
   VersionAnalysis,
 } from '../api/documents'
 import type { TeamCreateFromInvitation } from '../api/project'
+import { AUDIT_ACTIONS } from '../api/governance'
 import {
   accounts,
   auditLogs,
@@ -41,6 +43,8 @@ const unauthorized = () => HttpResponse.json({ detail: '로그인이 필요합�
 const forbidden = () => HttpResponse.json({ detail: '권한이 없습니다.' }, { status: 403 })
 const notFound = () => HttpResponse.json({ detail: '데이터를 찾을 수 없습니다.' }, { status: 404 })
 const noContent = () => new HttpResponse(null, { status: 204 })
+const deletedDocumentIds = new Set<string>()
+const deletedHeadVersionIds = new Set<number>()
 
 // 실제 백엔드처럼 sub 에 user_id 를 담은 JWT 모양 토큰
 function createMockToken(userId: number) {
@@ -162,6 +166,12 @@ const uploads = new Map<
     startedAt: number
     mode: 'approver' | 'self' | 'skip'
     documentId: number | null
+    grade: DocumentGrade
+    userId: number
+    approverUserId: number
+    team: string
+    targetTeams?: string[]
+    approvalStatus?: 'PENDING' | 'APPROVED' | 'REJECTED'
   }
 >()
 async function startDocumentAnalysis(request: Request) {
@@ -200,7 +210,10 @@ async function startDocumentAnalysis(request: Request) {
   const storedFilename = `${crypto.randomUUID().replaceAll('-', '')}${file.name.slice(file.name.lastIndexOf('.')).toLowerCase()}`
   await delay(400)
   const versionId = nextVersionId++
-  uploads.set(versionId, { fileName: file.name, isUpdate, startedAt: Date.now(), mode, documentId })
+  const grade = String(form.get('document_grade') ?? 'PROJECT_PRIVATE')
+  const documentGrade: DocumentGrade = ['TEAM_PRIVATE', 'COMPANY_PUBLIC', 'PROJECT_PRIVATE', 'EXTERNAL_SHARED'].includes(grade) ? grade as DocumentGrade : 'PROJECT_PRIVATE'
+  const team = projectTeams.find((t) => t.project_team_id === Number(form.get('project_team_id')))?.name ?? 'PM 문서'
+  uploads.set(versionId, { fileName: file.name, isUpdate, startedAt: Date.now(), mode, documentId, grade: documentGrade, userId, approverUserId: approver.user_id, team })
   return HttpResponse.json(
     {
       version_id: versionId,
@@ -850,12 +863,13 @@ export const implementedHandlers = [
     `${API}/documents/document-analysis/result/:versionId`,
     ({ params }) => HttpResponse.json(toAnalysis(Number(params.versionId))),
   ),
-  http.get(`${API}/documents/document-analysis/impact/:versionId`, async () => {
+  http.get(`${API}/documents/document-analysis/impact/:versionId`, async ({ params }) => {
+    const started = uploads.get(Number(params.versionId))
     await delay(600)
     return HttpResponse.json({
       summary: documentReview.summary,
       summaryReady: true,
-      impactTeams: impactCandidates,
+      impactTeams: started?.grade === 'TEAM_PRIVATE' ? [] : impactCandidates.filter((team) => team.name !== started?.team),
       teamsReady: true,
       teamsError: null,
       placeholder: false,
@@ -876,10 +890,16 @@ export const implementedHandlers = [
   // 승인권자의 영향 팀 수정 (승인 대기 중)
   http.put<{ approvalId: string }, { teams: string[]; reason: string }>(
     `${API}/documents/approval-request/:approvalId/impact-teams`,
-    async ({ request }) => {
+    async ({ request, params }) => {
       const member = getMockMember(request)
       if (member && !canApproveAsMock(member)) return forbidden()
       const { teams, reason } = await request.json()
+      const started = uploads.get(Number(params.approvalId))
+      if (started) {
+        const before = started.targetTeams ?? []
+        started.targetTeams = started.grade === 'TEAM_PRIVATE' ? [] : teams.filter((team) => team !== started.team)
+        return HttpResponse.json({ approval_id: Number(params.approvalId), version_id: Number(params.approvalId), teams: started.targetTeams, added: started.targetTeams.filter((t) => !before.includes(t)), removed: before.filter((t) => !started.targetTeams?.includes(t)) })
+      }
       const before = documentReview.teams.map((t) => t.name)
       documentReview.teams = teams.map(
         (name) =>
@@ -918,13 +938,18 @@ export const implementedHandlers = [
   ),
   http.post<{ versionId: string }>(
     `${API}/documents/approval-request/:versionId`,
-    async ({ params }) => {
+    async ({ params, request }) => {
       await delay(300)
       const versionId = Number(params.versionId)
       const started = uploads.get(versionId)
       // 자기 승인·승인 생략은 승인 대기 없이 바로 HEAD 새 버전이 된다
       const direct = started != null && started.mode !== 'approver'
       const doc = documents.find((d) => d.documentId === started?.documentId)
+      const body = await request.json() as { teams: string[] }
+      if (started) {
+        started.targetTeams = started.grade === 'TEAM_PRIVATE' ? [] : body.teams.filter((team) => team !== started.team)
+        started.approvalStatus = direct ? 'APPROVED' : 'PENDING'
+      }
       return HttpResponse.json({
         analysis_version_id: versionId,
         document_id: started?.documentId ?? 1,
@@ -941,7 +966,10 @@ export const implementedHandlers = [
     // 승인권자만. 본인 제출 건은 PM·PL 자기 승인만 가능
     if (member && !canApproveAsMock(member)) return forbidden()
     await delay(300)
-    documentReview.status = 'APPROVED'
+    const { approval_id } = await request.json() as { approval_id: number }
+    const started = uploads.get(approval_id)
+    if (started) started.approvalStatus = 'APPROVED'
+    else documentReview.status = 'APPROVED'
     return noContent()
   }),
   http.post<never, { approval_id: number; reject_reason: string }>(
@@ -949,11 +977,13 @@ export const implementedHandlers = [
     async ({ request }) => {
       const member = getMockMember(request)
       if (member && !canApproveAsMock(member)) return forbidden()
-      const { reject_reason: reason } = await request.json()
+      const { approval_id, reject_reason: reason } = await request.json()
       if (!reason?.trim()) {
         return HttpResponse.json({ detail: '반려 사유를 입력해 주세요.' }, { status: 400 })
       }
-      documentReview.status = 'REJECTED'
+      const started = uploads.get(approval_id)
+      if (started) started.approvalStatus = 'REJECTED'
+      else documentReview.status = 'REJECTED'
       return noContent()
     },
   ),
@@ -970,6 +1000,40 @@ export const implementedHandlers = [
       return noContent()
     },
   ),
+  http.delete<{ docId: string }>(`${API}/documents/:docId`, ({ params, request }) => {
+    const index = documents.findIndex((doc) => doc.id === params.docId)
+    if (index === -1) return notFound()
+    const doc = documents[index]
+    const member = getMockMember(request)
+    if (!member) return unauthorized()
+    if (member.role !== 'PM' && !(member.role === 'PL' && doc.projectTeamId !== null &&
+      member.project_team_id === doc.projectTeamId)) return forbidden()
+    if (doc.pending) {
+      return HttpResponse.json({ detail: '승인 대기 중인 버전을 먼저 처리해주세요.' }, { status: 409 })
+    }
+    deletedDocumentIds.add(doc.id)
+    deletedHeadVersionIds.add(doc.headVersionId)
+    documents.splice(index, 1)
+    projectOverview.documents = projectOverview.documents.filter((row) => row.document_id !== doc.documentId)
+    projectOverview.stats.head_documents = documents.length
+    const team = projectOverview.teams.find((row) => row.project_team_id === doc.projectTeamId)
+    if (team) team.document_count = Math.max(0, team.document_count - 1)
+    const metric = metrics.find((row) => row.key === 'headDocuments')
+    if (metric) metric.value = String(documents.length)
+    auditLogs.unshift({
+      id: `delete-${Date.now()}-${doc.id}`,
+      at: new Date().toISOString(),
+      actor: member.name,
+      category: 'SUBMISSION',
+      action: '삭제',
+      target: `${doc.name} v${doc.version}`,
+      detail: `${member.role} 권한으로 논리 삭제 · 원본 파일 30일 보존 후 영구 삭제 대상`,
+      flag: null,
+      channel: 'WEB',
+      ai: null,
+    })
+    return noContent()
+  }),
   http.delete(`${API}/documents/approval-request/:approvalId`, ({ request }) => {
     const member = getMockMember(request)
     if (member && member.name !== documentReview.submitter) return forbidden()
@@ -979,21 +1043,27 @@ export const implementedHandlers = [
   http.get(`${API}/documents/approval-request/:projectId`, () => HttpResponse.json(pendingApprovals)),
   // 버전 상세 = backend DocumentVersionAnalysisResult. 목업 검토 데이터 한 건을 버전 모양으로 돌려준다
   http.get<{ versionId: string }>(`${API}/documents/document-version/:versionId`, ({ params }) => {
+    if (deletedHeadVersionIds.has(Number(params.versionId))) return notFound()
+    const started = uploads.get(Number(params.versionId))
+    const doc = documents.find((d) => d.headVersionId === Number(params.versionId) || d.documentId === started?.documentId)
     const pending = pendingApprovals.find((p) => p.version_id === Number(params.versionId))
     return HttpResponse.json({
       version_id: Number(params.versionId),
-      document_id: Number(documentReview.id),
+      document_id: started?.documentId ?? doc?.documentId ?? Number(documentReview.id),
       analysis_version_id: documentReview.analysisId,
-      name: pending?.name ?? documentReview.name,
-      team: pending?.team ?? documentReview.team,
-      document_grade: 'PROJECT_PRIVATE',
+      name: started?.fileName ?? pending?.name ?? doc?.name ?? documentReview.name,
+      team: started?.team ?? pending?.team ?? doc?.team ?? documentReview.team,
+      document_grade: started?.grade ?? SCOPE_TO_GRADE[doc?.scope ?? documentReview.scope],
       head_version_number: 1,
       base_version_number: 1,
       version_number: null,
-      approval_id: pending?.approval_id ?? documentReview.approvalId,
-      approval_status: documentReview.status,
-      submitter: pending?.submitter ?? documentReview.submitter,
-      approver: documentReview.approver,
+      approval_id: started ? Number(params.versionId) : pending?.approval_id ?? documentReview.approvalId,
+      approval_status: started?.approvalStatus ?? documentReview.status,
+      submitter: started ? nameOf(started.userId) : pending?.submitter ?? documentReview.submitter,
+      submitter_user_id: started?.userId,
+      approver: started ? nameOf(started.approverUserId) : documentReview.approver,
+      approver_user_id: started?.approverUserId,
+      impact_target_teams: started?.targetTeams ?? documentReview.teams.map((team) => team.name),
       requested_at: pending?.requested_at ?? '2026-11-24T09:10:00+09:00',
       need_approval: documentReview.approvalPolicy === 'SKIP' ? 'N' : 'Y',
       is_self_approval: 'N',
@@ -1005,7 +1075,7 @@ export const implementedHandlers = [
       status: 'COMPLETED',
       error: null,
       summary: documentReview.summary,
-      parser: { name: 'docx', version: '1.0' },
+      parser: { name: 'docx', version: '1.0', paragraph_count: documentReview.parser.paragraphCount },
       changes: [],
       view: documentReview.view,
       overwrite: documentReview.overwrite,
@@ -1090,6 +1160,7 @@ export const implementedHandlers = [
 
   // 문서 이력: 열람·다운로드 기록. 실서버처럼 action·before_id 커서로 거른다
   http.get<{ docId: string }>(`${API}/documents/:docId/history`, async ({ params, request }) => {
+    if (deletedDocumentIds.has(params.docId)) return notFound()
     await delay(300)
     const search = new URL(request.url).searchParams
     const action = search.get('action')
@@ -1104,9 +1175,11 @@ export const implementedHandlers = [
 
   // 감사 로그 (백엔드 구현됨)
   http.get(`${API}/projects/:projectId/audit-logs`, ({ request }) => {
-    // 백엔드처럼 분류·검색·before_id 커서로 거른다
+    // 백엔드처럼 행위·분류·검색·before_id 커서로 거른다
     const params = new URL(request.url).searchParams
     const category = params.get('category')
+    const action = params.get('action')
+    const actionLabel = AUDIT_ACTIONS.find((item) => item.id === action)?.label
     const q = params.get('q') ?? ''
     const beforeId = params.get('before_id')
     const limit = Number(params.get('limit') ?? 50)
@@ -1116,6 +1189,7 @@ export const implementedHandlers = [
       .filter(
         (log) =>
           (!category || log.category === category) &&
+          (!action || log.action === actionLabel) &&
           (!q || log.actor.includes(q) || log.target.includes(q) || log.detail.includes(q)),
       )
     return HttpResponse.json(rows.slice(0, limit))
@@ -1129,7 +1203,8 @@ export const pendingHandlers = [
   http.get(`${API}/projects/:projectId/metrics`, () => HttpResponse.json(metrics)),
 
   // 상세 목업은 요구사항정의서 한 건만 있어 모든 문서에 같은 검토 데이터를 돌려준다
-  http.get(`${API}/documents/:docId/review`, () => HttpResponse.json(documentReview)),
+  http.get<{ docId: string }>(`${API}/documents/:docId/review`, ({ params }) =>
+    deletedDocumentIds.has(params.docId) ? notFound() : HttpResponse.json(documentReview)),
   http.post<never, { team: string; response: TeamResponse }>(
     `${API}/documents/:docId/responses`,
     async ({ request }) => {

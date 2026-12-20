@@ -401,6 +401,22 @@ def _converter() -> DocumentConverter:
     })
 
 
+def _table_captions(doc, items):
+    # 표 제목: Docling이 연결한 캡션, 또는 표 바로 앞의 '표 N …' 줄
+    captions: dict[str, str] = {}
+    skipped: set[str] = {
+        ref.cref for table in doc.tables if table.content_layer in _BODY_ONLY for ref in table.captions
+    }
+    for previous, item in pairwise(items):
+        if not isinstance(item, TableItem) or not isinstance(previous, TextItem):
+            continue
+        if not isinstance(previous, ListItem) and is_caption(previous.text) and not item.captions:
+            captions[item.self_ref] = previous.text.strip()
+            skipped.add(previous.self_ref)
+
+    return captions, skipped
+
+
 class PdfParser(FormatParser):
     """Use native PDF characters with Docling layout and geometric table recovery."""
 
@@ -460,17 +476,7 @@ class PdfParser(FormatParser):
         def next_index() -> int:
             return next(sequence)
 
-        # 표 제목: Docling이 연결한 캡션, 또는 표 바로 앞의 '표 N …' 줄
-        captions: dict[str, str] = {}
-        skipped: set[str] = {
-            ref.cref for table in doc.tables if table.content_layer in _BODY_ONLY for ref in table.captions
-        }
-        for previous, item in pairwise(items):
-            if not isinstance(item, TableItem) or not isinstance(previous, TextItem):
-                continue
-            if not isinstance(previous, ListItem) and is_caption(previous.text) and not item.captions:
-                captions[item.self_ref] = previous.text.strip()
-                skipped.add(previous.self_ref)
+        captions, skipped = _table_captions(doc, items)
 
         previous_table: _Previous | None = None
         recovered = {}

@@ -8,7 +8,7 @@
 - 기준 → 내 파일에서 일부러 지운 문단은 경고하지 않는다
 - 같은 문단을 HEAD와 내 파일이 서로 다르게 고쳤으면 '충돌'로 알린다 (어느 쪽이든 하나는 사라짐)
 - 이동만 한 변경은 내용이 사라지지 않으므로 경고하지 않는다
-- 표지·개정 이력(문서 버전·승인자 등, ParagraphRef.meta)은 제출할 때마다 바뀌므로 경고하지 않는다
+- 확인된 비업무 표지 정보와 안전한 개정 이력 행 추가만 손실 비교에서 제외한다
 """
 
 from __future__ import annotations
@@ -79,8 +79,8 @@ def check_overwrite(base: ParsedDocument, head: ParsedDocument, mine: ParsedDocu
 
     losses: list[Loss] = []
     for hc in to_head.changes:
-        if (hc.old and hc.old.meta) or (hc.new and hc.new.meta):
-            continue  # 문서 버전·승인자 같은 메타는 매 제출마다 다르다
+        if hc.is_meta:
+            continue  # 확인된 비업무 문서정보만 손실 비교에서 제외한다
         if hc.type == ChangeType.MOVED and hc.old.norm == hc.new.norm:
             continue  # 순서만 바뀜 → 내용은 안 사라짐
         if hc.type == ChangeType.ADDED:

@@ -31,7 +31,7 @@ BEGIN
         CREATE TYPE notification_type AS ENUM ('APPROVAL_REQUEST', 'APPROVAL_RESULT', 'DOCUMENT_CHANGE');
     END IF;
     IF to_regtype('audit_action') IS NULL THEN
-        CREATE TYPE audit_action AS ENUM ('VIEW', 'DOWNLOAD', 'UPLOAD', 'APPROVE', 'REJECT');
+        CREATE TYPE audit_action AS ENUM ('VIEW', 'DOWNLOAD', 'UPLOAD', 'APPROVE', 'REJECT', 'DELETE');
     END IF;
     IF to_regtype('audit_channel') IS NULL THEN
         CREATE TYPE audit_channel AS ENUM ('WEB', 'MCP');
@@ -46,6 +46,7 @@ END $$;
 
 ALTER TYPE approval_status ADD VALUE IF NOT EXISTS 'CANCELED';
 ALTER TYPE approval_mode   ADD VALUE IF NOT EXISTS 'MINOR';
+ALTER TYPE audit_action    ADD VALUE IF NOT EXISTS 'DELETE';
 
 BEGIN;
 SELECT pg_advisory_xact_lock(47020, 0);
@@ -75,6 +76,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_project_member_pm ON project_member (projec
 
 -- 4. document·document_version: 승인 정책, 분석 결과 칸 — 12/4, 12/7
 ALTER TABLE document ADD COLUMN IF NOT EXISTS need_approval yn NOT NULL DEFAULT 'Y';
+ALTER TABLE document ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 
 ALTER TABLE document_version ADD COLUMN IF NOT EXISTS analysis_id bigint UNIQUE;
 ALTER TABLE document_version ADD COLUMN IF NOT EXISTS analysis_changes jsonb NOT NULL DEFAULT '[]'::jsonb;

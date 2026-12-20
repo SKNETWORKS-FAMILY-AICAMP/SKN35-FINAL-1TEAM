@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
+from app.core.document_workflow import format_change_text
 from app.core.enums import DocumentGrade
 from app.documents import repository as doc_repo
 from app.intelligence.embedding.factory import get_embedder, model_revision
@@ -52,19 +53,38 @@ TEXT_CHARS = 400  # 문단 한 개 길이 (판정 입력이 길어지지 않게)
 _MODEL_LOCK = threading.Lock()
 
 
-def related_signals(record: Mapping, rows: list[dict]) -> tuple[dict[int, TeamSignals], dict]:
-    """팀 ID → TeamSignals(related_paragraphs만 채움)와 판정 기록에 남길 요약. 실패하면 빈 사전과 오류 이름."""
+# 바뀐 행 임베딩: (검색 질문들, 벡터들, 모델 리비전). 과거 기록 유사도(worker/past_decisions.py)도 같은 벡터를 쓴다
+EmbeddedChanges = tuple[list[str], list[list[float]], str]
+
+
+def embed_texts(texts: list[str], revision: str | None = None) -> tuple[list[list[float]], str]:
+    """글 → 임베딩 벡터 (검색 질문과 같은 embed_query). 모델은 한 번에 하나만 쓴다."""
+    with _MODEL_LOCK:
+        revision = revision or model_revision()
+        embedder = get_embedder(revision)
+        return [embedder.embed_query(text) for text in texts], revision
+
+
+def embed_changes(rows: list[dict]) -> EmbeddedChanges:
+    queries = change_queries(rows)
+    if not queries:
+        return [], [], ""
+    vectors, revision = embed_texts(queries)
+    return queries, vectors, revision
+
+
+def related_signals(
+    record: Mapping, rows: list[dict], embedded: EmbeddedChanges | None = None,
+) -> tuple[dict[int, TeamSignals], dict]:
+    """팀 ID → TeamSignals(related_paragraphs만 채움)와 판정 기록에 남길 요약. 실패하면 빈 사전과 오류 이름.
+    embedded: 이미 만든 바뀐 행 임베딩 (없으면 여기서 만든다)."""
     started = time.monotonic()
     if not record.get("project_id"):
         return {}, {"skipped": "no_project"}
     try:
-        queries = change_queries(rows)
+        queries, vectors, revision = embedded if embedded is not None else embed_changes(rows)
         if not queries:
             return {}, {"queries": 0}
-        with _MODEL_LOCK:
-            revision = model_revision()
-            embedder = get_embedder(revision)
-            vectors = [embedder.embed_query(query) for query in queries]
         keyword = materials.ENABLED.keyword   # 4-2ⓐ 스위치. 작업마다 읽는다
         by_team = asyncio.run(_search(record, vectors, revision, queries, keyword))
     except Exception as exc:
@@ -87,9 +107,7 @@ def change_queries(rows: Iterable[dict]) -> list[str]:
         if row.get("노이즈"):
             continue
         change = ChangeRow.from_row(row)
-        body = change.after or change.before
-        label = " ".join(part for part in (change.location, change.item) if part)
-        query = f"{label}: {body}" if label and body else (label or body)
+        query = format_change_text(change.location, change.item, change.before, change.after)
         if query.strip():
             queries.append(query[:QUERY_CHARS])
         if len(queries) >= MAX_QUERIES:

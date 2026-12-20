@@ -259,6 +259,36 @@ def reorder_by_position(text: str, chars: list[dict], box: Box) -> str:
     return source if same_glyphs_reordered(source, plain(text)) else text
 
 
+def _partition_child_chars(cell: GridCell, cell_chars: list[dict]):
+    # Child tables claim their own area before the parent text is reconstructed.
+    child_boxes = [
+        [child_cell.box for child_cell in child.cells if child_cell.box is not None]
+        for child in cell.children
+    ]
+    child_regions = [
+        (min(b[0] for b in boxes), min(b[1] for b in boxes),
+         max(b[2] for b in boxes), max(b[3] for b in boxes))
+        if boxes else None
+        for boxes in child_boxes
+    ]
+    child_chars: list[list[dict]] = [[] for child in cell.children]
+    own_chars = []
+    unresolved = []
+    for char in cell_chars:
+        point = center(char)
+        matches = [
+            i for i, region in enumerate(child_regions)
+            if region is not None and contains(region, point)
+        ]
+        if len(matches) == 1:
+            child_chars[matches[0]].append(char)
+        elif matches:
+            unresolved.append(char)
+        else:
+            own_chars.append(char)
+    return child_chars, own_chars, unresolved
+
+
 def restore_cell_text(grid: Grid, box: Box, chars: list[dict]) -> list[dict]:
     """Restore text with an unambiguous cell location and return unresolved PDF words."""
     owners: dict[int, int] = {}
@@ -279,31 +309,8 @@ def restore_cell_text(grid: Grid, box: Box, chars: list[dict]) -> list[dict]:
                 unresolved.append(char)
 
         for cell, cell_chars in zip(located, assigned):
-            # Child tables claim their own area before the parent text is reconstructed.
-            child_boxes = [
-                [child_cell.box for child_cell in child.cells if child_cell.box is not None]
-                for child in cell.children
-            ]
-            child_regions = [
-                (min(b[0] for b in boxes), min(b[1] for b in boxes),
-                 max(b[2] for b in boxes), max(b[3] for b in boxes))
-                if boxes else None
-                for boxes in child_boxes
-            ]
-            child_chars: list[list[dict]] = [[] for child in cell.children]
-            own_chars = []
-            for char in cell_chars:
-                point = center(char)
-                matches = [
-                    i for i, region in enumerate(child_regions)
-                    if region is not None and contains(region, point)
-                ]
-                if len(matches) == 1:
-                    child_chars[matches[0]].append(char)
-                elif matches:
-                    unresolved.append(char)
-                else:
-                    own_chars.append(char)
+            child_chars, own_chars, ambiguous = _partition_child_chars(cell, cell_chars)
+            unresolved.extend(ambiguous)
             for child, source_chars in zip(cell.children, child_chars):
                 unresolved.extend(restore(child, source_chars))
 
@@ -413,6 +420,7 @@ def _lines(chars):
 # 공백과 글자 사이 간격을 기준으로 한 줄을 단어로 나눈다.
 def _line_word_runs(line):
     word = None
+    right = 0.0
     for char in line:
         if char["text"].isspace():
             if word:

@@ -59,16 +59,30 @@ def test_tools_list_exposes_identity_and_document_tools(connection):
         "get_document_upload_options",
         "list_documents",
         "list_pending_approval_requests",
+        "list_my_approval_requests",
         "get_document_version_detail",
         "upload_document",
         "analyze_uploaded_document",
         "get_document_analysis",
         "request_document_approval",
+        "approve_document",
+        "reject_document",
         "download_document",
+        "ask_head_documents",
     ]
     assert tools[0]["inputSchema"].get("properties", {}) == {}
     assert tools[0]["annotations"]["readOnlyHint"] is True
     by_name = {tool["name"]: tool for tool in tools}
+    own = by_name["list_my_approval_requests"]
+    assert own["annotations"]["readOnlyHint"] is True
+    assert own["annotations"]["idempotentHint"] is True
+    assert own["inputSchema"].get("required", []) == []
+    assert "user_id" not in own["inputSchema"]["properties"]
+    qa = by_name["ask_head_documents"]
+    assert qa["annotations"]["readOnlyHint"] is True
+    assert qa["annotations"]["destructiveHint"] is False
+    assert set(qa["inputSchema"]["required"]) == {"project_id", "question"}
+    assert qa["inputSchema"]["properties"]["question"]["maxLength"] == 1000
     assert by_name["list_upload_projects"]["annotations"]["readOnlyHint"] is True
     assert by_name["get_document_upload_options"]["annotations"]["readOnlyHint"] is True
     for name in ("list_pending_approval_requests", "get_document_version_detail"):
@@ -81,6 +95,12 @@ def test_tools_list_exposes_identity_and_document_tools(connection):
     assert submission["annotations"]["readOnlyHint"] is False
     assert submission["annotations"]["idempotentHint"] is True
     assert set(submission["inputSchema"]["required"]) == {"analysis_id", "teams"}
+    for name in ("approve_document", "reject_document"):
+        assert by_name[name]["annotations"]["readOnlyHint"] is False
+        assert by_name[name]["annotations"]["destructiveHint"] is True
+        assert by_name[name]["annotations"]["idempotentHint"] is False
+    assert by_name["approve_document"]["inputSchema"]["required"] == ["approval_id"]
+    assert set(by_name["reject_document"]["inputSchema"]["required"]) == {"approval_id", "reject_reason"}
     upload = by_name["upload_document"]
     assert upload["annotations"]["readOnlyHint"] is False
     assert upload["_meta"]["openai/fileParams"] == ["file"]

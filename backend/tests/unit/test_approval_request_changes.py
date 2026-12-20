@@ -20,7 +20,7 @@ from app.core.exceptions import (
     app_error_handler,
 )
 from app.db.session import get_db
-from app.documents import service
+from app.documents import approval_service, service, storage_service, workflow_state
 from app.documents.router import router
 from app.storage.local import LocalStorage
 
@@ -28,13 +28,13 @@ from app.storage.local import LocalStorage
 @pytest_asyncio.fixture
 async def submission(monkeypatch, tmp_path):
     storage = LocalStorage(tmp_path / "storage")
-    monkeypatch.setattr(service, "get_storage", lambda: storage)
-    monkeypatch.setattr(service.settings, "STORAGE_BACKEND", "local")
+    monkeypatch.setattr(storage_service, "get_storage", lambda: storage)
+    monkeypatch.setattr(storage_service.settings, "STORAGE_BACKEND", "local")
     source = storage.root / "company_1/temp/test.txt"
     source.parent.mkdir(parents=True)
     source.write_text("submitted content", encoding="utf-8")
     redis = FakeRedis(decode_responses=True)
-    monkeypatch.setattr(service, "redis_client", redis)
+    monkeypatch.setattr(workflow_state, "redis_client", redis)
     user = SimpleNamespace(user_id=1, company_id=1)
     record = {
         "user_id": 1,
@@ -46,7 +46,7 @@ async def submission(monkeypatch, tmp_path):
         "approval_request": {"teams": [], "excludeReason": "", "summaryOverride": ""},
         "approval_response": {"version_id": 100, "status": "PENDING"},
     }
-    await service._save_analysis(123, record)
+    await workflow_state.save_analysis(123, record)
     document = SimpleNamespace(
         document_id=10, project_id=1, is_deleted=YN.N, head_version_id=50
     )
@@ -75,7 +75,7 @@ async def submission(monkeypatch, tmp_path):
         "get_document_for_update": document,
         "get_approval_for_version": approval,
     }.items():
-        monkeypatch.setattr(service.doc_repo, name, AsyncMock(return_value=value))
+        monkeypatch.setattr(workflow_state.doc_repo, name, AsyncMock(return_value=value))
 
     async def member_for_user(db, project_id, user_id):
         return SimpleNamespace(project_member_id=10 if user_id == 1 else 99, is_deleted=YN.N)
@@ -85,11 +85,11 @@ async def submission(monkeypatch, tmp_path):
             return SimpleNamespace(company_id=1, project_id=project_id)
         return None
 
-    monkeypatch.setattr(service.project_repo, "get_company_project", company_project)
-    monkeypatch.setattr(service.project_repo, "get_project_member", member_for_user)
+    monkeypatch.setattr(workflow_state.project_repo, "get_company_project", company_project)
+    monkeypatch.setattr(workflow_state.project_repo, "get_project_member", member_for_user)
     # 승인 요청 알림 닫기는 test_notifications에서 실제 SQL로 검증한다.
     monkeypatch.setattr(
-        service.notification_service,
+        approval_service.notification_service,
         "close_approval_request",
         AsyncMock(return_value=[]),
     )
@@ -118,7 +118,7 @@ async def test_cancel_is_idempotent_and_preserves_head_and_analysis(submission):
     assert s.approval.decided_at == decided_at
     assert decided_at is not None
     assert s.document.head_version_id == 50
-    stored = json.loads(await s.redis.get(service._analysis_key(123)))
+    stored = json.loads(await s.redis.get(workflow_state.analysis_key(123)))
     # 상태의 원본은 DB이고 분석 캐시는 변경하지 않는다.
     assert stored["approval_response"]["status"] == "PENDING"
     assert stored["result"] == s.record["result"]
@@ -159,7 +159,7 @@ async def test_db_failure_restores_temp_file(submission, failure):
     s.db.rollback.assert_awaited_once()
     assert s.source.read_text(encoding="utf-8") == "submitted content"
     assert list(s.source.parent.iterdir()) == [s.source]
-    stored = json.loads(await s.redis.get(service._analysis_key(123)))
+    stored = json.loads(await s.redis.get(workflow_state.analysis_key(123)))
     assert stored["approval_response"]["status"] == "PENDING"
 
 
@@ -197,7 +197,7 @@ async def test_file_delete_failure_can_be_retried(
     assert len(list(s.source.parent.iterdir())) == 1
     await service.cancel_approval_request(s.db, s.approval.approval_id, s.user)
     assert list(s.source.parent.iterdir()) == []
-    stored = json.loads(await s.redis.get(service._analysis_key(123)))
+    stored = json.loads(await s.redis.get(workflow_state.analysis_key(123)))
     assert stored["result"] == s.record["result"]
 
 
@@ -264,7 +264,7 @@ async def test_db_submitter_is_checked(submission):
 @pytest.mark.asyncio
 async def test_unknown_approval_cannot_be_cancelled(submission, monkeypatch):
     monkeypatch.setattr(
-        service.doc_repo, "get_approval", AsyncMock(return_value=None)
+        workflow_state.doc_repo, "get_approval", AsyncMock(return_value=None)
     )
     with pytest.raises(NotFoundError):
         await service.cancel_approval_request(submission.db, submission.approval.approval_id, submission.user)

@@ -110,6 +110,8 @@ class DocumentAnalysisStartResponse(BaseModel):
 class ParserInfo(BaseModel):
     name: str
     version: str
+    # 비교 단위(문단·표 행·표지 칸) 수. 버전 조회에서만 채운다 (워커가 센 analysis_metadata.content). 예전 기록은 null
+    paragraph_count: int | None = None
 
 
 class ChangeRow(BaseModel):
@@ -159,6 +161,8 @@ class ViewHunk(BaseModel):
 class ChangeView(BaseModel):
     hunks: list[ViewHunk]
     skipped_after: int = Field(ge=0)
+    # 표지·개정 이력 변경 (문서 정보). 문맥 없이 바뀐 것만. 예전 저장분에는 없어 빈 목록
+    meta: list[ViewParagraph] = Field(default_factory=list)
 
 
 class PiiSummary(BaseModel):
@@ -195,11 +199,15 @@ class DocumentVersionAnalysisResult(DocumentAnalysisResult):
     analysis_version_id: int | None = None
     approval_id: int | None = None
     approval_status: ApprovalStatus | None = None
+    embedding_status: Literal["PENDING", "RUNNING", "READY", "EMPTY", "FAILED"] | None = None
+    embedding_error: str | None = None
     summary: list[str] = Field(default_factory=list)
     name: str
     team: str = Field(description="문서 소유 팀 이름. 팀 없는 문서는 'PM 문서'")
     submitter: str
+    submitter_user_id: int | None = None
     approver: str | None
+    approver_user_id: int | None = None
     requested_at: datetime | None = Field(description="승인 요청 생성 시각 (approval.created_at)")
     head_version_number: int | None = Field(description="현재 HEAD의 확정 버전 번호")
     base_version_number: int | None = Field(description="조회한 버전의 기준 버전 번호")

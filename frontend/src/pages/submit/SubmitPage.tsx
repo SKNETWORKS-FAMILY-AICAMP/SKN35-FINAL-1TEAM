@@ -8,6 +8,8 @@ import {
   startDocumentAnalysis,
   uploadDocumentFile,
   type Scope,
+  type DocumentSummary,
+  type StartAnalysisBody,
 } from '../../api/documents'
 import { projectQueries } from '../../api/project'
 import {
@@ -67,7 +69,7 @@ function Stepper({ current }: { current: number }) {
 }
 
 function SubmitPage() {
-  const { user, project, can, isPM } = useCurrentUser()
+  const { user, project, can, isPM, teams } = useCurrentUser()
   const [file, setFile] = useState<File | null>(null)
   // 파일을 고르자마자 올려 받은 ID. 서버는 이때부터 파싱·마스킹·인젝션 검사를 미리 한다
   const [uploadId, setUploadId] = useState<string | null>(null)
@@ -77,10 +79,21 @@ function SubmitPage() {
   const [mode, setMode] = useState<SubmissionMode>('existing')
   const [documentId, setDocumentId] = useState<string | null>(null)
   // 분석 시작 응답의 version_id (Redis 임시 ID). 분석 결과·영향 팀·승인 요청을 이 값으로 부른다
-  const [versionId, setVersionId] = useState<number | null>(null)
+  const [submission, setSubmission] = useState<{
+    versionId: number
+    fileName: string
+    doc: DocumentSummary | undefined
+    scope: Scope
+    approvalMode: ApprovalMode
+    approverName: string
+    ownerTeamName: string | undefined
+  } | null>(null)
+  const versionId = submission?.versionId ?? null
   const [approvalSent, setApprovalSent] = useState<{
     teamCount: number
     minor: boolean
+    mode: ApprovalMode
+    versionNumber: number | null
     savedVersionId: number // 승인 요청으로 생긴 실제 DB version_id (검토 화면 주소)
   } | null>(null)
   const [approverId, setApproverId] = useState<number | null>(null)
@@ -158,9 +171,38 @@ function SubmitPage() {
     mutationFn: (target: File) => uploadDocumentFile(target, project.project_id),
   })
 
+  // 서버가 알려 준 중복 후보 (지금 파일의 업로드 결과일 때만)
+  const duplicates = uploadId != null ? (upload.data?.duplicates ?? []) : []
+  const sameFileDocs = duplicates.filter((d) => d.reasons.includes('SAME_FILE'))
+  // 같은 이름은 새 문서가 들어갈 자리(내 팀, PM 은 전체)에서만 본다. 다른 팀 문서는 otherTeamMatch 가 안내한다
+  const nameDuplicate = duplicates.find(
+    (d) =>
+      d.reasons.includes('SAME_NAME') && (isPM || d.project_team_id === project.my_project_team_id),
+  )
+
+  const create = useMutation({
+    mutationFn: async (input: { body: StartAnalysisBody; context: Omit<NonNullable<typeof submission>, 'versionId'> }) => {
+      // 팀 없이 제출할 수 있는 건 PM 뿐이다 (PM 문서로 저장된다)
+      if (!input.body.projectTeamId && !isPM)
+        throw new Error('소속 팀이 없어 제출할 수 없습니다.')
+      if (!input.body.approverMemberId) throw new Error('승인자를 선택해 주세요.')
+      return startDocumentAnalysis(input.body)
+    },
+    onMutate: () => {
+      startedAt.current = Date.now()
+      setFailure('')
+    },
+    onSuccess: (started, input) => setSubmission({ ...input.context, versionId: started.version_id }),
+    // 그 사이 다른 버전이 승인되면 목록을 새로 받아 최신 HEAD 로 다시 고르게 한다 (창 포커스로는 다시 불러오지 않는다)
+    onError: (err) => {
+      if (isBaseConflict(err)) void documentList.refetch()
+    },
+  })
+
   // 파일을 바꾸면 이전 업로드·실패 문구는 버리고 새로 올린다.
   // mutate 에 준 콜백은 마지막 호출에만 불리므로, 파일을 빨리 바꿔도 이전 파일의 ID 가 들어오지 않는다
   const changeFile = (next: File | null) => {
+    if (create.isPending) return
     setFile(next)
     setUploadId(null)
     setFailure('')
@@ -173,50 +215,14 @@ function SubmitPage() {
     }
   }
 
-  // 서버가 알려 준 중복 후보 (지금 파일의 업로드 결과일 때만)
-  const duplicates = uploadId != null ? (upload.data?.duplicates ?? []) : []
-  const sameFileDocs = duplicates.filter((d) => d.reasons.includes('SAME_FILE'))
-  // 같은 이름은 새 문서가 들어갈 자리(내 팀, PM 은 전체)에서만 본다. 다른 팀 문서는 otherTeamMatch 가 안내한다
-  const nameDuplicate = duplicates.find(
-    (d) =>
-      d.reasons.includes('SAME_NAME') && (isPM || d.project_team_id === project.my_project_team_id),
-  )
-
-  const create = useMutation({
-    mutationFn: async (target: string) => {
-      // 팀 없이 제출할 수 있는 건 PM 뿐이다 (PM 문서로 저장된다)
-      if (!project.my_project_team_id && !isPM)
-        throw new Error('소속 팀이 없어 제출할 수 없습니다.')
-      if (!approverMemberId) throw new Error('승인자를 선택해 주세요.')
-      return startDocumentAnalysis({
-        uploadId: target,
-        projectId: project.project_id,
-        projectTeamId: ownerTeamId,
-        approverMemberId,
-        scope,
-        documentId: selectedDoc?.documentId,
-        baseVersionId: selectedDoc?.headVersionId,
-      })
-    },
-    onMutate: () => {
-      startedAt.current = Date.now()
-      setFailure('')
-    },
-    onSuccess: (started) => setVersionId(started.version_id),
-    // 그 사이 다른 버전이 승인되면 목록을 새로 받아 최신 HEAD 로 다시 고르게 한다 (창 포커스로는 다시 불러오지 않는다)
-    onError: (err) => {
-      if (isBaseConflict(err)) void documentList.refetch()
-    },
-  })
-
   const { data: analysis, error: analysisError } = useQuery({
     ...documentQueries.analysis(versionId ?? 0),
-    enabled: versionId != null,
+    enabled: versionId != null && !approvalSent,
   })
   const analysisDone = analysis?.status === 'COMPLETED'
   // 분석이 경미한 변경으로 판단하면 승인권자·문서 설정과 관계없이 바로 반영된다 (새 문서는 경미가 아니다)
-  const reviewMode: ApprovalMode = selectedDoc && analysis?.minor?.is_minor ? 'minor' : approvalMode
-  const analysisFailed = analysis?.status === 'FAILED' || analysisError != null
+  const reviewMode: ApprovalMode = submission?.doc && analysis?.minor?.is_minor ? 'minor' : (submission?.approvalMode ?? approvalMode)
+  const analysisFailed = !approvalSent && (analysis?.status === 'FAILED' || analysisError != null)
   const failureMessage = analysisError
     ? errorMessage(analysisError, '분석 상태를 불러오지 못했습니다.')
     : (analysis?.error ?? '문서를 읽지 못했습니다. 파일을 확인해 주세요.')
@@ -224,32 +230,42 @@ function SubmitPage() {
   // 영향 팀 판정·3줄 요약은 분석이 끝난 뒤에 조회한다
   const impact = useQuery({
     ...submissionQueries.impact(versionId ?? 0),
-    enabled: versionId != null && analysisDone,
+    enabled: versionId != null && analysisDone && !approvalSent,
   })
 
   // 판정이 실패했을 때 다시 시도. 응답(판정 중 상태)을 캐시에 넣으면 placeholder 라서 다시 조회가 이어진다
   const queryClient = useQueryClient()
   const retryJudge = useMutation({
-    mutationFn: () => retryImpactJudgment(versionId!),
-    onSuccess: (data) =>
-      queryClient.setQueryData(submissionQueries.impact(versionId!).queryKey, data),
+    mutationFn: async (id: number) => {
+      await queryClient.cancelQueries({ queryKey: submissionQueries.impact(id).queryKey })
+      return retryImpactJudgment(id)
+    },
+    onSuccess: (data, id) => queryClient.setQueryData(submissionQueries.impact(id).queryKey, data),
   })
 
   const approval = useMutation({
-    mutationFn: (body: ApprovalRequestBody) => requestApproval(versionId!, body),
+    mutationFn: ({ id, body }: { id: number; body: ApprovalRequestBody }) => requestApproval(id, body),
     onError: (err) => {
       if (isBaseConflict(err)) void documentList.refetch()
     },
-    onSuccess: (res, body) =>
+    onSuccess: (res, { body }) => {
+      const mode = ({ NORMAL: 'approver', SELF: 'self', SKIP: 'skip', MINOR: 'minor' } as const)[res.approval_mode]
       setApprovalSent({
-        teamCount: res.approval_mode === 'MINOR' ? 0 : body.teams.length,
-        minor: res.approval_mode === 'MINOR',
+        teamCount: mode === 'minor' || submission?.scope === '팀 내부' ? 0 : body.teams.filter((team) => team !== submission?.ownerTeamName).length,
+        minor: mode === 'minor',
+        mode,
+        versionNumber: res.version_number,
         savedVersionId: res.version_id,
-      }),
+      })
+      void queryClient.invalidateQueries({ queryKey: ['documents'] })
+      void queryClient.invalidateQueries({ queryKey: ['notifications'] })
+      void queryClient.invalidateQueries({ queryKey: ['projects'] })
+    },
   })
 
   const restart = () => {
-    setVersionId(null)
+    if (approval.isPending || retryJudge.isPending) return
+    setSubmission(null)
     setApprovalSent(null)
     create.reset()
     approval.reset()
@@ -258,6 +274,7 @@ function SubmitPage() {
 
   // 제출을 마쳤으면 파일도 비워서 업로드 영역부터 다시 시작한다
   const startOver = () => {
+    if (approval.isPending) return
     restart()
     changeFile(null)
   }
@@ -271,7 +288,7 @@ function SubmitPage() {
     const wait = Math.max(0, MIN_ANALYZING_MS - (Date.now() - startedAt.current))
     const timer = setTimeout(() => {
       setFailure(failureMessage)
-      setVersionId(null)
+      setSubmission(null)
       resetCreate()
       setFile(null)
       setUploadId(null)
@@ -310,7 +327,7 @@ function SubmitPage() {
           error={
             isBaseConflict(create.error)
               ? '그 사이 이 문서에 다른 버전이 승인됐거나 승인 요청이 생겼습니다. 문서 목록을 새로 불러왔으니 기준 문서를 다시 확인해 주세요.'
-              : (create.error?.message ?? '')
+              : create.error ? errorMessage(create.error, create.error instanceof ApiError ? '분석을 시작하지 못했습니다.' : create.error.message) : ''
           }
           onFileChange={changeFile}
           onModeChange={setMode}
@@ -320,17 +337,23 @@ function SubmitPage() {
           previousScope={previousScope}
           teamScopeAllowed={teamScopeAllowed}
           onScopeChange={(next) => setScopeChoice({ docKey, scope: next })}
-          onStart={() => uploadId && create.mutate(uploadId)}
+          onStart={() => {
+            if (!uploadId || !file || !approverMemberId || create.isPending) return
+            create.mutate({
+              body: { uploadId, projectId: project.project_id, projectTeamId: ownerTeamId, approverMemberId, scope, documentId: selectedDoc?.documentId, baseVersionId: selectedDoc?.headVersionId },
+              context: { fileName: file.name, doc: selectedDoc, scope, approvalMode, approverName: selectedApprover?.name ?? '', ownerTeamName: selectedDoc?.team ?? teams.find((team) => team.project_team_id === ownerTeamId)?.name },
+            })
+          }}
         />
       )}
 
       {currentStep === 1 && (
         <AnalyzingStep
-          fileName={file?.name ?? ''}
+          fileName={submission?.fileName ?? ''}
           compareLabel={
-            selectedDoc ? `HEAD v${selectedDoc.version}와 비교` : '새 문서 · HEAD 비교 없음'
+            submission?.doc ? `HEAD v${submission.doc.version}와 비교` : '새 문서 · HEAD 비교 없음'
           }
-          isNewDocument={!selectedDoc}
+          isNewDocument={!submission?.doc}
           analysis={analysis}
         />
       )}
@@ -338,11 +361,12 @@ function SubmitPage() {
       {currentStep === 2 && analysis && (
         <ReviewStep
           analysis={analysis}
-          isNewDocument={!selectedDoc}
+          isNewDocument={!submission?.doc}
+          teamPrivate={submission?.scope === '팀 내부'}
           impact={impact.data}
           impactError={impact.isError}
           approvalMode={reviewMode}
-          approverName={selectedApprover?.name ?? ''}
+          approverName={submission?.approverName ?? ''}
           submitting={approval.isPending}
           submitError={
             isBaseConflict(approval.error)
@@ -357,8 +381,8 @@ function SubmitPage() {
           retryJudgeError={
             retryJudge.error ? errorMessage(retryJudge.error, '다시 시도하지 못했습니다.') : ''
           }
-          onRetryJudge={() => retryJudge.mutate()}
-          onRequestApproval={(body) => approval.mutate(body)}
+          onRetryJudge={() => { if (versionId != null) retryJudge.mutate(versionId) }}
+          onRequestApproval={(body) => { if (versionId != null) approval.mutate({ id: versionId, body }) }}
         />
       )}
 
@@ -370,16 +394,20 @@ function SubmitPage() {
           <h2 className="mt-4 text-subtitle font-semibold text-foreground-50">
             {approvalSent?.minor
               ? '경미한 변경으로 HEAD에 반영했습니다'
-              : approvalMode === 'approver'
+              : approvalSent?.mode === 'approver'
                 ? '승인 요청을 보냈습니다'
                 : 'HEAD에 반영했습니다'}
           </h2>
           <p className="mt-1.5 text-body leading-relaxed text-foreground-400">
-            {selectedDoc ? `${selectedDoc.name} v${selectedDoc.version + 1}` : file?.name} · 알림
-            대상 {approvalSent?.teamCount}팀 ·{' '}
+            {submission?.doc?.name ?? submission?.fileName}{approvalSent?.versionNumber != null ? ` v${approvalSent.versionNumber}` : ""} ·{' '}
+            {submission?.scope !== '팀 내부' && `알림 대상 ${approvalSent?.teamCount}팀 · `}
             {approvalSent?.minor
               ? '승인과 영향 팀 알림 없이 반영했고, 변경 기록에 "자동 반영(경미)"로 남습니다.'
-              : approvalMode === 'approver'
+              : submission?.scope === '팀 내부'
+                ? approvalSent?.mode === 'approver'
+                  ? '승인자에게 알림이 갔습니다. 승인되면 소유 팀에 알림이 발송됩니다.'
+                  : 'HEAD에 반영되어 소유 팀에 알림이 발송됩니다.'
+                : approvalSent?.mode === 'approver'
                 ? '승인자에게 알림이 갔습니다. 승인되면 검증된 3줄 요약이 팀에 발송됩니다.'
                 : 'HEAD에 반영되어 영향 팀에 알림이 발송됩니다.'}
           </p>

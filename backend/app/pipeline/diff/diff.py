@@ -61,6 +61,7 @@ class ParagraphRef:
     table_rows: tuple[tuple[str | None, ...], ...] = ()
     meta: bool = False              # 표지·개정 이력 (문서 버전·상태 등, 내용 변경이 아님)
     para_no: int | None = None      # 같은 제목 아래 몇 번째 문단인지 (1부터, 표가 아닌 문단만)
+    history: bool = False           # 검증된 개정 이력 표의 항목
 
     @property
     def row_key(self) -> str:
@@ -100,6 +101,17 @@ class Change:
     segments: tuple[Segment, ...] = ()
     cells: tuple[CellChange, ...] = ()  # 표 행이면 바뀐 칸들
 
+    @property
+    def is_meta(self) -> bool:
+        # 업무 본문과 문서정보 사이의 이동·수정은 판정에서 누락하면 안 된다.
+        refs = tuple(ref for ref in (self.old, self.new) if ref is not None)
+        if not all(ref.meta for ref in refs):
+            return False
+        # 기존 이력 수정·삭제·이동, 업무 변경을 기록한 신규 이력은 판정 대상으로 둔다.
+        if any(ref.history for ref in refs):
+            return self.type == ChangeType.ADDED and _safe_history_append(self.new)
+        return True
+
 
 @dataclass(frozen=True)
 class DocumentDiff:
@@ -138,6 +150,7 @@ _REFS_CACHE = "_paragraph_refs_cache"
 def _build_paragraph_refs(doc: ParsedDocument) -> list[ParagraphRef]:
     out = []
     section, count = None, 0
+    cover_tables, history_tables = _metadata_tables(doc)
     for p in finalize_blocks(doc):
         if p.is_noise:
             continue
@@ -149,35 +162,94 @@ def _build_paragraph_refs(doc: ParsedDocument) -> list[ParagraphRef]:
             count += 1
             para_no = count
         out.append(ParagraphRef(p.order, b.text, p.text, p.hash, p.occurrence, b.location, b.heading_path,
-                                b.context, b.table_columns, b.table_rows, _is_meta(b), para_no))
+                                b.context, b.table_columns, b.table_rows, _is_meta(b, cover_tables, history_tables), para_no,
+                                b.table_number in history_tables))
     return out
 
 
-# 표지·문서 정보 표의 첫 열 값, 개정 이력 표의 열 이름
-_META_KEYS = {
-    "프로젝트명", "문서명", "문서번호", "문서 번호", "문서버전", "문서 버전", "문서상태", "문서 상태", "작성자", "작성일",
-    "작성팀", "작성 팀", "최초작성일", "최초 작성일", "최종수정일", "최종 수정일", "검토자", "승인자", "발주처", "수행사",
-    "공개범위", "공개 범위", "버전", "담당자",
+# 표지의 비업무 필드만 제외한다. 현재 권한·문서 식별 정보는 본문과 함께 판정한다.
+_COVER_SECTIONS = {"표지", "문서정보", "문서 정보"}
+_HISTORY_SECTIONS = {"개정이력", "개정 이력", "변경이력", "변경 이력"}
+_COVER_FIELDS = {"문서버전", "버전", "작성자", "작성일", "최초작성일", "최종수정일"}
+_COVER_TEMPLATE_FIELDS = _COVER_FIELDS | {
+    "프로젝트명", "문서명", "문서번호", "문서상태", "작성팀", "검토자", "승인자", "발주처", "수행사", "공개범위", "담당자",
 }
-_HISTORY_COLUMNS = {"버전", "일자", "변경 내용", "변경내용", "작성자", "승인자", "개정일", "개정 내용"}
+_HISTORY_COLUMNS = {"버전", "일자", "변경내용", "작성자", "개정일", "개정내용", "승인자"}
+_SAFE_HISTORY_DESCRIPTIONS = {
+    "오타수정", "오탈자수정", "철자수정", "띄어쓰기수정", "공백수정", "줄바꿈수정", "표기수정",
+    "문장부호수정", "서식수정", "문서버전갱신",
+}
+_DOC_VERSION = re.compile(r"문서\s*버전\s*[:：]?\s*v?\d+(?:\.\d+)*", re.IGNORECASE)
 
 
-_DOC_VERSION = re.compile(r"문서\s*버전\s*[:：]?\s*v\d", re.IGNORECASE)
+def _fields(block: Block) -> set[str]:
+    if block.kind not in {BlockKind.TABLE_ROW, BlockKind.TABLE_ROW_GROUP}:
+        return set()
+    return {"".join(row[0].split()) for row in block.table_rows if row and row[0]}
 
 
-def _is_meta(b: Block) -> bool:
-    """표지·문서 정보·개정 이력인지. 지우지 않고 표시만 한다 (판정 단계에서 거를 수 있게)."""
-    if _DOC_VERSION.search(b.text) and len(b.text) <= 200:
-        return True             # '기준일: … | 문서 버전 v3 | …' 같은 문서 정보 줄
-    if not b.kind.is_table:
+def _section(block: Block) -> str:
+    if block.location.sheet in _COVER_SECTIONS | _HISTORY_SECTIONS:
+        return block.location.sheet
+    return " ".join(block.heading_path[-1].split()) if block.heading_path else ""
+
+
+def _history_columns(columns: tuple[str, ...]) -> bool:
+    normalized = {"".join(c.split()) for c in columns}
+    return (len(normalized) == len(columns) and normalized <= _HISTORY_COLUMNS and "버전" in normalized
+            and bool(normalized & {"일자", "개정일"}) and bool(normalized & {"변경내용", "개정내용"}))
+
+
+def _safe_history_append(ref: ParagraphRef | None) -> bool:
+    if ref is None or not ref.history:
         return False
-    if b.location.sheet in ("표지", "개정이력", "개정 이력", "변경이력", "변경 이력"):
-        return True
-    columns = {" ".join(c.split()) for c in b.table_columns}
-    if len(columns & _HISTORY_COLUMNS) >= 3:
-        return True
-    first = next((r[0] for r in b.table_rows if r and r[0]), None)
-    return len(b.table_columns) <= 2 and first is not None and " ".join(first.split()) in _META_KEYS
+    if not ref.table_rows:
+        return True  # 검증된 개정 이력 표의 제목·헤더
+    indexes = [i for i, column in enumerate(ref.table_columns) if "".join(column.split()) in {"변경내용", "개정내용"}]
+    return bool(indexes) and all(
+        i < len(row) and "".join((row[i] or "").rstrip(".。 ").split()) in _SAFE_HISTORY_DESCRIPTIONS
+        for row in ref.table_rows for i in indexes
+    )
+
+
+def _metadata_tables(doc: ParsedDocument) -> tuple[set[int], set[int]]:
+    tables: dict[int, list[Block]] = defaultdict(list)
+    for block in doc.blocks:
+        if block.table_number is not None:
+            tables[block.table_number].append(block)
+    cover, history = set(), set()
+    first_table = next((i for i, block in enumerate(doc.blocks) if block.kind.is_table), len(doc.blocks))
+    before_table = doc.blocks[:first_table]
+    for number, blocks in tables.items():
+        sections = {_section(block) for block in blocks}
+        sections.update(" ".join(block.heading_path[-1].split()) for block in blocks if block.heading_path)
+        sections.update(" ".join(block.text.split()) for block in blocks if block.kind == BlockKind.TABLE_TITLE)
+        if sections & _HISTORY_SECTIONS and any(_history_columns(block.table_columns) for block in blocks):
+            history.add(number)
+        elif sections & _COVER_SECTIONS:
+            cover.add(number)
+        elif number == 1 and all(block.kind == BlockKind.HEADING for block in before_table):
+            fields = set().union(*(_fields(block) for block in blocks))
+            if (fields <= _COVER_TEMPLATE_FIELDS and "문서버전" in fields and "작성자" in fields
+                    and bool(fields & {"프로젝트명", "문서명"})):
+                cover.add(number)
+    return cover, history
+
+
+def _is_meta(b: Block, cover: set[int], history: set[int]) -> bool:
+    """문서정보라는 위치와 실제 필드를 함께 확인한다."""
+    if not b.kind.is_table:
+        return (b.kind == BlockKind.PARAGRAPH and _section(b) in _COVER_SECTIONS
+                and _DOC_VERSION.fullmatch(normalize_text(b.text)) is not None)
+    if b.table_number in history:
+        return b.kind == BlockKind.TABLE_TITLE or _history_columns(b.table_columns)
+    if b.table_number not in cover or len(b.table_columns) > 2:
+        return False
+    columns = tuple("".join(c.split()) for c in b.table_columns)
+    if columns not in {("항목", "내용"), ("항목", "값"), ("구분", "내용"), ("구분", "값"), ("열1", "열2")}:
+        return False
+    fields = _fields(b)
+    return bool(fields) and fields <= _COVER_FIELDS
 
 
 def _ratio(a: str, b: str) -> float:
@@ -266,6 +338,34 @@ def _pair_similar(olds: list[ParagraphRef], news: list[ParagraphRef]) -> tuple[l
 
 # ───────────── 본체 ─────────────
 
+def _match_changed_regions(regions, moved_old, moved_new):
+    """Pair modifications within and across regions, then emit additions and deletions."""
+    changes: list[Change] = []
+    pairs: list[tuple[int, int]] = []
+    # ③④ 구간마다 수정 짝을 찾고 나머지는 추가·삭제
+    leftovers_o: list[ParagraphRef] = []
+    leftovers_n: list[ParagraphRef] = []
+    limited = False
+    for olds, news in regions:
+        olds = [o for o in olds if o.order not in moved_old]
+        news = [n for n in news if n.order not in moved_new]
+        limited |= _too_large(olds, news)
+        mods, rest_o, rest_n = _pair_similar(olds, news)
+        changes.extend(mods)
+        pairs.extend((c.old.order, c.new.order) for c in mods)
+        leftovers_o.extend(rest_o)
+        leftovers_n.extend(rest_n)
+
+    # 구간을 넘어 옮겨진 뒤 고친 문단: 아주 비슷할 때만 (이동+수정 → 수정으로 낸다)
+    limited |= _too_large(leftovers_o, leftovers_n)
+    cross, leftovers_o, leftovers_n = _pair_cross(leftovers_o, leftovers_n)
+    changes.extend(cross)
+    pairs.extend((c.old.order, c.new.order) for c in cross)
+    changes.extend(Change(ChangeType.DELETED, o, None) for o in leftovers_o)
+    changes.extend(Change(ChangeType.ADDED, None, n) for n in leftovers_n)
+    return changes, pairs, limited
+
+
 def diff_documents(old: ParsedDocument, new: ParsedDocument) -> DocumentDiff:
     """이전 버전(old, 보통 HEAD) → 새 파일(new)의 문단 변경."""
     a, b = paragraph_refs(old), paragraph_refs(new)
@@ -277,11 +377,17 @@ def diff_documents(old: ParsedDocument, new: ParsedDocument) -> DocumentDiff:
     sm = SequenceMatcher(None, [x.norm for x in a], [x.norm for x in b], autojunk=False)
     pairs: list[tuple[int, int]] = []
     regions: list[tuple[list[ParagraphRef], list[ParagraphRef]]] = []
+    changes: list[Change] = []
     unchanged = 0
     for op, i1, i2, j1, j2 in sm.get_opcodes():
         if op == "equal":
-            unchanged += i2 - i1
-            pairs.extend((a[i].order, b[j].order) for i, j in zip(range(i1, i2), range(j1, j2)))
+            for i, j in zip(range(i1, i2), range(j1, j2)):
+                previous, current = a[i], b[j]
+                pairs.append((previous.order, current.order))
+                if (previous.meta, previous.history) != (current.meta, current.history):
+                    changes.append(Change(ChangeType.MOVED, previous, current))
+                else:
+                    unchanged += 1
         else:
             regions.append((a[i1:i2], b[j1:j2]))
 
@@ -301,7 +407,6 @@ def diff_documents(old: ParsedDocument, new: ParsedDocument) -> DocumentDiff:
             pool_new[n.norm].append(n)
     moved_old: set[int] = set()
     moved_new: set[int] = set()
-    changes: list[Change] = []
     ignored = 0
     for olds, _ in regions:
         for o in olds:
@@ -310,36 +415,18 @@ def diff_documents(old: ParsedDocument, new: ParsedDocument) -> DocumentDiff:
                 moved_old.add(o.order)
                 moved_new.add(n.order)
                 pairs.append((o.order, n.order))
-                if unstable and _same_page(o, n):
+                if unstable and _same_page(o, n) and (o.meta, o.history) == (n.meta, n.history):
                     ignored += 1
                     unchanged += 1
                 else:
                     changes.append(Change(ChangeType.MOVED, o, n))
 
-    # ③④ 구간마다 수정 짝을 찾고 나머지는 추가·삭제
-    leftovers_o: list[ParagraphRef] = []
-    leftovers_n: list[ParagraphRef] = []
-    limited = False
-    for olds, news in regions:
-        olds = [o for o in olds if o.order not in moved_old]
-        news = [n for n in news if n.order not in moved_new]
-        limited |= _too_large(olds, news)
-        mods, rest_o, rest_n = _pair_similar(olds, news)
-        changes.extend(mods)
-        pairs.extend((c.old.order, c.new.order) for c in mods)
-        leftovers_o.extend(rest_o)
-        leftovers_n.extend(rest_n)
-
-    # 구간을 넘어 옮겨진 뒤 고친 문단: 아주 비슷할 때만 (이동+수정 → 수정으로 낸다)
-    limited |= _too_large(leftovers_o, leftovers_n)
-    cross, leftovers_o, leftovers_n = _pair_cross(leftovers_o, leftovers_n)
+    matched_changes, matched_pairs, limited = _match_changed_regions(regions, moved_old, moved_new)
+    changes.extend(matched_changes)
+    pairs.extend(matched_pairs)
     if limited:
         warnings.append("바뀐 부분이 너무 많아 수정된 문단은 가까운 위치끼리만 찾았습니다. "
                         "멀리 옮긴 뒤 고친 문단은 삭제와 추가로 나올 수 있습니다.")
-    changes.extend(cross)
-    pairs.extend((c.old.order, c.new.order) for c in cross)
-    changes.extend(Change(ChangeType.DELETED, o, None) for o in leftovers_o)
-    changes.extend(Change(ChangeType.ADDED, None, n) for n in leftovers_n)
     changes = _mark_moved_modifications(changes, pairs, unstable)
     changes = [_with_cells(c) for c in changes]
 
@@ -605,7 +692,7 @@ def to_rows(result: DocumentDiff, *, include_meta: bool = True) -> list[dict[str
     rows = []
     for c in result.changes:
         ref = c.new or c.old
-        if not include_meta and ref.meta:
+        if not include_meta and c.is_meta:
             continue
         kind = labels[c.type] + (" (표현 수정)" if c.trivial else "")
         common = {ROW_TYPE: kind, ROW_LOCATION: location_label(ref)}

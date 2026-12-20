@@ -1,11 +1,35 @@
-export const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '/api/v1'
+export const BASE_URL = import.meta.env?.VITE_API_BASE_URL ?? '/api/v1'
 const TOKEN_KEY = 'accessToken'
+let sessionGeneration = 0
+let memoryToken: string | null = null
+let memoryOnly = false
+let refreshing: Promise<boolean> | null = null
 
-// TODO: 새로고침 시 refresh 쿠키로 재발급하도록 바꾼 뒤 access 토큰은 메모리에만 보관
+function storeToken(token: string | null) {
+  memoryToken = token
+  try {
+    if (token == null) sessionStorage.removeItem(TOKEN_KEY)
+    else sessionStorage.setItem(TOKEN_KEY, token)
+    memoryOnly = false
+  } catch {
+    memoryOnly = true
+  }
+}
+
+// 토큰을 새로 설정하거나 로그아웃하면 이전 세션의 비동기 작업을 무효화한다.
 export const tokenStorage = {
-  get: () => sessionStorage.getItem(TOKEN_KEY),
-  set: (token: string) => sessionStorage.setItem(TOKEN_KEY, token),
-  clear: () => sessionStorage.removeItem(TOKEN_KEY),
+  get: () => {
+    if (memoryOnly) return memoryToken
+    try { return sessionStorage.getItem(TOKEN_KEY) } catch { return memoryToken }
+  },
+  set: (token: string) => {
+    sessionGeneration++
+    storeToken(token)
+  },
+  clear: () => {
+    sessionGeneration++
+    storeToken(null)
+  },
 }
 
 export class ApiError extends Error {
@@ -18,118 +42,139 @@ export class ApiError extends Error {
   }
 }
 
-// 백엔드가 4xx 로 준 안내 문구는 그대로 보여주고, 검증 오류(422)·서버 오류는 기본 문구로 바꾼다
 export function errorMessage(err: unknown, fallback: string) {
-  return err instanceof ApiError && err.status < 500 && err.status !== 422 ? err.message : fallback
+  return err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 422 && err.message
+    ? err.message
+    : fallback
 }
 
-// FastAPI 에러 응답 { detail } 에서 메시지만 꺼낸다
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function invalidResponse() {
+  return new ApiError(502, '서버 응답 형식이 올바르지 않습니다.')
+}
+
+export function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string')
+}
+
+export function expect<T>(value: unknown, guard: (value: unknown) => value is T): T {
+  if (!guard(value)) throw invalidResponse()
+  return value
+}
+
+export function expectArray<T>(value: unknown, isItem: (value: unknown) => value is T): T[] {
+  if (!Array.isArray(value) || !value.every(isItem)) throw invalidResponse()
+  return value
+}
+
 async function toApiError(res: Response) {
   const body = await res.text()
   try {
-    const { detail } = JSON.parse(body) as { detail?: unknown }
-    return new ApiError(res.status, typeof detail === 'string' ? detail : body)
+    const payload: unknown = JSON.parse(body)
+    if (isRecord(payload) && typeof payload.detail === 'string' && payload.detail.trim()) {
+      return new ApiError(res.status, payload.detail)
+    }
   } catch {
-    return new ApiError(res.status, body)
+    // HTML 프록시 오류와 내부 응답 본문은 화면에 노출하지 않는다.
   }
+  return new ApiError(res.status, '')
 }
 
 function send(path: string, init?: RequestInit) {
   const token = tokenStorage.get()
-  const isFormData = init?.body instanceof FormData
-
-  return fetch(`${BASE_URL}${path}`, {
-    ...init,
-    credentials: 'include',
-    headers: {
-      ...(!isFormData && { 'Content-Type': 'application/json' }),
-      ...(token && { Authorization: `Bearer ${token}` }),
-      ...init?.headers,
-    },
-  })
+  const headers = new Headers(init?.headers)
+  if (!(init?.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+  if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`)
+  return fetch(`${BASE_URL}${path}`, { ...init, credentials: 'include', headers })
 }
 
-let refreshing: Promise<boolean> | null = null
-
-// refresh 토큰은 HttpOnly 쿠키라 본문 없이 호출. 동시에 여러 요청이 401 을 받아도 한 번만 재발급한다
 export function refreshAccessToken() {
+  if (!tokenStorage.get()) return Promise.resolve(false)
+  const generation = sessionGeneration
   refreshing ??= send('/auth/refresh', { method: 'POST' })
     .then(async (res) => {
       if (!res.ok) return false
-      const { access_token } = (await res.json()) as { access_token: string }
-      tokenStorage.set(access_token)
+      const payload: unknown = await res.json()
+      if (generation !== sessionGeneration || !isRecord(payload) ||
+          typeof payload.access_token !== 'string' || !payload.access_token.trim()) return false
+      storeToken(payload.access_token)
       return true
     })
     .catch(() => false)
-    .finally(() => {
-      refreshing = null
-    })
+    .finally(() => { refreshing = null })
   return refreshing
 }
 
-export async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  let res = await send(path, init)
-
-  if (res.status === 401 && !path.startsWith('/auth/') && (await refreshAccessToken())) {
-    res = await send(path, init)
-  }
-  if (!res.ok) {
-    throw await toApiError(res)
-  }
-  if (res.status === 204) {
-    return undefined as T
-  }
-  return res.json() as Promise<T>
+// 로그아웃은 진행 중인 refresh 쿠키 교체가 끝난 뒤 서버 세션을 폐기한다.
+export function waitForRefresh() {
+  return refreshing ?? Promise.resolve(false)
 }
 
-// Content-Disposition 에서 파일명을 꺼낸다. 한글 파일명은 filename*=utf-8''... 로 온다
+async function authorizedResponse(path: string, init?: RequestInit) {
+  const generation = sessionGeneration
+  const token = tokenStorage.get()
+  let res = await send(path, init)
+  const authEndpoint = path.startsWith('/auth/')
+  if (!authEndpoint && generation !== sessionGeneration) throw new ApiError(401, '')
+  if (res.status === 401 && !authEndpoint && token) {
+    const refreshed = token !== tokenStorage.get() || await refreshAccessToken()
+    if (generation !== sessionGeneration) throw new ApiError(401, '')
+    if (refreshed) res = await send(path, init)
+  }
+  if (!authEndpoint && generation !== sessionGeneration) throw new ApiError(401, '')
+  if (!res.ok) throw await toApiError(res)
+  return res
+}
+
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await authorizedResponse(path, init)
+  if (res.status === 204) return undefined as T
+  const body = await res.text()
+  // 200/202 빈 응답도 허용하는 기존 void API와 호환한다.
+  if (!body.trim()) return undefined as T
+  try {
+    return JSON.parse(body) as T
+  } catch {
+    throw invalidResponse()
+  }
+}
+
 function filenameFromDisposition(header: string | null) {
   if (!header) return null
   const encoded = /filename\*=utf-8''([^;]+)/i.exec(header)
-  if (encoded) return decodeURIComponent(encoded[1])
+  if (encoded) {
+    try { return decodeURIComponent(encoded[1]) } catch { /* 일반 filename으로 복구 */ }
+  }
   return /filename="?([^";]+)"?/i.exec(header)?.[1] ?? null
 }
 
-// 파일 다운로드용: 본문(Blob)과 서버가 정한 파일명을 함께 받는다 (401 이면 request 와 같이 한 번 재발급 후 재시도)
-export async function requestFile(
-  path: string,
-  init?: RequestInit,
-): Promise<{ blob: Blob; filename: string | null }> {
-  let res = await send(path, init)
-
-  if (res.status === 401 && (await refreshAccessToken())) {
-    res = await send(path, init)
-  }
-  if (!res.ok) {
-    throw await toApiError(res)
-  }
-  const filename = filenameFromDisposition(res.headers.get('Content-Disposition'))
-  return { blob: await res.blob(), filename }
+export async function requestFile(path: string, init?: RequestInit): Promise<{ blob: Blob; filename: string | null }> {
+  const res = await authorizedResponse(path, init)
+  return { blob: await res.blob(), filename: filenameFromDisposition(res.headers.get('Content-Disposition')) }
 }
 
 export async function requestBlob(path: string, init?: RequestInit): Promise<Blob> {
   return (await requestFile(path, init)).blob
 }
 
-// 받은 파일을 브라우저 다운로드로 저장한다
 export function saveFile(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
   link.download = filename
+  document.body.appendChild(link)
   link.click()
-  URL.revokeObjectURL(url)
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-// 스트리밍(SSE)용: 본문을 읽지 않고 Response 를 돌려준다 (401 이면 request 와 같이 한 번 재발급 후 재시도)
 export async function requestStream(path: string, init?: RequestInit): Promise<Response> {
-  let res = await send(path, init)
-
-  if (res.status === 401 && (await refreshAccessToken())) {
-    res = await send(path, init)
-  }
-  if (!res.ok || !res.body) {
-    throw await toApiError(res)
-  }
+  const res = await authorizedResponse(path, init)
+  if (!res.body) throw invalidResponse()
   return res
 }

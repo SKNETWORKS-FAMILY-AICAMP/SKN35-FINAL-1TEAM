@@ -13,11 +13,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assistant.tools import queries
 from app.assistant.tools.base import (
+    TOPIC_SCAN,
     ToolArgs,
     ToolResult,
     build_result,
+    filter_by_topic,
+    follow_up_rows,
     format_kst,
-    resolve_period,
+    mentioned_team,
+    resolve_scoped_period,
+    topic_label,
 )
 from app.core.enums import ApprovalMode
 from app.core.exceptions import ConflictError
@@ -41,25 +46,48 @@ def _team_line(status) -> str:
 async def impact(
     db: AsyncSession, user: User, project_id: int, team_id: int | None, args: ToolArgs
 ) -> ToolResult:
-    single = bool(args.document_name)
-    since, until, period = resolve_period(args, default_days=None if single else DEFAULT_DAYS)
+    # 주제어가 있으면 기간 제한 없이 그 주제의 승인 변경을 모두 보고, 우리 팀이 대상이 아닌 변경도 알린다
+    terms = args.topic_terms
+    single = bool(args.document_name) and not terms
+    since, until, period = resolve_scoped_period(args, default_days=None if single else DEFAULT_DAYS)
     rows, _ = await queries.list_approved_changes(
         db, user, project_id, team_id,
         since=since, until=until, document_name=args.document_name,
-        limit=1 if single else SCAN_LIMIT,
+        limit=1 if single else TOPIC_SCAN if terms else SCAN_LIMIT,
     )
-    # 팀이 없는 사용자(PM 등)나 '전체'를 물으면 모든 영향 팀 현황을 본다
-    whole_project = team_id is None or args.team == "all"
+    follow: dict[int, str] = {}
+    if terms:
+        scanned = rows
+        rows = filter_by_topic(terms, scanned)
+        # 같은 값을 다른 말로 반영한 승인 변경도 잇는다 (무료배송 70,000원 → DLV_FEE 설명 70,000원)
+        follow = {row[1].version_id: value for row, value in follow_up_rows(rows, scanned)}
+        rows = rows + [row for row in scanned if row[1].version_id in follow]
+    explain = single or bool(terms)  # 대상이 아닌 변경·경미한 변경도 한 줄로 알린다
+    # 질문에 다른 팀이 나오면("회원·상품팀 영향 있어?") 그 팀을 기준으로 본다. 없으면 질문자 팀
+    teams = await queries.all_team_names(db, project_id)
+    asked_team = mentioned_team(args.question, teams)
+    judge_team = asked_team or team_id
+    # 답변 LLM이 "어느 팀 소속인지 모른다"고 하지 않게 팀 이름을 문장에 넣는다
+    my_team = teams.get(judge_team) if judge_team else None
+    if judge_team and judge_team != team_id:
+        us = f"{my_team} 팀"
+    else:
+        us = f"우리 팀({my_team})" if my_team else "우리 팀"
+    # 팀이 없는 사용자(PM 등)가 팀을 말하지 않았거나 '전체'를 물으면 모든 영향 팀 현황을 본다
+    whole_project = judge_team is None or args.team == "all"
+    judged: list[str] = []  # 판정 대상 승인 변경 (경미한 변경·대상 팀 없는 변경 제외)
+    targeted: list[str] = []  # 그중 judge_team이 대상인 변경
 
     lines = []
     for approval, version, _, _, is_head in rows:
         label = f"{'HEAD ' if is_head else ''}v{version.version_number}"
         source = {"doc": version.name, "version": label, "section": "영향 팀 · 확인 현황"}
+        prefix = f"(같은 값 {follow[version.version_id]}을 반영한 후속 변경) " if version.version_id in follow else ""
         item = {"approval_id": approval.approval_id, "version_id": version.version_id,
                 "document": version.name, "version_number": version.version_number,
-                "decided_at": approval.decided_at.isoformat() if approval.decided_at else None}
+                "decided_at": format_kst(approval.decided_at)}
         if approval.approval_mode == ApprovalMode.MINOR:
-            if single:
+            if explain:
                 lines.append((f"{version.name} {label}은 경미한 변경으로 자동 반영되어 영향 팀 알림이 없었습니다.",
                                source, {**item, "minor": True}))
             continue
@@ -70,47 +98,79 @@ async def impact(
             continue
         if not targets.team_ids:
             continue
-        included = whole_project or team_id in targets.team_ids
+        judged.append(f"{version.name} {label}")
+        if judge_team in targets.team_ids:
+            targeted.append(f"{version.name} {label}")
+        included = whole_project or judge_team in targets.team_ids
         if not included:
-            if single:
-                sentence = (
-                    f"{version.name} {label} ({format_kst(approval.decided_at)} 승인)은 우리 팀이 알림 대상이 아니었습니다. "
-                    "AI 판정에서 영향 없음으로 보았거나 제출자·승인권자가 제외한 경우입니다."
+            if explain:
+                # 다른 팀을 물을 수도 있어("회원·상품팀 영향 있어?") 알림 대상 팀 이름도 적는다
+                names = await queries.team_names(db, project_id, targets.team_ids)
+                target_teams = ", ".join(names.get(i, f"팀 {i}") for i in targets.team_ids)
+                sentence = prefix + (
+                    f"{version.name} {label} ({format_kst(approval.decided_at)} 승인)은 {us}이 알림 대상이 아니었습니다. "
+                    f"알림 대상 팀: {target_teams}. AI 판정에서 영향 없음으로 보았거나 제출자·승인권자가 제외한 경우입니다."
                 )
-                lines.append((sentence, source, {**item, "my_team_targeted": False}))
+                lines.append((sentence, source, {**item, "my_team": my_team, "my_team_targeted": False,
+                                                 "target_teams": target_teams}))
             continue
 
         statuses, mine = await notification_service.get_version_impact(
             db, approval, version, project_id, user
         )
         if whole_project:
-            teams = ", ".join(_team_line(status) for status in statuses) or "대상 팀 없음"
-            sentence = f"{version.name} {label} ({format_kst(approval.decided_at)} 승인) 영향 팀: {teams}"
+            team_lines = ", ".join(_team_line(status) for status in statuses) or "대상 팀 없음"
+            sentence = prefix + f"{version.name} {label} ({format_kst(approval.decided_at)} 승인) 영향 팀: {team_lines}"
         else:
-            my_status = next((s for s in statuses if s.team_id == team_id), None)
-            sentence = (
-                f"{version.name} {label} ({format_kst(approval.decided_at)} 승인)은 우리 팀이 영향 대상입니다. "
-                f"내 응답: {RESPONSE_LABEL.get(mine.response if mine else None, '미응답')}"
-                + (f", 팀 {_team_line(my_status)}" if my_status else "")
-            )
+            my_status = next((s for s in statuses if s.team_id == judge_team), None)
+            mine_text = (f"내 응답: {RESPONSE_LABEL.get(mine.response if mine else None, '미응답')}, "
+                         if judge_team == team_id else "")
+            sentence = prefix + (
+                f"{version.name} {label} ({format_kst(approval.decided_at)} 승인)은 {us}이 영향 대상입니다. "
+                + mine_text + (f"팀 {_team_line(my_status)}" if my_status else "")
+            ).rstrip(", ")
+            if explain:  # 주제·문서를 물으면 다른 대상 팀 현황도 붙인다
+                sentence += " · 전체 영향 팀: " + ", ".join(_team_line(status) for status in statuses)
         if targets.summary:
             # 승인 때 저장된 요약은 줄바꿈으로 이어진 3줄이다
             sentence += " · 요약: " + " / ".join(line.strip() for line in targets.summary.splitlines() if line.strip())
         lines.append((
             sentence, source,
-            {**item, "my_team_targeted": not whole_project or (team_id in targets.team_ids),
+            {**item, "my_team": my_team,
+             "my_team_targeted": not whole_project or (judge_team in targets.team_ids),
+             "follow_up": version.version_id in follow,
              "summary": targets.summary,
              "my_response": mine.response if mine else None,
              "teams": [status.model_dump() for status in statuses]},
         ))
 
-    if single:
+    lead = _verdict(us, judged, targeted, terms, args) if (terms or single) and not whole_project else None
+    if terms:
+        target = f"'{topic_label(terms)}' 관련 " + (f"'{args.document_name}' " if args.document_name else "")
+        intro = f"{period} 동안 {target}승인된 변경 {len(lines)}건의 영향 팀 기준입니다."
+        empty = f"{period} 동안 {target}승인된 변경을 찾지 못했습니다."
+    elif single:
         intro = f"'{args.document_name}'의 마지막 승인 변경 기준입니다."
         empty = f"'{args.document_name}' 문서에서 승인된 변경을 찾지 못했습니다."
     elif whole_project:
         intro = f"{period} 동안 영향 팀 알림이 나간 변경은 {len(lines)}건입니다."
         empty = f"{period} 동안 영향 팀 알림이 나간 변경이 없습니다."
     else:
-        intro = f"{period} 동안 우리 팀이 영향 대상인 변경은 {len(lines)}건입니다."
-        empty = f"{period} 동안 우리 팀이 영향 대상인 변경이 없습니다."
-    return build_result(intro=intro, lines=lines, total=len(lines), empty_text=empty)
+        intro = f"{period} 동안 {us}이 영향 대상인 변경은 {len(lines)}건입니다."
+        empty = f"{period} 동안 {us}이 영향 대상인 변경이 없습니다."
+    return build_result(intro=intro, lines=lines, total=len(lines), empty_text=empty, lead=lead)
+
+
+def _verdict(us: str, judged: list[str], targeted: list[str], terms, args: ToolArgs) -> str:
+    """질문한 팀이 영향 대상인지 한 문장 (답 첫 문장으로 고정한다). 알림 기록으로만 판정한다.
+    한 건이면 그 변경 이름을 적는다 ("1건 모두"는 다른 문서의 알림까지 없다는 말로 읽혔다)."""
+    if not judged:
+        subject = f"'{topic_label(terms)}'" if terms else f"'{args.document_name}'"
+        return f"{subject} 관련 승인 변경의 영향 팀 기록이 없어 {us}이 대상인 기록도 없습니다."
+    if len(judged) == 1:
+        verdict = "영향 대상입니다" if targeted else "영향 알림 대상이 아니었습니다"
+        return f"{us}은 {judged[0]} 승인 변경의 {verdict}."
+    if not targeted:
+        return f"{us}은 관련 승인 변경 {len(judged)}건 모두 영향 알림 대상이 아니었습니다."
+    shown = ", ".join(targeted[:3]) + (f" 외 {len(targeted) - 3}건" if len(targeted) > 3 else "")
+    return f"{us}은 관련 승인 변경 {len(judged)}건 중 {len(targeted)}건의 영향 대상입니다 ({shown})."

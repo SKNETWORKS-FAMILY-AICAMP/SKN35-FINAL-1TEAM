@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audit import repository as audit_repo
 from app.audit import service as audit_service
 from app.core.enums import ApprovalMode, ApprovalStatus, AuditAction, AuditChannel
+from app.core.exceptions import ForbiddenError
 from app.documents import repository as doc_repo
 from app.documents import service as doc_service
 from app.documents.models import DocumentVersion
@@ -85,6 +86,26 @@ async def record_download(
     )
 
 
+# HEAD 문서 논리 삭제: 삭제된 뒤에도 문서명과 버전은 감사 로그에 보관한다.
+async def record_delete(
+    db: AsyncSession, user: User, kwargs: dict[str, Any], _: Any
+) -> None:
+    document = await doc_repo.get_document(db, kwargs["document_id"])
+    head = await doc_repo.get_version(db, document.head_version_id)
+    log = await audit_service.record(
+        db,
+        user,
+        project_id=document.project_id,
+        action=AuditAction.DELETE,
+        document_id=document.document_id,
+        version_id=head.version_id,
+        target_name=head.name,
+        detail={"version_number": head.version_number, "deletion_mode": "SOFT"},
+    )
+    if log is None:
+        raise ForbiddenError("문서를 삭제할 프로젝트 멤버 권한이 없습니다.")
+
+
 # 업로드(승인 요청): 버전이 생기는 시점. 자기 승인·승인 생략은 같은 요청에서 바로 반영되므로 승인도 함께 남긴다.
 # 경미한 변경 자동 반영은 승인 기록을 남기지 않는다.
 async def record_upload(
@@ -142,7 +163,12 @@ async def record_upload(
 
 
 async def _record_approve(
-    db: AsyncSession, user: User, approval_id: int, version_id: int
+    db: AsyncSession,
+    user: User,
+    approval_id: int,
+    version_id: int,
+    *,
+    channel: AuditChannel = AuditChannel.WEB,
 ) -> None:
     approval = await doc_repo.get_approval(db, approval_id)
     version = await doc_repo.get_version(db, version_id)
@@ -152,6 +178,7 @@ async def _record_approve(
         user,
         project_id=document.project_id,
         action=AuditAction.APPROVE,
+        channel=channel,
         document_id=document.document_id,
         version_id=version.version_id,
         target_name=version.name,
@@ -165,9 +192,14 @@ async def _record_approve(
 
 # 승인권자의 승인
 async def record_approve(
-    db: AsyncSession, user: User, _: dict[str, Any], result: DocumentApproveResponse
+    db: AsyncSession,
+    user: User,
+    _: dict[str, Any],
+    result: DocumentApproveResponse,
+    *,
+    channel: AuditChannel = AuditChannel.WEB,
 ) -> None:
-    await _record_approve(db, user, result.approval_id, result.version_id)
+    await _record_approve(db, user, result.approval_id, result.version_id, channel=channel)
 
 
 # 승인권자 변경: 제출자가 자기 자신(PM·PL)으로 바꾸면 그 자리에서 자기 승인으로 반영된다
@@ -180,7 +212,12 @@ async def record_approver_change(
 
 # 승인권자의 반려 (반려된 버전은 번호·파일이 지워져도 기록에는 남는다)
 async def record_reject(
-    db: AsyncSession, user: User, _: dict[str, Any], result: DocumentRejectResponse
+    db: AsyncSession,
+    user: User,
+    _: dict[str, Any],
+    result: DocumentRejectResponse,
+    *,
+    channel: AuditChannel = AuditChannel.WEB,
 ) -> None:
     document = await doc_repo.get_document(db, result.document_id)
     version = await doc_repo.get_version(db, result.version_id)
@@ -189,6 +226,7 @@ async def record_reject(
         user,
         project_id=document.project_id,
         action=AuditAction.REJECT,
+        channel=channel,
         document_id=result.document_id,
         version_id=result.version_id,
         target_name=version.name,

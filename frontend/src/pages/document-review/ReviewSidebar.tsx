@@ -51,7 +51,7 @@ function scrollToParagraph(paragraphId: string) {
 interface ReviewSidebarProps {
   review: DocumentReview
   approvalStatus: ApprovalStatus
-  onResetApproval: () => void
+  onResetApproval?: () => void
 }
 
 function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSidebarProps) {
@@ -133,7 +133,7 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
         )}
       </div>
 
-      <div className="panel p-4">
+      {review.scope !== '팀 내부' && !review.autoMinor && <div className="panel p-4">
         <div className="flex items-center justify-between">
           <h2 className="text-subtitle font-semibold text-foreground-50">팀별 읽음</h2>
           <span className="text-caption text-foreground-500">
@@ -161,7 +161,7 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
           팀원이 작업 필요·작업 불필요 중 하나를 누르면 읽음 수가 올라갑니다. 2일 동안 응답이 없으면
           리마인드가 갑니다.
         </p>
-      </div>
+      </div>}
 
       <div className="panel p-4">
         <h2 className="text-subtitle font-semibold text-foreground-50">승인 상태</h2>
@@ -169,7 +169,7 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
           <i className={status.icon} />
           {status.label}
         </p>
-        <p className="mt-1.5 text-caption leading-relaxed text-foreground-500">{status.desc}</p>
+        <p className="mt-1.5 text-caption leading-relaxed text-foreground-500">{approvalStatus === 'approved' && review.autoMinor ? '경미한 변경으로 바로 반영되었습니다.' : approvalStatus === 'approved' && review.scope === '팀 내부' ? '소유 팀에 승인 완료 알림이 발송되었습니다.' : status.desc}</p>
         <dl className="mt-3 space-y-1 border-t border-background-700/60 pt-2.5 text-caption">
           <div className="flex justify-between gap-2">
             <dt className="text-foreground-500">승인권자</dt>
@@ -177,7 +177,9 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
               {review.approver}
               {review.autoMinor
                 ? ' (자동 반영(경미))'
-                : review.approver === review.submitter && ' (자기 승인)'}
+                : (review.isSelfApproval ?? (review.approverUserId != null && review.submitterUserId != null
+                    ? review.approverUserId === review.submitterUserId
+                    : review.approver === review.submitter)) && ' (자기 승인)'}
             </dd>
           </div>
           <div className="flex justify-between gap-2">
@@ -185,7 +187,7 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
             <dd className="text-foreground-200">{APPROVAL_POLICY_LABEL[review.approvalPolicy]}</dd>
           </div>
         </dl>
-        {approvalStatus !== 'pending' && (
+        {onResetApproval && approvalStatus !== 'pending' && (
           <button
             type="button"
             onClick={onResetApproval}

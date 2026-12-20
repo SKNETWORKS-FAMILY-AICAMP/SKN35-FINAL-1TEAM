@@ -1,7 +1,7 @@
 """알림 예약 작업 (default 큐). 일정은 celery_app.beat_schedule.
 
 send_due_reminders (매시 정각)
-    영향 팀 변경 알림을 받고 2일이 지나도 작업 필요 여부를 응답하지 않은 알림을 한 번 리마인드한다.
+    영향 팀 변경 알림을 받고 2일이 지나도 작업 필요 여부를 응답하지 않으면 2일마다 리마인드한다.
     reminded_at을 표시해 목록 맨 위로 올리고, 접속 중인 사용자에게는 Redis → API 웹소켓으로 바로 알린다.
     규칙은 app/notifications/service.send_due_reminders에 있다.
 """

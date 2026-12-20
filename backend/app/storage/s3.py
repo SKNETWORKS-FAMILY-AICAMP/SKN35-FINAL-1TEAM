@@ -122,7 +122,7 @@ class S3Storage(FileStorage):
         finally:
             body.close()
 
-    def move(self, src: str, dst: str) -> None:
+    def _copy(self, src: str, dst: str) -> tuple[dict, dict]:
         src, dst = validate_key(src), validate_key(dst)
         if src == dst:
             if not self.exists(src):
@@ -134,6 +134,13 @@ class S3Storage(FileStorage):
             copy_source["VersionId"] = source["VersionId"]
         result = self._call("copy_object", Key=dst, CopySource=copy_source,
                             CopySourceIfMatch=source["ETag"], IfNoneMatch="*", **self._encryption())
+        return source, result
+
+    def copy(self, src: str, dst: str) -> None:
+        self._copy(src, dst)
+
+    def move(self, src: str, dst: str) -> None:
+        source, result = self._copy(src, dst)
         try:
             self.delete(src)
         except OSError:
@@ -176,3 +183,15 @@ class S3Storage(FileStorage):
         except FileNotFoundError:
             return False
         return True
+
+    def list_keys(self, prefix: str) -> list[str]:
+        prefix = validate_key(prefix) + "/"
+        keys = set()
+        try:
+            paginator = self.client.get_paginator("list_object_versions")
+            for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
+                keys.update(item["Key"] for item in page.get("Versions", []) + page.get("DeleteMarkers", [])
+                            if item["Key"].startswith(prefix))
+        except (ClientError, BotoCoreError) as exc:
+            raise StorageError("S3 디렉터리 파일 버전 목록 조회 실패") from exc
+        return sorted(keys)

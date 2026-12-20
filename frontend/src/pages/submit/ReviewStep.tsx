@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
-import type { VersionAnalysis } from '../../api/documents'
+import type { ParagraphDiff, VersionAnalysis } from '../../api/documents'
 import type {
   ApprovalMode,
   ApprovalRequestBody,
@@ -28,6 +28,7 @@ const CONFIDENCE_RANK: Record<NonNullable<ImpactCandidate['confidence']> | 'none
 }
 
 const SUMMARY_MAX = 500
+const EMPTY_META: ParagraphDiff[] = []
 
 // 판정 근거. 2줄을 넘으면 말줄임하고 그때만 '더 보기/접기'를 보여 준다.
 // 버튼은 행(체크 영역) 안에 있으므로 눌러도 체크가 바뀌지 않게 클릭 전파를 막는다
@@ -41,6 +42,7 @@ function TeamReason({ text }: { text: string }) {
     if (!el || expanded) return
     const measure = () => setOverflowing(el.scrollHeight > el.clientHeight + 1)
     measure()
+    if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(measure)
     observer.observe(el)
     return () => observer.disconnect()
@@ -117,6 +119,7 @@ function TeamsLoading() {
 interface ReviewStepProps {
   analysis: VersionAnalysis
   isNewDocument: boolean
+  teamPrivate: boolean
   impact: ImpactSuggestion | undefined
   impactError: boolean
   approvalMode: ApprovalMode
@@ -180,9 +183,24 @@ function JudgeFailedNotice({
   )
 }
 
+function SummaryEditor({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  return (
+    <>
+      <label className="mt-3 block">
+        <span className="mb-1 block text-caption text-foreground-500">요약 직접 작성</span>
+        <textarea value={value} onChange={(e) => onChange(e.target.value)} maxLength={SUMMARY_MAX} rows={3}
+          placeholder="요약을 직접 작성할 수 있어요 (선택)"
+          className="w-full resize-none rounded-md border border-background-600/70 bg-background-800/50 px-3 py-2 text-small leading-relaxed text-foreground-100 outline-none transition placeholder:text-foreground-600 focus:border-primary-500/60" />
+      </label>
+      <p className="mt-1 text-right text-caption text-foreground-600">{value.length} / {SUMMARY_MAX}</p>
+    </>
+  )
+}
+
 function ReviewStep({
   analysis,
   isNewDocument,
+  teamPrivate,
   impact,
   impactError,
   approvalMode,
@@ -203,16 +221,18 @@ function ReviewStep({
   const [confirmNoImpact, setConfirmNoImpact] = useState(false)
   const [summaryOverride, setSummaryOverride] = useState('')
 
-  const summaryPending = impact != null && !impact.summaryReady
+  const summaryPending = !impact || !impact.summaryReady
   // 요약 작업이 끝났는데 문장이 없으면 (검증 실패 등) 바뀐 문단 원문을 대신 보여 준다
   const summaryMissing = impact != null && impact.summaryReady && impact.summary.length === 0
-  const teamsPending = impact != null && !impact.teamsReady
-  const teams = editedTeams ?? impact?.impactTeams ?? []
+  const teamsPending = !teamPrivate && impact != null && !impact.teamsReady
+  const teams = teamPrivate ? [] : (editedTeams ?? impact?.impactTeams ?? [])
   const rows = analysis.changes
+  // 표지·개정 이력 변경 (작성자·문서 버전 등). 판정·요약에는 안 쓰지만 제출자가 보도록 따로 보여 준다
+  const meta = analysis.view?.meta ?? EMPTY_META
 
   const included = teams.filter((t) => t.checked)
   const excluded = teams.filter((t) => !t.checked)
-  const judgeError = impact?.teamsReady ? (impact.teamsError ?? null) : null
+  const judgeError = !teamPrivate && impact?.teamsReady ? (impact.teamsError ?? null) : null
   // AI 판단(영향 있음/없음)은 체크와 따로 본다. 체크는 제출자가 바꿀 수 있어서 판정 원본(impact.impactTeams)을 기준으로 한다.
   // 판정 실패면 AI 판단이 없다 (undefined)
   const aiAffected = new Map(
@@ -265,11 +285,14 @@ function ReviewStep({
     return () => clearTimeout(timer)
   }, [justJudged])
 
-  const setChecked = (name: string, checked: boolean) =>
+  const setChecked = (name: string, checked: boolean) => {
+    if (submitting || retryingJudge) return
+    setConfirmNoImpact(false)
     setEditedTeams(teams.map((t) => (t.name === name ? { ...t, checked } : t)))
+  }
 
   return (
-    <div className="space-y-4">
+    <fieldset disabled={submitting || retryingJudge} className="min-w-0 space-y-4">
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
         <section className="space-y-3">
           {analysis.overwrite && (
@@ -299,12 +322,12 @@ function ReviewStep({
               <p className="border-t border-background-700/60 px-5 py-4 text-small text-foreground-400">
                 새 문서라 HEAD와 비교하지 않습니다. 승인되면 이 파일이 HEAD v1이 됩니다.
               </p>
-            ) : rows.length === 0 ? (
+            ) : rows.length === 0 && meta.length === 0 ? (
               <p className="border-t border-background-700/60 px-5 py-4 text-small text-foreground-400">
                 HEAD와 내용이 같습니다. 바뀐 곳이 없습니다.
               </p>
             ) : (
-              <ChangeList rows={rows} />
+              <ChangeList rows={rows} meta={meta} />
             )}
             {analysis.parser && (
               <p className="px-5 py-2.5 text-caption text-foreground-600">
@@ -313,7 +336,10 @@ function ReviewStep({
             )}
           </div>
 
-          <div className="panel p-4 md:p-5">
+          {teamPrivate && impactError && !impact && <div role="alert" className="panel p-4 text-small text-red-300">
+            요약을 불러오지 못했습니다. <button type="button" onClick={onRetryImpact} className="text-primary-300 underline">다시 불러오기</button>
+          </div>}
+          {!teamPrivate && <div className="panel p-4 md:p-5">
             <h2 className="text-subtitle font-semibold text-foreground-50">영향 팀 확인</h2>
             {judgeError && (
               <JudgeFailedNotice
@@ -437,7 +463,7 @@ function ReviewStep({
                 <span>영향 받는 팀이 없습니다. 다른 팀에 알림을 보내지 않고 진행합니다.</span>
               </label>
             )}
-          </div>
+          </div>}
         </section>
 
         <aside className="space-y-3">
@@ -448,22 +474,9 @@ function ReviewStep({
                 <Badge icon="ri-time-line">준비 중</Badge>
               </div>
               <p className="mt-3 rounded-md border border-background-700/70 bg-background-800/30 px-3 py-2.5 text-small leading-relaxed text-foreground-400">
-                AI가 요약을 만들고 있어요.
+                {impactError && !impact ? '요약을 불러오지 못했습니다.' : 'AI가 요약을 만들고 있어요.'}
               </p>
-              <label className="mt-3 block">
-                <span className="mb-1 block text-caption text-foreground-500">요약 직접 작성</span>
-                <textarea
-                  value={summaryOverride}
-                  onChange={(e) => setSummaryOverride(e.target.value)}
-                  maxLength={SUMMARY_MAX}
-                  rows={3}
-                  placeholder="요약을 직접 작성할 수 있어요 (선택)"
-                  className="w-full resize-none rounded-md border border-background-600/70 bg-background-800/50 px-3 py-2 text-small leading-relaxed text-foreground-100 outline-none transition placeholder:text-foreground-600 focus:border-primary-500/60"
-                />
-              </label>
-              <p className="mt-1 text-right text-caption text-foreground-600">
-                {summaryOverride.length} / {SUMMARY_MAX}
-              </p>
+              <SummaryEditor value={summaryOverride} onChange={setSummaryOverride} />
             </div>
           ) : !summaryMissing ? (
             <div className="panel p-4">
@@ -483,8 +496,9 @@ function ReviewStep({
                   </li>
                 ))}
               </ol>
+              {summaryOverride && <SummaryEditor value={summaryOverride} onChange={setSummaryOverride} />}
               <p className="mt-3 border-t border-background-700/60 pt-2.5 text-caption text-foreground-600">
-                승인되면 이 문구가 그대로 알림에 쓰입니다.
+                {summaryOverride.trim() ? '직접 작성한 요약이 알림에 쓰입니다.' : '승인되면 이 문구가 그대로 알림에 쓰입니다.'}
               </p>
             </div>
           ) : (
@@ -499,25 +513,12 @@ function ReviewStep({
                 AI 요약을 만들지 못했습니다. 직접 작성하지 않으면 바뀐 문단 원문이 알림에 그대로
                 전달됩니다.
               </p>
-              <label className="mt-3 block">
-                <span className="mb-1 block text-caption text-foreground-500">요약 직접 작성</span>
-                <textarea
-                  value={summaryOverride}
-                  onChange={(e) => setSummaryOverride(e.target.value)}
-                  maxLength={SUMMARY_MAX}
-                  rows={3}
-                  placeholder="요약을 직접 작성할 수 있어요 (선택)"
-                  className="w-full resize-none rounded-md border border-background-600/70 bg-background-800/50 px-3 py-2 text-small leading-relaxed text-foreground-100 outline-none transition placeholder:text-foreground-600 focus:border-primary-500/60"
-                />
-              </label>
-              <p className="mt-1 text-right text-caption text-foreground-600">
-                {summaryOverride.length} / {SUMMARY_MAX}
-              </p>
+              <SummaryEditor value={summaryOverride} onChange={setSummaryOverride} />
             </div>
           )}
 
           <div className="panel p-4">
-            {summaryPending && approvalMode !== 'minor' ? (
+            {summaryPending && !impactError && approvalMode !== 'minor' ? (
               <p className="mb-2 flex items-start gap-1.5 rounded-md border border-background-700/70 bg-background-800/40 px-2.5 py-2 text-caption leading-relaxed text-foreground-500">
                 <i className="ri-information-line mt-px text-body text-primary-400" />
                 요약을 만드는 중입니다. 기다리거나 직접 작성하면 보낼 수 있어요.
@@ -531,7 +532,7 @@ function ReviewStep({
             )}
             <button
               type="button"
-              disabled={submitting || !impact || waitReason !== '' || blockedReason !== ''}
+              disabled={submitting || retryingJudge || (!impact && approvalMode !== 'minor') || waitReason !== '' || blockedReason !== ''}
               onClick={() =>
                 onRequestApproval({
                   teams: included.map((t) => t.name),
@@ -568,11 +569,14 @@ function ReviewStep({
                 : approvalMode === 'self'
                   ? '본인 승인: PM·PL은 자기 문서를 바로 승인합니다. 감사 로그에 "자기 승인"으로 남습니다.'
                   : approvalMode === 'skip'
-                    ? '승인 생략 문서라 승인 없이 반영됩니다. 영향 팀 알림은 똑같이 갑니다.'
+                    ? teamPrivate
+                      ? '승인 생략 문서라 바로 반영되며 소유 팀에 알림이 갑니다.'
+                      : '승인 생략 문서라 승인 없이 반영됩니다. 영향 팀 알림은 똑같이 갑니다.'
                     : `승인자: ${approverName}. 제출 뒤에도 승인권자를 바꾸거나 제출을 취소할 수 있습니다.`}
             </p>
             <button
               type="button"
+              disabled={submitting || retryingJudge}
               onClick={onBack}
               className="mt-2 w-full cursor-pointer text-caption text-foreground-500 transition hover:text-foreground-100"
             >
@@ -581,7 +585,7 @@ function ReviewStep({
           </div>
         </aside>
       </div>
-    </div>
+    </fieldset>
   )
 }
 

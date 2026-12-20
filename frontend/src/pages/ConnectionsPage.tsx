@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { errorMessage } from '../api/client'
 import { formatDateTime } from '../api/documents'
@@ -78,6 +78,8 @@ const CAPABILITIES = [
 
 function CopyButton({ text, label = '복사' }: { text: string; label?: string }) {
   const [copied, setCopied] = useState(false)
+  const timer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(timer.current), [])
   return (
     <button
       type="button"
@@ -85,7 +87,8 @@ function CopyButton({ text, label = '복사' }: { text: string; label?: string }
         try {
           await navigator.clipboard.writeText(text)
           setCopied(true)
-          window.setTimeout(() => setCopied(false), 1600)
+          window.clearTimeout(timer.current)
+          timer.current = window.setTimeout(() => setCopied(false), 1600)
         } catch {
           setCopied(false)
         }

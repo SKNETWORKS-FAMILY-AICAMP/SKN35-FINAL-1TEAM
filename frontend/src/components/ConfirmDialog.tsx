@@ -9,6 +9,7 @@ interface ConfirmDialogProps {
   // 되돌리기 어려운 동작(삭제·PM 넘기기)은 빨간 버튼
   danger?: boolean
   pending?: boolean
+  confirmDisabled?: boolean
   error?: string
   onConfirm: () => void
   onClose: () => void
@@ -20,6 +21,7 @@ function ConfirmDialog({
   confirmLabel,
   danger = false,
   pending = false,
+  confirmDisabled = false,
   error = '',
   onConfirm,
   onClose,
@@ -43,7 +45,7 @@ function ConfirmDialog({
           </button>
           <button
             type="button"
-            disabled={pending}
+            disabled={pending || confirmDisabled}
             onClick={onConfirm}
             className={`h-9 cursor-pointer whitespace-nowrap rounded-md px-4 text-body font-medium transition disabled:cursor-default disabled:opacity-60 ${
               danger

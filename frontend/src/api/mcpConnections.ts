@@ -8,6 +8,7 @@ export type MCPScope =
   | 'documents:read'
   | 'documents:upload'
   | 'documents:submit'
+  | 'documents:approve'
   | 'search:read'
   | 'offline_access'
 
@@ -29,6 +30,7 @@ export const SCOPE_LABEL: Partial<Record<MCPScope, string>> = {
   'documents:read': '문서 조회',
   'documents:upload': '파일 올리기',
   'documents:submit': '승인 요청',
+  'documents:approve': '문서 승인·반려',
   'search:read': '검색',
   offline_access: '로그인 유지',
 }

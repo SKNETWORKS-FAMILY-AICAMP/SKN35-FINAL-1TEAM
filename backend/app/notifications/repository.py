@@ -51,7 +51,7 @@ async def get_team_recipients(
 ):
     # 프로젝트 경계를 DB에서 다시 확인하고 탈퇴(삭제) 사용자는 제외한다.
     statement = (
-        select(ProjectMember.project_member_id, ProjectMember.user_id)
+        select(ProjectMember.project_member_id, ProjectMember.user_id, ProjectMember.project_team_id)
         .join(User, User.user_id == ProjectMember.user_id)
         .where(
             ProjectMember.project_id == project_id,
@@ -348,12 +348,15 @@ async def get_team_names(db: AsyncSession, team_ids: set[int]) -> dict[int, str]
 async def claim_due_reminders(
     db: AsyncSession, created_before: datetime, now: datetime, limit: int
 ):
-    """응답 없이 created_before 전에 만든 변경 알림을 골라 reminded_at=now로 표시하고 수신자 user_id를 돌려준다.
+    """최초 수신 또는 마지막 리마인드부터 48시간 지난 미응답 알림을 갱신한다.
 
-    UPDATE 조건에 reminded_at IS NULL을 다시 걸어, 작업이 겹쳐 돌아도 같은 알림을 두 번 보내지 않는다.
+    UPDATE에도 미응답·기한 조건을 적용해 동시에 실행되거나 응답한 알림을 다시 보내지 않는다.
     끝난 프로젝트·삭제된 멤버·비활성 사용자, 그리고 같은 문서에 더 새 버전이 승인돼
     HEAD가 아니게 된 버전의 알림은 보내지 않는다 (알림은 남아 응답은 할 수 있다).
     """
+    last_notice = func.coalesce(Notification.reminded_at, Notification.created_at)
+    overdue = last_notice <= created_before
+    unanswered = Notification.response.is_(None)
     due = (
         select(Notification.notification_id)
         .join(ProjectMember, ProjectMember.project_member_id == Notification.to_user_id)
@@ -367,16 +370,15 @@ async def claim_due_reminders(
         )
         .where(
             Notification.type == NotificationType.DOCUMENT_CHANGE,
-            Notification.response.is_(None),
-            Notification.reminded_at.is_(None),
-            Notification.created_at <= created_before,
+            unanswered,
+            overdue,
             ProjectMember.is_deleted == YN.N,
             User.is_deleted == YN.N,
             User.status == UserStatus.ACTIVE,
             Project.status == ProjectStatus.START,
             Document.is_deleted == YN.N,
         )
-        .order_by(Notification.notification_id)
+        .order_by(last_notice, Notification.notification_id)
         .limit(limit)
     )
     ids = list(await db.scalars(due))
@@ -385,7 +387,7 @@ async def claim_due_reminders(
     claimed = list(
         await db.scalars(
             update(Notification)
-            .where(Notification.notification_id.in_(ids), Notification.reminded_at.is_(None))
+            .where(Notification.notification_id.in_(ids), unanswered, overdue)
             .values(reminded_at=now)
             .returning(Notification.notification_id)
         )

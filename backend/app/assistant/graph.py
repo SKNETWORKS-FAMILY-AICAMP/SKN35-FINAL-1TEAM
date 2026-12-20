@@ -13,8 +13,10 @@ RECURSION_LIMIT = 25  # 분기 상한이 지켜지지 않을 때를 대비한 �
 
 def after_intent(state: ChatState) -> str:
     intent = state["intent"]
-    if intent == "doc_qa":
-        return "rewrite_query"
+    if state.get("clarify"):
+        return "out_of_scope"  # "이 변경"처럼 무엇인지 알 수 없으면 되묻는다 (고정 문구)
+    if intent == "doc_qa" or state.get("hypothetical"):
+        return "rewrite_query"  # 가정형 영향 질문은 승인 기록(도구) 대신 지금 문서에서 찾는다
     if intent in (
         "out_of_scope",
         "greeting",
@@ -23,16 +25,26 @@ def after_intent(state: ChatState) -> str:
     return "db_tools"
 
 
+TOOL_INTENTS = ("find_head", "change_history", "impact", "my_todo")
+
+
+def after_tools(state: ChatState) -> str:
+    """도구 질문에 문서 내용 질문이 섞였거나(doc_query) 변경 이력·영향의 주제어가 있으면(topic_passages) 문서도 검색한다."""
+    return "rewrite_query" if state.get("doc_query") or state.get("topic_passages") else "generate"
+
+
 def after_grade(state: ChatState) -> str:
-    if state.get("grounded"):
-        return "generate"
+    if state.get("grounded") or state.get("intent") in TOOL_INTENTS:
+        return "generate"  # 도구 질문은 문서 근거가 없어도 도구 결과로 답한다
     if state.get("retrieve_attempts", 0) < MAX_RETRIEVE:
         return "rewrite_query"
     return "out_of_scope"
 
 
 def after_rewrite(state: ChatState) -> str:
-    return "out_of_scope" if state.get("rewrite_failed") else "retrieve"
+    if not state.get("rewrite_failed"):
+        return "retrieve"
+    return "generate" if state.get("intent") in TOOL_INTENTS else "out_of_scope"
 
 
 def can_retry_search(state: ChatState) -> bool:
@@ -77,13 +89,13 @@ def build_graph():
         "route_intent", after_intent, ["rewrite_query", "db_tools", "out_of_scope"]
     )
     builder.add_conditional_edges(
-        "rewrite_query", after_rewrite, ["retrieve", "out_of_scope"]
+        "rewrite_query", after_rewrite, ["retrieve", "out_of_scope", "generate"]
     )
     builder.add_edge("retrieve", "grade_docs")
     builder.add_conditional_edges(
         "grade_docs", after_grade, ["generate", "rewrite_query", "out_of_scope"]
     )
-    builder.add_edge("db_tools", "generate")
+    builder.add_conditional_edges("db_tools", after_tools, ["rewrite_query", "generate"])
     builder.add_edge("generate", "verify_answer")
     builder.add_conditional_edges(
         "verify_answer",

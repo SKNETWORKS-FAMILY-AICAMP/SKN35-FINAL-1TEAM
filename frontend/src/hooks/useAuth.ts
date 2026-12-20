@@ -2,13 +2,15 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
 
 import { authQueries, login, logout, type LoginRequest } from '../api/auth'
-import { tokenStorage } from '../api/client'
+import { ApiError, tokenStorage } from '../api/client'
 import { PROJECT_ROLE_LABEL, projectQueries, type Project } from '../api/project'
 
 const PROJECT_KEY = 'currentProjectId'
+let selectedProjectId: number | null = null
 
 function pickProject(projects: Project[]) {
-  const savedId = Number(localStorage.getItem(PROJECT_KEY))
+  let savedId = selectedProjectId
+  try { savedId = Number(localStorage.getItem(PROJECT_KEY)) || savedId } catch { /* 현재 선택 유지 */ }
   return (
     projects.find((p) => p.project_id === savedId) ??
     projects.find((p) => p.status === 'START') ??
@@ -35,7 +37,14 @@ export function useSession() {
   })
 
   return {
-    unauthenticated: !hasToken || me.isError,
+    unauthenticated: !hasToken || (me.error instanceof ApiError && me.error.status === 401),
+    error: me.error ?? projects.error ?? detail.error ?? teams.error,
+    retry: () => {
+      if (me.isError) void me.refetch()
+      if (projects.isError) void projects.refetch()
+      if (detail.isError) void detail.refetch()
+      if (teams.isError) void teams.refetch()
+    },
     noProject: projects.isSuccess && !project,
     ready: me.isSuccess && detail.isSuccess && teams.isSuccess,
   }
@@ -91,7 +100,8 @@ export function useSelectProject() {
   const queryClient = useQueryClient()
 
   return (projectId: number) => {
-    localStorage.setItem(PROJECT_KEY, String(projectId))
+    selectedProjectId = projectId
+    try { localStorage.setItem(PROJECT_KEY, String(projectId)) } catch { /* 현재 선택 유지 */ }
     queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'me' })
   }
 }
@@ -114,8 +124,8 @@ export function useLogout() {
   const navigate = useNavigate()
 
   return () => {
-    logout().catch(() => undefined)
     tokenStorage.clear()
+    void logout()
     queryClient.clear()
     navigate('/login', { replace: true })
   }

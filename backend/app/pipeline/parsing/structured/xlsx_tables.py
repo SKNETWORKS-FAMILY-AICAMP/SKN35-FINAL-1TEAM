@@ -356,6 +356,24 @@ def _check_ranges(path: str) -> None:
 
 
 # 보이는 시트를 읽어 제목·문장·표 영역 목록과 경고를 반환한다.
+def _merge_table_boxes(boxes, cells, declared):
+    """Join adjacent table areas while preserving explicitly declared tables."""
+    merged: list[tuple[int, int, int, int]] = []
+    near: list[int] = []    # 아래 영역이 이어질 수 있는 거리에 있는 표
+    for box in boxes:
+        near = [i for i in near if box[0] - merged[i][2] - 1 <= _MAX_GAP]
+        target = next((i for i in near if _continues(merged[i], box, cells)), None)
+        if target is None:
+            near.append(len(merged))
+            merged.append(box)
+        else:
+            upper = merged[target]
+            merged[target] = (upper[0], upper[1], box[2], upper[3])
+
+    merged = sorted(dict.fromkeys([*merged, *declared]))
+    return merged
+
+
 def read_workbook(path: str, *, include_hidden_rows: bool = False) -> tuple[list[SheetPart], list[str]]:
     _check_ranges(path)
     values = load_workbook(path, data_only=True, rich_text=True)
@@ -463,19 +481,7 @@ def read_workbook(path: str, *, include_hidden_rows: bool = False) -> tuple[list
             ))
         boxes.sort()
 
-        merged: list[tuple[int, int, int, int]] = []
-        near: list[int] = []    # 아래 영역이 이어질 수 있는 거리에 있는 표
-        for box in boxes:
-            near = [i for i in near if box[0] - merged[i][2] - 1 <= _MAX_GAP]
-            target = next((i for i in near if _continues(merged[i], box, cells)), None)
-            if target is None:
-                near.append(len(merged))
-                merged.append(box)
-            else:
-                upper = merged[target]
-                merged[target] = (upper[0], upper[1], box[2], upper[3])
-
-        merged = sorted(dict.fromkeys([*merged, *declared]))
+        merged = _merge_table_boxes(boxes, cells, declared)
         if sum((b - t + 1) * (r - l + 1) for t, l, b, r in merged) > _MAX_TABLE_CELLS:
             raise ParseError(f"시트 '{sheet.title}': 표 영역이 너무 넓습니다. 멀리 떨어진 칸이나 큰 표 범위를 정리해 주세요.")
 

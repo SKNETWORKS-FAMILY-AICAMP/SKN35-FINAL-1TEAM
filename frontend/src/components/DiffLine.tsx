@@ -108,11 +108,43 @@ export function SplitLegend({
   )
 }
 
-// 위치 머리줄 (코드 diff 의 @@ 줄). 오른쪽에 유형·작성자 같은 보조 정보
-export function DiffHeader({ location, extra }: { location: string; extra?: ReactNode }) {
+// 변경 유형 배지 색. 승인 화면 변경 보기(DiffView)와 업로드 화면 변경 목록(ChangeList)이 같이 쓴다
+export type ChangeTone = 'add' | 'del' | 'mod' | 'neutral'
+
+const BADGE_STYLE: Record<ChangeTone, string> = {
+  add: 'bg-[var(--diff-added-bg)] text-[var(--diff-added)]',
+  del: 'bg-[var(--diff-removed-bg)] text-[var(--diff-removed)]',
+  mod: 'bg-[var(--diff-modified-bg)] text-[var(--diff-modified-text)]',
+  neutral: 'bg-background-700/70 text-foreground-300',
+}
+
+// 변경 묶음 카드 틀: 테두리 + 둥근 모서리, 안쪽 줄은 옅은 선으로만. 카드 사이는 바깥에서 여백(space-y-3)으로 띄운다
+export const DIFF_CARD =
+  'overflow-hidden rounded-lg border border-background-700/80 divide-y divide-background-700/40'
+
+export function ChangeBadge({ tone, children }: { tone: ChangeTone; children: ReactNode }) {
   return (
-    <div className="flex items-center gap-3 border-b border-background-700/60 bg-background-800/50 px-5 py-2">
-      <i className="ri-map-pin-line text-small text-foreground-600" aria-hidden />
+    <span
+      className={`shrink-0 rounded-sm px-1.5 py-px text-caption font-semibold ${BADGE_STYLE[tone]}`}
+    >
+      {children}
+    </span>
+  )
+}
+
+// 변경 머리줄 (코드 diff 의 @@ 줄): 유형 배지 + 위치, 오른쪽 보조 정보(변경자·순번 등)
+export function ChangeHeader({
+  badges,
+  location,
+  extra,
+}: {
+  badges: ReactNode
+  location: string
+  extra?: ReactNode
+}) {
+  return (
+    <div className="flex items-center gap-2.5 bg-background-800/60 px-4 py-2">
+      <span className="flex shrink-0 items-center gap-1">{badges}</span>
       <span className="min-w-0 truncate text-small font-medium text-foreground-200">
         {location || '위치 정보 없음'}
       </span>
