@@ -9,7 +9,11 @@ LLM에 보내는 것은 세 가지다.
 1. 프롬프트를 고치면 PROMPT_VERSION 을 올린다. 실험 결과에 버전을 같이 남겨 어느 결과가 어느 프롬프트에서 나왔는지 구분한다.
 2. 팀 이름·문서 이름 같은 프로젝트 고유 정보는 쓰지 않는다. 그런 정보는 문제지로만 받는다.
 3. 출력 칸별 설명은 schemas.py 의 Field description 에 있다. 여기에는 판정 기준과 근거 규칙을 둔다.
+4. 5단계 새 재료(judge/materials.py)는 켰을 때만 그 칸을 읽는 문장(_MATERIAL_NOTES)을 맨 뒤에 붙인다.
+   판정 기준 문장은 고치지 않는다 (테스트계획 5단계 공통 규칙). 모두 끄면 프롬프트가 v_base와 같다.
 """
+
+from app.intelligence.judge.materials import OFF, Materials
 
 PROMPT_VERSION = "judge_v4"  # v2: 수정 위치(fix_locations) 칸 제거. v3: 2단계 A 조정. v4: 4단계 A+B 조정 (회차별 해시로 구분)
 
@@ -90,12 +94,60 @@ _RECENCY_RULE = """\
 """
 
 
-def build_system_prompt(*, recency_rule: bool = False) -> str:
+# ----------------------------------------------------------------------------------
+# 5단계 새 재료: 켠 재료의 칸을 읽는 문장 (재료 해석 문장). 칸의 뜻만 알려 주고, 판정 기준은 위 _BASE를 그대로 따른다.
+# 순서는 Materials 칸 순서로 고정한다 (같은 재료 조합이면 같은 해시)
+# 프롬프트 조정(5단계 ⑤ 뒤): 판정 기준에 더하는 문장. ①②③(rule_*)은 켜면 붙고, ④·⑤는 그 칸의 재료(alert_history·hierarchy)를 켤 때 붙는다
+_RULES = {
+    # ①b (26.12.20): 첫 문장(해시 052657d9)의 '날짜가 가깝다는 것만으로는 아님' 반쪽이 수정본 일정 쌍을 '근거 없음'으로 끌어 뺐다
+    "rule_schedule": "일정이 바뀐 경우: 이 팀이 아직 끝내지 않은 작업·산출물이 맞춰야 하는 기한(검수·제출·이어지는 작업의 시작 등)이 바뀌면"
+                     " 이 팀은 작업 일정을 다시 맞춰야 하므로 영향 있음이다. 검수·마일스톤 일정이 바뀌면 그 검수를 받는 산출물을 만드는 팀의 기한도 바뀐 것으로 본다."
+                     " 산출물 내용은 그대로이고 일정만 조정하면 된다는 이유로 영향 없음으로 판정하지 않는다."
+                     " 이 팀 작업이 이미 끝났거나 바뀐 일정과 이어지지 않으면 영향 없음이다.",
+    "rule_named": "바뀐 내용이나 재료에 이 팀이 담당·대상·참여자로 적혀 있다는 것만으로 영향 있음은 아니다(5번과 같은 원칙)."
+                  " 바뀐 내용 때문에 이 팀이 할 작업이나 산출물이 달라지는지 본다.",
+    "rule_maybe": "3번과 7번의 '고쳐야 할 가능성'은 이 팀 산출물의 무엇이 바뀐 값·조건을 따르는지 말할 수 있을 때를 뜻한다."
+                  " 이 팀이 고칠 것을 말하지 못하고 '확인·검토가 필요할 수 있다'로만 설명된다면 영향 없음이다.",
+    "alert_history": "같은 결정에서 이 팀이 이미 알림을 받았고(alert_history.alerted_before), 이번 변경이 같은 값을 이 팀이 작업 근거로 쓰지 않는"
+                     " 문서에 옮겨 적은 것이면 이 팀이 새로 고칠 것은 없다(영향 없음). 다만 바뀐 문서가 이 팀이 구현·작성의 근거로 따르는 문서이거나,"
+                     " 이번 변경에 같은 결정의 새 값이 나오면 영향 있음이다.",
+    "hierarchy": "바뀐 문서가 이 팀 문서를 따르는 하위 산출물이면(changed_document_follows), 하위 문서가 새로 생기거나 바뀌었다는 것만으로"
+                 " 이 팀의 기준 문서를 고칠 일은 없다. 바뀐 내용이 이 팀 문서의 내용이 틀렸거나 빠졌음을 드러낼 때만 영향 있음이다.",
+}
+
+_MATERIAL_NOTES = {
+    "keyword": "- related_paragraphs[].found_by: 그 문단을 찾은 검색. \"벡터\"는 뜻이 비슷해서, \"키워드\"는 바뀐 내용과 같은 단어가 들어 있어서,"
+               " \"둘 다\"는 두 검색 모두에서 찾았다는 뜻이다. \"키워드\" 문단은 score(뜻 유사도)가 낮아도 바뀐 항목을 직접 언급할 수 있다.",
+    "context": "- changes[].context: 바뀐 행 주변의 안 바뀐 글. 표면 같은 행의 다른 칸(열: 값), 글이면 같은 제목 아래 앞뒤 문단(앞: … / 뒤: …)이다."
+               " 바뀐 값이 무엇에 대한 값인지 알려 주는 참고 자료이고, 그 자체는 바뀌지 않았다.",
+    "schedule": "- teams[].schedule_paragraphs: 바뀐 내용에 날짜가 있을 때, 그 날짜 근처의 날짜가 적힌 이 팀의 일정(바뀐 문서에서 이 팀이 담당인 행, 또는 이 팀 문서의 문단)."
+                " days_apart는 바뀐 날짜와의 차이(일)다. 이 팀 일정이 바뀐 일정에 기대고 있는지 볼 때 쓴다.",
+    "assignment": "- teams[].assigned_items: 바뀐 내용에 나온 ID를 문서가 이 팀의 담당으로 적어 둔 표 행."
+                  " id, 그 행이 있는 문서·위치, 담당을 적은 열(column)과 그 칸의 글(value)이다. 이 팀이 그 항목을 만들거나 고치는 팀이라는 뜻이다.",
+    "alert_history": "- teams[].alert_history: 이번 변경과 같은 결정으로 보이는 앞선 변경(요청일 전에 확정된 것). same_decision은 같은 결정으로 묶은"
+                     " 근거(두 변경에서 새로 생긴 낱말 중 겹친 것), alerted_before는 이 결정에서 이 팀이 처음 알림을 받은 변경, changed_own_document는 이 팀이"
+                     " 자기 문서에 같은 결정을 직접 반영한 변경, recent는 최근 변경과 그때 이 팀이 알림을 받았는지(alerted, 사람이 확정한 값)다."
+                     " days_ago는 며칠 전인지다. 비어 있거나 null이면 그런 변경이 없다.",
+    "hierarchy": "- teams[].changed_document_follows: 바뀐 문서가 참조하는 이 팀 문서. 바뀐 문서가 이 팀 문서에 정의된 ID를 가져다 쓰는"
+                 " 하위 산출물이고, 이 팀 문서가 그 기준이라는 뜻이다. 비어 있으면 그런 관계가 없다.",
+}
+
+
+def build_system_prompt(*, recency_rule: bool = False, materials: Materials = OFF) -> str:
     """시스템 프롬프트를 만든다.
 
     recency_rule: True면 과거 기록 최신성 지시를 덧붙인다 (과거 기록 ablation 비교용).
+    materials:    5단계 새 재료 중 켠 것. 켠 재료의 칸을 읽는 문장을 맨 뒤에 붙인다 (기본값: 모두 꺼짐 = v_base).
     """
-    return _BASE + ("\n" + _RECENCY_RULE if recency_rule else "")
+    prompt = _BASE + ("\n" + _RECENCY_RULE if recency_rule else "")
+    names = materials.names()
+    if rules := [_RULES[name] for name in names if name in _RULES]:   # 판정 기준 8번 뒤에 9번부터 잇는다
+        extra = "".join(f"{n}. {rule}\n" for n, rule in enumerate(rules, start=9))
+        prompt = prompt.replace("\n\n# 확신도\n", "\n" + extra + "\n# 확신도\n", 1)
+    notes = [_MATERIAL_NOTES[name] for name in names if name in _MATERIAL_NOTES]
+    if notes:
+        prompt += "\n# 추가 재료\n입력에 아래 칸이 더 있다.\n" + "\n".join(notes) + "\n"
+    return prompt
 
 
 # build_system_prompt()                    # 기본: 꺼짐 → 기본 프롬프트만

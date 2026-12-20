@@ -50,6 +50,15 @@
              처음 한 번은 임베딩 모델을 올리고 문서마다 임베딩해서 느리다
     --signals를 주면 LLM 없이 구간별 '영향 있음' 비율(신호 확인, 0단계 10·15번)을 먼저 출력하고 summary.json에도 남긴다
 
+5단계 새 재료 (테스트계획 5단계 ③, 재료마다 옵션 하나. 안 주면 v_base와 같은 문제지·프롬프트)
+    --keyword        4-2ⓐ 유사 문단에 키워드(BM25) 섞기 (--signals related 필요)
+    --context        4-3 앞뒤 문맥
+    --schedule       4-4 다른 문서의 일정
+    --assignment     4-5 담당 팀 (화면설계서 '담당 개발팀' 등)
+    --alert-history  4-6 알림 이력 (실제 변경만 의미가 있다: 앞선 실제 변경의 라벨을 이력으로 쓴다)
+    --hierarchy      4-7 문서 상하위 관계
+    재료를 만드는 규칙은 운영과 같은 함수(app/intelligence/judge/materials.py)다. 운영 스위치는 materials.ENABLED
+
 주의
     A·B는 조정용이다. 여기서 나온 점수는 발표·보고 수치로 쓰지 않는다 (data/docset/README.md, 최종 점수는 C 테스트셋).
     실제 판정은 OpenAI API를 부른다 (A 75건 ≈ 판정 75번). 먼저 --dry-run·--limit으로 확인한다.
@@ -70,14 +79,14 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import date, datetime
 from functools import partial
 from pathlib import Path
 
 import openpyxl
 from judge_signals import (
     EmbeddingCache,
-    merge_signals,
+    followed_signals,
     reference_signals,
     related_signals,
     signal_report,
@@ -85,7 +94,21 @@ from judge_signals import (
 
 from app.core.config import settings
 from app.intelligence.judge import split
-from app.intelligence.judge.inputs import Team, TeamDocument, build_judge_input
+from app.intelligence.judge.inputs import (
+    Team,
+    TeamDocument,
+    TeamSignals,
+    build_judge_input,
+)
+from app.intelligence.judge.materials import (
+    OFF,
+    Materials,
+    alert_history,
+    assigned_items,
+    attach_context,
+    past_change,
+    schedule_paragraphs,
+)
 from app.intelligence.judge.outline import outline
 from app.intelligence.judge.split import Plan, judge_plan, plan_chunks
 from app.intelligence.prompts.judge import PROMPT_VERSION
@@ -723,8 +746,12 @@ def build_problem(
     data: Dataset, parsed: Parsed, scenario: Scenario, *, gold_diff: bool,
     signals: tuple[str, ...] = (), embeddings: EmbeddingCache | None = None,
     min_similarity: float = MIN_SIMILARITY, hub_min_references: int | None = None,
+    materials: Materials = OFF,
 ) -> tuple[dict, dict[int, Team], Plan]:
-    """(문제지 전체, 팀, 조각 계획). 문제지 전체는 규칙 기준선·대상 검증·신호 확인에, 조각 계획은 LLM 판정에 쓴다."""
+    """(문제지 전체, 팀, 조각 계획). 문제지 전체는 규칙 기준선·대상 검증·신호 확인에, 조각 계획은 LLM 판정에 쓴다.
+
+    materials: 5단계 새 재료 중 켠 것 (기본값: 모두 꺼짐 = v_base 문제지).
+    """
     shown = scenario.docs or data.heads
     if scenario.set == NEW:
         # 새 문서: 비교할 HEAD가 없어 문서 전체가 '추가' 행이다 (gold_diff여도 같다). 운영과 같은 함수.
@@ -736,14 +763,17 @@ def build_problem(
         raise ValueError(f"{scenario.id}: 제출본 파일이 없어 파이프라인 diff를 만들 수 없습니다 (--gold-diff로 돌린다)")
     else:
         rows = parsed.rows(scenario, shown[scenario.document].path)   # 실제 변경은 기준 버전 파일과 비교한다
+    if materials.context and scenario.set != NEW:   # 4-3: 엑셀·파이프라인 diff 같은 규칙. 새 문서는 빼고 (materials.attach_context)
+        rows = attach_context(rows, changed_documents(parsed, scenario, shown))
     teams = team_objects(data, parsed, scenario.document, scenario.docs)
     owner = next((t for t in teams.values() if t.name == scenario.owner_team), None)
     build = partial(
         build_judge_input,
         document_name=scenario.document, owner_team=owner, teams=list(teams.values()),
         signals=team_signals(parsed, scenario, shown, teams, rows, signals, embeddings, min_similarity,
-                             hub_min_references),
+                             hub_min_references, materials, data),
         document_team_private=data.heads[scenario.document].private,
+        materials=materials,
     )
     return build(rows=rows), teams, plan_chunks(rows, lambda part: build(rows=part))
 
@@ -752,10 +782,18 @@ def team_signals(
     parsed: Parsed, scenario: Scenario, shown: dict[str, HeadDoc], teams: dict[int, Team],
     rows: list[dict], signals: tuple[str, ...], embeddings: EmbeddingCache | None,
     min_similarity: float = MIN_SIMILARITY, hub_min_references: int | None = None,
-) -> dict:
-    """--signals로 고른 재료 5·6을 팀별로 만든다. 고르지 않은 재료는 빈 값 (ablation: 칸을 비워 재료를 뺀다)."""
-    paths, paragraphs = {}, {}
-    if REFERENCE in signals:
+    materials: Materials = OFF, data: Dataset | None = None,
+) -> dict[int, TeamSignals]:
+    """--signals로 고른 재료 5·6과 5단계 새 재료(materials)를 팀별로 만든다. 고르지 않은 재료는 빈 값."""
+    fields: dict[int, dict] = defaultdict(dict)   # 팀 ID → TeamSignals 필드 값
+
+    def put(name: str, by_team: dict[int, object]) -> None:
+        for team_id, value in by_team.items():
+            fields[team_id][name] = value
+
+    private = [name for name, doc in shown.items() if doc.private]
+    team_names = {tid: [doc.name for doc in team.documents] for tid, team in teams.items()}
+    if REFERENCE in signals or materials.hierarchy:
         entities = {}
         for name, doc in shown.items():   # 바뀐 문서도 넣는다: 경로의 출발점이다
             try:
@@ -766,9 +804,10 @@ def team_signals(
         #   제출본에서 새로 생긴 ID → 이번 변경으로 새로 생기는 연결
         #   제출본에서 지운 ID    → 기준 버전 쪽에 남아 있어 '끊기는 연결'의 팀도 잡힌다 (제출본만 쓰면 놓친다)
         entities[scenario.document] = (*entities.get(scenario.document, ()), *submitted_entities(parsed, scenario))
-        team_docs = {tid: [doc.name for doc in team.documents] for tid, team in teams.items()}
-        private = [name for name, doc in shown.items() if doc.private]
-        paths = reference_signals(entities, scenario.document, team_docs, private, hub_min_references)
+        if REFERENCE in signals:
+            put("reference_path", reference_signals(entities, scenario.document, team_names, private, hub_min_references))
+        if materials.hierarchy:   # 4-7: 같은 엔티티로 반대 방향(바뀐 문서가 참조하는 팀 문서)
+            put("changed_document_follows", followed_signals(entities, scenario.document, team_names, private))
     if RELATED in signals:
         # team_objects가 바뀐 문서와 읽지 못한 문서를 이미 뺐다. '팀 내부' 문서는 운영처럼 검색에서부터 뺀다
         team_docs = {
@@ -777,8 +816,57 @@ def team_signals(
             ]
             for tid, team in teams.items()
         }
-        paragraphs = related_signals(rows, team_docs, embeddings, min_similarity)
-    return merge_signals(paths, paragraphs)
+        put("related_paragraphs", related_signals(rows, team_docs, embeddings, min_similarity, keyword=materials.keyword))
+    # 5단계 새 재료가 읽는 팀 문서: 마스킹된 HEAD, '팀 내부' 문서는 뺀다 (inputs.py 규칙 3)
+    public = {
+        tid: [(doc.name, parsed.stored(shown[doc.name].path).document) for doc in team.documents if not doc.team_private]
+        for tid, team in teams.items()
+    } if materials.schedule or materials.assignment else {}
+    if materials.schedule:   # 바뀐 문서는 기준 버전만 본다 (운영 judge_materials와 같다). 새 문서는 기준 버전이 없다
+        head = (scenario.document, parsed.stored(shown[scenario.document].path).document) \
+            if scenario.set != NEW and scenario.document in shown else None
+        put("schedule_paragraphs", schedule_paragraphs(rows, public, head, {tid: team.name for tid, team in teams.items()}))
+    if materials.assignment:
+        documents = [item for items in public.values() for item in items]
+        documents += [(scenario.document, doc) for doc in changed_documents(parsed, scenario, shown)]
+        put("assigned_items", assigned_items(rows, documents, {tid: team.name for tid, team in teams.items()}))
+    if materials.alert_history and data is not None:
+        put("alert_history", alert_history(rows, earlier_changes(data, scenario, teams)))
+    return {team_id: TeamSignals(**values) for team_id, values in fields.items()}
+
+
+def changed_documents(parsed: Parsed, scenario: Scenario, shown: dict[str, HeadDoc]) -> list:
+    """바뀐 문서의 마스킹된 파싱 결과: 기준 버전(있으면), 그다음 제출본(있으면). 4-3 앞뒤 문맥·4-5 담당 팀이 쓴다."""
+    documents = []
+    if scenario.document in shown and scenario.set != NEW:
+        documents.append(parsed.stored(shown[scenario.document].path).document)
+    if scenario.file is not None:
+        try:
+            documents.append(parsed.submitted(scenario.file).document)
+        except (ParseError, InjectionBlocked) as exc:
+            print(f"  ! {scenario.id} 제출본을 읽지 못해 새 재료는 기준 버전만 봅니다: {exc}", file=sys.stderr)
+    return documents
+
+
+def earlier_changes(data: Dataset, scenario: Scenario, teams: dict[int, Team]) -> list:
+    """4-6 알림 이력: 이 실제 변경의 요청일 '전'에 요청된 실제 변경과 그 라벨(사람이 확정한 최종 알림).
+
+    같은 날 것은 순서를 몰라 못 본 것으로 본다 (답이 새지 않게). 시나리오는 서로 독립이라 이력이 없다.
+    """
+    if scenario.set != REAL or not scenario.as_of:
+        return []
+    now = date.fromisoformat(scenario.as_of[:10])
+    team_ids = {team.name: tid for tid, team in teams.items()}
+    history = []
+    for other in data.scenarios:
+        if other.set != REAL or not other.as_of:
+            continue
+        then = date.fromisoformat(other.as_of[:10])
+        if then >= now:
+            continue
+        alerted = {team_ids[name]: label.affected for name, label in other.labels.items() if name in team_ids}
+        history.append(past_change(other.document, other.gold_rows, (now - then).days, alerted, team_ids.get(other.owner_team)))
+    return history
 
 
 def submitted_entities(parsed: Parsed, scenario: Scenario) -> tuple:
@@ -841,11 +929,14 @@ def check_targets(problems: list[tuple[Scenario, dict]], excluded: set[str]) -> 
         raise DataError(f"대상 불일치 {len(problems_found)}건:\n  " + "\n  ".join(problems_found))
 
 
-def judge_once(plan: Plan, teams: dict[int, Team], client, model: str, effort: str) -> dict:
-    """조각 계획을 판정한다. 수정본은 대부분 1조각 = judge() 한 번과 같다 (judge/split.py)."""
+def judge_once(
+    plan: Plan, teams: dict[int, Team], client, model: str, effort: str, materials: Materials = OFF,
+) -> dict:
+    """조각 계획을 판정한다. 수정본은 대부분 1조각 = judge() 한 번과 같다 (judge/split.py).
+    materials: 문제지를 만들 때 켠 새 재료 (프롬프트에 그 칸을 읽는 문장이 붙는다)."""
     started = time.perf_counter()
     try:
-        result = judge_plan(plan, client=with_reasoning(client, model, effort), model=model)
+        result = judge_plan(plan, client=with_reasoning(client, model, effort), model=model, materials=materials)
     except Exception as exc:  # noqa: BLE001 — LLM이 답을 못 했으니 채점하지 않고 실패로만 남긴다 (summary의 failed)
         return {"status": API_ERROR, "error": f"{type(exc).__name__}: {exc}"[:300],
                 "latency_ms": round((time.perf_counter() - started) * 1000)}
@@ -1011,15 +1102,36 @@ def main() -> int:
                     help="ref: 다른 문서를 N개 이상 참조하는 문서(허브)는 참조 경로의 중간 경유지로 쓰지 않는다")
     ap.add_argument("--per-team", type=int, default=None,
                     help="related: 팀마다 넣는 유사 문단 수 (비우면 운영값 related_paragraphs.PER_TEAM)")
+    ap.add_argument("--per-query", type=int, default=None,
+                    help="related: 바뀐 행 하나로 팀마다 찾는 후보 수 (비우면 운영값 related_paragraphs.PER_QUERY). "
+                         "행이 하나뿐인 변경은 이 수보다 많은 문단이 실리지 않으므로 --per-team을 올릴 때 같이 올린다")
     ap.add_argument("--text-chars", type=int, default=None,
                     help="related: 문단 하나 글자 수 (0 = 청크 전체, 비우면 운영값 related_paragraphs.TEXT_CHARS)")
     ap.add_argument("--chunk-tokens", type=int, default=None,
                     help="조각 하나의 토큰 상한 (비우면 운영값 judge/split.CHUNK_TOKENS). 1단계 조각 크기 확정용")
+    # 5단계 새 재료 (테스트계획 5단계 ③). 재료마다 하나씩 켠다. 안 켜면 v_base와 같은 문제지·프롬프트
+    ap.add_argument("--keyword", action="store_true", help="4-2ⓐ 유사 문단에 키워드(BM25) 섞기 (--signals related 필요)")
+    ap.add_argument("--context", action="store_true", help="4-3 바뀐 행의 앞뒤 문맥")
+    ap.add_argument("--schedule", action="store_true", help="4-4 바뀐 날짜 ±7일 안 날짜가 적힌 이 팀 일정 (바뀐 문서의 이 팀 담당 행 + 팀 문서)")
+    ap.add_argument("--assignment", action="store_true", help="4-5 바뀐 ID를 문서가 그 팀 담당으로 적은 표 행")
+    ap.add_argument("--alert-history", action="store_true", help="4-6 같은 ID·값을 다룬 앞선 실제 변경의 알림 (실제 변경만)")
+    ap.add_argument("--hierarchy", action="store_true", help="4-7 바뀐 문서가 참조하는(따르는) 팀 문서")
+    ap.add_argument("--rule", nargs="*", default=[], choices=["schedule", "named", "maybe"],
+                    help="프롬프트 조정 ①②③ 판정 기준 문장 (④·⑤는 --alert-history·--hierarchy를 켜면 붙음)")
     ap.add_argument("--label", default="", help="결과 폴더 이름에 붙일 말")
     args = ap.parse_args()
+    materials = Materials(keyword=args.keyword, context=args.context, schedule=args.schedule,
+                          assignment=args.assignment, alert_history=args.alert_history, hierarchy=args.hierarchy,
+                          **{f"rule_{name}": True for name in args.rule})
+    if args.keyword and RELATED not in args.signals:
+        ap.error("--keyword는 유사 문단 재료라 --signals related와 같이 씁니다")
+    if args.alert_history and REAL not in args.sets:
+        ap.error("--alert-history는 실제 변경에서만 이력이 생깁니다 (--sets 실제)")
     # 운영 파일은 고치지 않고 이 실행에서만 바꾼다 (top_paragraphs·_paragraph가 부를 때마다 모듈 값을 읽는다)
     if args.per_team is not None:
         related_paragraphs.PER_TEAM = args.per_team
+    if args.per_query is not None:
+        related_paragraphs.PER_QUERY = args.per_query
     if args.text_chars is not None:
         related_paragraphs.TEXT_CHARS = args.text_chars or sys.maxsize
     if args.chunk_tokens is not None:
@@ -1042,7 +1154,8 @@ def main() -> int:
 
     by_set = ", ".join(f"{name} {sum(s.set == name for s in scenarios)}" for name in args.sets)
     print(f"[{args.project}] 시나리오 {len(scenarios)}건({by_set}) 입력을 만듭니다"
-          f" (diff: {'정답' if args.gold_diff else '파이프라인'}, 재료 5·6: {list(signals) or '없음'}{f', 유사 문단 문턱 {args.min_similarity}' if RELATED in signals else ''})")
+          f" (diff: {'정답' if args.gold_diff else '파이프라인'}, 재료 5·6: {list(signals) or '없음'}{f', 유사 문단 문턱 {args.min_similarity}' if RELATED in signals else ''}"
+          f", 새 재료: {list(materials.names()) or '없음'})")
     problems: list[tuple[Scenario, dict, dict[int, Team]]] = []
     plans: dict[str, Plan] = {}   # 변경 ID → 조각 계획 (LLM 판정용)
     input_errors = []
@@ -1056,7 +1169,7 @@ def main() -> int:
             problem, teams, plans[s.id] = build_problem(data, parsed, s, gold_diff=args.gold_diff,
                                            signals=signals, embeddings=embeddings,
                                            min_similarity=args.min_similarity,
-                                           hub_min_references=args.hub_min_refs)
+                                           hub_min_references=args.hub_min_refs, materials=materials)
         except Exception as exc:  # noqa: BLE001 — 한 건이 실패해도 나머지는 평가한다
             status = INJECTION if isinstance(exc, InjectionBlocked) else PARSE_FAIL if isinstance(exc, ParseError) else INPUT_FAIL
             input_errors.append({"scenario": s.id, "status": status, "error": f"{type(exc).__name__}: {exc}"[:300]})
@@ -1108,7 +1221,7 @@ def main() -> int:
             return 2
 
         def predict(s: Scenario, p: dict, t: dict[int, Team]) -> dict:
-            return judge_once(plans[s.id], t, client, model, args.effort)
+            return judge_once(plans[s.id], t, client, model, args.effort, materials)
         run_name, how = args.effort, f"모델 {model}, 추론 {args.effort}"
     else:
         def predict(s: Scenario, p: dict, t: dict[int, Team]) -> dict:
@@ -1177,7 +1290,9 @@ def main() -> int:
         "prompt_hash": sorted({c["prompt_hash"] for c in judged if c["prompt_hash"]}),   # 한 실행 안에서는 1개여야 정상
         "status_counts": dict(Counter(c["status"] for c in calls)),
         "gold_diff": args.gold_diff, "signals": list(signals), "min_similarity": args.min_similarity,
-        "chunk_tokens": split.CHUNK_TOKENS, "per_team": related_paragraphs.PER_TEAM, "text_chars": "전체" if related_paragraphs.TEXT_CHARS == sys.maxsize else related_paragraphs.TEXT_CHARS,
+        # 5단계 새 재료 (켠 것만). 재료마다 프롬프트 해시가 다르다 (재료 해석 문장)
+        "materials": list(materials.names()),
+        "chunk_tokens": split.CHUNK_TOKENS, "per_team": related_paragraphs.PER_TEAM, "per_query": related_paragraphs.PER_QUERY, "text_chars": "전체" if related_paragraphs.TEXT_CHARS == sys.maxsize else related_paragraphs.TEXT_CHARS,
         "signal_report": report, "repeat": args.repeat, "sets": args.sets, "scenarios": len(problems),
         "input_errors": input_errors,
         "unlabeled_pairs": len(judged_pairs - labeled_pairs),

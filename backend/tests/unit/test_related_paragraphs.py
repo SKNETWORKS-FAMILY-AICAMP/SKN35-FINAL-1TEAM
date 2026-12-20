@@ -32,7 +32,7 @@ def test_signals_are_grouped_by_team_and_failures_do_not_raise(monkeypatch):
     ))
     assert (paragraph.location, paragraph.text, paragraph.score) == ("3. 상세 > IF-021", "항목명: amount | 타입: Long", 0.512)
 
-    async def search(record, vectors, revision):
+    async def search(record, vectors, revision, queries=(), keyword=False):
         assert len(vectors) == 1 and revision == "r"
         return {3: (paragraph,)}
 
@@ -40,7 +40,7 @@ def test_signals_are_grouped_by_team_and_failures_do_not_raise(monkeypatch):
     signals, log = related.related_signals({"project_id": 1}, [_row("SFR-012", "a", "b")])
     assert signals[3].related_paragraphs == (paragraph,) and log["paragraphs"] == 1
 
-    async def broken(record, vectors, revision):
+    async def broken(record, vectors, revision, queries=(), keyword=False):
         raise ConnectionError("db down")
 
     monkeypatch.setattr(related, "_search", broken)
