@@ -21,6 +21,7 @@ judge_impact(analysis_id)      "impact.judge"       ~40초 (팀 문서 읽기 + 
 이번 제출의 임베딩을 기다릴 필요는 없다. 둘 다 실패하면 그 재료 없이 판정한다 (log["references"]·log["related"]에 이유).
 팀 문서는 한 번만 읽어(_load_team_documents) 목차·공유 ID·참조 경로에 같이 쓴다.
 재료 7(과거 기록)은 아직 없다.
+5단계 새 재료(4-2ⓐ~4-7)는 judge/materials.ENABLED에서 켠 것만 worker/judge_materials.py가 모은다. 기본값은 모두 꺼짐(v_base).
 
 실패 처리:
     판정 실패·키 없음·변경 행을 못 만듦 → teamsError("failed"·"not_configured")를 남기고, 후보 팀은 모두
@@ -63,6 +64,7 @@ from app.core.document_workflow import (
 )
 from app.core.enums import AnalysisStatus
 from app.core.redis_keys import analysis_key
+from app.intelligence.judge import materials
 from app.intelligence.judge.inputs import (
     EntityRef,
     Team,
@@ -85,6 +87,7 @@ from app.worker.analysis_state import (
     update_record,
 )
 from app.worker.celery_app import celery_app
+from app.worker.judge_materials import material_signals
 from app.worker.parsed_cache import SourceFile, get_prepared
 from app.worker.past_decisions import past_signals
 from app.worker.reference_signals import reference_signals
@@ -198,9 +201,14 @@ def merge_signals(
     signals: dict[int, TeamSignals], paths: dict[int, tuple[str, ...]],
 ) -> dict[int, TeamSignals]:
     """관련 문단(재료 6)에 참조 경로(재료 5)를 더한다. 한쪽만 있는 팀도 넣는다."""
+    return add_signal_fields(signals, {team_id: {"reference_path": path} for team_id, path in paths.items()})
+
+
+def add_signal_fields(signals: dict[int, TeamSignals], fields: dict[int, dict]) -> dict[int, TeamSignals]:
+    """팀 ID → TeamSignals 필드 값을 더한다 (참조 경로, 5단계 새 재료). 한쪽에만 있는 팀도 넣는다."""
     merged = dict(signals)
-    for team_id, path in paths.items():
-        merged[team_id] = replace(merged.get(team_id, TeamSignals()), reference_path=path)
+    for team_id, values in fields.items():
+        merged[team_id] = replace(merged.get(team_id, TeamSignals()), **values)
     return merged
 
 
@@ -225,10 +233,11 @@ def _rows(record: dict) -> list[dict]:
 
 def _judge(
     info: dict, rows: list[dict], client: openai.OpenAI, signals: dict[int, TeamSignals] | None = None,
-    loaded: list[tuple[dict, ParsedDocument]] | None = None,
+    loaded: list[tuple[dict, ParsedDocument]] | None = None, enabled: materials.Materials = materials.OFF,
 ) -> tuple[list[dict], dict]:
     """signals: 팀 ID → 재료 5~7 (참조 경로·관련 문단). 없으면 목차·공유 ID로만 판정한다.
-    loaded: 이미 읽은 팀 문서 (_load_team_documents). 없으면 여기서 읽는다."""
+    loaded: 이미 읽은 팀 문서 (_load_team_documents). 없으면 여기서 읽는다.
+    enabled: 5단계 새 재료 중 켠 것. 문제지 칸과 프롬프트 문장을 같은 값으로 맞춘다."""
     documents = _team_documents(info, loaded)
     teams = {
         team["team_id"]: Team(
@@ -252,12 +261,14 @@ def _judge(
             teams=teams.values(),
             document_team_private=bool(info.get("document_team_private")),
             signals=signals,
+            materials=enabled,
         )
 
     model = model_name()
     effort = reasoning_effort("LLM_JUDGE_REASONING_EFFORT")
     # 문제지가 상한(16k 토큰, judge/split.CHUNK_TOKENS)을 넘으면 나눠서 동시에 판정하고 합친다. 수정본은 거의 1조각 = judge() 한 번 (judge/split.py)
-    result = judge_plan(plan_chunks(rows, build), client=with_reasoning(client, model, effort), model=model)
+    result = judge_plan(plan_chunks(rows, build), client=with_reasoning(client, model, effort), model=model,
+                        materials=enabled)
     impact_teams = [
         {
             "name": teams[item.team_id].name,
@@ -496,7 +507,13 @@ def _judge_impact(self, analysis_id: int, record: dict, store) -> str:
                 else reference_signals(record, info, loaded)
             )
             signals = merge_signals(signals, paths)
-            impact_teams, log["judge"] = _judge(info, rows, client, signals, loaded)
+            # 5단계 새 재료: 켠 것만 (기본값 모두 꺼짐 → 아무것도 하지 않는다). 한 작업 안에서는 같은 값을 쓴다
+            enabled = materials.ENABLED
+            rows, extra, materials_log = material_signals(record, info, rows, loaded, enabled)
+            if materials_log:
+                log["materials"] = materials_log
+            signals = add_signal_fields(signals, extra)
+            impact_teams, log["judge"] = _judge(info, rows, client, signals, loaded, enabled)
             teams_error = None
         except openai.APITimeoutError as exc:
             logger.warning("영향 팀 판정 응답 시간 초과: analysis_id=%s", analysis_id)

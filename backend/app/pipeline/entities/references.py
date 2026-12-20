@@ -104,3 +104,25 @@ def team_reference_paths(
         if reachable:
             by_team[team_id] = paths[reachable[0][1]]
     return by_team
+
+
+def team_followed_documents(
+    graph: ReferenceGraph,
+    changed_document: str,
+    team_documents: Mapping[int, Iterable[str]],
+    *,
+    skip: Collection[str] = (),
+) -> dict[int, tuple[str, ...]]:
+    """팀 ID → 바뀐 문서가 바로 참조하는(따르는) 그 팀 문서들. 판정 재료 4-7 문서 상하위 관계 (테스트계획 5단계).
+
+    참조 경로(reference_paths)와 방향이 반대다: 경로는 '바뀐 문서를 참조하는 문서'(바뀐 문서에 기대는 문서)를 찾고,
+    여기서는 '바뀐 문서가 참조하는 문서'(바뀐 문서가 기대는 상위 문서)를 찾는다.
+        예) 새 테스트케이스가 SFR-012를 언급하고 요구사항정의서가 SFR-012를 정의 → 테스트케이스는 요구사항정의서를 따르는 하위 산출물
+    거리 1(바로 참조)만 본다. skip('팀 내부' 문서)은 넣지 않는다. 그런 문서가 없는 팀은 빠진다.
+    """
+    followed = {document for document, referrers in graph.items() if changed_document in referrers} - set(skip)
+    by_team = {}
+    for team_id, documents in team_documents.items():
+        if names := tuple(sorted(followed.intersection(documents))):
+            by_team[team_id] = names
+    return by_team

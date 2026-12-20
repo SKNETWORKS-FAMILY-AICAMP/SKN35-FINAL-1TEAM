@@ -9,10 +9,17 @@
     → 청크·모델·고르는 규칙이 운영과 같아야 실험이 서비스와 같은 재료를 잰다 (테스트계획 3장 재료 5·6).
 
 신호 확인(signal_report): LLM 없이 참조 거리·유사도 구간별로 '영향 있음' 비율을 본다 (0단계 10·15번).
+
+5단계 새 재료 (테스트계획 5단계 ③)
+    4-2ⓐ 키워드 섞기: related_signals(keyword=True). 운영 search_chunks(query_text=…)와 같은 순서로 고른다
+         벡터 후보 20(numpy) + 키워드(BM25) 후보 20(로컬 DB의 ParadeDB Lindera, keyword_scores) → 운영 fusion.fuse_rankings(가중 RRF)로 합침 → 질문마다 PER_QUERY개
+         → 운영 top_paragraphs(keyword=True)로 고른다 (문턱 유지 + 키워드 예외)
+    4-7 문서 상하위 관계: followed_signals. 운영 references.team_followed_documents와 같은 함수
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -20,13 +27,15 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
+import asyncpg
 import numpy as np
 
 from app.core.config import settings
 from app.intelligence.embedding.factory import get_embedder, model_revision
-from app.intelligence.judge.inputs import TeamSignals
-from app.intelligence.retrieval.hybrid_search import ChunkHit
+from app.intelligence.retrieval.fusion import fuse_rankings
+from app.intelligence.retrieval.hybrid_search import HYBRID_CANDIDATES, ChunkHit
 from app.pipeline.analyze import (
     chunking_fingerprint,
     parse_stored_document,
@@ -42,13 +51,14 @@ from app.pipeline.entities.references import (
     build_reference_graph,
     hub_documents,
     reference_paths,
+    team_followed_documents,
     team_reference_paths,
 )
 from app.pipeline.models import Entity
+from app.worker import related_paragraphs
 from app.worker.parsed_cache import file_sha256, signature_id
 from app.worker.related_paragraphs import (
     MIN_SIMILARITY,
-    PER_QUERY,
     change_queries,
     top_paragraphs,
 )
@@ -76,6 +86,17 @@ def reference_signals(
     hubs = hub_documents(graph, hub_min_references) if hub_min_references else set()
     paths = reference_paths(graph, changed_document, skip=set(private_documents), no_transit=hubs)
     return team_reference_paths(paths, team_documents)
+
+
+def followed_signals(
+    entities_by_document: Mapping[str, Iterable[Entity]],
+    changed_document: str,
+    team_documents: Mapping[int, Iterable[str]],
+    private_documents: Iterable[str] = (),
+) -> dict[int, tuple[str, ...]]:
+    """팀 ID → 바뀐 문서가 바로 참조하는(따르는) 그 팀 문서들. 재료 4-7 문서 상하위 관계 (운영 reference_signals.followed_signals)."""
+    graph = build_reference_graph(entities_by_document)
+    return team_followed_documents(graph, changed_document, team_documents, skip=set(private_documents))
 
 
 # ───────────── 재료 6: 유사 문단 ─────────────
@@ -162,55 +183,134 @@ def related_signals(
     team_documents: Mapping[int, Iterable[IndexedDocument]],
     embeddings: EmbeddingCache,
     min_similarity: float = MIN_SIMILARITY,
+    *,
+    keyword: bool = False,
 ) -> dict[int, tuple]:
     """팀 ID → 관련 문단 (RelatedParagraph 튜플). 운영 worker/related_paragraphs.related_signals의 DB 없는 판.
 
     team_documents: 팀마다 그 팀 HEAD 문서들 (바뀐 문서와 '팀 내부' 문서는 빼고 넘긴다. 운영도 검색에서부터 뺀다:
                     검색 뒤에 거르면 팀당 문단 자리를 팀 내부 문서가 차지했다가 빠진다)
+    keyword:        4-2ⓐ 키워드 섞기 (운영 judge/materials.ENABLED.keyword와 같은 동작). 꺼지면 v_base와 같은 벡터 검색
     """
     queries = change_queries(rows)
     if not queries:
         return {}
     query_matrix = np.stack([embeddings.embed_query(query) for query in queries])   # (질문 수, 차원)
+    team_documents = {
+        team_id: [doc for doc in documents if len(doc.texts)] for team_id, documents in team_documents.items()
+    }
+    if keyword:
+        # 운영 BM25 색인은 프로젝트 전체 청크라 단어 희소도(IDF)를 모든 팀 문서로 센다.
+        # 청크를 팀 순서대로 한 줄로 이어 점수를 매기고, 팀마다 자기 구간(offsets)만 잘라 쓴다
+        texts = [text for documents in team_documents.values() for doc in documents for text in doc.texts]
+        bm25_by_query = keyword_scores(texts, queries)
+        offsets, total = {}, 0
+        for team_id, documents in team_documents.items():
+            offsets[team_id] = total
+            total += sum(len(doc.texts) for doc in documents)
 
     by_team = {}
     for team_id, documents in team_documents.items():
-        documents = [doc for doc in documents if len(doc.texts)]
         if not documents:
             continue
-        # 팀 문서의 청크를 한 줄로 이어 붙인다. owners[i] = i번째 청크가 몇 번째 문서 것인지
-        chunk_matrix = np.concatenate([doc.vectors for doc in documents])               # (청크 수, 차원)
-        owners = np.repeat(np.arange(len(documents)), [len(doc.texts) for doc in documents])
-        starts = np.cumsum([0] + [len(doc.texts) for doc in documents])
-        similarity = chunk_matrix @ query_matrix.T                                       # (청크 수, 질문 수)
-
-        # 운영처럼 '질문마다 가까운 PER_QUERY개'를 먼저 뽑고, 문턱·중복 제거·팀당 개수는 top_paragraphs에 맡긴다
+        chunks = _TeamChunks(documents)
+        similarity = chunks.matrix @ query_matrix.T                                      # (청크 수, 질문 수)
+        hit = chunks.hit
         hits = []
-        for column in similarity.T:
-            for row in np.argsort(-column)[:PER_QUERY]:
-                doc = documents[owners[row]]
-                index = int(row - starts[owners[row]])   # 그 문서 안에서 몇 번째 청크인지
-                hits.append(ChunkHit(
-                    chunk_id=int(row),   # 팀 안에서만 겹치지 않으면 된다 (같은 청크를 한 번만 남기는 데 쓴다)
-                    document_id=0, version_id=0, document_name=doc.name, chunk_idx=index,
-                    heading=doc.headings[index] or None, text=doc.texts[index],
-                    metadata=[{"location": doc.locations[index]}] if doc.locations else [],
-                    similarity=float(column[row]),
-                ))
-        if paragraphs := top_paragraphs(hits, min_similarity):
+        if not keyword:
+            # 운영처럼 '질문마다 가까운 PER_QUERY개'(eval_judge --per-query로 바꿀 수 있어 부를 때마다 모듈 값을 읽는다)를 먼저 뽑고, 문턱·중복 제거·팀당 개수는 top_paragraphs에 맡긴다
+            for column in similarity.T:
+                hits.extend(hit(int(row), column) for row in np.argsort(-column)[:related_paragraphs.PER_QUERY])
+        else:
+            team = slice(offsets[team_id], offsets[team_id] + len(chunks.owners))
+            for column, bm25 in zip(similarity.T, bm25_by_query, strict=True):
+                hits.extend(_hybrid_hits(column, bm25[team], hit))
+        if paragraphs := top_paragraphs(hits, min_similarity, keyword=keyword):
             by_team[team_id] = paragraphs
     return by_team
 
 
-def merge_signals(
-    paths: Mapping[int, tuple[str, ...]],
-    paragraphs: Mapping[int, tuple],
-) -> dict[int, TeamSignals]:
-    """재료 5·6을 팀별 TeamSignals 하나로 합친다. 한쪽만 있는 팀도 넣는다."""
-    return {
-        team_id: TeamSignals(reference_path=paths.get(team_id, ()), related_paragraphs=paragraphs.get(team_id, ()))
-        for team_id in set(paths) | set(paragraphs)
-    }
+class _TeamChunks:
+    """한 팀 문서들의 청크를 한 줄로 이어 붙인 것. 줄 번호(row) → ChunkHit."""
+
+    def __init__(self, documents: list[IndexedDocument]) -> None:
+        self.documents = documents
+        self.matrix = np.concatenate([doc.vectors for doc in documents])                    # (청크 수, 차원)
+        self.owners = np.repeat(np.arange(len(documents)), [len(doc.texts) for doc in documents])   # 줄 → 문서 번호
+        self.starts = np.cumsum([0] + [len(doc.texts) for doc in documents])                # 문서마다 첫 줄
+
+    def hit(self, row: int, column: np.ndarray, **extra) -> ChunkHit:
+        """row번째 청크의 검색 결과. column: 질문 하나에 대한 유사도. extra: 키워드 섞기의 hybrid_score·keyword_rank."""
+        doc = self.documents[self.owners[row]]
+        index = int(row - self.starts[self.owners[row]])   # 그 문서 안에서 몇 번째 청크인지
+        return ChunkHit(
+            chunk_id=int(row),   # 팀 안에서만 겹치지 않으면 된다 (같은 청크를 한 번만 남기는 데 쓴다)
+            document_id=0, version_id=0, document_name=doc.name, chunk_idx=index,
+            heading=doc.headings[index] or None, text=doc.texts[index],
+            metadata=[{"location": doc.locations[index]}] if doc.locations else [],
+            similarity=float(column[row]), **extra,
+        )
+
+
+def _hybrid_hits(similarity: np.ndarray, bm25: np.ndarray, hit) -> list[ChunkHit]:
+    """질문 하나의 팀 청크 점수 → 운영 search_chunks(query_text=…, limit=PER_QUERY)와 같은 순서의 결과.
+
+    벡터 가까운 순 HYBRID_CANDIDATES개와 BM25 높은 순(점수 > 0, 질문 단어가 하나라도 있는 청크) 같은 수를 운영 fuse_rankings로 합친다.
+    """
+    vector_rows = [SimpleNamespace(chunk_id=int(row), version_number=None)
+                   for row in np.argsort(-similarity, kind="stable")[:HYBRID_CANDIDATES]]
+    keyword_order = [int(row) for row in np.argsort(-bm25, kind="stable") if bm25[row] > 0][:HYBRID_CANDIDATES]
+    keyword_rows = [SimpleNamespace(chunk_id=row, version_number=None) for row in keyword_order]
+    fused, _, scores = fuse_rankings(vector_rows, keyword_rows, scope="head", candidates=HYBRID_CANDIDATES)
+    ranks = {row: rank for rank, row in enumerate(keyword_order, 1)}
+    return [hit(row.chunk_id, similarity, hybrid_score=scores[row.chunk_id], keyword_rank=ranks.get(row.chunk_id))
+            for row in fused[:related_paragraphs.PER_QUERY]]
+
+
+# ───────────── 4-2ⓐ 키워드 검색 (BM25, 운영과 같은 ParadeDB Lindera) ─────────────
+
+# 운영 색인(docker/postgres/migrations/04_hybrid_search.sql)과 같은 분석기. 검색은 운영 retrieval/keyword.py와 같은 ||| 와 pdb.score
+_KEYWORD_SQL = (
+    "CREATE EXTENSION IF NOT EXISTS pg_search",
+    "CREATE TEMP TABLE judge_keyword_chunks (chunk_id int PRIMARY KEY, body text NOT NULL)",
+    "CREATE INDEX ON judge_keyword_chunks USING paradedb (chunk_id, (body::pdb.lindera('korean')))",
+)
+_KEYWORD_SEARCH = "SELECT chunk_id, pdb.score(chunk_id) FROM judge_keyword_chunks WHERE body ||| $1"
+
+
+def keyword_scores(texts: list[str], queries: list[str]) -> list[np.ndarray]:
+    """질문마다 청크 BM25 점수 (질문 단어가 하나도 없는 청크는 0). 줄 순서는 texts와 같다.
+
+    로컬 DB(.env의 POSTGRES_*, docker compose의 postgres)에 임시 표를 만들어 색인·검색하고 롤백한다 → DB에 아무것도 남지 않는다.
+    DB가 꺼져 있으면 연결 오류가 난다 (루트에서 docker compose up -d postgres).
+    """
+    if not texts or not queries:
+        return [np.zeros(len(texts)) for _ in queries]
+    return asyncio.run(_keyword_scores(texts, queries))
+
+
+async def _keyword_scores(texts: list[str], queries: list[str]) -> list[np.ndarray]:
+    conn = await asyncpg.connect(
+        host=settings.POSTGRES_HOST, port=settings.POSTGRES_PORT, user=settings.POSTGRES_USER,
+        password=settings.POSTGRES_PASSWORD, database=settings.POSTGRES_DB,
+    )
+    transaction = conn.transaction()
+    await transaction.start()
+    try:
+        await conn.execute(_KEYWORD_SQL[0])
+        await conn.execute(_KEYWORD_SQL[1])
+        await conn.copy_records_to_table("judge_keyword_chunks", records=list(enumerate(texts)))
+        await conn.execute(_KEYWORD_SQL[2])   # 넣은 뒤 색인한다 (운영처럼 단어 희소도는 표 전체로 센다)
+        result = []
+        for query in queries:
+            scores = np.zeros(len(texts))
+            for chunk_id, score in await conn.fetch(_KEYWORD_SEARCH, query):
+                scores[chunk_id] = score
+            result.append(scores)
+        return result
+    finally:
+        await transaction.rollback()
+        await conn.close()
 
 
 # ───────────── 신호 확인 (0단계 10·15번, LLM 없음) ─────────────

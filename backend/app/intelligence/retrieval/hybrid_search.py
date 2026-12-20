@@ -63,6 +63,9 @@ class ChunkHit:
     hybrid_score: float | None = None
     rerank_score: float | None = None
     rrf_rank: int | None = None
+    # query_text로 키워드(BM25)를 섞었을 때만: 키워드 후보 안의 순위(1부터). 키워드로 안 걸렸으면 None.
+    # 판정 재료 6(worker/related_paragraphs)이 '벡터 문턱 아래여도 키워드로 걸린 문단'을 고를 때 쓴다 (5단계 4-2ⓐ)
+    keyword_rank: int | None = None
 
 
 async def search_chunks(
@@ -146,6 +149,7 @@ async def search_chunks(
     fetch = candidates if scope == "head" else candidates * HISTORY_OVERFETCH
     vector_rows = await search_vector(db, query, distance, fetch)
     scores = {}
+    keyword_ranks: dict[int, int] = {}
     if query_text:
         keyword_rows = await search_keyword(db, query, query_text, fetch)
 
@@ -162,6 +166,7 @@ async def search_chunks(
         rows, versions, scores = fuse_rankings(
             vector_rows, keyword_rows, scope=scope, candidates=candidates,
         )
+        keyword_ranks = {row.chunk_id: rank for rank, row in enumerate(keyword_rows[:candidates], 1)}
     elif scope == "approved":
         rows, versions = latest_per_text(vector_rows)
     else:
@@ -174,6 +179,7 @@ async def search_chunks(
             version_number=row.version_number, is_head=bool(row.is_head),
             same_text_versions=versions.get((row.document_id, row.text_hash), ()),
             hybrid_score=scores.get(row.chunk_id),
+            keyword_rank=keyword_ranks.get(row.chunk_id),
         )
         for row in rows[:limit]
     ]
