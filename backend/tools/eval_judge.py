@@ -56,6 +56,13 @@
     --schedule       4-4 다른 문서의 일정
     --assignment     4-5 담당 팀 (화면설계서 '담당 개발팀' 등)
     --alert-history  4-6 알림 이력 (실제 변경만 의미가 있다: 앞선 실제 변경의 라벨을 이력으로 쓴다)
+
+재료 7 과거 기록 (--past-from, 테스트계획 14장 'A·B 확인 실험')
+    --past-from <결과 폴더…>  기록 없이 돌린 판정 결과에서 다수결이 라벨과 다른 쌍을 '사람이 고친 기록'으로 만든다
+             (놓침 → 추가, 과잉 → 제외). 변경마다 자기보다 앞선 기록만 넣는다:
+             실제 변경은 요청일 순(같은 날은 못 본 것으로), 시나리오(기존·보강)는 번호 순(한 칸 = 1일로 계산, 실제 시간 아님).
+             고르기는 운영과 같다: 바뀐 행과 기록 문장의 임베딩 유사도 × 시간 가중치, 팀마다 상위 5개 (pick_past_decisions).
+             고른 기록은 결과 폴더의 past.jsonl에 남는다
     --hierarchy      4-7 문서 상하위 관계
     재료를 만드는 규칙은 운영과 같은 함수(app/intelligence/judge/materials.py)다. 운영 스위치는 materials.ENABLED
 
@@ -78,11 +85,12 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from functools import partial
 from pathlib import Path
 
+import numpy as np
 import openpyxl
 from judge_signals import (
     EmbeddingCache,
@@ -93,12 +101,15 @@ from judge_signals import (
 )
 
 from app.core.config import settings
+from app.core.document_workflow import format_change_text
 from app.intelligence.judge import split
 from app.intelligence.judge.inputs import (
+    PastDecision,
     Team,
     TeamDocument,
     TeamSignals,
     build_judge_input,
+    pick_past_decisions,
 )
 from app.intelligence.judge.materials import (
     OFF,
@@ -127,7 +138,8 @@ from app.pipeline.diff.minor import MinorCheck
 from app.pipeline.entities.extract import extract_entities
 from app.worker import related_paragraphs
 from app.worker.parsed_cache import file_sha256, signature_id
-from app.worker.related_paragraphs import MIN_SIMILARITY
+from app.worker.past_decisions import best_similarity
+from app.worker.related_paragraphs import MIN_SIMILARITY, change_queries
 from app.worker.tasks.documents import new_document_rows
 from app.worker.tasks.impact import (
     entity_refs,
@@ -746,7 +758,7 @@ def build_problem(
     data: Dataset, parsed: Parsed, scenario: Scenario, *, gold_diff: bool,
     signals: tuple[str, ...] = (), embeddings: EmbeddingCache | None = None,
     min_similarity: float = MIN_SIMILARITY, hub_min_references: int | None = None,
-    materials: Materials = OFF,
+    materials: Materials = OFF, past: list[PastRecord] | None = None, past_log: list[dict] | None = None,
 ) -> tuple[dict, dict[int, Team], Plan]:
     """(문제지 전체, 팀, 조각 계획). 문제지 전체는 규칙 기준선·대상 검증·신호 확인에, 조각 계획은 LLM 판정에 쓴다.
 
@@ -771,7 +783,7 @@ def build_problem(
         build_judge_input,
         document_name=scenario.document, owner_team=owner, teams=list(teams.values()),
         signals=team_signals(parsed, scenario, shown, teams, rows, signals, embeddings, min_similarity,
-                             hub_min_references, materials, data),
+                             hub_min_references, materials, data, past, past_log),
         document_team_private=data.heads[scenario.document].private,
         materials=materials,
     )
@@ -783,6 +795,7 @@ def team_signals(
     rows: list[dict], signals: tuple[str, ...], embeddings: EmbeddingCache | None,
     min_similarity: float = MIN_SIMILARITY, hub_min_references: int | None = None,
     materials: Materials = OFF, data: Dataset | None = None,
+    past: list[PastRecord] | None = None, past_log: list[dict] | None = None,
 ) -> dict[int, TeamSignals]:
     """--signals로 고른 재료 5·6과 5단계 새 재료(materials)를 팀별로 만든다. 고르지 않은 재료는 빈 값."""
     fields: dict[int, dict] = defaultdict(dict)   # 팀 ID → TeamSignals 필드 값
@@ -832,6 +845,8 @@ def team_signals(
         put("assigned_items", assigned_items(rows, documents, {tid: team.name for tid, team in teams.items()}))
     if materials.alert_history and data is not None:
         put("alert_history", alert_history(rows, earlier_changes(data, scenario, teams)))
+    if past is not None:   # 재료 7 (--past-from): 이 변경보다 앞선 기록만 들어온다
+        put("past_decisions", past_signals(rows, teams, past, embeddings, past_log))
     return {team_id: TeamSignals(**values) for team_id, values in fields.items()}
 
 
@@ -867,6 +882,112 @@ def earlier_changes(data: Dataset, scenario: Scenario, teams: dict[int, Team]) -
         alerted = {team_ids[name]: label.affected for name, label in other.labels.items() if name in team_ids}
         history.append(past_change(other.document, other.gold_rows, (now - then).days, alerted, team_ids.get(other.owner_team)))
     return history
+
+
+# ───────────── 재료 7 과거 기록 (테스트계획 14장 'A·B 확인 실험') ─────────────
+
+PAST_CHANGE_CHARS = 200   # 운영 documents/submission_service.CHANGE_TEXT_CHARS와 같다
+
+
+@dataclass(frozen=True)
+class PastRecord:
+    """기록 없이 돌린 판정에서 다수결이 라벨과 달랐던 쌍 = 사람이 고친 기록. days_ago는 쓸 때 다시 센다."""
+    scenario: str
+    team: str
+    decision: PastDecision
+
+
+def load_past_records(run_dirs: list[Path], data: Dataset, excluded: set[str]) -> dict[str, list[PastRecord]]:
+    """변경 ID → 그 변경에서 생긴 기록. 놓침 → '추가', 과잉 → '제외'.
+
+    변경 문장은 운영과 같다: 판정이 근거로 든 첫 행, 근거가 없으면('추가'는 AI가 '없음'이라 비어 있다) 첫 변경 행 (200자).
+    """
+    by_id = {s.id: s for s in data.scenarios}
+    team_names = {t.team_id: t.name for t in data.teams}
+    votes: dict[tuple[str, str], list[bool]] = defaultdict(list)
+    labels: dict[tuple[str, str], bool] = {}
+    cited: dict[tuple[str, str], list[int]] = {}
+    for run in run_dirs:
+        for line in (run / "pairs.jsonl").read_text(encoding="utf-8").splitlines():
+            pair = json.loads(line)
+            key = (pair["scenario"], pair["team"])
+            votes[key].append(pair["pred"])
+            labels[key] = pair["label"]
+        for line in (run / "calls.jsonl").read_text(encoding="utf-8").splitlines():
+            call = json.loads(line)
+            for output in call.get("raw_outputs") or []:
+                for team in output.get("teams", []):
+                    key = (call["scenario"], team_names.get(team["team_id"], ""))
+                    if team.get("affected") and (nos := (team.get("evidence") or {}).get("change_nos")):
+                        cited.setdefault(key, nos)
+    records: dict[str, list[PastRecord]] = defaultdict(list)
+    for (scenario_id, team), preds in sorted(votes.items()):
+        majority = sum(preds) * 2 > len(preds)
+        scenario = by_id.get(scenario_id)
+        if scenario is None or team in excluded or majority == labels[(scenario_id, team)]:
+            continue
+        rows = [row for row in scenario.gold_rows if not row.get("노이즈")]
+        numbers = [no for no in cited.get((scenario_id, team), []) if 1 <= no <= len(rows)] if majority else []
+        source = rows[numbers[0] - 1] if numbers else (rows[0] if rows else None)
+        if source is None:
+            continue
+        change = format_change_text(*(str(source.get(k) or "") for k in ("위치", "항목", "이전 값", "이후 값")))
+        action = "제외" if majority else "추가"
+        records[scenario_id].append(PastRecord(scenario_id, team, PastDecision(
+            scenario.document, change.strip()[:PAST_CHANGE_CHARS], action, "승인권자", 0)))
+    return records
+
+
+def earlier_records(data: Dataset, scenario: Scenario, records: dict[str, list[PastRecord]]) -> list[PastRecord]:
+    """이 변경보다 앞선 변경의 기록 (days_ago를 채워서).
+
+    실제 변경: 요청일이 앞선 실제 변경만 (같은 날은 순서를 몰라 못 본 것으로, 4-6 알림 이력과 같은 규칙).
+    시나리오(기존·보강): 번호 순서로 앞선 시나리오만, 한 칸 = 1일. 번호 순서는 실제 시간이 아니다 (14장).
+    """
+    if scenario.set == REAL:
+        if not scenario.as_of:
+            return []
+        now = date.fromisoformat(scenario.as_of[:10])
+        earlier = [(other, (now - date.fromisoformat(other.as_of[:10])).days) for other in data.scenarios
+                   if other.set == REAL and other.as_of and date.fromisoformat(other.as_of[:10]) < now]
+    elif scenario.set in (BASE, SUPPLEMENTED):
+        stream = [s for s in data.scenarios if s.set in (BASE, SUPPLEMENTED)]
+        here = next(i for i, s in enumerate(stream) if s.id == scenario.id)
+        earlier = [(other, here - i) for i, other in enumerate(stream[:here])]
+    else:
+        return []
+    return [replace(record, decision=replace(record.decision, days_ago=days))
+            for other, days in earlier for record in records.get(other.id, [])]
+
+
+def past_signals(
+    rows: list[dict], teams: dict[int, Team], earlier: list[PastRecord], embeddings: EmbeddingCache,
+    log: list[dict] | None = None,
+) -> dict[int, tuple[PastDecision, ...]]:
+    """팀 ID → 고른 기록. 운영 worker/past_decisions와 같은 고르기: 팀마다 그 팀 기록 안에서
+    유사도(이번 바뀐 행들과 기록 문장의 코사인 중 최댓값) × 0.5^(경과일/30), 상위 5개."""
+    queries = change_queries(rows)
+    if not earlier or not queries:
+        return {}
+    current = np.stack([embeddings.embed_query(query) for query in queries])
+    vectors: dict[str, np.ndarray] = {}
+    by_team: dict[int, list[tuple[PastDecision, float]]] = defaultdict(list)
+    team_ids = {team.name: tid for tid, team in teams.items()}
+    for record in earlier:
+        tid = team_ids.get(record.team)
+        if tid is None:
+            continue
+        text = record.decision.change
+        if text not in vectors:
+            vectors[text] = embeddings.embed_query(text)
+        by_team[tid].append((record.decision, best_similarity(current, vectors[text].tolist())))
+    picked = {tid: pick_past_decisions(items) for tid, items in by_team.items()}
+    if log is not None:
+        for tid, items in by_team.items():
+            score = {id(decision): similarity for decision, similarity in items}
+            log.append({"team": teams[tid].name, "candidates": len(items), "picked": [
+                {**asdict(d), "similarity": round(score[id(d)], 3)} for d in picked[tid]]})
+    return picked
 
 
 def submitted_entities(parsed: Parsed, scenario: Scenario) -> tuple:
@@ -1118,6 +1239,8 @@ def main() -> int:
     ap.add_argument("--hierarchy", action="store_true", help="4-7 바뀐 문서가 참조하는(따르는) 팀 문서")
     ap.add_argument("--rule", nargs="*", default=[], choices=["schedule", "named", "maybe"],
                     help="프롬프트 조정 ①②③ 판정 기준 문장 (④·⑤는 --alert-history·--hierarchy를 켜면 붙음)")
+    ap.add_argument("--past-from", nargs="+", type=Path, default=None, metavar="RUN",
+                    help="재료 7 과거 기록: 기록 없이 돌린 결과 폴더(eval_runs/…)에서 기록을 만든다 (14장). --signals related 필요")
     ap.add_argument("--label", default="", help="결과 폴더 이름에 붙일 말")
     args = ap.parse_args()
     materials = Materials(keyword=args.keyword, context=args.context, schedule=args.schedule,
@@ -1125,6 +1248,8 @@ def main() -> int:
                           **{f"rule_{name}": True for name in args.rule})
     if args.keyword and RELATED not in args.signals:
         ap.error("--keyword는 유사 문단 재료라 --signals related와 같이 씁니다")
+    if args.past_from and RELATED not in args.signals:
+        ap.error("--past-from은 기록 문장 유사도에 임베딩을 쓰므로 --signals related와 같이 씁니다")
     if args.alert_history and REAL not in args.sets:
         ap.error("--alert-history는 실제 변경에서만 이력이 생깁니다 (--sets 실제)")
     # 운영 파일은 고치지 않고 이 실행에서만 바꾼다 (top_paragraphs·_paragraph가 부를 때마다 모듈 값을 읽는다)
@@ -1164,12 +1289,21 @@ def main() -> int:
     scenarios = [s for s in scenarios if not data.heads[s.document].private]
     minor: list[tuple[Scenario, str]] = []   # (변경, 경미 사유)
     excluded = {t.name for t in data.teams if t.judge_excluded}
+    records = load_past_records(args.past_from, data, excluded) if args.past_from else None
+    past_logs: dict[str, list[dict]] = {}   # 변경 ID → 팀마다 후보 수·고른 기록 (past.jsonl)
+    if records is not None:
+        print(f"  과거 기록: {sum(map(len, records.values()))}개"
+              f" (추가 {sum(r.decision.action == '추가' for rs in records.values() for r in rs)},"
+              f" 제외 {sum(r.decision.action == '제외' for rs in records.values() for r in rs)}) ← {[p.name for p in args.past_from]}")
     for s in scenarios:
         try:
+            past = earlier_records(data, s, records) if records is not None else None
+            past_logs[s.id] = []
             problem, teams, plans[s.id] = build_problem(data, parsed, s, gold_diff=args.gold_diff,
                                            signals=signals, embeddings=embeddings,
                                            min_similarity=args.min_similarity,
-                                           hub_min_references=args.hub_min_refs, materials=materials)
+                                           hub_min_references=args.hub_min_refs, materials=materials,
+                                           past=past, past_log=past_logs[s.id])
         except Exception as exc:  # noqa: BLE001 — 한 건이 실패해도 나머지는 평가한다
             status = INJECTION if isinstance(exc, InjectionBlocked) else PARSE_FAIL if isinstance(exc, ParseError) else INPUT_FAIL
             input_errors.append({"scenario": s.id, "status": status, "error": f"{type(exc).__name__}: {exc}"[:300]})
@@ -1209,6 +1343,10 @@ def main() -> int:
     if report:
         print("  신호 확인 (구간별 '영향 있음' 비율, 구간끼리 비슷하면 판정에 도움이 안 되는 재료):\n"
               + json.dumps(report, ensure_ascii=False, indent=2))
+    if records is not None:
+        with_past = [s.id for s, p, _ in problems if any(t.get("past_decisions") for t in p["teams"])]
+        print(f"  과거 기록이 붙은 변경 {len(with_past)}건 / {len(problems)}건,"
+              f" 붙은 팀 칸 {sum(bool(t.get('past_decisions')) for _, p, _ in problems for t in p['teams'])}")
     if args.dry_run:
         return 0 if not input_errors else 1
 
@@ -1237,6 +1375,10 @@ def main() -> int:
     jobs = [(s, p, t, k) for s, p, t in problems for k in range(args.repeat)]
     print(f"  판정 {len(jobs)}번 ({how}, 동시 {args.concurrency}) → {out_dir}")
 
+    if records is not None:   # 변경마다 팀별 후보 수·고른 기록 (14장 '베끼기' 확인용)
+        (out_dir / "past.jsonl").write_text("".join(
+            json.dumps({"scenario": s.id, "teams": past_logs.get(s.id, [])}, ensure_ascii=False) + "\n"
+            for s, _, _ in problems), encoding="utf-8")
     pairs, calls = [], []
     with ThreadPoolExecutor(args.concurrency) as pool, \
             (out_dir / "pairs.jsonl").open("w", encoding="utf-8") as pf, \
@@ -1292,6 +1434,7 @@ def main() -> int:
         "gold_diff": args.gold_diff, "signals": list(signals), "min_similarity": args.min_similarity,
         # 5단계 새 재료 (켠 것만). 재료마다 프롬프트 해시가 다르다 (재료 해석 문장)
         "materials": list(materials.names()),
+        "past_from": [p.name for p in args.past_from] if args.past_from else None,   # 재료 7 과거 기록 (14장)
         "chunk_tokens": split.CHUNK_TOKENS, "per_team": related_paragraphs.PER_TEAM, "per_query": related_paragraphs.PER_QUERY, "text_chars": "전체" if related_paragraphs.TEXT_CHARS == sys.maxsize else related_paragraphs.TEXT_CHARS,
         "signal_report": report, "repeat": args.repeat, "sets": args.sets, "scenarios": len(problems),
         "input_errors": input_errors,
