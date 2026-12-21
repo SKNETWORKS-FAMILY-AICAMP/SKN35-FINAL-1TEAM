@@ -73,27 +73,57 @@ const CAPABILITIES = [
   },
 ]
 
+function copyWithExecCommand(text: string): boolean {
+  const previousFocus = document.activeElement
+  const textarea = document.createElement('textarea')
+  textarea.value = text
+  textarea.readOnly = true
+  textarea.style.position = 'fixed'
+  textarea.style.top = '0'
+  textarea.style.left = '0'
+  textarea.style.opacity = '0'
+  document.body.appendChild(textarea)
+  try {
+    textarea.focus({ preventScroll: true })
+    textarea.select()
+    textarea.setSelectionRange(0, text.length)
+    return document.execCommand('copy')
+  } catch {
+    return false
+  } finally {
+    textarea.remove()
+    if (previousFocus instanceof HTMLElement) previousFocus.focus({ preventScroll: true })
+  }
+}
+
 function CopyButton({ text, label = '복사' }: { text: string; label?: string }) {
-  const [copied, setCopied] = useState(false)
+  const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
   const timer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(timer.current), [])
   return (
     <button
       type="button"
       onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(text)
-          setCopied(true)
-          window.clearTimeout(timer.current)
-          timer.current = window.setTimeout(() => setCopied(false), 1600)
-        } catch {
-          setCopied(false)
+        let copied: boolean
+        // HTTP 환경에서는 Clipboard API가 없으므로 클릭 처리 중 바로 대체 복사를 실행한다.
+        if (window.isSecureContext && navigator.clipboard?.writeText) {
+          try {
+            await navigator.clipboard.writeText(text)
+            copied = true
+          } catch {
+            copied = copyWithExecCommand(text)
+          }
+        } else {
+          copied = copyWithExecCommand(text)
         }
+        setStatus(copied ? 'copied' : 'failed')
+        window.clearTimeout(timer.current)
+        timer.current = window.setTimeout(() => setStatus('idle'), copied ? 1600 : 4000)
       }}
       className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-600/80 px-3 text-small text-foreground-200 transition hover:border-primary-500/40 hover:text-primary-200"
     >
-      <i className={copied ? 'ri-check-line text-accent-400' : 'ri-file-copy-line'} aria-hidden />
-      <span aria-live="polite">{copied ? '복사됨' : label}</span>
+      <i className={status === 'copied' ? 'ri-check-line text-accent-400' : status === 'failed' ? 'ri-error-warning-line text-amber-300' : 'ri-file-copy-line'} aria-hidden />
+      <span aria-live="polite">{status === 'copied' ? '복사됨' : status === 'failed' ? '복사 실패' : label}</span>
     </button>
   )
 }
