@@ -12,6 +12,7 @@ function RouteLoading() {
 }
 
 const router = createBrowserRouter([
+  { path: '/oauth/mcp', lazy: async () => ({ Component: (await import('./pages/McpAuthorizePage')).default }), errorElement: <RouteErrorPage />, HydrateFallback: RouteLoading },
   { path: '/', lazy: async () => ({ Component: (await import('./pages/landing/LandingPage')).default }), errorElement: <RouteErrorPage />, HydrateFallback: RouteLoading },
   { path: '/login', lazy: async () => ({ Component: (await import('./pages/LoginPage')).default }), errorElement: <RouteErrorPage />, HydrateFallback: RouteLoading },
   // 엑셀로 등록된 직원이 초대 메일 링크로 비밀번호를 정하는 화면 (로그인 전)
