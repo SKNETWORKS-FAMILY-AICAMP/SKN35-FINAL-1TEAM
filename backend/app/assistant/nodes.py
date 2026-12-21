@@ -27,6 +27,13 @@ FALLBACK_ANSWER = (
     "HEAD 문서에서 근거를 찾지 못했습니다. 승인된 문서에 없는 내용은 답하지 않습니다. "
     "질문을 문서명이나 요구사항 ID와 함께 다시 적어주세요."
 )
+# 승인 직후: HEAD는 바로 바뀌지만 검색용 임베딩은 워커가 나중에 끝낸다. 그 사이에는 "없다"고 단정하지 않는다
+PREPARING_ANSWER = (
+    "검색할 수 있는 HEAD 문서에서는 근거를 찾지 못했습니다. 다만 최근 승인된 문서({documents})는 아직 검색 준비가 "
+    "끝나지 않아 확인하지 못했어요. 잠시 후 다시 물어봐 주세요. 같은 안내가 계속 나오면 관리자에게 알려 주세요."
+)
+NOT_SEARCHABLE_STATUSES = ("PENDING", "RUNNING", "FAILED")  # core.document_workflow.with_embedding_status
+MAX_PREPARING_NAMES = 3
 OUT_OF_SCOPE_ANSWER = (
     "프로젝트 문서에 관한 질문만 답할 수 있어요. "
     "문서 내용·변경 이력·변경 영향·내 할 일·최신본을 물어보세요."
@@ -90,7 +97,13 @@ _TODO_KIND_KEYWORDS = (
 )
 
 
+# 이미 응답한 알림을 묻는 말 ("작업 필요로 응답한 거", "작업 불필요 누른 변경"). "응답 안 한·응답해야 할"은 아니다
+_RESPONDED = re.compile(r"(?:답|표시|체크|선택)(?:한|했|하신)(?!\s*적\s*(?:이\s*)?없)|누른|눌렀")
+
+
 def rule_todo_kind(question: str) -> str | None:
+    if _RESPONDED.search(question):
+        return "responded"
     for kind, words in _TODO_KIND_KEYWORDS:
         if any(word in question for word in words):
             return kind
@@ -156,6 +169,19 @@ def rule_intent(question: str) -> Intent:
     return "doc_qa"
 
 
+# 변경 내용을 묻는 말 + 팀 영향을 묻는 말이 함께 있는 질문 ("바뀐 거 요약하고 우리 팀 영향 있는지")
+_ASKS_CHANGES = re.compile(
+    r"요약|정리|(?:뭐|뭘|무엇|무슨|어떻게|언제|어디).{0,8}(?:바뀌|바뀐|바꼈|달라|변경)|바뀐\s*(?:내용|점|부분)|변경\s*(?:내용|사항|내역|점)"
+)
+_ASKS_IMPACT = re.compile(
+    r"영향|팀[가-힣]*\s.{0,12}(?:(?:고쳐|수정해|반영해|작업해|확인해|봐|바꿔)야|고칠|작업할|할\s*(?:거|것|일))"
+)
+
+
+def asks_changes_and_impact(question: str) -> bool:
+    return bool(_ASKS_CHANGES.search(question) and _ASKS_IMPACT.search(question))
+
+
 async def _head_document_names(runtime: Runtime[ChatContext]) -> list[str]:
     """사용자가 볼 수 있는 HEAD 문서의 핵심 이름 (LLM 입력·문서 이름 검증용)."""
     async with SessionLocal() as db:
@@ -197,10 +223,19 @@ async def route_intent(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
     }
     standalone = route.standalone_question or question
     clarify = needs_clarification(route.intent, args, question, bool(history))
-    if route.intent == "my_todo" and not args.get("todo_kind") and (kind := rule_todo_kind(standalone)):
-        args["todo_kind"] = kind
+    if route.intent == "my_todo":
+        kind = rule_todo_kind(standalone)
+        # "응답한"은 표현이 분명해 LLM보다 먼저 본다
+        args["todo_kind"] = kind if kind == "responded" else args.get("todo_kind") or kind
+    intent = route.intent
+    hypothetical = intent == "impact" and bool(_HYPOTHETICAL.search(standalone)) and (
+        route.hypothetical or is_hypothetical(standalone))
+    if intent in ("change_history", "impact") and not hypothetical and asks_changes_and_impact(standalone):
+        # 의도를 하나만 고르면 다른 요청이 빠진다: 영향 도구가 변경 내용까지 함께 답한다
+        intent = "impact"
+        args["with_changes"] = True
     return {
-        "intent": route.intent,
+        "intent": intent,
         "tool_args": args,
         "intent_source": source,
         "head_documents": documents,
@@ -208,8 +243,7 @@ async def route_intent(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
         "doc_query": route.doc_query,
         # 조건 표현(~하면·바뀌면)이 있어야 가정형이다. LLM이 놓쳐도 표현이 분명하면 가정형으로 본다
         # ("비밀번호 10자 변경 우리 팀도 작업해야 돼?"는 이미 승인된 변경이라 가정형이 아니다)
-        "hypothetical": route.intent == "impact" and bool(_HYPOTHETICAL.search(standalone))
-        and (route.hypothetical or is_hypothetical(standalone)),
+        "hypothetical": hypothetical,
         "clarify": clarify,
     }
 
@@ -456,7 +490,7 @@ async def db_tools(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
             args.document_name = await _mentioned_document(
                 db, user, context.project_id, asked(state)
             )
-        if state["intent"] == "impact":
+        if state["intent"] in ("impact", "my_todo"):
             args.question = asked(state)  # 질문에 나온 팀("회원·상품팀 영향 있어?")을 판정 기준으로 쓴다
         if state["intent"] == "find_head":
             args.question = asked(state)
@@ -726,18 +760,21 @@ def with_hypothetical_frame(body: str) -> str:
     return f"{HYPOTHETICAL_INTRO}\n{body}\n{HYPOTHETICAL_OUTRO}"
 
 
+def _lead_pattern(lead: str) -> re.Pattern[str]:
+    """판정 문장을 찾는 규칙. LLM이 띄어쓰기나 따옴표 모양('결제' → ‘결제’)을 바꿔 써도 같은 문장으로 본다."""
+    return re.compile(r"\s*".join("['‘’]" if char in "'‘’" else re.escape(char) for char in lead if not char.isspace()))
+
+
 def without_lead(lead: str | None, answer: str) -> str:
     """LLM이 판정 문장을 그대로 다시 썼으면 그 부분을 뺀 본문."""
-    if lead and lead in answer:
-        return answer.replace(lead, "", 1).strip()
-    return answer
+    return _lead_pattern(lead).sub("", answer, count=1).strip() if lead else answer
 
 
 def with_lead(lead: str | None, answer: str) -> str:
     """판정 문장(코드)을 답 첫 문장으로 고정한다. LLM이 같은 문장을 이미 썼으면 다시 붙이지 않는다."""
     if not lead:
         return answer
-    if re.sub(r"\s+", "", lead) in re.sub(r"\s+", "", answer):
+    if _lead_pattern(lead).search(answer):
         return answer
     return f"{lead} {answer}"
 
@@ -823,7 +860,33 @@ async def verify_answer(state: ChatState) -> dict:
     return {"verified": True, "feedback": []}
 
 
-async def rule_answer(state: ChatState) -> dict:
+async def _preparing_documents(runtime: Runtime[ChatContext]) -> list[str]:
+    """사용자가 볼 수 있는 HEAD 중 검색 준비(임베딩)가 끝나지 않은 문서 이름. 상태 기록이 없는 예전 문서는 준비된 것으로 본다."""
+    async with SessionLocal() as db:
+        user = await user_repo.get_active_user_by_id(db, runtime.context.user_id)
+        if user is None:
+            return []
+        heads = await doc_repo.list_head_documents(db, user, runtime.context.project_id)
+    return [
+        version.name
+        for _, version, *_ in heads
+        if ((version.analysis_metadata or {}).get("embedding") or {}).get("status") in NOT_SEARCHABLE_STATUSES
+    ]
+
+
+async def _no_evidence_answer(state: ChatState, runtime: Runtime[ChatContext]) -> str:
+    """근거를 찾지 못했을 때의 문구. 준비 중인 문서가 있으면 알린다 (질문이 이름으로 가리킨 문서가 있으면 그 문서만)."""
+    preparing = await _preparing_documents(runtime)
+    if not preparing:
+        return FALLBACK_ANSWER
+    names = match_names(asked(state), preparing) or preparing
+    documents = ", ".join(names[:MAX_PREPARING_NAMES])
+    if len(names) > MAX_PREPARING_NAMES:
+        documents += f" 외 {len(names) - MAX_PREPARING_NAMES}건"
+    return PREPARING_ANSWER.format(documents=documents)
+
+
+async def rule_answer(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
     """LLM이 없거나 답을 검증하지 못했을 때: 원문 문단·도구 문장 (출처가 확실한 답).
     문서 질문은 CONFIDENT_SCORE 이상인 문단만 보여 준다. 없으면 답하지 않는다."""
     if state.get("intent") == "doc_qa":
@@ -833,7 +896,7 @@ async def rule_answer(state: ChatState) -> dict:
             if hit.get("rerank_score", 0) >= CONFIDENT_SCORE
         ]
         if not confident:
-            return {"answer": FALLBACK_ANSWER, "sources": [], "answer_source": "rule"}
+            return {"answer": await _no_evidence_answer(state, runtime), "sources": [], "answer_source": "rule"}
         answer, sources = passages_answer(confident)
     elif state.get("hypothetical"):
         answer, sources = hypothetical_rule_answer(state)
@@ -858,11 +921,11 @@ def hypothetical_rule_answer(state: ChatState) -> tuple[str, list[Source]]:
     return with_hidden_note(state, "\n".join(lines)), sources
 
 
-async def out_of_scope(state: ChatState) -> dict:
+async def out_of_scope(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
     """인사면 인사, 범위 밖 질문이면 안내, 근거가 부족하면 답하지 않는다는 문구. LLM 없이 고정 문구."""
     if state.get("clarify"):
         return {"answer": CLARIFY_ANSWER, "sources": []}
-    answer = {"greeting": GREETING_ANSWER, "out_of_scope": OUT_OF_SCOPE_ANSWER}.get(
-        state.get("intent"), FALLBACK_ANSWER
-    )
+    answer = {"greeting": GREETING_ANSWER, "out_of_scope": OUT_OF_SCOPE_ANSWER}.get(state.get("intent"))
+    if answer is None:
+        answer = await _no_evidence_answer(state, runtime)
     return {"answer": answer, "sources": []}
