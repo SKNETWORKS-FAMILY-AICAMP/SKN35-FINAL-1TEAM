@@ -9,6 +9,12 @@
 - 위치(location)는 바뀐 행의 위치(diff.location_label)와 같은 모양: 쪽·슬라이드 > 제목 경로. 제목이 없으면 행·문단 번호.
 - 실패해도 판정은 그대로 한다 (재료가 하나 없을 뿐이다). 이유는 판정 기록(log)에 남긴다.
 - 청크가 아직 없는 문서(임베딩 대기)는 검색되지 않는다. 그 팀은 지금처럼 목차·ID로만 판정된다.
+
+키워드 섞기 (5단계 4-2ⓐ, judge/materials.ENABLED.keyword로 켜고 끈다. 기본 꺼짐)
+- 켜면 질문 원문(query_text)을 같이 넘겨 search_chunks가 벡터 + 키워드(BM25) 순위를 합친다(가중 RRF).
+- 문턱 규칙 (26.12.18 결정): 문턱은 유지하고 키워드는 예외. 합친 점수는 0.005~0.016 같은 작은 값이라 유사도 문턱을 걸 수 없다.
+  그래서 벡터 유사도가 MIN_SIMILARITY 이상인 문단, 그리고 키워드 후보에 걸린 문단(유사도가 낮아도)을 넣는다.
+  팀당 PER_TEAM개는 그대로이고, 순서는 검색이 준 합친 순위다. 문단마다 어느 검색으로 들어왔는지(found_by)를 남긴다.
 """
 
 from __future__ import annotations
@@ -17,15 +23,17 @@ import asyncio
 import logging
 import threading
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
+from app.core.document_workflow import format_change_text
 from app.core.enums import DocumentGrade
 from app.documents import repository as doc_repo
 from app.intelligence.embedding.factory import get_embedder, model_revision
+from app.intelligence.judge import materials
 from app.intelligence.judge.inputs import ChangeRow, RelatedParagraph, TeamSignals
 from app.intelligence.retrieval.hybrid_search import ChunkHit, search_chunks
 
@@ -77,7 +85,8 @@ def related_signals(
         queries, vectors, revision = embedded if embedded is not None else embed_changes(rows)
         if not queries:
             return {}, {"queries": 0}
-        by_team = asyncio.run(_search(record, vectors, revision))
+        keyword = materials.ENABLED.keyword   # 4-2ⓐ 스위치. 작업마다 읽는다
+        by_team = asyncio.run(_search(record, vectors, revision, queries, keyword))
     except Exception as exc:
         logger.warning("관련 문단 검색 실패, 관련 문단 없이 판정합니다: %s", type(exc).__name__, exc_info=True)
         return {}, {"error": type(exc).__name__}
@@ -86,6 +95,7 @@ def related_signals(
         "queries": len(queries),
         "teams": len(signals),
         "paragraphs": sum(len(s.related_paragraphs) for s in signals.values()),
+        "keyword": keyword,
         "ms": round((time.monotonic() - started) * 1000),
     }
 
@@ -97,9 +107,7 @@ def change_queries(rows: Iterable[dict]) -> list[str]:
         if row.get("노이즈"):
             continue
         change = ChangeRow.from_row(row)
-        body = change.after or change.before
-        label = " ".join(part for part in (change.location, change.item) if part)
-        query = f"{label}: {body}" if label and body else (label or body)
+        query = format_change_text(change.location, change.item, change.before, change.after)
         if query.strip():
             queries.append(query[:QUERY_CHARS])
         if len(queries) >= MAX_QUERIES:
@@ -107,7 +115,9 @@ def change_queries(rows: Iterable[dict]) -> list[str]:
     return queries
 
 
-async def _search(record: Mapping, vectors: list[list[float]], revision: str) -> dict[int, tuple[RelatedParagraph, ...]]:
+async def _search(
+    record: Mapping, vectors: list[list[float]], revision: str, queries: Sequence[str] = (), keyword: bool = False,
+) -> dict[int, tuple[RelatedParagraph, ...]]:
     project_id = record["project_id"]
     changed_document = record.get("document_id")
     engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
@@ -120,15 +130,17 @@ async def _search(record: Mapping, vectors: list[list[float]], revision: str) ->
                     team_versions.setdefault(version.project_team_id, []).append(version.version_id)
             by_team = {}
             for team_id, version_ids in team_versions.items():
+                # 키워드 섞기를 켜면 질문 원문도 넘긴다 (search_chunks가 BM25 순위를 합친다). 끄면 v_base 그대로 벡터만
+                keyword_args = [{"query_text": query} for query in queries] if keyword else [{}] * len(vectors)
                 hits = [
                     hit
-                    for vector in vectors
+                    for vector, extra in zip(vectors, keyword_args, strict=True)
                     for hit in await search_chunks(
                         db, vector, project_id=project_id, revision=revision,
-                        version_ids=version_ids, limit=PER_QUERY,
+                        version_ids=version_ids, limit=PER_QUERY, **extra,
                     )
                 ]
-                if paragraphs := top_paragraphs(hits):
+                if paragraphs := top_paragraphs(hits, keyword=keyword):
                     by_team[team_id] = paragraphs
             return by_team
     finally:
@@ -136,15 +148,22 @@ async def _search(record: Mapping, vectors: list[list[float]], revision: str) ->
 
 
 def top_paragraphs(
-    hits: Iterable[ChunkHit], min_similarity: float = MIN_SIMILARITY,
+    hits: Iterable[ChunkHit], min_similarity: float = MIN_SIMILARITY, *, keyword: bool = False,
 ) -> tuple[RelatedParagraph, ...]:
     """한 팀의 검색 결과(바뀐 행마다 PER_QUERY개씩) → 판정에 넣을 문단 PER_TEAM개.
 
     실험(tools/judge_signals.py)도 이 함수를 쓴다. 고르는 규칙이 같아야 실험이 운영과 같은 재료를 잰다.
-    1. min_similarity 미만은 버린다. 운영은 기본값(MIN_SIMILARITY), 실험은 문턱 후보를 넘겨 비교한다.
-    2. 같은 청크가 여러 행에서 걸리면 가장 비슷했던 한 번만 남긴다.
-    3. 유사도 높은 순으로 PER_TEAM개.
+    벡터만 (keyword=False, v_base)
+        1. min_similarity 미만은 버린다. 운영은 기본값(MIN_SIMILARITY), 실험은 문턱 후보를 넘겨 비교한다.
+        2. 같은 청크가 여러 행에서 걸리면 가장 비슷했던 한 번만 남긴다.
+        3. 유사도 높은 순으로 PER_TEAM개.
+    키워드 섞기 (keyword=True, 4-2ⓐ: 검색이 벡터 + 키워드 순위를 합친 결과를 넘긴다)
+        1. 벡터 유사도가 min_similarity 이상이거나 키워드 후보에 걸린 것(keyword_rank)만 남긴다 (문턱 유지 + 키워드 예외).
+        2. 같은 청크는 합친 점수(hybrid_score)가 가장 높았던 한 번만 남긴다.
+        3. 합친 점수 높은 순으로 PER_TEAM개. 문단마다 어느 검색으로 들어왔는지(found_by)를 적는다.
     """
+    if keyword:
+        return _top_hybrid(hits, min_similarity)
     best: dict[int, ChunkHit] = {}
     for hit in hits:
         if hit.similarity >= min_similarity and (
@@ -155,7 +174,27 @@ def top_paragraphs(
     return tuple(_paragraph(hit) for hit in top)
 
 
-def _paragraph(hit: ChunkHit) -> RelatedParagraph:
+def _top_hybrid(hits: Iterable[ChunkHit], min_similarity: float) -> tuple[RelatedParagraph, ...]:
+    """top_paragraphs의 키워드 섞기 판. 벡터로 걸린 것과 키워드로 걸린 것을 표시해서 남긴다."""
+    def score(hit: ChunkHit) -> float:
+        return hit.hybrid_score or 0.0
+
+    best: dict[int, ChunkHit] = {}
+    for hit in hits:
+        if (hit.similarity >= min_similarity or hit.keyword_rank is not None) and (
+            hit.chunk_id not in best or score(best[hit.chunk_id]) < score(hit)
+        ):
+            best[hit.chunk_id] = hit
+    top = sorted(best.values(), key=lambda hit: (-score(hit), -hit.similarity, hit.chunk_id))[:PER_TEAM]
+    return tuple(_paragraph(hit, found_by=_found_by(hit, min_similarity)) for hit in top)
+
+
+def _found_by(hit: ChunkHit, min_similarity: float) -> str:
+    by_vector, by_keyword = hit.similarity >= min_similarity, hit.keyword_rank is not None
+    return "둘 다" if by_vector and by_keyword else "키워드" if by_keyword else "벡터"
+
+
+def _paragraph(hit: ChunkHit, found_by: str = "") -> RelatedParagraph:
     # 청크 글 첫 줄은 제목 경로(heading)다. 위치 칸에 따로 주므로 본문에서는 뺀다
     text = hit.text
     if hit.heading and text.startswith(hit.heading + "\n"):
@@ -164,7 +203,7 @@ def _paragraph(hit: ChunkHit) -> RelatedParagraph:
         text = text[:TEXT_CHARS] + "…"
     return RelatedParagraph(
         document=hit.document_name, location=chunk_location(hit.heading, hit.metadata), text=text,
-        score=round(hit.similarity, 3),
+        score=round(hit.similarity, 3), found_by=found_by,
     )
 
 

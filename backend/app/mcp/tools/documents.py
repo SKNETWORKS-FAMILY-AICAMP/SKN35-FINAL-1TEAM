@@ -27,7 +27,7 @@ from app.core.enums import (
     ProjectMemberRole,
 )
 from app.core.exceptions import AppError, UnauthorizedError
-from app.documents import service
+from app.documents import service, upload_service
 from app.documents.schemas import ApprovalRequest
 from app.mcp import analysis as document_analysis
 from app.mcp.analysis import AnalysisParameters
@@ -146,10 +146,10 @@ async def get_document_upload_options(
                     "optional_fields": ["filename", "analysis"],
                     "arguments": {"project_id": project_id},
                     "file_source": "host_attachment",
-                    "max_file_size_bytes": service.MAX_FILE_SIZE,
+                    "max_file_size_bytes": upload_service.MAX_FILE_SIZE,
                     "allowed_extensions": sorted(ALLOWED_EXTENSIONS),
                     "result": "analysis_workflow",
-                    "expires_in_seconds": service.UPLOAD_TTL,
+                    "expires_in_seconds": upload_service.UPLOAD_TTL,
                 },
                 "web_analysis": {
                     "available_via_mcp": True,

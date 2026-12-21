@@ -12,7 +12,7 @@ from sqlalchemy import func, select, update
 
 from app.core.enums import YN, DocumentGrade
 from app.core.redis_keys import analysis_key, upload_key
-from app.documents import service
+from app.documents import service, workflow_state
 from app.documents.models import DocumentApproval, DocumentVersion
 from app.mcp.tests.test_documents import call, source_ref
 from app.mcp.tests.test_documents import files as files  # noqa: PLC0414
@@ -31,7 +31,7 @@ def workflow(files, monkeypatch):
     server = fakeredis.FakeServer()
     redis = FakeRedis(server=server, decode_responses=True)
     sync = fakeredis.FakeRedis(server=server, decode_responses=True)
-    monkeypatch.setattr(service, "redis_client", redis)
+    monkeypatch.setattr(workflow_state, "redis_client", redis)
     monkeypatch.setattr(document_tasks, "get_sync_redis", lambda: sync)
     # API와 워커는 별도 프로세스다. 첨부 스트림이나 같은 저장소 객체 없이도 원본을 읽어야 한다.
     if files.storage.name == "s3":
@@ -69,7 +69,7 @@ def workflow(files, monkeypatch):
     async def send(name, *args):
         return enqueue(name, args)
 
-    monkeypatch.setattr(service, "_send_task", AsyncMock(side_effect=send))
+    monkeypatch.setattr(workflow_state, "send_task", AsyncMock(side_effect=send))
     monkeypatch.setattr(document_tasks.celery_app, "send_task", enqueue)
     monkeypatch.setattr(impact_tasks, "get_llm_client", lambda: Mock())
     monkeypatch.setattr(impact_tasks, "related_signals", lambda *args: ({}, {}))
@@ -427,7 +427,7 @@ def test_enqueue_failure_is_reported_without_claiming_analysis_completed(
     workflow, source, monkeypatch
 ):
     make_self_approver(workflow)
-    monkeypatch.setattr(service, "_send_task", AsyncMock(return_value=False))
+    monkeypatch.setattr(workflow_state, "send_task", AsyncMock(return_value=False))
     result = upload(workflow, {"document_mode": "new"})
     assert result["isError"] is True
     body = result["structuredContent"]

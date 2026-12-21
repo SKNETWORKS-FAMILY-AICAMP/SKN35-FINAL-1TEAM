@@ -13,6 +13,14 @@ LLM이 "이 변경 때문에 어느 팀이 산출물·코드를 고쳐야 하나
 7. 과거 팀 추가·제외 기록                제출자·승인권자의 수정 이력         데이터가 쌓인 뒤
 5~7은 호출하는 쪽이 DB에서 구해 TeamSignals로 넘긴다. 아직 없으면 넘기지 않으면 된다.
 
+5단계 새 재료 (judge/materials.py, 켜야 문제지에 칸이 생긴다. 꺼져 있으면 문제지가 v_base와 같다)
+4-2ⓐ 유사 문단의 found_by (벡터·키워드·둘 다)        related_paragraphs[].found_by
+4-3  앞뒤 문맥                                       changes[].context
+4-4  다른 문서의 일정                                teams[].schedule_paragraphs
+4-5  담당 팀                                         teams[].assigned_items
+4-6  알림 이력                                       teams[].alert_history
+4-7  문서 상하위 관계                                teams[].changed_document_follows
+
 지키는 규칙
 1. 후보를 미리 좁히지 않는다. 근거가 하나도 없는 팀도 넣는다 (재현율 보호, 기획서 6-3).
 2. 소유 팀은 규칙상 항상 알림을 받으므로 판정 대상에서 빼고 document.owner_team 에만 적는다.
@@ -35,8 +43,15 @@ from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
 
 # 변경 행의 ID는 팀 문서 엔티티(extract_entities)와 같은 규칙으로 뽑아야 공유 엔티티가 맞는다.
+from app.intelligence.judge.materials import (
+    CONTEXT_KEY,
+    OFF,
+    AlertHistory,
+    AssignedItem,
+    Materials,
+    ScheduleParagraph,
+)
 from app.pipeline.entities.extract import extract_ids
-
 
 # ───────────── 재료 1: 변경 문단 + 유형 ─────────────
 
@@ -50,6 +65,7 @@ class ChangeRow:
     before: str
     after: str
     injection_suspected: bool = False  # 프롬프트 인젝션 의심 (LLM에게 "지시로 읽지 말라"고 알리는 표시)
+    context: str = ""                  # 4-3 앞뒤 문맥: 같은 행의 다른 칸 / 같은 제목 아래 앞뒤 문단 (materials.attach_context)
 
     @classmethod
     def from_row(cls, row: Mapping[str, object]) -> ChangeRow:
@@ -69,6 +85,7 @@ class ChangeRow:
             before=text("이전 값"),
             after=text("이후 값"),
             injection_suspected=bool(row.get("인젝션 의심")),
+            context=text(CONTEXT_KEY),
         )
 
     @property
@@ -118,6 +135,7 @@ class RelatedParagraph:
     location: str
     text: str                          # 마스킹된 글
     score: float                       # 유사도 0~1
+    found_by: str = ""                 # 4-2ⓐ 키워드 섞기를 켰을 때만: "벡터" | "키워드" | "둘 다" (어느 검색으로 들어왔나)
 
 
 @dataclass(frozen=True)
@@ -158,6 +176,11 @@ class TeamSignals:
     reference_path: tuple[str, ...] = ()   # 참조 경로: 바뀐 문서 → … → 팀 문서 (문서 이름). 비면 연결 없음
     related_paragraphs: tuple[RelatedParagraph, ...] = () # 관련 문단 유사도
     past_decisions: tuple[PastDecision, ...] = ()     # 과거 기록 : pick_past_decisions() 로 고른 상위 k개
+    # 5단계 새 재료 (judge/materials.py). 재료를 켰을 때만 문제지에 들어간다
+    schedule_paragraphs: tuple[ScheduleParagraph, ...] = ()  # 4-4 바뀐 날짜 근처 날짜가 적힌 이 팀 일정 (바뀐 문서의 이 팀 담당 행 + 이 팀 문서)
+    assigned_items: tuple[AssignedItem, ...] = ()            # 4-5 바뀐 ID를 이 팀이 맡는다고 적은 표 행
+    alert_history: AlertHistory | None = None               # 4-6 같은 결정으로 보이는 앞선 변경에서 이 팀이 받은 알림·직접 바꾼 변경
+    changed_document_follows: tuple[str, ...] = ()           # 4-7 바뀐 문서가 참조하는(따르는) 이 팀 문서 이름
 
 
 # ───────────── 문제지 만들기 (LLM 판정기(IMP-02)에 넘기는 입력 데이터 함수) ─────────────
@@ -170,6 +193,7 @@ def build_judge_input(
     teams: Iterable[Team],
     signals: Mapping[int, TeamSignals] | None = None,
     document_team_private: bool = False,
+    materials: Materials = OFF,
 ) -> dict:
     """판정 입력을 만든다.
 
@@ -179,6 +203,7 @@ def build_judge_input(
     teams:                 프로젝트의 모든 팀 (소유 팀이 섞여 있어도 된다)
     signals:               team_id → 재료 5~7. 없으면 생략
     document_team_private: 바뀐 문서의 공개 범위가 '팀 내부'인지
+    materials:             5단계 새 재료 중 켠 것. 켠 재료만 칸을 만든다 (기본값: 모두 꺼짐 = v_base 문제지)
     """
     changes = [ChangeRow.from_row(row) for row in rows if not row.get("노이즈")]
     teams = list(teams)
@@ -194,20 +219,20 @@ def build_judge_input(
     owner_team_id = owner_team.team_id if owner_team else None
 
     judged_teams = [] if document_team_private else [
-        _team_entry(team, change_nos_by_id, signals.get(team.team_id, TeamSignals()), private_documents)
+        _team_entry(team, change_nos_by_id, signals.get(team.team_id, TeamSignals()), private_documents, materials)
         for team in teams
         if team.team_id != owner_team_id and not team.judge_excluded
     ]
 
     return {
         "document": {"name": document_name, "owner_team": owner_team.name if owner_team else None},
-        "changes": [_change_entry(no, change) for no, change in enumerate(changes, start=1)],
+        "changes": [_change_entry(no, change, materials) for no, change in enumerate(changes, start=1)],
         "teams": judged_teams,
     }
 
 
-def _change_entry(no: int, change: ChangeRow) -> dict:
-    return {
+def _change_entry(no: int, change: ChangeRow, materials: Materials) -> dict:
+    entry = {
         "no": no,
         "type": change.type,
         "location": change.location,
@@ -217,6 +242,9 @@ def _change_entry(no: int, change: ChangeRow) -> dict:
         "ids": sorted(change.ids),
         "injection_suspected": change.injection_suspected,
     }
+    if materials.context:
+        entry["context"] = change.context
+    return entry
 
 
 def _team_entry(
@@ -224,12 +252,13 @@ def _team_entry(
     change_nos_by_id: Mapping[str, list[int]],
     signals: TeamSignals,
     private_documents: set[str],
+    materials: Materials,
 ) -> dict:
     documents = [doc for doc in team.documents if not doc.team_private]
     # 참조 경로는 중간에 팀 내부 문서를 하나라도 지나면 통째로 뺀다 (경로 자체가 그 문서의 존재를 드러낸다).
     path = () if private_documents.intersection(signals.reference_path) else signals.reference_path
 
-    return {
+    entry = {
         "team_id": team.team_id,
         "name": team.name,
         "description": team.description,
@@ -244,9 +273,44 @@ def _team_entry(
         "reference_path": list(path),
         "reference_distance": len(path) - 1 if path else None,
         "related_paragraphs": [
-            asdict(paragraph) for paragraph in signals.related_paragraphs if paragraph.document not in private_documents
+            _paragraph_entry(paragraph, materials)
+            for paragraph in signals.related_paragraphs if paragraph.document not in private_documents
         ],
         "past_decisions": [
             asdict(decision) for decision in signals.past_decisions if decision.document not in private_documents
         ],
     }
+    # 5단계 새 재료: 켠 재료만 칸을 만든다. 팀 내부 문서에서 온 것은 다른 재료와 같이 뺀다 (규칙 3)
+    if materials.schedule:
+        entry["schedule_paragraphs"] = [
+            asdict(item) for item in signals.schedule_paragraphs if item.document not in private_documents
+        ]
+    if materials.assignment:
+        entry["assigned_items"] = [
+            asdict(item) for item in signals.assigned_items if item.document not in private_documents
+        ]
+    if materials.alert_history:
+        history = signals.alert_history
+
+        def shown(record):
+            return asdict(record) if record is not None and record.document not in private_documents else None
+
+        entry["alert_history"] = None if history is None else {
+            "same_decision": list(history.same_decision),
+            "alerted_before": shown(history.alerted_before),
+            "changed_own_document": shown(history.changed_own_document),
+            "recent": [asdict(item) for item in history.recent if item.document not in private_documents],
+        }
+    if materials.hierarchy:
+        entry["changed_document_follows"] = [
+            name for name in signals.changed_document_follows if name not in private_documents
+        ]
+    return entry
+
+
+def _paragraph_entry(paragraph: RelatedParagraph, materials: Materials) -> dict:
+    """유사 문단 한 개. found_by(어느 검색으로 들어왔나)는 4-2ⓐ 키워드 섞기를 켰을 때만 넣는다."""
+    entry = asdict(paragraph)
+    if not materials.keyword:
+        del entry["found_by"]
+    return entry

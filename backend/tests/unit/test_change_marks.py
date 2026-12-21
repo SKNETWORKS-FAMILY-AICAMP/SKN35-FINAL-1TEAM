@@ -47,3 +47,14 @@ def test_strikethrough_is_not_a_punctuation_only_change():
 def test_strikethrough_only_submission_is_not_minor():
     old, new = doc(RULE), doc(f"~~{RULE}~~")
     assert not classify_minor(old, new, diff_documents(old, new)).is_minor
+
+
+def test_technical_identifiers_require_approval():
+    for before, after in (
+        ("GET /users/{id}", "GET /users/id"),
+        ("field-name", "fieldname"),
+        ("user Id", "userId"),
+        ("api.example.com", "api-example.com"),
+    ):
+        old, new = doc(before), doc(after)
+        assert not classify_minor(old, new, diff_documents(old, new)).is_minor

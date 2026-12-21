@@ -20,7 +20,7 @@ from starlette.datastructures import Headers
 
 from app.core.config import settings
 from app.core.exceptions import AppError, ContentTooLargeError, ServiceUnavailableError
-from app.documents import service
+from app.documents import upload_service
 from app.safety.guardrails.doc_guard.file_guard import check_filename
 
 logger = logging.getLogger(__name__)
@@ -208,7 +208,7 @@ def _fetch(file: AttachedFile, filename: str, output) -> tuple[str, str]:
         if length is not None:
             if not length.isascii() or not length.isdigit() or len(length) > 20:
                 raise AppError("첨부파일 크기 정보가 올바르지 않습니다.")
-            if int(length) > service.MAX_FILE_SIZE:
+            if int(length) > upload_service.MAX_FILE_SIZE:
                 raise ContentTooLargeError("파일 크기는 50MB를 초과할 수 없습니다.")
         if not filename:
             header = Message()
@@ -223,11 +223,11 @@ def _fetch(file: AttachedFile, filename: str, output) -> tuple[str, str]:
                 raise TimeoutError
             if connection.sock is not None:
                 connection.sock.settimeout(min(15, remaining))
-            chunk = response.read1(service.CHUNK_SIZE)
+            chunk = response.read1(upload_service.CHUNK_SIZE)
             if not chunk:
                 break
             size += len(chunk)
-            if size > service.MAX_FILE_SIZE:
+            if size > upload_service.MAX_FILE_SIZE:
                 raise ContentTooLargeError("파일 크기는 50MB를 초과할 수 없습니다.")
             output.write(chunk)
         if length is not None and size != int(length):

@@ -16,6 +16,7 @@ FastAPI에서는 anyio.to_thread.run_sync(...)로 감싸서 부른다.
     storage.delete("head/abc.pdf")
 """
 
+import hashlib
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from contextlib import AbstractContextManager
@@ -75,6 +76,11 @@ class FileStorage(ABC):
         - src가 없으면 FileNotFoundError, dst가 이미 있으면 FileExistsError
         """
 
+    def copy(self, src: str, dst: str) -> None:
+        """원본을 보존하면서 다른 키에 저장한다. 기존 대상은 덮어쓰지 않는다."""
+        with self.open(src) as path, path.open("rb") as stream:
+            self.save(dst, stream)
+
     @abstractmethod
     def delete(self, key: str) -> None:
         """key를 지운다. 없으면 조용히 넘어간다.
@@ -95,3 +101,11 @@ def iter_chunks(data: BinaryIO, chunk_size: int = 1024 * 1024) -> Iterator[bytes
     """스트림을 chunk_size씩 읽는다 (구현체 공용 도우미)"""
     while chunk := data.read(chunk_size):
         yield chunk
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter_chunks(stream):
+            digest.update(chunk)
+    return digest.hexdigest()

@@ -71,9 +71,9 @@ class ChangeView:
 
 def change_view(old: ParsedDocument, new: ParsedDocument, diff: DocumentDiff, context: int = CONTEXT) -> ChangeView:
     """diff(old → new)를 화면용 묶음으로. old·new는 diff에 쓴 문서 그대로(마스킹본)."""
-    changes = [c for c in diff.changes if not (c.new or c.old).meta]
+    changes = [c for c in diff.changes if not c.is_meta]
     # 문서 정보: diff는 유형별 순서라 문서 위치 순으로 (삭제는 이전 문서 위치 · 표지·개정 이력 몇 줄이라 근사로 충분)
-    meta = tuple(_changed(c) for c in sorted((c for c in diff.changes if (c.new or c.old).meta),
+    meta = tuple(_changed(c) for c in sorted((c for c in diff.changes if c.is_meta),
                                               key=lambda c: (c.new or c.old).order))
     by_new = {c.new.order: c for c in changes if c.new is not None}
     deleted = sorted((c.old for c in changes if c.type == ChangeType.DELETED), key=lambda r: r.order)
@@ -90,7 +90,7 @@ def change_view(old: ParsedDocument, new: ParsedDocument, diff: DocumentDiff, co
     seq: list[ViewParagraph] = [_removed(r) for r in after_new.get(None, [])]
     for ref in paragraph_refs(new):
         # 표지·개정 이력은 본문 문맥으로 쓰지 않는다 (바뀌었으면 meta에만). 그 뒤에 올 삭제 문단은 그대로 끼운다
-        if not ref.meta:
+        if not ref.meta or ref.order in by_new:
             c = by_new.get(ref.order)
             seq.append(_changed(c) if c else
                        ViewParagraph(f"n{ref.order}", "unchanged", None, ref.text, location_label(ref)))

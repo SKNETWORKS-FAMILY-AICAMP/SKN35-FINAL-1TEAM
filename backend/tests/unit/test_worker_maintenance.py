@@ -3,10 +3,13 @@
 import json
 import time
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import fakeredis
 import pytest
 
+from app.core.document_workflow import IMPACT_TASK, SUMMARY_TASK
 from app.storage.local import LocalStorage
 from app.worker.celery_app import celery_app
 from app.worker.tasks import documents as doc_tasks
@@ -24,6 +27,18 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(tasks, "get_storage", lambda: storage)
     monkeypatch.setattr(doc_tasks, "get_storage", lambda: storage)
     monkeypatch.setattr(doc_tasks.settings, "PII_MASK_KEY", "test-only-fixed-key")
+    monkeypatch.setattr(tasks, "company_ids", lambda: [7])
+
+    async def cleanup_registered(storage, redis, keys):
+        async def scalars(statement):
+            return tasks.referenced_keys(keys)
+
+        db = SimpleNamespace(scalars=scalars)
+        return await tasks.cleanup_registered_uploads(db, storage, redis, keys)
+
+    monkeypatch.setattr(tasks, "_cleanup_registered_uploads_async", cleanup_registered)
+    monkeypatch.setattr(tasks.doc_repo, "lock_upload_submission", AsyncMock())
+    monkeypatch.setattr(tasks.doc_repo, "lock_analysis_submission", AsyncMock())
     return storage, redis, monkeypatch
 
 
@@ -159,6 +174,29 @@ def test_cleanup_deletes_nothing_when_db_check_fails(env):
     assert redis.zscore(doc_tasks.UPLOAD_REGISTRY, key) is not None
 
 
+def test_cleanup_discovers_unregistered_uploads_and_waits_for_grace_period(env):
+    storage, redis, monkeypatch = env
+    orphan, submitted = (f"{COMPANY}/temp/{value * 32}.md" for value in ("a", "b"))
+    unknown = f"{COMPANY}/temp/manual.md"
+    for key in (orphan, submitted, unknown):
+        put(storage, key)
+    monkeypatch.setattr(tasks, "referenced_keys", lambda keys: {submitted} & set(keys))
+
+    tasks.cleanup_abandoned_uploads()
+
+    assert storage.exists(orphan)
+    assert redis.zscore(doc_tasks.UPLOAD_REGISTRY, orphan) is not None
+    assert redis.zscore(doc_tasks.UPLOAD_REGISTRY, submitted) is None
+    assert redis.zscore(doc_tasks.UPLOAD_REGISTRY, unknown) is None
+    register(redis, orphan, 49)
+
+    assert tasks.cleanup_abandoned_uploads()["deleted"] == 1
+    assert not storage.exists(orphan)
+    assert storage.exists(submitted) and storage.exists(unknown)
+    tasks.doc_repo.lock_upload_submission.assert_awaited_once()
+    assert tasks.doc_repo.lock_upload_submission.call_args.args[1] == "a" * 32
+
+
 def test_prepare_upload_registers_upload_once(env):
     storage, redis, _ = env
     key = f"{COMPANY}/temp/a.md"
@@ -175,6 +213,7 @@ def test_beat_schedule_and_queue():
         "maintenance.expire_stuck_analyses", "maintenance.cleanup_abandoned_uploads",
         "maintenance.cleanup_stale_parsed_cache", "documents.embed_missing",
         "notifications.send_due_reminders", "maintenance.cleanup_deleted_documents",
+        "maintenance.cleanup_retained_analyses", "maintenance.reconcile_promotions",
     }
     assert {entry["task"] for entry in schedule.values()} == names
     for name in names - {"documents.embed_missing"}:
@@ -216,6 +255,56 @@ def test_stale_cache_cleanup_skips_when_current_signature_is_unknown(env):
     assert redis.hlen(tasks.PARSED_CACHE_REGISTRY) == 1
 
 
+def test_cleanup_finds_unregistered_cache_and_preserves_current_signatures(env):
+    storage, redis, monkeypatch = env
+    old = f"{COMPANY}/parsed/{'a' * 64}/{'b' * 16}.json"
+    current = f"shared/parsed/{'a' * 64}/{'c' * 16}.json"
+    unrelated = f"{COMPANY}/parsed/{'a' * 64}/note.txt"
+    for key in (old, current, unrelated):
+        put(storage, key)
+    monkeypatch.setattr(tasks, "current_signature_ids", lambda: {"c" * 16})
+
+    assert tasks.cleanup_stale_parsed_cache() == {"deleted": 1, "kept": 1}
+    assert not storage.exists(old)
+    assert storage.exists(current) and storage.exists(unrelated)
+    assert redis.hget(tasks.PARSED_CACHE_REGISTRY, current) == "c" * 16
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status, snapshot, age, active, expected", [
+    ("PENDING", True, 72, False, None),
+    ("APPROVED", True, 72, False, "settled"),
+    ("REJECTED", True, 72, False, "settled"),
+    ("CANCELED", True, 72, False, "settled"),
+    ("APPROVED", False, 72, False, None),
+    (None, False, 72, False, "orphan"),
+    (None, False, 12, False, None),
+    (None, False, 72, True, None),
+])
+async def test_retained_analysis_ttl(env, status, snapshot, age, active, expected):
+    _, redis, monkeypatch = env
+    analysis(redis, 70, minutes_ago=age * 60, status="COMPLETED", approval_request={},
+             upload_id="upload70", file_path=f"{COMPANY}/temp/upload70.md")
+    key = doc_tasks.analysis_key(70)
+    redis.persist(key)
+    if active:
+        redis.set("documents:upload:upload70", "{}", ex=3600)
+    existing = (None, SimpleNamespace(analysis_metadata={"schema_version": 1} if snapshot else None),
+                SimpleNamespace(status=status)) if status else None
+    monkeypatch.setattr(tasks.doc_repo, "get_submission_by_path", AsyncMock(return_value=existing))
+    db = SimpleNamespace()
+
+    assert await tasks.expire_retained_analysis(db, redis, key, datetime.now(UTC)) == expected
+    if expected is None:
+        assert redis.ttl(key) == -1
+    else:
+        ttl = tasks.RETAINED_ANALYSIS_TTL if expected == "settled" else tasks.ORPHAN_ANALYSIS_TTL
+        assert 0 < redis.ttl(key) <= ttl
+        assert await tasks.expire_retained_analysis(db, redis, key, datetime.now(UTC)) is None
+        assert redis.ttl(key) <= ttl
+    assert load(redis, 70)["approval_request"] == {}
+
+
 def test_current_signatures_need_every_parser(monkeypatch):
     from app.worker import parsed_cache
 
@@ -236,3 +325,39 @@ def test_running_analysis_is_judged_from_its_start_time(env):
 
     assert load(redis, 41)["result"]["status"] == "RUNNING"
     assert load(redis, 42)["result"]["status"] == "FAILED"
+
+
+def test_queued_impact_gets_own_timeout_and_is_republished(env):
+    _, redis, monkeypatch = env
+    sent = []
+    monkeypatch.setattr(celery_app, "send_task", lambda name, args: sent.append(name))
+    analysis(redis, 81, minutes_ago=40, status="COMPLETED", impact_dispatch={}, impact_queued_at=time.time() - 30)
+    counts = tasks.expire_stuck_analyses()
+    assert counts == {"analysis_failed": 0, "impact_filled": 0}
+    assert sent == [SUMMARY_TASK, IMPACT_TASK]
+    assert not load(redis, 81)["impact"].get("teamsReady")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("committed", [True, False])
+async def test_promotion_recovery_preserves_db_referenced_file(env, committed):
+    storage, redis, _ = env
+    source, target = f"{COMPANY}/temp/file.txt", f"{COMPANY}/head/file.txt"
+    put(storage, source)
+    storage.copy(source, target)
+    redis.hset(tasks.PROMOTION_REGISTRY, target, source)
+    db = SimpleNamespace(scalars=AsyncMock(return_value=[target if committed else source]))
+    assert await tasks.reconcile_promotion(db, storage, redis, target, source)
+    assert storage.exists(target) is committed
+    assert storage.exists(source) is not committed
+
+
+def test_redis_loss_rediscovers_staged_head_copy(env):
+    storage, redis, monkeypatch = env
+    source = f"{COMPANY}/temp/{'a' * 32}.txt"
+    target = source.replace('/temp/', '/head/', 1)
+    put(storage, source)
+    storage.copy(source, target)
+    monkeypatch.setattr(tasks, "referenced_keys", lambda keys: {source} & set(keys))
+    tasks._discover_abandoned_uploads(storage, redis, time.time())
+    assert redis.hget(tasks.PROMOTION_REGISTRY, target) == source

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 
 import type { ChangeRow, ParagraphDiff } from '../api/documents'
 import { MarkedParts, MarkedPlain } from './ChangeMarks'
@@ -215,4 +215,4 @@ function ChangeList({ rows, meta = [] }: { rows: ChangeRow[]; meta?: ParagraphDi
   )
 }
 
-export default ChangeList
+export default memo(ChangeList)

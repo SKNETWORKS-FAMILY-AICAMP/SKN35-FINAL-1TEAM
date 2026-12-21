@@ -199,11 +199,15 @@ class DocumentVersionAnalysisResult(DocumentAnalysisResult):
     analysis_version_id: int | None = None
     approval_id: int | None = None
     approval_status: ApprovalStatus | None = None
+    embedding_status: Literal["PENDING", "RUNNING", "READY", "EMPTY", "FAILED"] | None = None
+    embedding_error: str | None = None
     summary: list[str] = Field(default_factory=list)
     name: str
     team: str = Field(description="문서 소유 팀 이름. 팀 없는 문서는 'PM 문서'")
     submitter: str
+    submitter_user_id: int | None = None
     approver: str | None
+    approver_user_id: int | None = None
     requested_at: datetime | None = Field(description="승인 요청 생성 시각 (approval.created_at)")
     head_version_number: int | None = Field(description="현재 HEAD의 확정 버전 번호")
     base_version_number: int | None = Field(description="조회한 버전의 기준 버전 번호")

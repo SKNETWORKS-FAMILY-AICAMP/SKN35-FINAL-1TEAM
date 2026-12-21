@@ -2,11 +2,10 @@
 
 import json
 import secrets
-from html import escape
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
 from pydantic import ValidationError
 from redis.exceptions import RedisError
@@ -178,7 +177,7 @@ async def register(request: Request, db: SessionDep):
     return await service.register_client(db, body)
 
 
-@router.get("/authorize", response_class=HTMLResponse)
+@router.get("/authorize")
 async def authorize_page(request: Request, db: SessionDep):
     params = fields(request.query_params.multi_items())
     browser = request.cookies.get(COOKIE_NAME, "")
@@ -186,34 +185,9 @@ async def authorize_page(request: Request, db: SessionDep):
         browser = secrets.token_urlsafe(32)
     flow, csrf, record = await service.prepare_authorization(db, params, browser)
     service.validate_redirect(record["redirect_uri"])
-    redirect = urlsplit(record["redirect_uri"])
-    callback_origin = f"{redirect.scheme}://{redirect.netloc}"
-    scopes = "".join(f"<li>{escape(scope)}</li>" for scope in record["scopes"])
-    html = (
-        '<!doctype html><html lang="ko"><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        "<title>헤디 MCP 연결 승인</title><body><main><h1>헤디 MCP 연결 승인</h1>"
-        f"<p><strong>{escape(record['client_name'])}</strong> 앱에 아래 권한을 허용합니다.</p>"
-        f"<p>연결 대상: {escape(urlsplit(record['redirect_uri']).netloc)}</p><ul>{scopes}</ul>"
-        "<p>헤디 계정으로 로그인하고 연결을 승인해주세요.</p>"
-        f'<form method="post" action="{escape(issuer_url() + "/authorize", quote=True)}">'
-        f'<input type="hidden" name="flow_id" value="{flow}">'
-        f'<input type="hidden" name="csrf_token" value="{csrf}">'
-        '<label>이메일 <input type="email" name="email" autocomplete="username" required></label>'
-        '<label>비밀번호 <input type="password" name="password" autocomplete="current-password" required></label>'
-        '<button name="decision" value="approve">로그인 및 연결 승인</button>'
-        '<button name="decision" value="deny" formnovalidate>취소</button></form></main></body></html>'
-    )
-    response = HTMLResponse(
-        html,
-        headers={
-            # Chromium checks form-action on the 303 redirect to the OAuth client too.
-            "Content-Security-Policy": (
-                f"default-src 'none'; form-action 'self' {callback_origin}; "
-                "frame-ancestors 'none'; base-uri 'none'"
-            ),
-            "X-Content-Type-Options": "nosniff",
-        },
+    response = RedirectResponse(
+        base_url() + "/oauth/mcp?" + urlencode({"flow_id": flow, "csrf_token": csrf}),
+        status_code=303,
     )
     response.set_cookie(
         COOKIE_NAME,
@@ -225,6 +199,28 @@ async def authorize_page(request: Request, db: SessionDep):
         path="/mcp/oauth",
     )
     return response
+
+
+@router.get("/consent")
+async def consent_context(request: Request):
+    params = fields(request.query_params.multi_items())
+    record = await service.authorization_context(params, request.cookies.get(COOKIE_NAME, ""))
+    return JSONResponse({
+        "flow_id": params["flow_id"],
+        "csrf_token": params["csrf_token"],
+        "client_name": record["client_name"],
+        "callback_host": urlsplit(record["redirect_uri"]).netloc,
+        "scopes": record["scopes"],
+    })
+
+
+@router.post("/consent")
+async def consent_submit(request: Request, db: SessionDep):
+    await service.rate_limit("login", address(request), 15, 300)
+    callback = await service.approve_authorization(
+        db, await form_fields(request), request.cookies.get(COOKIE_NAME, ""), policy()
+    )
+    return JSONResponse({"redirect_uri": callback})
 
 
 @router.post("/authorize")

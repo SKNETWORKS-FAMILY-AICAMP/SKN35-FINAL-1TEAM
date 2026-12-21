@@ -1,4 +1,4 @@
-import { Fragment } from 'react'
+import { memo, Fragment } from 'react'
 
 import type { CellChange, ChangeView, DiffSegment, ParagraphDiff } from '../api/documents'
 import { MarkedParts, MarkedPlain } from './ChangeMarks'
@@ -274,4 +274,4 @@ function DiffView({ oldLabel, newLabel, view }: DiffViewProps) {
   )
 }
 
-export default DiffView
+export default memo(DiffView)

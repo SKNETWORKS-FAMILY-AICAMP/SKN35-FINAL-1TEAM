@@ -11,7 +11,7 @@ from sqlalchemy import func, select, update
 from app.audit import service as audit_service
 from app.audit.models import AuditLog
 from app.core.enums import YN, ApprovalStatus, AuditAction, AuditChannel
-from app.documents import service
+from app.documents import service, storage_service, workflow_state
 from app.documents.models import Document, DocumentApproval, DocumentVersion
 from app.mcp.tests.test_analysis import upload
 from app.mcp.tests.test_analysis import workflow as workflow  # noqa: PLC0414
@@ -148,11 +148,11 @@ def test_review_survives_expired_analysis_and_missing_original(review, monkeypat
     version = db.get(DocumentVersion, review.pending["version_id"])
     review.storage.delete(version.s3_path)
     forbidden = AsyncMock(side_effect=AssertionError("조회가 분석/원본을 다시 요청함"))
-    monkeypatch.setattr(service, "redis_client", SimpleNamespace(get=forbidden))
-    monkeypatch.setattr(service, "_storage_call", forbidden)
-    monkeypatch.setattr(service, "_send_task", forbidden)
+    monkeypatch.setattr(workflow_state, "redis_client", SimpleNamespace(get=forbidden))
+    monkeypatch.setattr(storage_service, "storage_call", forbidden)
+    monkeypatch.setattr(workflow_state, "send_task", forbidden)
     monkeypatch.setattr(
-        service, "get_storage", Mock(side_effect=AssertionError("storage accessed"))
+        storage_service, "get_storage", Mock(side_effect=AssertionError("storage accessed"))
     )
     assert pending(review)["structuredContent"]["total"] == 1
     result = detail(review)

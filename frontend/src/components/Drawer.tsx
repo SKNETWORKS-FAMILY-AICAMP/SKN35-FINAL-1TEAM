@@ -1,5 +1,6 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { useDialog } from '../hooks/useDialog'
 
 interface DrawerProps {
   title: string
@@ -22,20 +23,7 @@ function Drawer({
   footer,
   width = 'sm:w-[420px]',
 }: DrawerProps) {
-  const closeRef = useRef<HTMLButtonElement>(null)
-
-  useEffect(() => {
-    const closeOnEscape = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
-    window.addEventListener('keydown', closeOnEscape)
-    // 열려 있는 동안 뒤 화면은 스크롤되지 않게 막는다
-    const prevOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    closeRef.current?.focus()
-    return () => {
-      window.removeEventListener('keydown', closeOnEscape)
-      document.body.style.overflow = prevOverflow
-    }
-  }, [onClose])
+  const dialogRef = useDialog(onClose)
 
   return createPortal(
     <div className="fixed inset-0 z-[60]">
@@ -44,6 +32,8 @@ function Drawer({
         onClick={onClose}
       />
       <aside
+        ref={(element) => { dialogRef.current = element }}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={title}
@@ -55,7 +45,6 @@ function Drawer({
             {headerExtra}
           </div>
           <button
-            ref={closeRef}
             type="button"
             onClick={onClose}
             aria-label="닫기"

@@ -5,7 +5,6 @@ import { errorMessage } from '../../api/client'
 import {
   cancelSubmission,
   changeApprover,
-  documentQueries,
   type DocumentReview,
 } from '../../api/documents'
 import { projectQueries } from '../../api/project'
@@ -28,15 +27,16 @@ function SubmitterPanel({ review, onNotify }: SubmitterPanelProps) {
   const [cancelOpen, setCancelOpen] = useState(false)
   const [error, setError] = useState('')
 
-  const refresh = () =>
-    queryClient.invalidateQueries({
-      queryKey: documentQueries.review(review.id).queryKey,
-    })
+  const refresh = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['documents'] }),
+    queryClient.invalidateQueries({ queryKey: ['notifications'] }),
+    queryClient.invalidateQueries({ predicate: (q) => q.queryKey.includes('approvals') || q.queryKey.includes('overview') }),
+  ])
 
   const changeMutation = useMutation({
     mutationFn: () => changeApprover(review.approvalId, Number(approverId)),
-    onSuccess: () => {
-      refresh()
+    onSuccess: async () => {
+      await refresh()
       setApproverId('')
       onNotify('승인권자를 바꿨습니다. 새 승인권자에게 승인 요청 알림이 갑니다.')
     },
@@ -45,15 +45,15 @@ function SubmitterPanel({ review, onNotify }: SubmitterPanelProps) {
 
   const cancelMutation = useMutation({
     mutationFn: () => cancelSubmission(review.approvalId),
-    onSuccess: () => {
-      refresh()
+    onSuccess: async () => {
+      await refresh()
       setCancelOpen(false)
       onNotify('제출을 취소했습니다. 승인권자에게 간 요청도 함께 취소됩니다.')
     },
     onError: (err) => setError(errorMessage(err, '제출을 취소하지 못했습니다.')),
   })
 
-  const approvers = (candidates?.approvers ?? []).filter((a) => a.name !== review.approver)
+  const approvers = (candidates?.approvers ?? []).filter((a) => review.approverUserId != null ? a.user_id !== review.approverUserId : a.name !== review.approver)
 
   if (review.status !== 'PENDING') {
     return (

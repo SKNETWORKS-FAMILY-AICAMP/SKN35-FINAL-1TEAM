@@ -1,4 +1,4 @@
-"""Build chunks for HEADs and restore sources for indexed approval history."""
+"""Build chunks for current HEADs and approved version history."""
 
 import asyncio
 import hashlib
@@ -7,10 +7,10 @@ import logging
 
 from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import and_, delete, exists, func, or_, select
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from sqlalchemy.pool import NullPool
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.document_workflow import with_embedding_status
 from app.core.enums import YN, ApprovalStatus
 from app.core.redis_keys import EMBED_STATE
 from app.documents.models import (
@@ -33,8 +33,9 @@ from app.pipeline.chunking.chunk import (
 )
 from app.projects.models import Project
 from app.storage import get_storage
+from app.storage.base import file_sha256
 from app.worker.celery_app import EMBEDDING_TIME_LIMIT, celery_app
-from app.worker.tasks.documents import get_sync_redis
+from app.worker.runtime import create_worker_engine, get_sync_redis
 
 logger = logging.getLogger(__name__)
 EMBED_BATCH = 16
@@ -108,19 +109,30 @@ def _record_failure(redis, version_id: int, signature: str, exc: BaseException) 
 
 
 def _eligible_version():
-    # Restore source coordinates on historical versions that already had an index.
-    return and_(Document.is_deleted == YN.N, or_(
+    # 최신 HEAD와 승인된 이력 모두 적재한다. 빠르게 새 버전이 승인되어도 이전 버전을 놓치지 않는다.
+    return and_(Document.is_deleted == YN.N, DocumentVersion.s3_path.is_not(None), or_(
         Document.head_version_id == DocumentVersion.version_id,
-        and_(
-            exists().where(DocumentApproval.version_id == DocumentVersion.version_id,
-                           DocumentApproval.status == ApprovalStatus.APPROVED),
-            exists().where(DocumentChunk.version_id == DocumentVersion.version_id),
-        ),
+        exists().where(DocumentApproval.version_id == DocumentVersion.version_id,
+                       DocumentApproval.status == ApprovalStatus.APPROVED),
     ))
 
 
+def _set_version_status(version, status: str, error: str | None = None) -> None:
+    version.analysis_metadata = with_embedding_status(version.analysis_metadata, status, error)
+
+
+async def _record_version_status(engine, version_id: int, status: str, error: str | None = None) -> None:
+    async with AsyncSession(engine) as db, db.begin():
+        version = await db.scalar(
+            select(DocumentVersion).join(Document, Document.document_id == DocumentVersion.document_id)
+            .where(DocumentVersion.version_id == version_id, _eligible_version()).with_for_update(of=Document)
+        )
+        if version is not None:
+            _set_version_status(version, status, error)
+
+
 async def _embed_version(version_id: int) -> int:
-    engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
+    engine = create_worker_engine()
     try:
         # The connection owns a session advisory lock without an open transaction.
         # Closing it releases the lock, including after worker loss.
@@ -144,21 +156,36 @@ async def _embed_locked(engine, version_id: int) -> int:
         if row is None:
             return 0
         version, company_id = row
+    try:
         revision = model_revision()
-        if await db.scalar(select(exists().where(_indexed(version_id, revision)))):
+        async with AsyncSession(engine) as db:
+            indexed = await db.scalar(select(exists().where(_indexed(version_id, revision))))
+        if indexed:
+            await _record_version_status(engine, version_id, "READY")
             return 0
-
-    with get_storage().open(version.s3_path) as path:
-        _, original = parse_stored_document(path, label=version.name, kordoc_cli=settings.KORDOC_CLI)
-    embedder = get_embedder(revision)
-    limit = min(MAX_TOKENS, embedder.max_input_tokens)
-    chunks = build_chunks(
-        original, embedder.count_tokens, source_is_original=True,
-        mask_key=settings.PII_MASK_KEY, target=min(TARGET_TOKENS, limit), max_tokens=limit,
-    )
-    embedded = await _store(engine, version_id, company_id, chunks, embedder)
-    # 빈 문서(스캔 PDF·빈 파일)도 "끝남"으로 남겨 embed_missing이 다시 파싱하지 않게 한다
-    _record_result(get_sync_redis(), version_id, _signature(revision), empty=not chunks)
+        await _record_version_status(engine, version_id, "RUNNING")
+        with get_storage().open(version.s3_path) as path:
+            if version.file_hash and file_sha256(path) != version.file_hash:
+                raise ValueError("승인 문서 원본의 해시가 일치하지 않습니다.")
+            _, original = parse_stored_document(path, label=version.name, kordoc_cli=settings.KORDOC_CLI)
+        embedder = get_embedder(revision)
+        limit = min(MAX_TOKENS, embedder.max_input_tokens)
+        chunks = build_chunks(
+            original, embedder.count_tokens, source_is_original=True,
+            mask_key=settings.PII_MASK_KEY, target=min(TARGET_TOKENS, limit), max_tokens=limit,
+        )
+        embedded = await _store(engine, version_id, company_id, chunks, embedder)
+    except Exception as exc:
+        try:
+            await _record_version_status(engine, version_id, "FAILED", type(exc).__name__)
+        except Exception:
+            logger.exception("문서 임베딩 상태 저장 실패: version=%s", version_id)
+        raise
+    # 적재 결과는 DB에 확정했다. Redis의 재요청 제어 기록은 별도로 보존한다.
+    try:
+        _record_result(get_sync_redis(), version_id, _signature(revision), empty=not chunks)
+    except Exception:
+        logger.exception("문서 임베딩 재요청 제어 기록 저장 실패: version=%s", version_id)
     return embedded
 
 
@@ -203,8 +230,8 @@ async def _store(engine, version_id, company_id, chunks, embedder) -> int:
 
     async with AsyncSession(engine) as db, db.begin():
         eligible = await db.scalar(
-            select(Document.document_id)
-            .join(DocumentVersion, DocumentVersion.document_id == Document.document_id)
+            select(DocumentVersion)
+            .join(Document, Document.document_id == DocumentVersion.document_id)
             .where(DocumentVersion.version_id == version_id, _eligible_version())
             .with_for_update(of=Document)
         )
@@ -222,11 +249,12 @@ async def _store(engine, version_id, company_id, chunks, embedder) -> int:
                 }
                 for chunk in chunks[start:start + REUSE_BATCH]
             ])
+        _set_version_status(eligible, "READY" if chunks else "EMPTY")
     return len(missing)
 
 
 async def _missing_versions(after: int, revision: str) -> list[int]:
-    engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
+    engine = create_worker_engine()
     try:
         async with AsyncSession(engine) as db:
             # shortcut: 청크가 0개인 버전은 매번 다시 파싱된다. 많아지면 완료 기록을 따로 둔다.

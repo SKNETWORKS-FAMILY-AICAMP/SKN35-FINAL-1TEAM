@@ -32,6 +32,7 @@ import openai
 from openai import OpenAI
 
 from app.intelligence.judge.llm import JudgeResult, judge
+from app.intelligence.judge.materials import OFF, Materials
 from app.intelligence.judge.schemas import Evidence, JudgeOutput, TeamJudgment
 
 CHUNK_TOKENS = 16_000   # 조각 하나의 문제지 토큰 상한 (팀 정보 포함, 시스템 프롬프트 제외). 1단계 확정 (26.12.15)
@@ -151,7 +152,9 @@ def shorten(before: str, after: str) -> tuple[str, str, bool]:
     return before[:CELL_CHARS], after[:CELL_CHARS], cut
 
 
-def judge_plan(plan: Plan, *, client: OpenAI, model: str, recency_rule: bool = False) -> JudgeResult:
+def judge_plan(
+    plan: Plan, *, client: OpenAI, model: str, recency_rule: bool = False, materials: Materials = OFF,
+) -> JudgeResult:
     """조각을 동시에 판정하고 합친다.
 
     오류를 그대로 올리는 경우 (judge와 같은 규칙: 실패를 '영향 있음'으로 덮지 않는다)
@@ -163,7 +166,8 @@ def judge_plan(plan: Plan, *, client: OpenAI, model: str, recency_rule: bool = F
 
     def run(chunks: Sequence[Chunk]) -> list[JudgeResult | Exception]:
         with ThreadPoolExecutor(max(1, len(chunks))) as pool:
-            futures = [pool.submit(judge, c.problem, client=client, model=model, recency_rule=recency_rule)
+            futures = [pool.submit(judge, c.problem, client=client, model=model, recency_rule=recency_rule,
+                                   materials=materials)
                        for c in chunks]
         results: list[JudgeResult | Exception] = []
         for future in futures:

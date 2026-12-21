@@ -595,30 +595,11 @@ def table_row_blocks(
     return blocks
 
 
-def structured_blocks(
-    grid: Grid,
-    location: Location,
-    heading_path: tuple[str, ...],
-    next_index: Callable[[], int | None],
-    *,
-    prefix: str = "열",
-    loose_title: bool = False,
-    row_numbers: list[int] | None = None,
-    column_numbers: list[int] | None = None,
-    inherited_columns: tuple[str, ...] = (),
-    inherited_spans: tuple[tuple[int, int], ...] = (),
-) -> list[Block]:
-    """Grid 하나(와 그 안의 표)를 읽기 순서의 Block 목록으로 만든다.
-
-    row_numbers / column_numbers는 XLSX 원본 좌표나 이어지는 표의 행 순번에 쓴다.
-    inherited_columns가 있으면 앞 페이지나 슬라이드 표의 열 이름과 인덱스를 이어받는다.
-    """
-    sheet = location.sheet is not None
-    row_numbers = row_numbers or list(range(1, grid.rows + 1))
-    column_numbers = column_numbers or list(range(1, grid.columns + 1))
-    if location.index is None or location.parent_table_index is not None or (not sheet and not inherited_columns):
-        location = replace(location, index=next_index())
-
+def _table_columns(
+    grid: Grid, *, sheet: bool, prefix: str, loose_title: bool,
+    inherited_columns: tuple[str, ...], inherited_spans: tuple[tuple[int, int], ...],
+):
+    """Resolve title/header rows and logical column names before projecting cells."""
     key_value = False
     matrix_columns = ()
     if inherited_columns:
@@ -657,6 +638,37 @@ def structured_blocks(
                 seen[name] += 1
             columns.append(f"{name}({seen[name]})")
         columns = tuple(columns)
+    return titles, count, columns, column_spans, key_value, matrix_columns
+
+
+def structured_blocks(
+    grid: Grid,
+    location: Location,
+    heading_path: tuple[str, ...],
+    next_index: Callable[[], int | None],
+    *,
+    prefix: str = "열",
+    loose_title: bool = False,
+    row_numbers: list[int] | None = None,
+    column_numbers: list[int] | None = None,
+    inherited_columns: tuple[str, ...] = (),
+    inherited_spans: tuple[tuple[int, int], ...] = (),
+) -> list[Block]:
+    """Grid 하나(와 그 안의 표)를 읽기 순서의 Block 목록으로 만든다.
+
+    row_numbers / column_numbers는 XLSX 원본 좌표나 이어지는 표의 행 순번에 쓴다.
+    inherited_columns가 있으면 앞 페이지나 슬라이드 표의 열 이름과 인덱스를 이어받는다.
+    """
+    sheet = location.sheet is not None
+    row_numbers = row_numbers or list(range(1, grid.rows + 1))
+    column_numbers = column_numbers or list(range(1, grid.columns + 1))
+    if location.index is None or location.parent_table_index is not None or (not sheet and not inherited_columns):
+        location = replace(location, index=next_index())
+
+    titles, count, columns, column_spans, key_value, matrix_columns = _table_columns(
+        grid, sheet=sheet, prefix=prefix, loose_title=loose_title,
+        inherited_columns=inherited_columns, inherited_spans=inherited_spans,
+    )
     data_start = titles + count
     names_only = [plain(name) for name in columns]
     matrix_label = names_only.index("기능") if matrix_columns and "기능" in names_only else 0

@@ -1,4 +1,4 @@
-"""문서 작업. 둘 다 parse 큐에서 돈다 (워커 한 개면 들어온 순서대로 처리 → 미리 파싱이 분석보다 먼저 끝난다).
+"""문서 작업. analyze·parse 큐를 같은 워커가 처리하며 사용자가 기다리는 분석을 우선한다.
 
 prepare_upload(storage_key, file_hash=None)
     업로드 직후. 새 파일을 파싱 → 마스킹 → 인젝션 검사해 파싱 캐시(app/worker/parsed_cache.py)에 저장한다.
@@ -23,26 +23,33 @@ analyze_version(analysis_id)
 Redis는 동기 클라이언트를 쓴다 (app.db.redis의 비동기 클라이언트는 FastAPI 이벤트 루프 전용).
 """
 
-import json
 import logging
 import time
-from functools import lru_cache
 
 from celery.exceptions import SoftTimeLimitExceeded
 from redis import Redis
-from redis.exceptions import RedisError, WatchError
+from redis.exceptions import RedisError
 
 from app.core.config import settings
+from app.core.document_workflow import (
+    MINOR_POLICY_VERSION,
+)
 from app.core.enums import AnalysisStatus
-from app.core.redis_keys import analysis_key
+from app.core.redis_keys import UPLOAD_REGISTRY, analysis_key
 from app.pipeline.analyze import ParseError, analyze
 from app.pipeline.chunking.hashing import CONTENT_HASH_VERSION, content_hash
-from app.pipeline.diff.diff import diff_documents, to_rows
+from app.pipeline.diff.minor import NOT_MINOR
 from app.pipeline.models import ParsedDocument
 from app.pipeline.normalizing.normalize import finalize_blocks
 from app.storage import StorageError, get_storage
+from app.worker.analysis_state import (
+    dispatch_pending_impact,
+    new_document_rows,
+    update_record,
+)
 from app.worker.celery_app import celery_app
 from app.worker.parsed_cache import SourceFile, get_prepared
+from app.worker.runtime import get_sync_redis
 
 logger = logging.getLogger(__name__)
 
@@ -57,20 +64,9 @@ MAX_REDELIVERIES = 1
 STORAGE_RETRIES = 3
 
 FINISHED = {AnalysisStatus.COMPLETED, AnalysisStatus.FAILED}
-SUMMARY_TASK = "impact.summarize"
-IMPACT_TASK = "impact.judge"
-# 업로드 원본 정리 목록 (sorted set: 저장 키 → 업로드 시각). Beat가 오래된 것 중 제출되지 않은 원본을 지운다
-UPLOAD_REGISTRY = "documents:temp_uploads"
 # 미리 파싱 시작 횟수 (저장 키별). 워커를 죽이는 파일이 끝없이 재전달되지 않게 센다
 PREPARE_STARTS = "documents:prepare_starts:{}"
 PREPARE_STARTS_TTL = 24 * 60 * 60
-
-
-
-@lru_cache(maxsize=1)
-def get_sync_redis() -> Redis:
-    # redis-py 연결 풀은 fork된 자식 프로세스에서 알아서 새로 연결한다
-    return Redis.from_url(settings.REDIS_URL, decode_responses=True)
 
 
 def _prepare_redelivered(storage_key: str, retries: int) -> bool:
@@ -137,27 +133,6 @@ def _prepare(storage_key: str, file_hash: str | None) -> str:
     return "FAILED"
 
 
-def update_record(redis: Redis, key: str, change) -> dict | None:
-    """기록을 읽어 change(record)로 고쳐 쓴다. 그사이 다른 곳이 고치면 다시 읽는다 (WATCH).
-    change가 None을 돌려주면 쓰지 않는다. 남은 만료 시간은 그대로 둔다."""
-    with redis.pipeline() as pipe:
-        while True:
-            try:
-                pipe.watch(key)
-                raw = pipe.get(key)
-                record = json.loads(raw) if raw is not None else None
-                updated = change(record) if record is not None else None
-                if updated is None:
-                    pipe.unwatch()
-                    return None
-                pipe.multi()
-                pipe.set(key, json.dumps(updated, ensure_ascii=False), keepttl=True)
-                pipe.execute()
-                return updated
-            except WatchError:
-                continue
-
-
 def _set_result(redis: Redis, key: str, result: dict, **extra) -> bool:
     def change(record):
         if record.get("result", {}).get("status") in FINISHED:
@@ -171,16 +146,6 @@ def _set_result(redis: Redis, key: str, result: dict, **extra) -> bool:
 
 def _failed(analysis_id: int, message: str) -> dict:
     return {"version_id": analysis_id, "status": AnalysisStatus.FAILED, "error": message, "placeholder": False}
-
-
-def new_document_rows(document: ParsedDocument) -> list[dict]:
-    """새 문서(HEAD 없음)의 판정·요약용 변경 행: 빈 문서와 비교해 문서 전체를 '추가'로.
-
-    자르지 않는다. 앞부분만 넘기면 뒤에만 관련된 팀을 '영향 없음'으로 조용히 놓친다. 판정은 상한을 넘으면 나눠서 보고
-    (judge/split.py), 요약은 자체로 앞쪽 일부만 쓴다 (summary/llm.py MAX_CHANGES).
-    """
-    empty = ParsedDocument(blocks=(), source_format=document.source_format)
-    return to_rows(diff_documents(empty, document), include_meta=False)
 
 
 def _new_rows_extra(analysis_id: int, record: dict, document: ParsedDocument) -> dict:
@@ -231,7 +196,9 @@ def _run_analysis(analysis_id: int, record: dict) -> tuple[dict, dict, dict]:
         **result.as_dict(),
         "placeholder": False,
     }
-    return payload, content, _new_rows_extra(analysis_id, record, new.document)
+    if head_info and record.get("document_grade") and head_info.get("document_grade") != record["document_grade"]:
+        payload["minor"] = NOT_MINOR.as_dict()
+    return payload, content, {**_new_rows_extra(analysis_id, record, new.document), "minor_policy_version": MINOR_POLICY_VERSION}
 
 
 @celery_app.task(
@@ -250,6 +217,9 @@ def analyze_version(self, analysis_id: int) -> str:
         result = record.get("result", {})
         if result.get("status") in FINISHED:
             return None
+        if result.get("status") == AnalysisStatus.RUNNING and record.get("analysis_task_id") not in (None, self.request.id):
+            return None
+        record["analysis_task_id"] = self.request.id
         # 시작 횟수. 우리가 부른 재시도(self.retry, 저장소·Redis 오류)는 retries만큼 정상적으로 다시 시작한다.
         # 그보다 많이 시작했으면 끝나지 못하고 큐로 돌아온 것(워커가 죽음)이다.
         starts = record.get("starts", 0) + 1
@@ -264,6 +234,8 @@ def analyze_version(self, analysis_id: int) -> str:
     record = update_record(redis, key, start)
     if record is None:
         exists = redis.exists(key)
+        if exists:
+            dispatch_pending_impact(redis, analysis_id)
         return "SKIPPED" if exists else "MISSING"  # 끝난 분석이거나 기록이 만료·취소됨
     if record["result"]["status"] == AnalysisStatus.FAILED:
         logger.error("분석이 반복해서 중단되어 실패로 끝냅니다: analysis_id=%s starts=%s", analysis_id, record["starts"])
@@ -290,13 +262,9 @@ def analyze_version(self, analysis_id: int) -> str:
 
     if content:
         extra["content"] = content
+    if payload["status"] == AnalysisStatus.COMPLETED:
+        extra.update(impact_dispatch={}, impact_queued_at=time.time())
     written = _set_result(redis, key, payload, **extra)
     if written and payload["status"] == AnalysisStatus.COMPLETED:
-        # 3줄 요약 → 영향 팀 판정 (app/worker/tasks/impact.py). 이름으로 보내 순환 import를 피한다
-        # 하나를 못 올려도 다른 하나는 올린다. 못 올린 칸은 Beat(expire_stuck_analyses)가 대체 결과로 채운다
-        for task in (SUMMARY_TASK, IMPACT_TASK):
-            try:
-                celery_app.send_task(task, args=[analysis_id])
-            except Exception:
-                logger.exception("작업 등록 실패 (%s): analysis_id=%s", task, analysis_id)
+        dispatch_pending_impact(redis, analysis_id)
     return payload["status"]

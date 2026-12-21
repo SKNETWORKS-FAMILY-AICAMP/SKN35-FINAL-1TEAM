@@ -1,6 +1,6 @@
 import hashlib
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -14,6 +14,7 @@ from app.core.enums import (
 from app.documents.models import (
     Document,
     DocumentApproval,
+    DocumentChunk,
     DocumentVersion,
     VersionTeamImpact,
 )
@@ -186,6 +187,14 @@ async def get_document_for_update(db: AsyncSession, document_id: int):
     )
 
 
+async def storage_key_is_referenced(db: AsyncSession, key: str) -> bool:
+    return bool(await db.scalar(select(exists().where(DocumentVersion.s3_path == key))))
+
+
+async def version_has_chunks(db: AsyncSession, version_id: int) -> bool:
+    return bool(await db.scalar(select(exists().where(DocumentChunk.version_id == version_id))))
+
+
 async def get_version(db: AsyncSession, version_id: int):
     return await db.get(DocumentVersion, version_id)
 
@@ -240,7 +249,9 @@ async def get_version_detail(db: AsyncSession, version_id: int):
             select(
                 ProjectTeam.name.label("team"),
                 submitter_user.name.label("submitter"),
+                submitter_user.user_id.label("submitter_user_id"),
                 approver_user.name.label("approver"),
+                approver_user.user_id.label("approver_user_id"),
                 head.version_number.label("head_version_number"),
                 base.version_number.label("base_version_number"),
             )

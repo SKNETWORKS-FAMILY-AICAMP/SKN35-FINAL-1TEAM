@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 
 from openai import OpenAI
 
+from app.intelligence.judge.materials import OFF, Materials
 from app.intelligence.judge.schemas import Evidence, JudgeOutput, TeamJudgment
 from app.intelligence.prompts.judge import PROMPT_VERSION, build_system_prompt
 
@@ -52,9 +53,14 @@ class JudgeResult:
     change_locations: Mapping[int, str] = field(default_factory=dict)  # 근거에 쓴 변경 번호(전체 기준) → 그 행의 위치
 
 
-def judge(problem: dict, *, client: OpenAI, model: str, recency_rule: bool = False) -> JudgeResult:
-    """문제지(build_judge_input 결과)를 받아 팀별 영향 여부를 판정한다."""
-    instructions = build_system_prompt(recency_rule=recency_rule)
+def judge(
+    problem: dict, *, client: OpenAI, model: str, recency_rule: bool = False, materials: Materials = OFF,
+) -> JudgeResult:
+    """문제지(build_judge_input 결과)를 받아 팀별 영향 여부를 판정한다.
+
+    materials: 문제지를 만들 때 켠 5단계 새 재료. 같은 값을 넘겨야 프롬프트에 그 칸을 읽는 문장이 붙는다.
+    """
+    instructions = build_system_prompt(recency_rule=recency_rule, materials=materials)
     teams = problem["teams"]
     valid_change_nos = {change["no"] for change in problem["changes"]}
 

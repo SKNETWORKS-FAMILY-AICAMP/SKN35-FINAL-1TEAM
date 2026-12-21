@@ -6,7 +6,7 @@
     signature_id  cache_signature(파서 버전·pipeline 코드 해시·마스킹 키 식별자)의 해시.
                   코드나 키가 바뀌면 키가 달라져 예전 결과를 잘못 쓰지 않고, 처음 한 번만 다시 파싱한다.
 값(JSON):
-    {"format": "v1", "injection_checked": true, "prepared": <PreparedDocument.dumps()>}
+    {"format": "v2", "injection_checked": true, "prepared": <PreparedDocument.dumps()>}
     injection_checked  새 제출본으로 prepare()를 거쳤으면 true, 승인 원본으로 prepare_stored()만 거쳤으면 false.
                        같은 바이트의 파일을 새로 제출하면 false인 캐시는 쓰지 않고 다시 검사한다.
 
@@ -37,12 +37,12 @@ from app.pipeline.analyze import (
     prepare_stored,
 )
 from app.storage import FileStorage, validate_key
+from app.storage.base import file_sha256
 
 logger = logging.getLogger(__name__)
 
-CACHE_FORMAT = "v1"
+CACHE_FORMAT = "v2"
 PARSED_AREA = "parsed"
-CHUNK_SIZE = 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -53,16 +53,8 @@ class SourceFile:
     file_hash: str | None = None
 
 
-def file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        while chunk := stream.read(CHUNK_SIZE):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def signature_id(signature: str) -> str:
-    return hashlib.sha256(signature.encode()).hexdigest()[:16]
+    return hashlib.sha256(f"{CACHE_FORMAT}:{signature}".encode()).hexdigest()[:16]
 
 
 def parsed_key(storage_key: str, file_hash: str, signature: str) -> str:
@@ -119,7 +111,7 @@ def _register(redis: Redis | None, key: str) -> None:
     try:
         redis.hset(PARSED_CACHE_REGISTRY, key, PurePosixPath(key).stem)
     except RedisError:
-        logger.warning("파싱 캐시 목록에 올리지 못했습니다 (정리 대상에서 빠짐): %s", key)
+        logger.warning("파싱 캐시 목록에 올리지 못했습니다: %s", key)
 
 
 def _save(storage: FileStorage, key: str, prepared: PreparedDocument, *, checked: bool) -> None:
@@ -153,12 +145,17 @@ def get_prepared(
     signature = cache_signature(Path(source.storage_key), kordoc_cli=kordoc_cli, mask_key=mask_key)
     key = parsed_key(source.storage_key, source.file_hash, signature) if source.file_hash else None
     if key is not None and (hit := _usable(storage, key, submitted=submitted)) is not None:
+        _register(redis, key)
         return hit
 
     with storage.open(source.storage_key) as path:
+        actual_hash = file_sha256(path)
+        if source.file_hash and actual_hash != source.file_hash:
+            raise ParseError("저장된 문서 원본의 해시가 일치하지 않습니다. 다시 업로드해 주세요.")
         if key is None:
-            key = parsed_key(source.storage_key, file_sha256(path), signature)
+            key = parsed_key(source.storage_key, actual_hash, signature)
             if (hit := _usable(storage, key, submitted=submitted)) is not None:
+                _register(redis, key)
                 return hit
         if submitted:
             prepared = prepare(path, kordoc_cli=kordoc_cli, mask_key=mask_key)

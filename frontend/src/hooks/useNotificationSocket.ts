@@ -1,8 +1,8 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 
-import { BASE_URL, refreshAccessToken, tokenStorage } from '../api/client'
-import type { NotificationEvent, NotificationResponse } from '../api/notifications'
+import { BASE_URL, isRecord, refreshAccessToken, tokenStorage } from '../api/client'
+import { isNotificationResponse, type NotificationResponse } from '../api/notifications'
 
 // 백엔드 웹소켓이 토큰 검증에 실패하면 1008 로 닫는다
 const POLICY_VIOLATION = 1008
@@ -31,8 +31,8 @@ export function useNotificationSocket(handlers: {
   }, [handlers])
 
   useEffect(() => {
-    // 목업 모드에는 백엔드 웹소켓이 없다
-    if (import.meta.env.DEV && import.meta.env.VITE_API_MOCKING !== 'off') return
+    // 전체 목업 모드에는 백엔드 웹소켓이 없다. 부분 목업 모드는 실서버를 연결한다.
+    if (import.meta.env.DEV && import.meta.env.VITE_API_MOCKING === 'all') return
 
     let socket: WebSocket | null = null
     let retryTimer: ReturnType<typeof setTimeout> | undefined
@@ -49,22 +49,27 @@ export function useNotificationSocket(handlers: {
       const token = tokenStorage.get()
       if (stopped || !token) return
 
-      socket = new WebSocket(socketUrl())
+      if (typeof WebSocket === 'undefined') return
+      try { socket = new WebSocket(socketUrl()) } catch { scheduleReconnect(); return }
+      const connected = socket
       // 토큰은 URL 에 넣지 않고 첫 메시지로 보낸다 (접속 로그에 남지 않게)
-      socket.onopen = () => socket?.send(JSON.stringify({ type: 'auth', token }))
+      socket.onopen = () => { if (!stopped) connected.send(JSON.stringify({ type: 'auth', token })) }
       socket.onmessage = (message) => {
-        let event: { type?: string }
+        if (stopped || typeof message.data !== 'string') return
+        let event: unknown
         try {
-          event = JSON.parse(message.data as string)
+          event = JSON.parse(message.data)
         } catch {
           return
         }
+        if (!isRecord(event)) return
         if (event.type === 'connected') {
           retryMs = 1000
           // 끊겨 있던 동안 쌓인 알림도 다시 불러온다
           queryClient.invalidateQueries({ queryKey: ['notifications'] })
         }
         if (event.type === 'notification_update') {
+          queryClient.invalidateQueries({ queryKey: ['documents'] })
           // 읽음·응답 현황 변경. 승인 요청이 처리됐을 수 있어 승인 대기 목록도 다시 부른다
           queryClient.invalidateQueries({ queryKey: ['notifications'] })
           queryClient.invalidateQueries({ predicate: (q) => q.queryKey.includes('approvals') })
@@ -72,15 +77,16 @@ export function useNotificationSocket(handlers: {
         if (event.type === 'notification_reminder') {
           // 리마인드된 알림은 목록 맨 위로 올라온다
           queryClient.invalidateQueries({ queryKey: ['notifications'] })
-          handlersRef.current.onReminder?.((event as { count?: number }).count ?? 1)
+          handlersRef.current.onReminder?.(typeof event.count === 'number' && event.count > 0 ? event.count : 1)
         }
         if (event.type === 'notification') {
-          const { data } = event as NotificationEvent
+          const { data } = event
+          if (!isNotificationResponse(data)) return
           queryClient.invalidateQueries({ queryKey: ['notifications'] })
           handlersRef.current.onNotification?.(data)
           // 승인 요청·결과는 승인 대기 목록·문서 상태도 바뀐다
+          queryClient.invalidateQueries({ queryKey: ['documents'] })
           if (data.type !== 'DOCUMENT_CHANGE') {
-            queryClient.invalidateQueries({ queryKey: ['documents'] })
             queryClient.invalidateQueries({ predicate: (q) => q.queryKey.includes('approvals') })
           }
         }
@@ -89,7 +95,8 @@ export function useNotificationSocket(handlers: {
         socket = null
         if (stopped) return
         // access 토큰이 만료돼 인증에 실패했으면 재발급 후 다시 연결한다
-        if (closed.code === POLICY_VIOLATION && !(await refreshAccessToken())) return
+        if (closed.code === POLICY_VIOLATION) await refreshAccessToken()
+        if (!tokenStorage.get()) return
         scheduleReconnect()
       }
     }
@@ -98,7 +105,12 @@ export function useNotificationSocket(handlers: {
     return () => {
       stopped = true
       clearTimeout(retryTimer)
-      socket?.close()
+      if (socket) {
+        socket.onopen = null
+        socket.onmessage = null
+        socket.onclose = null
+        socket.close()
+      }
     }
   }, [queryClient])
 }

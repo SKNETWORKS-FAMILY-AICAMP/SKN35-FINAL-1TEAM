@@ -1,8 +1,9 @@
 import { delay, http, HttpResponse } from 'msw'
 
 import type { LoginRequest } from '../api/auth'
+import { SCOPE_TO_GRADE } from '../api/documents'
 import type {
-  DocumentAccessLog,
+  DocumentGrade, DocumentAccessLog,
   AnalysisStatus,
   ApprovalPolicy,
   TeamResponse,
@@ -165,6 +166,12 @@ const uploads = new Map<
     startedAt: number
     mode: 'approver' | 'self' | 'skip'
     documentId: number | null
+    grade: DocumentGrade
+    userId: number
+    approverUserId: number
+    team: string
+    targetTeams?: string[]
+    approvalStatus?: 'PENDING' | 'APPROVED' | 'REJECTED'
   }
 >()
 async function startDocumentAnalysis(request: Request) {
@@ -203,7 +210,10 @@ async function startDocumentAnalysis(request: Request) {
   const storedFilename = `${crypto.randomUUID().replaceAll('-', '')}${file.name.slice(file.name.lastIndexOf('.')).toLowerCase()}`
   await delay(400)
   const versionId = nextVersionId++
-  uploads.set(versionId, { fileName: file.name, isUpdate, startedAt: Date.now(), mode, documentId })
+  const grade = String(form.get('document_grade') ?? 'PROJECT_PRIVATE')
+  const documentGrade: DocumentGrade = ['TEAM_PRIVATE', 'COMPANY_PUBLIC', 'PROJECT_PRIVATE', 'EXTERNAL_SHARED'].includes(grade) ? grade as DocumentGrade : 'PROJECT_PRIVATE'
+  const team = projectTeams.find((t) => t.project_team_id === Number(form.get('project_team_id')))?.name ?? 'PM 문서'
+  uploads.set(versionId, { fileName: file.name, isUpdate, startedAt: Date.now(), mode, documentId, grade: documentGrade, userId, approverUserId: approver.user_id, team })
   return HttpResponse.json(
     {
       version_id: versionId,
@@ -853,12 +863,13 @@ export const implementedHandlers = [
     `${API}/documents/document-analysis/result/:versionId`,
     ({ params }) => HttpResponse.json(toAnalysis(Number(params.versionId))),
   ),
-  http.get(`${API}/documents/document-analysis/impact/:versionId`, async () => {
+  http.get(`${API}/documents/document-analysis/impact/:versionId`, async ({ params }) => {
+    const started = uploads.get(Number(params.versionId))
     await delay(600)
     return HttpResponse.json({
       summary: documentReview.summary,
       summaryReady: true,
-      impactTeams: impactCandidates,
+      impactTeams: started?.grade === 'TEAM_PRIVATE' ? [] : impactCandidates.filter((team) => team.name !== started?.team),
       teamsReady: true,
       teamsError: null,
       placeholder: false,
@@ -879,10 +890,16 @@ export const implementedHandlers = [
   // 승인권자의 영향 팀 수정 (승인 대기 중)
   http.put<{ approvalId: string }, { teams: string[]; reason: string }>(
     `${API}/documents/approval-request/:approvalId/impact-teams`,
-    async ({ request }) => {
+    async ({ request, params }) => {
       const member = getMockMember(request)
       if (member && !canApproveAsMock(member)) return forbidden()
       const { teams, reason } = await request.json()
+      const started = uploads.get(Number(params.approvalId))
+      if (started) {
+        const before = started.targetTeams ?? []
+        started.targetTeams = started.grade === 'TEAM_PRIVATE' ? [] : teams.filter((team) => team !== started.team)
+        return HttpResponse.json({ approval_id: Number(params.approvalId), version_id: Number(params.approvalId), teams: started.targetTeams, added: started.targetTeams.filter((t) => !before.includes(t)), removed: before.filter((t) => !started.targetTeams?.includes(t)) })
+      }
       const before = documentReview.teams.map((t) => t.name)
       documentReview.teams = teams.map(
         (name) =>
@@ -921,13 +938,18 @@ export const implementedHandlers = [
   ),
   http.post<{ versionId: string }>(
     `${API}/documents/approval-request/:versionId`,
-    async ({ params }) => {
+    async ({ params, request }) => {
       await delay(300)
       const versionId = Number(params.versionId)
       const started = uploads.get(versionId)
       // 자기 승인·승인 생략은 승인 대기 없이 바로 HEAD 새 버전이 된다
       const direct = started != null && started.mode !== 'approver'
       const doc = documents.find((d) => d.documentId === started?.documentId)
+      const body = await request.json() as { teams: string[] }
+      if (started) {
+        started.targetTeams = started.grade === 'TEAM_PRIVATE' ? [] : body.teams.filter((team) => team !== started.team)
+        started.approvalStatus = direct ? 'APPROVED' : 'PENDING'
+      }
       return HttpResponse.json({
         analysis_version_id: versionId,
         document_id: started?.documentId ?? 1,
@@ -944,7 +966,10 @@ export const implementedHandlers = [
     // 승인권자만. 본인 제출 건은 PM·PL 자기 승인만 가능
     if (member && !canApproveAsMock(member)) return forbidden()
     await delay(300)
-    documentReview.status = 'APPROVED'
+    const { approval_id } = await request.json() as { approval_id: number }
+    const started = uploads.get(approval_id)
+    if (started) started.approvalStatus = 'APPROVED'
+    else documentReview.status = 'APPROVED'
     return noContent()
   }),
   http.post<never, { approval_id: number; reject_reason: string }>(
@@ -952,11 +977,13 @@ export const implementedHandlers = [
     async ({ request }) => {
       const member = getMockMember(request)
       if (member && !canApproveAsMock(member)) return forbidden()
-      const { reject_reason: reason } = await request.json()
+      const { approval_id, reject_reason: reason } = await request.json()
       if (!reason?.trim()) {
         return HttpResponse.json({ detail: '반려 사유를 입력해 주세요.' }, { status: 400 })
       }
-      documentReview.status = 'REJECTED'
+      const started = uploads.get(approval_id)
+      if (started) started.approvalStatus = 'REJECTED'
+      else documentReview.status = 'REJECTED'
       return noContent()
     },
   ),
@@ -1017,21 +1044,26 @@ export const implementedHandlers = [
   // 버전 상세 = backend DocumentVersionAnalysisResult. 목업 검토 데이터 한 건을 버전 모양으로 돌려준다
   http.get<{ versionId: string }>(`${API}/documents/document-version/:versionId`, ({ params }) => {
     if (deletedHeadVersionIds.has(Number(params.versionId))) return notFound()
+    const started = uploads.get(Number(params.versionId))
+    const doc = documents.find((d) => d.headVersionId === Number(params.versionId) || d.documentId === started?.documentId)
     const pending = pendingApprovals.find((p) => p.version_id === Number(params.versionId))
     return HttpResponse.json({
       version_id: Number(params.versionId),
-      document_id: Number(documentReview.id),
+      document_id: started?.documentId ?? doc?.documentId ?? Number(documentReview.id),
       analysis_version_id: documentReview.analysisId,
-      name: pending?.name ?? documentReview.name,
-      team: pending?.team ?? documentReview.team,
-      document_grade: 'PROJECT_PRIVATE',
+      name: started?.fileName ?? pending?.name ?? doc?.name ?? documentReview.name,
+      team: started?.team ?? pending?.team ?? doc?.team ?? documentReview.team,
+      document_grade: started?.grade ?? SCOPE_TO_GRADE[doc?.scope ?? documentReview.scope],
       head_version_number: 1,
       base_version_number: 1,
       version_number: null,
-      approval_id: pending?.approval_id ?? documentReview.approvalId,
-      approval_status: documentReview.status,
-      submitter: pending?.submitter ?? documentReview.submitter,
-      approver: documentReview.approver,
+      approval_id: started ? Number(params.versionId) : pending?.approval_id ?? documentReview.approvalId,
+      approval_status: started?.approvalStatus ?? documentReview.status,
+      submitter: started ? nameOf(started.userId) : pending?.submitter ?? documentReview.submitter,
+      submitter_user_id: started?.userId,
+      approver: started ? nameOf(started.approverUserId) : documentReview.approver,
+      approver_user_id: started?.approverUserId,
+      impact_target_teams: started?.targetTeams ?? documentReview.teams.map((team) => team.name),
       requested_at: pending?.requested_at ?? '2026-11-24T09:10:00+09:00',
       need_approval: documentReview.approvalPolicy === 'SKIP' ? 'N' : 'Y',
       is_self_approval: 'N',
@@ -1043,7 +1075,7 @@ export const implementedHandlers = [
       status: 'COMPLETED',
       error: null,
       summary: documentReview.summary,
-      parser: { name: 'docx', version: '1.0' },
+      parser: { name: 'docx', version: '1.0', paragraph_count: documentReview.parser.paragraphCount },
       changes: [],
       view: documentReview.view,
       overwrite: documentReview.overwrite,

@@ -122,7 +122,7 @@ class S3Storage(FileStorage):
         finally:
             body.close()
 
-    def move(self, src: str, dst: str) -> None:
+    def _copy(self, src: str, dst: str) -> tuple[dict, dict]:
         src, dst = validate_key(src), validate_key(dst)
         if src == dst:
             if not self.exists(src):
@@ -134,6 +134,13 @@ class S3Storage(FileStorage):
             copy_source["VersionId"] = source["VersionId"]
         result = self._call("copy_object", Key=dst, CopySource=copy_source,
                             CopySourceIfMatch=source["ETag"], IfNoneMatch="*", **self._encryption())
+        return source, result
+
+    def copy(self, src: str, dst: str) -> None:
+        self._copy(src, dst)
+
+    def move(self, src: str, dst: str) -> None:
+        source, result = self._copy(src, dst)
         try:
             self.delete(src)
         except OSError:

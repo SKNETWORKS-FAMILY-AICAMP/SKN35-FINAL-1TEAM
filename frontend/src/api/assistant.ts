@@ -1,4 +1,4 @@
-import { ApiError, request, requestStream } from './client'
+import { ApiError, invalidResponse, isRecord, request, requestStream } from './client'
 
 export interface AnswerSource {
   doc: string
@@ -25,11 +25,20 @@ export interface AskAssistantRequest {
   history?: HistoryTurn[]
 }
 
+export function isAnswerSource(value: unknown): value is AnswerSource {
+  return isRecord(value) && typeof value.doc === 'string' && typeof value.version === 'string' && typeof value.section === 'string'
+}
+
+function validateAnswer(value: unknown): AssistantAnswer {
+  if (!isRecord(value) || typeof value.text !== 'string' || !Array.isArray(value.sources) || !value.sources.every(isAnswerSource)) throw invalidResponse()
+  return { text: value.text, sources: value.sources }
+}
+
 export function askAssistant(body: AskAssistantRequest) {
-  return request<AssistantAnswer>('/assistant/ask', {
+  return request<unknown>('/assistant/ask', {
     method: 'POST',
     body: JSON.stringify(body),
-  })
+  }).then(validateAnswer)
 }
 
 export interface AssistantStreamHandlers {
@@ -52,29 +61,39 @@ export async function streamAssistant(
     body: JSON.stringify(body),
     signal,
   })
-  const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader()
+  if (!res.body) throw invalidResponse()
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer = ''
 
-  for (;;) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += value
-    let boundary = buffer.indexOf('\n\n')
-    while (boundary !== -1) {
-      const block = buffer.slice(0, boundary)
-      buffer = buffer.slice(boundary + 2)
-      boundary = buffer.indexOf('\n\n')
-
-      const event = /^event: (.*)$/m.exec(block)?.[1]
-      const data = /^data: (.*)$/m.exec(block)?.[1]
-      if (!event || data === undefined) continue
-      const payload = JSON.parse(data)
-      if (event === 'step') handlers.onStep(payload.label)
-      else if (event === 'delta') handlers.onDelta(payload.text)
-      else if (event === 'reset') handlers.onReset()
-      else if (event === 'final') return payload as AssistantAnswer
-      else if (event === 'error') throw new ApiError(500, payload.message)
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += value
+      let boundary = /\r?\n\r?\n/.exec(buffer)
+      while (boundary) {
+        const block = buffer.slice(0, boundary.index)
+        buffer = buffer.slice(boundary.index + boundary[0].length)
+        boundary = /\r?\n\r?\n/.exec(buffer)
+        const lines = block.split(/\r?\n/)
+        const event = lines.find((line) => line.startsWith('event:'))?.slice(6).trim()
+        const data = lines.filter((line) => line.startsWith('data:')).map((line) => line.slice(5).replace(/^ /, '')).join('\n')
+        if (!event || !data) continue
+        if (!['step', 'delta', 'reset', 'final', 'error'].includes(event)) continue
+        let payload: unknown
+        try { payload = JSON.parse(data) } catch { throw invalidResponse() }
+        if (event === 'final') return validateAnswer(payload)
+        if (event === 'reset') { handlers.onReset(); continue }
+        if (!isRecord(payload)) throw invalidResponse()
+        if (event === 'step' && typeof payload.label === 'string') handlers.onStep(payload.label)
+        else if (event === 'delta' && typeof payload.text === 'string') handlers.onDelta(payload.text)
+        else if (event === 'error') throw new ApiError(500, typeof payload.message === 'string' ? payload.message : '')
+        else throw invalidResponse()
+      }
     }
+    throw new ApiError(500, '답변이 중간에 끊겼습니다.')
+  } finally {
+    await reader.cancel().catch(() => undefined)
+    reader.releaseLock()
   }
-  throw new ApiError(500, '답변이 중간에 끊겼습니다.')
 }
