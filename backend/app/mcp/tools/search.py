@@ -9,6 +9,7 @@ from mcp_types import CallToolResult, ToolAnnotations
 from pydantic import Field
 
 from app.assistant.graph import RECURSION_LIMIT, graph
+from app.assistant.privacy import graph_input
 from app.assistant.state import ChatContext
 from app.assistant.tracing import run_config
 from app.core.exceptions import (
@@ -64,7 +65,7 @@ async def ask_head_documents(
 
     with anyio.fail_after(120):
         state = await graph.ainvoke(
-            {"question": question, "history": []},
+            graph_input(question, []),
             context=ChatContext(user_id=user_id, project_id=project_id),
             config=run_config(
                 mode="mcp_ask",

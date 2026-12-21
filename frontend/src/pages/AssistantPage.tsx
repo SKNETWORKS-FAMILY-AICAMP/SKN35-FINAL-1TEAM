@@ -51,7 +51,7 @@ function loadMessages(key: string): Message[] {
 
 const SAMPLE_QUESTIONS = [
   '지난주에 바뀐 문서 알려 줘',
-  '이 변경이 우리 팀에 영향 있어?',
+  '최근 변경 중 우리 팀에 영향 있는 거 있어?',
   '내가 아직 확인 안 한 거 있어?',
   '최근 승인된 문서 보여 줘',
   '우리 팀 담당 문서 최신본은?',

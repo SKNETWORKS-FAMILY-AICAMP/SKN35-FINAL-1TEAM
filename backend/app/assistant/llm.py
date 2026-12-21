@@ -29,7 +29,7 @@ from app.assistant.prompts import (
     ROUTE_PROMPT,
 )
 from app.assistant.state import Intent
-from app.assistant.tools.base import MAX_TOPIC_TERMS, Period
+from app.assistant.tools.base import GENERIC_WORDS, MAX_TOPIC_TERMS, Period
 from app.assistant.tracing import llm_inputs
 from app.core.config import settings
 from app.worker.tasks.impact import REASONING_MODEL, model_name, with_reasoning
@@ -60,9 +60,9 @@ class RouteOutput(BaseModel):
         default=None,
         description="문서 내용을 묻는 부분만 떼어 낸 질문 (복합 질문·범위 밖이 섞인 질문), 없으면 null",
     )
-    todo_kind: Literal["submissions", "approvals", "notifications"] | None = Field(
+    todo_kind: Literal["submissions", "approvals", "notifications", "responded"] | None = Field(
         default=None,
-        description="my_todo의 종류: 내 제출본 상태·내가 승인할 요청·미응답 알림. 섞였거나 모르면 null",
+        description="my_todo의 종류: 내 제출본 상태·내가 승인할 요청·미응답 알림·이미 응답한 알림. 섞였거나 모르면 null",
     )
     hypothetical: bool = Field(
         default=False,
@@ -85,13 +85,43 @@ def get_client() -> openai.AsyncOpenAI | None:
     )
 
 
+# 문서 버전 표기는 주제어가 아니다: "v1에서 v2로 뭐가 달라졌어?"가 요약에 'v1'이 적힌 변경만 찾다가 없다고 답한다
+_VERSION_TERM = re.compile(r"(?:head\s*)?v\s?\d+(?:\s*(?:→|->|~|-|·|,)\s*v?\s?\d+)*|head|버전\s?\d+", re.IGNORECASE)
+
+
+# "결제 기획·회원 쪽"에서 업무 이름 뒤에 붙는 말. 변경 요약에는 나오지 않는다
+_AREA_SUFFIXES = frozenset({"기획", "쪽", "업무", "파트", "관련", "부분"})
+_DOCUMENT_KINDS = ("정의서", "설계서", "기준서", "정책서", "계획서", "결과서", "가이드")
+
+
+def _is_document_kind(term: str, names: list[str]) -> bool:
+    """문서 종류를 뜻하는 말인지: "erd", "화면설계서", "요구사항"(+정의서). 이름에 든 업무 이름("결제" ⊂ …_주문결제)은 아니다."""
+    segments = {segment for name in names for segment in name.split("_")}
+    return term in names or term.endswith(_DOCUMENT_KINDS) or any(term + kind in segments for kind in _DOCUMENT_KINDS)
+
+
+def _area_terms(terms: list[str] | None, documents: Iterable[str]) -> list[str] | None:
+    """_clean_terms가 문서 이름의 일부라고 모두 뺐을 때 되살릴 업무 이름("결제", "회원").
+    그대로 두면 주제 없는 질문이 되어 관계없는 변경까지 모두 답한다."""
+    names = [name.lower() for name in documents]
+    areas = []
+    for term in terms or []:
+        area = " ".join(word for word in term.split() if word not in _AREA_SUFFIXES)
+        if (len(area) >= 2 and area not in GENERIC_WORDS and area not in areas
+                and any(area.lower() in name for name in names) and not _is_document_kind(area.lower(), names)):
+            areas.append(area)
+    return areas[:MAX_TOPIC_TERMS] or None
+
+
 def _clean_terms(terms: list[str] | None, documents: Iterable[str] = ()) -> list[str] | None:
     """공백·빈 말·중복을 지우고 앞에서 MAX_TOPIC_TERMS개만 남긴다. 남는 게 없으면 None.
-    문서 이름의 일부인 말("요구사항" ⊂ 요구사항정의서)은 뺀다: 그 문서의 모든 변경이 걸린다 (문서는 document_name이 맡는다)."""
+    문서 이름의 일부인 말("요구사항" ⊂ 요구사항정의서)은 뺀다: 그 문서의 모든 변경이 걸린다 (문서는 document_name이 맡는다).
+    문서 버전 표기("v2")도 뺀다."""
     names = [name.lower() for name in documents]
     cleaned = [
         term for term in dict.fromkeys(term.strip() for term in terms or [] if term and term.strip())
-        if not any(term.lower() in name for name in names)
+        if not any(term.lower() in name for name in names) and not _VERSION_TERM.fullmatch(term)
+        and not all(word in _AREA_SUFFIXES for word in term.split())
     ]
     return cleaned[:MAX_TOPIC_TERMS] or None
 
@@ -108,7 +138,10 @@ def validate_route(output: RouteOutput, documents: Iterable[str]) -> RouteOutput
         }
     )
     documents = list(documents)
-    output = output.model_copy(update={"topic_terms": _clean_terms(output.topic_terms, documents)})
+    terms = _clean_terms(output.topic_terms, documents)
+    if terms is None and output.intent in ("change_history", "impact"):
+        terms = _area_terms(output.topic_terms, documents)
+    output = output.model_copy(update={"topic_terms": terms})
     names = set(documents)
     if output.document_name is not None and output.document_name.strip() not in names:
         return output.model_copy(update={"document_name": None})
@@ -145,6 +178,7 @@ async def classify(
                 ensure_ascii=False,
             ),
             text_format=RouteOutput,
+            store=False,
         )
     except openai.OpenAIError:
         logger.warning(
@@ -205,6 +239,7 @@ async def decide_route(question: str, documents: list[str], client=None) -> Rout
     - 의도가 out_of_scope: 거절은 기존 분류가 정한다 (12/17 실측: 문서 질문을 확신도 0.92로 거절한 경우가 있었다)
     - 복합 질문(compound 확률 0.5 이상): 내용 부분 검색어(doc_query)는 기존 분류만 만든다
     - 특정 대상의 변경 이력·영향 질문(topic 확률 0.5 이상): 주제어(topic_terms)는 기존 분류만 만든다
+    - 최신본 조회인데 기간이 있음: "최근 승인된 문서"(변경 이력)를 최신본으로 고르는 경우가 있어 기존 분류가 정한다
     - 거절(refusal)·호출 실패
     독립 질문을 만들지 못하므로 앞 대화가 없는 질문에만 부른다. 문서 이름은 채우지 않는다 (db_tools가 질문 속 이름으로 찾는다)."""
     if not settings.LLM_ASSISTANT_DECISIONS or SKIP_DECISIONS.search(question):
@@ -248,6 +283,9 @@ async def decide_route(question: str, documents: list[str], client=None) -> Rout
         if answer is None or answer.type != "choice" or answer.choice == DECIDE_NONE:
             return None
         return answer.choice
+
+    if intent.choice == "find_head" and picked("period"):  # 최신본 조회는 기간을 쓰지 않는다
+        return None
 
     try:
         return RouteOutput(
@@ -409,6 +447,7 @@ async def answer(
         "instructions": ANSWER_PROMPT,
         "input": json.dumps(payload, ensure_ascii=False, default=str),
         "text_format": AnswerOutput,
+        "store": False,
     }
     if REASONING_MODEL.match(model):
         request["reasoning"] = {"effort": effort}
@@ -482,6 +521,7 @@ async def rewrite(
             instructions=REWRITE_PROMPT,
             input=json.dumps(payload, ensure_ascii=False),
             text_format=RewriteOutput,
+            store=False,
         )
     except openai.OpenAIError:
         logger.warning(

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+from collections import Counter
 from datetime import timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,7 +15,9 @@ from app.assistant.tools.base import (
     ToolResult,
     build_result,
     format_kst,
+    mentioned_team,
     now_kst,
+    resolve_period,
 )
 from app.core.enums import ApprovalStatus, ProjectMemberRole
 from app.documents import repository as doc_repo
@@ -83,10 +87,86 @@ def _submission_lines(submissions) -> list[tuple]:
     return lines
 
 
+RESPONSE_LABEL = {"NEED_WORK": "작업 필요", "NOT_NEED": "작업 불필요"}  # 알림 화면의 버튼 이름
+_NOT_NEED = re.compile(r"작업\s*(?:이\s*)?(?:불\s*필요|없|필요\s*(?:는\s*)?(?:없|안))|필요\s*없")
+_NEED_WORK = re.compile(r"작업\s*(?:이\s*)?필요")
+
+
+def asked_response(question: str | None) -> str | None:
+    """질문이 묻는 응답 (작업 필요·작업 불필요). 둘 다 말했거나 말하지 않았으면 None(모든 응답)."""
+    rest, not_need = _NOT_NEED.subn(" ", question or "")
+    need = bool(_NEED_WORK.search(rest))
+    if need == bool(not_need):
+        return None
+    return "NEED_WORK" if need else "NOT_NEED"
+
+
+async def _responded(
+    db: AsyncSession, user: User, project_id: int, team_id: int | None, args: ToolArgs
+) -> ToolResult:
+    """이미 응답한 변경 알림. 팀을 물으면 팀원 응답 수를, 아니면 내 응답을 보여 준다."""
+    question = args.question or ""
+    teams = await queries.all_team_names(db, project_id)
+    other_team = mentioned_team(question, teams)
+    # args.team은 쓰지 않는다: 분류기가 "내가 응답한 알림"에도 mine(우리 팀)을 준다
+    by_team = other_team is not None or re.search(r"(?:우리|저희)\s*팀", question) is not None
+    target_team = (other_team or team_id) if by_team else None
+    if by_team and target_team is None:
+        return ToolResult(text="소속 팀이 없어 우리 팀의 응답을 찾을 수 없습니다. 팀 이름을 함께 적어 주세요.", empty=True)
+    who = "내가"
+    if by_team:
+        name = teams.get(target_team, "")
+        who = f"우리 팀({name})이" if target_team == team_id else f"{name} 팀이"
+
+    since, until, period = resolve_period(args, default_days=None)
+    rows = await queries.list_change_responses(
+        db, user, project_id, team_id, responder_team_id=target_team,
+        since=since, until=until, document_name=args.document_name,
+    )
+    wanted = asked_response(question)
+    grouped: dict[int, list] = {}
+    for notification, version in rows:
+        grouped.setdefault(notification.approval_id, []).append((notification, version))
+
+    lines = []
+    for received in grouped.values():
+        counts = Counter(notification.response for notification, _ in received)
+        if not (counts[wanted] if wanted else counts["NEED_WORK"] + counts["NOT_NEED"]):
+            continue
+        notification, version = received[0]
+        if by_team:
+            answer = (f"작업 필요 {counts['NEED_WORK']}명, 작업 불필요 {counts['NOT_NEED']}명, "
+                      f"미응답 {counts[None]}명 (알림 받은 팀원 {len(received)}명)")
+        else:
+            answer = f"내 응답 {RESPONSE_LABEL[notification.response]}"
+        summary = _summary(version)
+        lines.append((
+            f"{version.name} v{version.version_number} (알림 받은 시각 {format_kst(notification.created_at)}): {answer}"
+            + (" · 변경 요약: " + " / ".join(summary) if summary else ""),
+            {"doc": version.name, "version": f"v{version.version_number}", "section": "변경 알림 · 응답"},
+            {"kind": "responded_notification", "responder": teams.get(target_team) if by_team else "질문한 사용자",
+             "approval_id": notification.approval_id,
+             "version_id": version.version_id, "document": version.name, "version_number": version.version_number,
+             # 응답한 시각은 저장하지 않는다. 받은 시각을 응답한 시각으로 답하지 않게 이름에 적는다
+             "알림 받은 시각 (응답한 시각은 기록에 없음)": format_kst(notification.created_at), "answer": answer, "summary": summary},
+        ))
+    label = f"'{RESPONSE_LABEL[wanted]}'로 " if wanted else ""
+    scope = (f"{period} 받은 알림 중 " if args.period else "") + (f"'{args.document_name}' 문서에서 " if args.document_name else "")
+    unit = "한 명이라도 " if by_team else ""
+    return build_result(
+        intro=f"{scope}{who} {unit}{label}응답한 변경은 {len(lines)}건입니다.",
+        lines=lines, total=len(lines),
+        empty_text=f"{scope}{who} {label}응답한 변경이 없습니다.",
+    )
+
+
 async def my_todo(
     db: AsyncSession, user: User, project_id: int, team_id: int | None, args: ToolArgs
 ) -> ToolResult:
     kind = args.todo_kind
+
+    if kind == "responded":
+        return await _responded(db, user, project_id, team_id, args)
 
     if kind == "submissions":
         rows = await queries.list_my_submissions(db, user, project_id, document_name=args.document_name)

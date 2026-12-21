@@ -71,6 +71,41 @@ async def list_unanswered_change_notifications(
     return rows, total or 0
 
 
+async def list_change_responses(
+    db: AsyncSession, user: User, project_id: int, team_id: int | None, *,
+    responder_team_id: int | None, since: datetime | None, until: datetime | None, document_name: str | None,
+):
+    """변경 알림과 응답 (받은 시각 최신순). (Notification, DocumentVersion) 목록.
+    responder_team_id가 있으면 그 팀이 받은 알림, 없으면 내가 받은 알림. 볼 수 없는 '팀 내부' 문서는 뺀다."""
+    query = (
+        select(Notification, DocumentVersion)
+        .join(ProjectMember, ProjectMember.project_member_id == Notification.to_user_id)
+        .join(Project, Project.project_id == Notification.project_id)
+        .join(DocumentApproval, DocumentApproval.approval_id == Notification.approval_id)
+        .join(DocumentVersion, DocumentVersion.version_id == DocumentApproval.version_id)
+        .join(Document, Document.document_id == DocumentVersion.document_id)
+        .where(
+            Notification.project_id == project_id,
+            Notification.type == NotificationType.DOCUMENT_CHANGE,
+            ProjectMember.project_id == project_id,
+            ProjectMember.is_deleted == YN.N,
+            Project.company_id == user.company_id,
+            Document.is_deleted == YN.N,
+            _readable(team_id),
+            ProjectMember.user_id == user.user_id if responder_team_id is None
+            else ProjectMember.project_team_id == responder_team_id,
+        )
+        .order_by(Notification.created_at.desc(), Notification.notification_id.desc())
+    )
+    if since is not None:
+        query = query.where(Notification.created_at >= since)
+    if until is not None:
+        query = query.where(Notification.created_at < until)
+    if document_name:
+        query = query.where(func.lower(DocumentVersion.name).contains(document_name.lower()))
+    return (await db.execute(query)).all()
+
+
 async def team_names(db: AsyncSession, project_id: int, team_ids: list[int]) -> dict[int, str]:
     """팀 ID → 이름 (이 프로젝트의 팀만)."""
     if not team_ids:
@@ -81,6 +116,18 @@ async def team_names(db: AsyncSession, project_id: int, team_ids: list[int]) -> 
         )
     )
     return dict(rows.all())
+
+
+async def member_names(db: AsyncSession, project_id: int, member_ids: set[int]) -> dict[int, str]:
+    """프로젝트 멤버 ID → "이름(역할)". 지금은 빠진 멤버도 당시 승인자로 답해야 하므로 삭제 여부는 보지 않는다."""
+    if not member_ids:
+        return {}
+    rows = await db.execute(
+        select(ProjectMember.project_member_id, User.name, ProjectMember.role)
+        .join(User, User.user_id == ProjectMember.user_id)
+        .where(ProjectMember.project_id == project_id, ProjectMember.project_member_id.in_(member_ids))
+    )
+    return {member_id: f"{name}({role.value})" for member_id, name, role in rows.all()}
 
 
 async def list_open_changes(

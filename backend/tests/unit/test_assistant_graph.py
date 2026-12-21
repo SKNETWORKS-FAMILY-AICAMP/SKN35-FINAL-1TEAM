@@ -35,11 +35,14 @@ def retry(monkeypatch):
     return 2
 
 
+REAL_PREPARING_DOCUMENTS = nodes._preparing_documents  # route 픽스처가 바꾸기 전 원래 함수
+
+
 @pytest.fixture(autouse=True)
 def route(monkeypatch):
     """route_intent·generate의 DB·LLM 대신. 기본은 LLM이 없을 때(키워드 규칙·원문 답).
     output에 RouteOutput, answers에 AnswerOutput을 넣으면 LLM 답."""
-    state = {"output": None, "questions": [], "histories": [], "decision": None, "decided": []}
+    state = {"output": None, "questions": [], "histories": [], "decision": None, "decided": [], "preparing": []}
 
     async def head_document_names(runtime):
         return ["요구사항정의서", "화면설계서"]
@@ -50,6 +53,11 @@ def route(monkeypatch):
         return state["output"]
 
     monkeypatch.setattr(nodes, "_head_document_names", head_document_names)
+
+    async def preparing_documents(runtime):
+        return state["preparing"]
+
+    monkeypatch.setattr(nodes, "_preparing_documents", preparing_documents)
     monkeypatch.setattr(nodes.llm, "classify", classify)
 
     async def decide_route(question, documents, client=None):
@@ -249,7 +257,7 @@ def test_citations_valid(answer, count, expected):
     ("question", "intent"),
     [
         ("지난주에 바뀐 문서 알려 줘", "change_history"),
-        ("이 변경이 우리 팀에 영향 있어?", "impact"),
+        ("최근 변경 중 우리 팀에 영향 있는 거 있어?", "impact"),
         ("내가 아직 확인 안 한 거 있어?", "my_todo"),
         ("최근 승인된 문서 보여 줘", "change_history"),
         ("우리 팀 담당 문서 최신본은?", "find_head"),
@@ -381,6 +389,15 @@ def client(member, tools):
 
     app.dependency_overrides[get_db] = no_db
     return TestClient(app)
+
+
+@pytest.mark.parametrize("path", ["/assistant/ask", "/assistant/ask/stream"])
+def test_personal_information_never_reaches_llm_or_search(client, route, tools, path):
+    client.post(path, json={"question": "배송비 문의는 010-1234-5678이야?", "project_id": 1,
+                            "history": [{"question": "010-1111-2222는?", "answer": "010-3333-4444예요"}]})
+    sent = str((route["questions"], route["histories"], route["decided"], tools["searches"]))
+    assert "[PHONE_" in sent
+    assert not any(raw in sent for raw in ("1234-5678", "1111-2222", "3333-4444"))
 
 
 def test_ask_returns_frontend_contract(client):
@@ -1038,3 +1055,52 @@ def test_without_lead_strips_repeated_verdict():
     assert nodes.without_lead(lead, f"{lead} TC-013을 보세요 [1].") == "TC-013을 보세요 [1]."
     assert nodes.without_lead(lead, "TC-013을 보세요 [1].") == "TC-013을 보세요 [1]."
     assert nodes.without_lead(None, "본문 [1]") == "본문 [1]"
+    # 따옴표 모양·띄어쓰기를 바꿔 써도 한 번만 나온다
+    quoted = "'결제' 관련 승인된 변경이 없습니다."
+    rewritten = "‘결제’ 관련  승인된 변경이 없습니다. 반려된 요청은 있어요 [1]."
+    assert nodes.without_lead(quoted, rewritten) == "반려된 요청은 있어요 [1]."
+    assert nodes.with_lead(quoted, rewritten) == rewritten
+
+
+# ── 승인 직후 검색 준비 중 안내 (26.12.21) ──
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("question", "preparing", "shown", "not_shown"), [
+    ("환불 기한 얼마야?", ["09_테이블정의서.xlsx"], ["09_테이블정의서.xlsx"], []),
+    # 질문이 이름으로 가리킨 문서가 있으면 그 문서만
+    ("테이블정의서에 환불 기한 있어?", ["09_테이블정의서.xlsx", "10_ERD.md"], ["09_테이블정의서.xlsx"], ["10_ERD.md"]),
+    ("환불 기한 얼마야?", ["a.docx", "b.docx", "c.docx", "d.docx"], ["a.docx, b.docx, c.docx 외 1건"], ["d.docx"]),
+])
+async def test_refusal_mentions_documents_not_searchable_yet(member, tools, route, question, preparing, shown, not_shown):
+    route["preparing"] = preparing
+    result = await run(question)
+    assert result["answer"] != nodes.FALLBACK_ANSWER and result["sources"] == []
+    assert all(text in result["answer"] for text in [*shown, "검색 준비"])
+    assert not any(text in result["answer"] for text in not_shown)
+
+
+@pytest.mark.asyncio
+async def test_preparing_notice_only_when_no_evidence(member, tools, route):
+    route["preparing"] = ["09_테이블정의서.xlsx"]
+    assert "검색 준비" not in (await run("배송비 얼마야?"))["answer"]  # 근거를 찾았다
+    assert (await run("고마워"))["answer"] == nodes.GREETING_ANSWER
+
+
+@pytest.mark.asyncio
+async def test_preparing_documents_reads_embedding_status(monkeypatch):
+    preparing_documents = REAL_PREPARING_DOCUMENTS
+    versions = [SimpleNamespace(name=f"{status}.docx", analysis_metadata=metadata) for status, metadata in {
+        "PENDING": {"embedding": {"status": "PENDING"}}, "RUNNING": {"embedding": {"status": "RUNNING"}},
+        "FAILED": {"embedding": {"status": "FAILED"}}, "READY": {"embedding": {"status": "READY"}},
+        "EMPTY": {"embedding": {"status": "EMPTY"}}, "예전": {}, "없음": None}.items()]
+
+    async def get_active_user_by_id(db, user_id):
+        return SimpleNamespace(user_id=user_id)
+
+    async def list_head_documents(db, user, project_id):
+        return [(None, version, None, None, False) for version in versions]
+
+    monkeypatch.setattr(nodes.user_repo, "get_active_user_by_id", get_active_user_by_id)
+    monkeypatch.setattr(nodes.doc_repo, "list_head_documents", list_head_documents)
+    runtime = SimpleNamespace(context=ChatContext(user_id=1, project_id=1))
+    assert await preparing_documents(runtime) == ["PENDING.docx", "RUNNING.docx", "FAILED.docx"]
