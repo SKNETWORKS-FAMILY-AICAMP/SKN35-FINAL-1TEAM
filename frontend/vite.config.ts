@@ -8,12 +8,25 @@ import { fileURLToPath } from 'node:url'
 const ENV_DIR = fileURLToPath(new URL('..', import.meta.url))
 
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, ENV_DIR)
+  const env = loadEnv(mode, ENV_DIR, ['VITE_', 'MCP_PUBLIC_BASE_URL'])
 
   return {
     envDir: ENV_DIR,
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), {
+      name: 'mcp-consent-headers',
+      configureServer(server) {
+        server.middlewares.use((req, res, next) => {
+          if (req.url?.split('?')[0] === '/oauth/mcp') {
+            res.setHeader('Cache-Control', 'no-store')
+            res.setHeader('Referrer-Policy', 'no-referrer')
+            res.setHeader('Content-Security-Policy', "frame-ancestors 'none'; base-uri 'self'")
+          }
+          next()
+        })
+      },
+    }],
     server: {
+      allowedHosts: env.MCP_PUBLIC_BASE_URL ? [new URL(env.MCP_PUBLIC_BASE_URL).hostname] : [],
       // 같은 출처로 요청해야 refresh 쿠키(HttpOnly)가 함께 전달된다
       proxy: {
         // ws: 알림 웹소켓(/api/v1/notifications/ws)도 같은 백엔드로 넘긴다

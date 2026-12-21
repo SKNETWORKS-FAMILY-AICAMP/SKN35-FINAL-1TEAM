@@ -2,7 +2,6 @@
 
 import base64
 import hashlib
-import re
 import secrets
 from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
@@ -75,12 +74,18 @@ def begin(connection, client, **overrides):
         "resource": resource_url(),
         **overrides,
     }
-    response = connection.client.get(OAUTH + "/authorize", params=params)
+    response = connection.client.get(OAUTH + "/authorize", params=params, follow_redirects=False)
+    if response.status_code == 303:
+        location = urlsplit(response.headers["location"])
+        assert location.path == "/oauth/mcp"
+        cookie = response.headers["set-cookie"]
+        response = connection.client.get(OAUTH + "/consent?" + location.query)
+        response.headers["set-cookie"] = cookie
     return response, verifier, params
 
 
 def consent(connection, page, **overrides):
-    fields = dict(re.findall(r'name="(flow_id|csrf_token)" value="([^"]+)"', page.text))
+    fields = {key: page.json()[key] for key in ("flow_id", "csrf_token")}
     return connection.client.post(
         OAUTH + "/authorize",
         data={
@@ -532,13 +537,53 @@ def test_code_only_client_and_public_oauth_cors(oauth):
     assert metadata.headers["Access-Control-Allow-Origin"] == "*"
 
 
-def test_consent_escapes_client_name_and_does_not_enable_public_cors(oauth):
+def test_consent_context_is_json_and_does_not_enable_public_cors(oauth):
     client = register(oauth, client_name="<script>alert(1)</script>")
     page, _, _ = begin(oauth, client)
-    assert "<script>" not in page.text and "&lt;script&gt;" in page.text
-    assert "frame-ancestors 'none'" in page.headers["Content-Security-Policy"]
+    assert page.json()["client_name"] == "<script>alert(1)</script>"
+    assert page.headers["content-type"].startswith("application/json")
+    assert "Access-Control-Allow-Origin" not in page.headers
     assert "httponly" in page.headers["set-cookie"].lower()
     assert "password" not in page.headers["set-cookie"].lower()
+    assert page.headers["cache-control"] == "no-store"
+
+
+def test_frontend_consent_returns_callback_and_preserves_failed_login_flow(oauth):
+    page, _, _ = begin(oauth, register(oauth, client_name="Claude"))
+    body = page.json()
+    assert body["client_name"] == "Claude"
+    assert body["scopes"] == ["documents:read", "documents:upload", "mcp:connect", "offline_access"]
+    form = {key: body[key] for key in ("flow_id", "csrf_token")}
+    form.update(email=oauth.database.user.email, password="wrong", decision="approve")
+    assert oauth.client.post(OAUTH + "/consent", data=form).status_code == 401
+    form["password"] = "test-password"
+    response = oauth.client.post(OAUTH + "/consent", data=form)
+    assert response.status_code == 200
+    callback = response.json()["redirect_uri"]
+    assert callback.startswith(CALLBACK + "?")
+    assert "code" in parse_qs(urlsplit(callback).query)
+    assert oauth.client.get(OAUTH + "/consent", params={key: body[key] for key in ("flow_id", "csrf_token")}).status_code == 400
+
+
+def test_consent_context_requires_browser_cookie_and_csrf(oauth):
+    page, _, _ = begin(oauth, register(oauth))
+    body = page.json()
+    params = {key: body[key] for key in ("flow_id", "csrf_token")}
+    assert oauth.client.get(OAUTH + "/consent", params={**params, "csrf_token": "x" * 43}).status_code == 400
+    oauth.client.cookies.clear()
+    assert oauth.client.get(OAUTH + "/consent", params=params).status_code == 400
+
+
+def test_frontend_cancel_returns_oauth_denial_without_credentials(oauth):
+    page, _, _ = begin(oauth, register(oauth))
+    body = page.json()
+    form = {key: body[key] for key in ("flow_id", "csrf_token")}
+    response = oauth.client.post(OAUTH + "/consent", data={**form, "decision": "deny"})
+    assert response.status_code == 200
+    callback = urlsplit(response.json()["redirect_uri"])
+    assert callback.hostname == "chatgpt.com"
+    assert parse_qs(callback.query)["error"] == ["access_denied"]
+    assert "code" not in parse_qs(callback.query)
 
 
 @pytest.mark.parametrize(
@@ -556,20 +601,10 @@ def test_consent_policy_allows_only_its_registered_callback_origin(
     client = register(oauth, redirect_uris=[redirect_uri])
     page, _, _ = begin(oauth, client, redirect_uri=redirect_uri)
     assert page.status_code == 200
-    directives = {
-        parts[0]: parts[1:]
-        for directive in page.headers["Content-Security-Policy"].split(";")
-        if (parts := directive.split())
-    }
-    # Chromium also checks form-action against the post-submit 303 destination.
-    assert directives["form-action"] == ["'self'", origin]
-    assert directives["default-src"] == ["'none'"]
-    assert directives["frame-ancestors"] == ["'none'"]
-    assert directives["base-uri"] == ["'none'"]
     response = consent(oauth, page, decision=decision)
     assert response.status_code == 303
     callback = urlsplit(response.headers["location"])
-    assert f"{callback.scheme}://{callback.netloc}" in directives["form-action"]
+    assert f"{callback.scheme}://{callback.netloc}" == origin
     query = parse_qs(callback.query)
     assert query["state"] == ["test-state"]
     if decision == "approve":

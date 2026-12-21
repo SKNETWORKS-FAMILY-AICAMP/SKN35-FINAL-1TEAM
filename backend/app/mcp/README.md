@@ -30,7 +30,9 @@ Redis 7 이상이 필요하다(배포 Compose는 Redis 7.4 사용).
 | GET | `/.well-known/oauth-protected-resource/mcp/protocol` | 공개 MCP resource discovery |
 | GET | `/.well-known/oauth-authorization-server/mcp/oauth` | 공개 OAuth issuer discovery |
 | POST | `/mcp/oauth/register` | DCR 클라이언트 등록 |
-| GET | `/mcp/oauth/authorize` | 계정 로그인·권한 승인 페이지 |
+| GET | `/mcp/oauth/authorize` | 요청 검증 후 React 승인 화면으로 이동 |
+| GET | `/mcp/oauth/consent` | 브라우저 쿠키·CSRF 검증 후 앱 이름·권한 조회 |
+| POST | `/mcp/oauth/consent` | React 화면의 승인·취소 처리 및 콜백 URL 반환 |
 | POST | `/mcp/oauth/authorize` | 연결 승인·거절 |
 | POST | `/mcp/oauth/token` | PKCE 코드 교환·refresh 토큰 갱신 |
 | POST | `/mcp/oauth/revoke` | OAuth 클라이언트가 연결 폐기 |
@@ -89,8 +91,8 @@ DB 도구의 규칙 답은 `reference`, 인사·범위 밖 안내는 `out_of_sco
    client secret은 발급 응답에서만 원문을 제공하고 DB에는 해시를 저장한다.
 4. `/authorize`에 `response_type=code`, `client_id`, 등록된 `redirect_uri`, `resource`, `scope`,
    PKCE `code_challenge`와 `code_challenge_method=S256`를 전달한다.
-5. 서버는 요청을 검증하고 Redis에 10분 승인 기록을 만든다. 브라우저의 HttpOnly SameSite 쿠키와 숨은 CSRF 토큰에 묶는다.
-   사용자에게 앱 이름·콜백 호스트·요청 권한을 보여주고 기존 헤디 계정으로 로그인·승인받는다.
+5. 서버는 요청을 검증하고 Redis에 10분 승인 기록을 만든다. 브라우저의 HttpOnly SameSite 쿠키와 CSRF 토큰에 묶는다.
+   React `/oauth/mcp` 화면으로 이동하여 앱 이름·콜백 호스트·요청 권한을 보여주고 기존 헤디 계정으로 로그인·승인받는다.
 6. 승인 시 Redis에 2분·1회용 인증 코드를 저장하고 등록된 콜백으로 `code`, 원래 `state`, `iss`를 반환한다.
    거절 시에는 `error=access_denied`를 반환한다. 비밀번호와 원문 토큰은 Redis에 저장하지 않는다.
 7. `/token`에서 client·redirect·resource·PKCE verifier를 검증한 뒤 코드를 원자적으로 소비한다.
@@ -150,3 +152,14 @@ ChatGPT의 `openai/fileParams`로 `file` 참조를 받고, 사용자에게 추�
 
 - [MCP Authorization 명세](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)
 - [OpenAI OAuth 안내](https://developers.openai.com/plugins/build/auth)
+
+## React 인증 화면 연결
+
+- 화면은 `frontend/src/pages/McpAuthorizePage.tsx`의 `/oauth/mcp` 공개 경로에서 관리한다.
+- `/mcp/oauth/authorize`는 요청을 검증하고 브라우저 쿠키를 설정한 뒤 같은 공개 origin의 `/oauth/mcp`로 보낸다.
+- 화면은 `/mcp/oauth/consent` GET으로 앱 이름·요청 권한을 조회하고 POST로 로그인·승인 또는 취소를 제출한다.
+  성공 시 반환한 콜백 URL로 브라우저가 이동한다. 계정 정보는 웹 로그인 세션에 저장하지 않는다.
+- `MCP_PUBLIC_BASE_URL`은 React와 `/mcp`, `/.well-known` 프록시를 함께 제공하는 공개 주소로 설정한다.
+  로컬 ngrok은 백엔드 8000 대신 Vite 5173(배포에서는 프론트 Nginx)으로 연결해야 한다.
+  Vite의 `VITE_API_PROXY_TARGET`은 백엔드 주소를 가리킨다. 백엔드만 공개하면 React 인증 화면은 열리지 않는다.
+- Nginx는 인증 UI 경로에 no-store/no-referrer 헤더를 적용하고 접근 로그를 끈다.
