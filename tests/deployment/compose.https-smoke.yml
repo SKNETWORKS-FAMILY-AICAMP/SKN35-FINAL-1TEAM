@@ -1,0 +1,33 @@
+services:
+  backend:
+    image: nginx:1.28-alpine
+    volumes:
+      - ./backend.conf:/etc/nginx/conf.d/default.conf:ro
+  frontend:
+    image: nginx:1.28-alpine
+    environment:
+      HTTPS_ENABLED: "true"
+      PUBLIC_IP: 15.164.142.164
+    entrypoint: ["sh", "-c", "sh /opt/nginx/configure-https.sh && exec nginx -g 'daemon off;'"]
+    ports:
+      - "127.0.0.1:18080:80"
+      - "127.0.0.1:18443:443"
+    volumes:
+      - ../../frontend:/opt/nginx:ro
+      - ../../frontend/nginx.locations.conf:/etc/nginx/snippets/app-locations.conf:ro
+      - ./index.html:/usr/share/nginx/html/index.html:ro
+      - smoke_certs:/etc/letsencrypt:ro
+      - smoke_webroot:/var/www/certbot:ro
+    depends_on:
+      - backend
+  certmaker:
+    image: certbot/certbot:v5.4.0
+    profiles: ["fixture"]
+    entrypoint: ["python", "/test/create_certificate.py"]
+    volumes:
+      - .:/test:ro
+      - smoke_certs:/etc/letsencrypt
+      - smoke_webroot:/var/www/certbot
+volumes:
+  smoke_certs:
+  smoke_webroot:

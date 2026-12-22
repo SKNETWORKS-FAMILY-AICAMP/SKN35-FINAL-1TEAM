@@ -466,3 +466,7 @@ npm run dev                 # http://localhost:5173
 ---
 
 > "최신 기획서? 헤디한테 물어봐."
+
+## HTTPS 배포 안내
+
+EC2 탄력적 IP의 Nginx + Certbot 기반 HTTPS 설정과 검증 절차는 [배포 가이드](docs/deployment-https.md)를 참고하세요.

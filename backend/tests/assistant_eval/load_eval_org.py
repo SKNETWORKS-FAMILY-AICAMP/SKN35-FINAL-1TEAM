@@ -242,6 +242,11 @@ async def load_project(db, tag: str, users: dict[str, User]) -> dict:
     # 문서마다 v1 ~ HEAD 버전 행 (HEAD 행은 이미 있다) + 반려·승인 대기 제출본
     versions: dict[tuple[str, int], DocumentVersion] = {}
     for title, (document, head) in heads.items():
+        if title.startswith("em_") and title not in settings:
+            # 추가 검색 평가 문서는 문서이력에 정의되지 않아 적재 시 공개 범위를 유지한다.
+            head.upload_user = pm.project_member_id
+            print(f"  {tag} {head.name}: 추가 검색 문서 (기존 프로젝트 내부 범위, 변경 이력 없음)")
+            continue
         owner, grade, approval_setting = settings[title]
         owner_team = teams[owner].project_team_id
         document.need_approval = YN.N if approval_setting == "승인 생략" else YN.Y

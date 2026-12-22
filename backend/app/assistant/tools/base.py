@@ -44,10 +44,13 @@ class ToolArgs(BaseModel):
     todo_kind: Literal["submissions", "approvals", "notifications", "responded"] | None = None
     # 변경 내용과 영향을 함께 묻는 질문 (route_intent가 채운다). 영향 도구가 대상이 아닌 변경의 내용도 답한다
     with_changes: bool = False
+    # 최신본 조회가 문서 하나가 아니라 볼 수 있는 HEAD 전체 목록을 달라는 질문 (분류 LLM이 채운다)
+    list_all: bool = False
     # 아래 둘은 LLM이 아니라 db_tools 노드가 채운다 (최신본 조회)
     # 문서 이름 대신 내용으로 문서를 가리킬 때 검색으로 찾은 후보 문서 이름 (점수 순). []면 찾지 못함
     document_candidates: list[str] | None = None
     question: str | None = None  # 볼 수 없는 문서·비슷한 문서 이름을 찾는 데 쓰는 질문 원문
+    typed_question: str | None = None  # 사용자가 입력한 그대로의 질문 (question은 앞 대화로 풀어 쓴 것일 수 있다)
 
 
 class ToolResult(BaseModel):
@@ -58,6 +61,9 @@ class ToolResult(BaseModel):
     sources: list[Source] = Field(default_factory=list)
     text: str
     empty: bool = False
+    final: bool = False  # text가 그대로 최종 답 (코드가 조회·검사까지 끝낸 답이라 LLM이 다시 쓰지 않는다)
+    # LLM이 줄여 쓰다 빠뜨리기 쉬운 줄 (후속 변경·옛 값이 남은 곳). 답에 그 ID·문서가 없으면 코드가 답 끝에 붙인다
+    notes: list[str] = Field(default_factory=list)
     lead: str | None = None  # 답 첫 문장으로 고정하는 판정 (영향: 질문한 팀이 대상인지). text 맨 앞에도 있다
 
 
@@ -181,21 +187,42 @@ def partial_topic(terms: list[str], rows: list, version_of=lambda row: row[1]) -
 
 # 요약의 "→ 값"에서 바뀐 값을 뽑는다. 숫자와 단위가 있는 값만 쓴다 ("있음·없음" 같은 말로는 잇지 않는다)
 _CHANGED_VALUE = re.compile(
-    r"→\s*([±]?\d[\d,.~]*\s*(?:만\s*원|원|영업일|일|자|분|시간|개사|개|%|명|건|초|회))"
+    r"→\s*([±]?\d[\d,.~]*\s*(?:만\s*원|원|영업일|개월|일|자|분|시간|개사|개|%|명|건|초|회))"
 )
 FOLLOW_UPS = 3  # 같은 값을 반영한 후속 변경 수
 
 
-def changed_values(version) -> list[str]:
-    return list(dict.fromkeys(
-        value.strip() for line in (version.summary or []) for value in _CHANGED_VALUE.findall(line)
-    ))
+FRAGMENT = re.compile(r",\s+|\s/\s|\n")  # 요약 한 줄에 여러 변경이 함께 적힌다 (천 단위 쉼표는 나누지 않는다)
 
 
-def follow_up_rows(matched: list, rows: list, version_of=lambda row: row[1]) -> list[tuple]:
+# "폴링에서 웹훅으로 변경됐습니다". "BR-07에서 결재 구간은 …으로 변경"의 '에서'는 위치라 바꾸지 않는다
+_FROM_TO = re.compile(
+    r"(?P<old>\S+(?:\s\S+)?)에서\s+(?P<new>(?:(?!에서\s|→|[가-힣](?:을|를|은|는)\s)[^\n]){1,40}?)(?:으로|로)"
+    r"(?=\s*(?:,|변경|바뀌|바뀐|바꾸|바꿨|조정|확대|축소|늘|줄|상향|하향|전환|연장|단축|강화|완화|수정))"
+)
+_LOCATION = re.compile(r"(?:[A-Z][A-Z0-9]*[-_][A-Z0-9_.-]+|문서|정의서|설계서|기준서|계획서|결과서|항목|목록|화면|테이블|컬럼|절|장|표|규칙)$")
+
+
+def with_arrows(text: str) -> str:
+    """변경 요약의 "A에서 B로 변경"을 "A → B"로 맞춘다. 요약은 AI가 써서 두 표현이 섞여 있다."""
+    return _FROM_TO.sub(
+        lambda found: found[0] if _LOCATION.search(found["old"]) else f"{found['old']} → {found['new']}", text)
+
+
+def changed_values(version, terms: list[str] | None = None) -> list[str]:
+    """바뀐 뒤의 값. terms가 있으면 그 주제의 변경 부분에서만 찾는다 (함께 적힌 다른 변경의 값으로 잇지 않는다)."""
+    parts = [part for line in (version.summary or []) for part in FRAGMENT.split(with_arrows(line))]
+    cores = [word for term in terms or [] for word in _core_words(term)]
+    related = [part for part in parts if any(word in _squash(part) for word in cores)] or parts
+    return list(dict.fromkeys(value.strip() for part in related for value in _CHANGED_VALUE.findall(part)))
+
+
+def follow_up_rows(
+    matched: list, rows: list, version_of=lambda row: row[1], *, terms: list[str] | None = None
+) -> list[tuple]:
     """주제로 찾은 변경의 바뀐 값(예: 70,000원)을 다른 말로 반영한 승인 변경. (row, 값) 목록, 최대 FOLLOW_UPS개.
     예) "무료배송 기준 50,000원 → 70,000원" → "TB_ORDER.DLV_FEE 설명 70,000원 반영"(테이블정의서)"""
-    values = list(dict.fromkeys(value for row in matched for value in changed_values(version_of(row))))
+    values = list(dict.fromkeys(value for row in matched for value in changed_values(version_of(row), terms)))
     if not values:
         return []
     seen = {version_of(row).version_id for row in matched}
@@ -248,6 +275,11 @@ def term_in_text(term: str, text: str) -> bool:
     return len(words) > 1 and all(_squash(word) in squashed for word in words)
 
 
+def team_label(name: str) -> str:
+    """팀 이름 뒤에 '팀'을 붙인다. 이미 '팀'으로 끝나면 그대로 ("기획팀 팀"이 되지 않게)."""
+    return name if name.endswith("팀") else f"{name} 팀"
+
+
 def format_kst(value: datetime | None) -> str:
     if value is None:
         return "-"
@@ -256,21 +288,28 @@ def format_kst(value: datetime | None) -> str:
     return value.astimezone(KST).strftime("%m/%d %H:%M")
 
 
+def versioned_name(version) -> str:
+    """'요구사항정의서.xlsx v3'. 승인 대기·반려된 제출본은 버전 번호가 없어 이름만 쓴다 ("vNone"이 답에 나오지 않게)."""
+    return f"{version.name} v{version.version_number}" if version.version_number else version.name
+
+
 def build_result(
-    *, intro: str, lines: list[tuple[str, Source, dict]], total: int, empty_text: str, lead: str | None = None
+    *, intro: str, lines: list[tuple[str, Source, dict]], total: int, empty_text: str, lead: str | None = None,
+    max_items: int = MAX_ITEMS,
 ) -> ToolResult:
     """lines: (문장, 출처, 원본) 목록. 문장마다 출처 번호 [n]을 붙인다.
     lead가 있으면 규칙 답(text)의 첫 줄로 두고, LLM 답에서도 첫 문장으로 고정한다."""
     if not lines:
         text = f"{lead}\n{empty_text}" if lead and lead != empty_text else empty_text
         return ToolResult(text=text, empty=True, lead=lead)
-    shown = lines[:MAX_ITEMS]
+    shown = lines[:max_items]
     body = [f"{number}. {sentence} [{number}]" for number, (sentence, _, _) in enumerate(shown, 1)]
     if total > len(shown):
         body.append(f"외 {total - len(shown)}건이 더 있습니다.")
     return ToolResult(
         items=[item for _, _, item in shown],
-        sources=[source for _, source, _ in shown],
+        sources=[{**source, **({"version_id": item["version_id"]} if item.get("version_id") is not None else {})}
+                 for _, source, item in shown],
         text="\n".join([*([lead] if lead else []), intro, *body]),
         lead=lead,
     )

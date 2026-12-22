@@ -25,6 +25,9 @@ TOOL_STEPS = {
     "impact": "영향 조회 중",
     "my_todo": "할 일 조회 중",
     "find_head": "최신본 조회 중",
+    "reflection": "문서 반영 여부 확인 중",
+    "sql": "SQL 작성 중",
+    "team_lead": "팀 구성 조회 중",
 }
 
 

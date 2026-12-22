@@ -1,7 +1,7 @@
 # 배포(EC2)용 — postgres, redis, backend, frontend 를 한 번에 실행
 #   docker compose -f docker-compose.prod.yml up -d --build
 # 로컬 개발용은 docker-compose.yml (DB·Redis만)
-# 외부에는 frontend 80 포트만 열고, DB·Redis·백엔드는 컨테이너 내부 네트워크로만 통신
+# Nginx가 80(ACME 인증)/443(HTTPS)을 제공한다. 최초 발급: docs/deployment-https.md
 name: company-brain
 
 services:
@@ -67,6 +67,14 @@ services:
       CLAMAV_ENABLED: "true"
       CLAMAV_HOST: clamd
       CLAMAV_PORT: "3310"
+      COOKIE_SECURE: "true"
+      FRONTEND_URL: https://${PUBLIC_IP:-15.164.142.164}
+      CORS_ORIGINS: '["https://${PUBLIC_IP:-15.164.142.164}"]'
+      MCP_PUBLIC_BASE_URL: https://${PUBLIC_IP:-15.164.142.164}
+      MCP_ALLOWED_HOSTS: ${PUBLIC_IP:-15.164.142.164}
+      MCP_ALLOWED_ORIGINS: https://${PUBLIC_IP:-15.164.142.164}
+      # backend는 호스트에 공개하지 않는다. Docker 내부의 관리되는 프록시만 접근.
+      FORWARDED_ALLOW_IPS: "*"
     volumes:
       - storage:/app/storage        # 업로드·HEAD 파일 (재배포해도 유지)
       - model_cache:/root/.cache    # docling 모델 다운로드 캐시
@@ -156,13 +164,30 @@ services:
   frontend:
     build: ./frontend
     restart: unless-stopped
+    environment:
+      HTTPS_ENABLED: "true"
+      PUBLIC_IP: ${PUBLIC_IP:-15.164.142.164}
     ports:
       - "80:80"
+      - "443:443"
+    volumes:
+      - letsencrypt:/etc/letsencrypt:ro
+      - acme_webroot:/var/www/certbot:ro
     depends_on:
       - backend
+
+  # 명시적으로 실행하는 발급/갱신 도구. 기본 up에는 포함되지 않는다.
+  certbot:
+    image: certbot/certbot:v5.4.0
+    profiles: ["certificate"]
+    volumes:
+      - letsencrypt:/etc/letsencrypt
+      - acme_webroot:/var/www/certbot
 
 volumes:
   pgdata:
   storage:
   model_cache:
   clamav_db:
+  letsencrypt:
+  acme_webroot:

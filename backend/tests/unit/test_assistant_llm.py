@@ -137,7 +137,7 @@ async def test_decide_route_maps_choices(decisions_on):
     call = client.calls[0]
     assert call["model"] == llm.DECISION_MODEL and call["questions"] == llm.DECISION_QUESTIONS
     assert json.loads(call["input"][1]["content"]) == {"question": "지난주 내 할 일 뭐 있어?", "documents": ["요구사항정의서"]}
-    assert [q["name"] for q in call["questions"]] == ["intent", "period", "team", "compound", "topic"]  # 문서 이름은 묻지 않는다
+    assert [q["name"] for q in call["questions"]] == ["intent", "period", "team", "compound", "topic", "list_all"]  # 문서 이름은 묻지 않는다
 
 
 @pytest.mark.asyncio
@@ -168,6 +168,26 @@ async def test_decide_route_keeps_topic_free_or_doc_questions(decisions_on):
     low = SimpleNamespace(type="predicate", name="topic", probability=0.1)
     output = await llm.decide_route("최신본 목록", [], client=FakeDecisions([choice("intent", "find_head"), low]))
     assert output.intent == "find_head" and output.topic_terms is None
+
+
+@pytest.mark.asyncio
+async def test_decide_route_marks_head_list_request(decisions_on):
+    def predicate(probability):
+        return SimpleNamespace(type="predicate", name="list_all", probability=probability)
+    listed = await llm.decide_route("지금 올라와있는 문서들 알려줘", [],
+                                    client=FakeDecisions([choice("intent", "find_head"), predicate(0.9)]))
+    assert listed.intent == "find_head" and listed.list_all is True
+    one = await llm.decide_route("화면설계서 최신본 줘", [], client=FakeDecisions([choice("intent", "find_head"), predicate(0.1)]))
+    assert one.list_all is None
+    # 목록 요청은 최신본 조회에서만 쓴다
+    other = await llm.decide_route("배송비 얼마야?", [], client=FakeDecisions([choice("intent", "doc_qa"), predicate(0.9)]))
+    assert other.list_all is None
+
+
+def test_validate_route_keeps_list_all_only_for_find_head():
+    assert validate_route(route(intent="find_head", list_all=True), []).list_all is True
+    assert validate_route(route(intent="find_head", list_all=False), []).list_all is None
+    assert validate_route(route(intent="doc_qa", list_all=True), []).list_all is None
 
 
 def test_validate_route_cleans_topic_terms():
@@ -371,3 +391,31 @@ async def test_decide_route_skips_change_and_impact_wording(decisions_on):
     assert await llm.decide_route("배송비 바뀐 거 우리 팀 영향 있어?", [], client=client) is None
     assert client.calls == []  # 호출하지 않는다
     assert (await llm.decide_route("배송비 얼마야?", [], client=client)).intent == "doc_qa"
+
+
+@pytest.mark.asyncio
+async def test_impact_rules_are_added_only_to_impact_answers():
+    """영향 질문 규칙을 공통 지침에 넣으면 문서 내용 질문의 답이 나빠진다."""
+    from app.assistant.prompts import IMPACT_ANSWER_RULES
+    for extra in ({}, {"mode": "hypothetical_impact"}, {"lead": "우리 팀은 대상입니다."}):
+        client = FakeClient(llm.AnswerOutput(answer="a [1]", insufficient=False))
+        await llm.answer("q", [], feedback=[], effort="none", client=client, **extra)
+        assert client.calls[0]["instructions"] == ANSWER_PROMPT + (IMPACT_ANSWER_RULES if extra else "")
+
+
+@pytest.mark.asyncio
+async def test_doc_answer_lists_conditions_before_answer():
+    """조건을 먼저 쓰게 하려면 필드 순서가 conditions → answer여야 한다."""
+    assert list(llm.ConditionedAnswerOutput.model_fields) == ["conditions", "answer_sentence", "alongside", "insufficient", "answer"]
+    client = FakeClient(llm.ConditionedAnswerOutput(conditions=["1회만"], answer_sentence="", alongside=[], insufficient=False, answer="30분, 1회만 [1]"))
+    output = await llm.answer("q", [], feedback=[], effort="low", with_conditions=True, client=client)
+    assert client.calls[0]["text_format"] is llm.ConditionedAnswerOutput and output.answer == "30분, 1회만 [1]"
+
+
+@pytest.mark.asyncio
+async def test_asker_team_rules_are_added_only_when_given():
+    client = FakeClient(llm.AnswerOutput(insufficient=False, answer="아니요 [1]"))
+    await llm.answer("우리 팀 거야?", [], feedback=[], effort="low", asker_team="QA", client=client)
+    await llm.answer("몇 분이야?", [], feedback=[], effort="low", client=client)
+    assert "asker_team" in client.calls[0]["instructions"] and '"asker_team": "QA"' in client.calls[0]["input"]
+    assert "asker_team" not in client.calls[1]["instructions"] and "asker_team" not in client.calls[1]["input"]

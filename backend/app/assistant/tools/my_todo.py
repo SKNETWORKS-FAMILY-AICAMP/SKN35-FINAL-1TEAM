@@ -18,8 +18,10 @@ from app.assistant.tools.base import (
     mentioned_team,
     now_kst,
     resolve_period,
+    team_label,
+    versioned_name,
 )
-from app.core.enums import ApprovalStatus, ProjectMemberRole
+from app.core.enums import YN, ApprovalStatus, NotificationType, ProjectMemberRole
 from app.documents import repository as doc_repo
 from app.organizations.models import User
 
@@ -32,18 +34,33 @@ def _summary(version) -> list[str]:
     return [line for line in (version.summary or []) if line]
 
 
-def _approval_lines(approvals) -> list[tuple]:
+def _number(version) -> dict:
+    """버전 번호는 승인될 때 정해진다. 없으면 항목에서 뺀다."""
+    return {"version_number": version.version_number} if version.version_number else {}
+
+
+async def next_numbers(db: AsyncSession, approvals) -> dict[int, int]:
+    """승인 대기 제출본이 승인되면 받을 버전 번호 (문서별). 번호는 승인할 때 정해져 제출본에는 아직 없다."""
+    documents = {version.document_id for _, version, *_ in approvals}
+    return {document_id: await doc_repo.next_version_number(db, document_id) for document_id in documents}
+
+
+def _approval_lines(approvals, numbers: dict[int, int] | None = None) -> list[tuple]:
     """내가 승인할 요청. 승인권자는 내용을 보고 판단해야 하므로 제출자가 쓴 3줄 요약을 붙인다."""
     lines = []
+    numbers = numbers or {}
     for approval, version, submitter, team_name in approvals:
         summary = _summary(version)
+        number = numbers.get(version.document_id)
+        name = f"{version.name} v{number}(승인하면 반영될 버전)" if number and not version.version_number else versioned_name(version)
         lines.append((
-            f"승인 요청: {version.name} v{version.version_number} (제출 {submitter}, {team_name or 'PM 문서'}, "
+            f"승인 요청: {name} (제출 {submitter}, {team_name or 'PM 문서'}, "
             f"{format_kst(approval.created_at)})" + (" · 변경 요약: " + " / ".join(summary) if summary else ""),
             {"doc": version.name, "version": "승인 대기", "section": "승인 요청"},
             {"kind": "approval_request", "approval_id": approval.approval_id,
              "version_id": version.version_id, "document": version.name,
-             "version_number": version.version_number, "submitter": submitter, "summary": summary},
+             **_number(version), **({"승인하면 반영될 버전": f"v{number}"} if number else {}),
+             "submitter": submitter, "summary": summary},
         ))
     return lines
 
@@ -59,9 +76,31 @@ def _notification_lines(notifications) -> list[tuple]:
              "section": "변경 알림 · 리마인드" if reminded else "변경 알림 · 미응답"},
             {"kind": "change_notification", "notification_id": notification.notification_id,
              "version_id": notification.version_id, "document": name,
-             "version_number": version_number, "reminded": reminded},
+             "version_number": version_number, "reminded": reminded,
+             "상태": f"{'안 읽음, ' if notification.is_read == YN.N else ''}응답 필요 (확인하지 않은 알림)"
+                     + (", 받은 지 2일이 지나 리마인드됨" if reminded else "")},
         ))
     return lines
+
+
+def _unread_lines(notifications) -> list[tuple]:
+    """읽지 않은 승인 요청·승인 결과 알림. 응답할 것은 없고 화면에서 확인만 하면 된다."""
+    lines = []
+    for notification, approval, version in notifications:
+        label = ("승인 요청" if notification.type == NotificationType.APPROVAL_REQUEST
+                 else f"문서 {STATUS_LABEL.get(approval.status, '처리')} 결과")
+        lines.append((
+            f"{label} 알림 안 읽음: {versioned_name(version)} (받은 시각 {format_kst(notification.created_at)})",
+            {"doc": version.name, "version": f"v{version.version_number}" if version.version_number
+             else STATUS_LABEL.get(approval.status, ""), "section": f"{label} 알림"},
+            {"kind": "unread_notification", "알림 종류": label, "상태": "안 읽음 (확인하지 않은 알림)",
+             "version_id": version.version_id, "document": version.name, **_number(version)},
+        ))
+    return lines
+
+
+# 응답할 변경 알림만 묻는 말. 이때는 승인 요청·결과 알림을 섞지 않는다
+_CHANGE_ONLY = re.compile(r"변경|응답|리마인드|작업|영향")
 
 
 def _submission_lines(submissions) -> list[tuple]:
@@ -77,11 +116,12 @@ def _submission_lines(submissions) -> list[tuple]:
             detail = f"승인 ({format_kst(approval.decided_at)}, {approver})"
         summary = _summary(version)
         lines.append((
-            f"내 제출본: {version.name} v{version.version_number}: {detail}"
+            f"내 제출본: {versioned_name(version)}: {detail}"
             + (" · 변경 요약: " + " / ".join(summary) if summary else ""),
-            {"doc": version.name, "version": f"v{version.version_number}", "section": f"내 제출 · {status}"},
+            {"doc": version.name, "version": f"v{version.version_number}" if version.version_number else status,
+             "section": f"내 제출 · {status}"},
             {"kind": "my_submission", "approval_id": approval.approval_id, "version_id": version.version_id,
-             "document": version.name, "version_number": version.version_number, "status": status,
+             "document": version.name, **_number(version), "status": status,
              "approver": approver, "reject_reason": approval.reject_reason, "summary": summary},
         ))
     return lines
@@ -116,7 +156,7 @@ async def _responded(
     who = "내가"
     if by_team:
         name = teams.get(target_team, "")
-        who = f"우리 팀({name})이" if target_team == team_id else f"{name} 팀이"
+        who = f"우리 팀({name})이" if target_team == team_id else f"{team_label(name)}이"
 
     since, until, period = resolve_period(args, default_days=None)
     rows = await queries.list_change_responses(
@@ -181,32 +221,56 @@ async def my_todo(
         if await queries.my_role(db, user, project_id) not in APPROVERS:
             return ToolResult(text="승인권자(PM·PL)가 아니라 내가 승인할 요청이 없습니다.", empty=True)
         approvals = await doc_repo.list_pending_approval_requests(db, project_id, user)
-        return build_result(
+        result = build_result(
             intro=f"내가 승인할 요청은 {len(approvals)}건입니다.",
-            lines=_approval_lines(approvals), total=len(approvals),
+            lines=_approval_lines(approvals, await next_numbers(db, approvals)), total=len(approvals),
             empty_text="내가 승인할 요청이 없습니다.",
         )
+        # 목록이 곧 답이다. LLM이 고쳐 쓰면 버전·제출자가 빠진다
+        result.final = not result.empty
+        return result
 
     notifications, notification_total = await queries.list_unanswered_change_notifications(
         db, user, project_id, limit=MAX_ITEMS
     )
     if kind == "notifications":
+        # 분류기가 "확인 안 한 거"를 "확인 안 한 변경 알림"으로 풀어 쓰기도 해서 입력한 말로 판단한다
+        if not _CHANGE_ONLY.search(args.typed_question or args.question or ""):
+            unread, unread_total = await queries.list_unread_approval_notifications(
+                db, user, project_id, exclude_approval_ids=[], limit=MAX_ITEMS,
+                types=(NotificationType.APPROVAL_REQUEST, NotificationType.APPROVAL_RESULT),
+            )
+            if unread_total:  # 화면의 미확인 알림 수와 맞춘다
+                return build_result(
+                    intro=f"확인하지 않은 알림은 {notification_total + unread_total}건입니다 "
+                          f"(응답할 변경 알림 {notification_total}건, 읽지 않은 승인 알림 {unread_total}건).",
+                    lines=_notification_lines(notifications) + _unread_lines(unread),
+                    total=notification_total + unread_total,
+                    empty_text="확인하지 않은 알림이 없습니다.",
+                )
         return build_result(
             intro=f"응답하지 않은 변경 알림은 {notification_total}건입니다.",
             lines=_notification_lines(notifications), total=notification_total,
             empty_text="응답하지 않은 변경 알림이 없습니다.",
         )
 
-    # 종류 없이 물으면: 승인할 요청 + 미응답 알림 + 최근 반려된 내 제출본 (다시 올려야 할 일)
+    # 종류 없이 물으면: 승인할 요청 + 미응답 알림 + 최근 반려된 내 제출본 (다시 올려야 할 일) + 안 읽은 승인 결과
     approvals = await doc_repo.list_pending_approval_requests(db, project_id, user)  # PM·PL이 아니면 빈 목록
     rejected = await queries.list_my_submissions(
         db, user, project_id, since=now_kst() - timedelta(days=RECENT_REJECTED_DAYS),
         status=ApprovalStatus.REJECTED,
     )
-    lines = _approval_lines(approvals) + _notification_lines(notifications) + _submission_lines(rejected)
-    total = len(approvals) + notification_total + len(rejected)
-    return build_result(
+    unread, unread_total = await queries.list_unread_approval_notifications(
+        db, user, project_id, types=(NotificationType.APPROVAL_RESULT,), limit=MAX_ITEMS,
+        exclude_approval_ids=[approval.approval_id for approval, *_ in rejected],  # 반려된 내 제출본과 겹치지 않게
+    )
+    lines = (_approval_lines(approvals, await next_numbers(db, approvals)) + _notification_lines(notifications) + _submission_lines(rejected)
+             + _unread_lines(unread))
+    total = len(approvals) + notification_total + len(rejected) + unread_total
+    result = build_result(
         intro=f"확인이 필요한 일이 {total}건 있습니다.",
         lines=lines, total=total,
-        empty_text="응답하지 않은 변경 알림, 처리할 승인 요청, 최근 반려된 내 제출본이 없습니다.",
+        empty_text="응답하지 않은 변경 알림, 처리할 승인 요청, 최근 반려된 내 제출본, 읽지 않은 승인 결과가 없습니다.",
     )
+    result.final = not result.empty  # 종류가 섞인 목록을 LLM이 줄여 쓰면 한 종류가 통째로 빠진다
+    return result
