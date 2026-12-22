@@ -6,10 +6,15 @@
 
 from __future__ import annotations
 
+import re
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
+# passages가 tools.base를 가져오므로 이름이 아니라 모듈로 참조한다 (순환 가져오기 방지)
+from app.assistant import passages as passage_rules
 from app.assistant.tools import queries
 from app.assistant.tools.base import (
+    ID_PATTERN,
     MAX_ITEMS,
     TOPIC_SCAN,
     ToolArgs,
@@ -23,12 +28,18 @@ from app.assistant.tools.base import (
     period_note,
     resolve_scoped_period,
     topic_label,
+    versioned_name,
 )
 from app.core.enums import ApprovalMode, ApprovalStatus
-from app.documents.models import DocumentApproval
+from app.documents.models import DocumentApproval, DocumentVersion
 from app.organizations.models import User
 
 DEFAULT_DAYS = 7
+# 바뀐 이유를 묻는 말. 승인된 변경에는 이유를 저장하지 않으므로 그렇다고 알린다 (반려 사유는 저장한다)
+_ASKS_REASON = re.compile(r"(?<![가-힣])왜(?![가-힣])|이유|(?<!반려 )(?<!반려)사유|때문")
+REASON_NOTE = "변경 기록에는 바뀐 이유가 따로 저장되어 있지 않습니다."
+PERIOD_ITEMS = 15  # 기간으로 물을 때 보여 주는 변경 수 ("지난주 승인된 변경 요약해줘": 한 주에 10건을 넘기도 한다)
+STALE_PLACES = 6  # 주제 변경의 옛 값이 아직 남은 곳으로 알리는 수
 DETAIL_CHANGES = 5  # 5단계 LLM 답변 재료로 넘기는 변경 행 수 (문서당)
 
 
@@ -58,7 +69,7 @@ async def change_history(
     rows, total = await queries.list_approved_changes(
         db, user, project_id, team_id,
         since=since, until=until, document_name=args.document_name,
-        limit=TOPIC_SCAN if terms else MAX_ITEMS,
+        limit=TOPIC_SCAN if terms else PERIOD_ITEMS,
     )
     follow = {}
     partial = False
@@ -68,7 +79,7 @@ async def change_history(
         partial = partial_topic(terms, rows)
         # 같은 값을 다른 말로 반영한 승인 변경도 잇는다 (무료배송 70,000원 → DLV_FEE 설명 70,000원).
         # 주제가 맞는지 모르는 변경에는 잇지 않는다
-        follow = {} if partial else {row[1].version_id: value for row, value in follow_up_rows(rows, scanned)}
+        follow = {} if partial else {row[1].version_id: value for row, value in follow_up_rows(rows, scanned, terms=terms)}
         rows = rows + [row for row in scanned if row[1].version_id in follow]
         total = len(rows)
 
@@ -78,7 +89,7 @@ async def change_history(
         decision, approver = _decision(approval, names)
         minor = approval.approval_mode == ApprovalMode.MINOR
         summary = " / ".join(version.summary) if version.summary else "요약 없음"
-        prefix = f"(같은 값 {follow[version.version_id]}을 반영한 후속 변경) " if version.version_id in follow else ""
+        prefix = f"(같은 값 {follow[version.version_id]} 반영한 후속 변경) " if version.version_id in follow else ""
         sentence = prefix + (
             f"{version.name} {_version_label(base_number, version.version_number)}"
             f" ({format_kst(approval.decided_at)} {decision}): {summary}"
@@ -114,10 +125,61 @@ async def change_history(
         if notes:  # 승인 변경이 많아도 참고 줄이 잘리지 않게 앞쪽만 남긴다
             lines = lines[:MAX_ITEMS - len(notes)] + notes
             total += len(notes)
-    return build_result(
+    # 답변 지침으로 넣으면 문서 내용 질문("이 컬럼은 왜 있어?")까지 거절해서, 이유를 물은 결과 문장에만 붙인다 (26.12.21)
+    if rows and _ASKS_REASON.search(args.question or ""):
+        intro += f" {REASON_NOTE}"
+    if terms and not rows and (last := await _last_approved(db, user, project_id, team_id, terms)):
+        intro += f" {last}"
+    result = build_result(
         intro=intro, lines=lines, total=total,
         empty_text=f"{period} 동안 {target}승인된 변경이 없습니다.",
+        max_items=MAX_ITEMS if terms else PERIOD_ITEMS,
     )
+    if terms and rows and not partial:
+        main = [row for row in rows if row[1].version_id not in follow]
+        result.notes = [
+            f"같은 값을 반영한 후속 변경: {row[1].name} v{row[1].version_number} ({format_kst(row[0].decided_at)} 승인) — "
+            + " / ".join(row[1].summary or []) for row in rows if row[1].version_id in follow
+        ] + await _stale_notes(db, user, project_id, team_id, main, terms)
+        result.notes = list(dict.fromkeys(result.notes))  # 같은 변경을 두 문서에 적으면 옛 값 위치가 같다
+        if result.notes:  # 규칙 답(LLM 없이)에도 보이게. LLM 답에는 빠진 것만 다시 붙는다
+            stale = [note for note in result.notes if note.startswith("아직 옛 값")]
+            result.text += "".join(f"\n{note}" for note in stale)
+    return result
+
+
+async def _last_approved(db, user, project_id, team_id, terms: list[str]) -> str | None:
+    """주제가 산출물 ID인데 승인된 변경이 없으면, 그 ID가 정의된 문서의 마지막 승인본 ("IF-008 마지막으로 언제 바뀌었어?")."""
+    ids = [term for term in terms if ID_PATTERN.fullmatch(term.strip())]
+    if not ids:
+        return None
+    rows = await queries.head_passages_with(db, user, project_id, team_id, ids[:1])
+    defining = [row for row in rows if ids[0] in (row.get("heading") or "")] or rows
+    if not defining:
+        return None
+    row = defining[0]
+    approved = (await queries.head_approved_at(db, [row["version_id"]])).get(row["version_id"])
+    if approved is None and (version := await db.get(DocumentVersion, row["version_id"])):
+        approved = version.created_at  # 처음 등록한 문서는 승인 기록 없이 HEAD가 된다
+    when = f" ({format_kst(approved)} 반영)" if approved else ""
+    return (f"{ids[0]}이(가) 정의된 {row['document_name']}의 마지막 승인본은 v{row['version_number']}{when}이고, "
+            "그 뒤로 승인된 변경이 없습니다.")
+
+
+async def _stale_notes(db, user, project_id, team_id, rows, terms) -> list[str]:
+    """주제 변경의 옛 값이 아직 적힌 HEAD 문서 위치 ("리드타임 바뀐 이력": 업무프로세스 P-03 BR-08은 아직 7영업일)."""
+    changes, _ = passage_rules.value_changes([line for row in rows for line in row[1].summary or []], terms)
+    if not changes:
+        return []
+    passages = await queries.head_passages_with(
+        db, user, project_id, team_id, list(dict.fromkeys(change.old for change in changes)))
+    notes = []
+    for change in changes:
+        places = [f"{row['document_name']} {place}" for found, row, place in passage_rules.unreflected_places(passages, [change])]
+        if places:
+            shown = ", ".join(places[:STALE_PLACES]) + (f" 외 {len(places) - STALE_PLACES}곳" if len(places) > STALE_PLACES else "")
+            notes.append(f"아직 옛 값({change.old})이 적힌 곳: {shown}")
+    return notes
 
 
 OPEN_LINES = 3  # 주제 질문에 참고로 붙이는 반려·승인 대기 건 수
@@ -136,7 +198,7 @@ async def open_lines(db, user, project_id, team_id, args: ToolArgs) -> list:
         approver = names.get(approval.to_user_id)
         if approval.status == ApprovalStatus.REJECTED:
             summary = " / ".join(version.summary) if version.summary else "요약 없음"
-            sentence = (f"(참고·반려) {version.name} v{version.version_number} 제출본은 "
+            sentence = (f"(참고·반려) {versioned_name(version)} 제출본은 "
                         f"{format_kst(approval.decided_at)}에 {f'{approver} 님이 ' if approver else ''}"
                         f"반려하여 반영되지 않았습니다: {summary}"
                         + (f" — 반려 사유: {approval.reject_reason}" if approval.reject_reason else ""))

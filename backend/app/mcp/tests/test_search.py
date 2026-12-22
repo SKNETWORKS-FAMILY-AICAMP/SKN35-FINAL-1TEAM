@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import update
 
-from app.assistant import nodes
+from app.assistant import nodes, retrieval_extra
 from app.assistant.llm import AnswerOutput
 from app.core.enums import YN, DocumentGrade
 from app.documents.models import Document, DocumentVersion
@@ -42,6 +42,7 @@ def qa(files, monkeypatch):
     )
     grounding = AsyncMock(return_value=True)
     monkeypatch.setattr(nodes, "SessionLocal", database.sessions)
+    monkeypatch.setattr(retrieval_extra, "SessionLocal", database.sessions)  # 보조 검색도 같은 시험 DB
     monkeypatch.setattr(nodes, "search_documents", search)
     monkeypatch.setattr(nodes.llm, "answer", answer)
     monkeypatch.setattr(nodes.llm, "check_grounding", grounding)

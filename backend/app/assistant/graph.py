@@ -15,6 +15,8 @@ def after_intent(state: ChatState) -> str:
     intent = state["intent"]
     if state.get("clarify"):
         return "out_of_scope"  # "이 변경"처럼 무엇인지 알 수 없으면 되묻는다 (고정 문구)
+    if state.get("restricted"):
+        return "out_of_scope"  # 볼 수 없는 문서를 이름으로 물었다 (고정 문구)
     if intent == "doc_qa" or state.get("hypothetical"):
         return "rewrite_query"  # 가정형 영향 질문은 승인 기록(도구) 대신 지금 문서에서 찾는다
     if intent in (
@@ -25,7 +27,7 @@ def after_intent(state: ChatState) -> str:
     return "db_tools"
 
 
-TOOL_INTENTS = ("find_head", "change_history", "impact", "my_todo")
+TOOL_INTENTS = ("find_head", "change_history", "impact", "my_todo", "reflection", "sql", "team_lead")
 
 
 def after_tools(state: ChatState) -> str:

@@ -26,8 +26,8 @@ import project_b
 from questions import QUESTIONS
 
 from app.assistant import llm
-from app.assistant.nodes import rule_intent
 from app.assistant.prompts import PROMPT_VERSION
+from app.assistant.routing import rule_intent
 
 LABELS = {
     "최신본 조회": "find_head", "변경 이력": "change_history", "내용 질의": "doc_qa",

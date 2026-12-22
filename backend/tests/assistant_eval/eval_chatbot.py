@@ -39,13 +39,9 @@ from load_eval_org import BUSINESS_DATE, EMAIL, KST
 from questions import QUESTIONS
 
 from app.assistant import search
+from app.assistant.answer_post import build_materials
 from app.assistant.graph import RECURSION_LIMIT, graph
-from app.assistant.nodes import (
-    FALLBACK_ANSWER,
-    GREETING_ANSWER,
-    OUT_OF_SCOPE_ANSWER,
-    build_materials,
-)
+from app.assistant.nodes import FALLBACK_ANSWER, GREETING_ANSWER, OUT_OF_SCOPE_ANSWER
 from app.assistant.prompts import ANSWER_PROMPT_VERSION, PROMPT_VERSION
 from app.assistant.state import ChatContext
 from app.assistant.tools import base as tool_base
