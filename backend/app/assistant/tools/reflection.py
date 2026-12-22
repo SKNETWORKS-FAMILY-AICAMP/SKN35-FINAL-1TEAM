@@ -120,7 +120,7 @@ async def reflection(
     for number, (change, row, place) in enumerate(shown, 1):
         waiting = ", 새 버전 승인 대기 중" if row["document_id"] in pending else ""
         lines.setdefault(change.label, []).append(f"{row['document_name']} {place} ({row['owner_team']}{waiting}) [{number}]")
-        sources.append({"doc": row["document_name"], "version": f"HEAD v{row['version_number']}", "section": place})
+        sources.append({"doc": row["document_name"], "version": f"HEAD v{row['version_number']}", "section": place, "version_id": row["version_id"]})
         items.append({"변경": change.label, "남아 있는 옛 값": change.old, "위치": place, "소유 팀": row["owner_team"], "내용": row["text"]})
     more = f"\n외 {len(found) - MAX_PLACES}곳이 더 있어요." if len(found) > MAX_PLACES else ""
     first = f"아직 다 반영되지 않았어요. {subject} 변경의 옛 값이 남아 있는 곳이 {len(found)}곳이에요."

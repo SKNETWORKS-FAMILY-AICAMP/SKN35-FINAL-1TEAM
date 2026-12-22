@@ -306,7 +306,8 @@ def build_result(
         body.append(f"외 {total - len(shown)}건이 더 있습니다.")
     return ToolResult(
         items=[item for _, _, item in shown],
-        sources=[source for _, source, _ in shown],
+        sources=[{**source, **({"version_id": item["version_id"]} if item.get("version_id") is not None else {})}
+                 for _, source, item in shown],
         text="\n".join([*([lead] if lead else []), intro, *body]),
         lead=lead,
     )

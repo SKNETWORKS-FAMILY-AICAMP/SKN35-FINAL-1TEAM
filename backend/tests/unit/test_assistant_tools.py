@@ -200,7 +200,7 @@ async def test_my_todo_lists_unanswered_live_notifications_and_pending_approvals
     assert kinds == ["approval_request", "change_notification"]
     assert result.items[1]["version_id"] == 2 and result.items[1]["reminded"] is True  # 삭제된 문서 알림은 빠짐
     assert "안 읽음" in result.items[1]["상태"] and "2일이 지나 리마인드됨" in result.items[1]["상태"]
-    assert result.sources[1] == {"doc": "01_요구사항정의서.xlsx", "version": "v2", "section": "변경 알림 · 리마인드"}
+    assert result.sources[1] == {"doc": "01_요구사항정의서.xlsx", "version": "v2", "section": "변경 알림 · 리마인드", "version_id": 2}
 
 
 @pytest.mark.asyncio
@@ -987,9 +987,11 @@ async def test_reflection_finds_old_value_and_respects_access(database):
     session.flush()
     qa = await call(database, "reflection", QA, 2, document_name="요구사항정의서")
     assert [source["section"] for source in qa.sources] == ["TC-016"] and qa.final
+    assert qa.sources[0]["version_id"] == 6
     assert "TC-099" not in qa.text and "볼 수 없는 팀 내부 문서 1개" in qa.text and "승인 대기 중" in qa.text
     dev = await call(database, "reflection", DEV, 1, document_name="요구사항정의서", team="mine")
     assert [source["section"] for source in dev.sources] == ["TC-099"]
+    assert dev.sources[0]["version_id"] == 3
     nothing = await call(database, "reflection", QA, 2, topic_terms=["회의실"])
     assert nothing.empty and "찾지 못해" in nothing.text
 

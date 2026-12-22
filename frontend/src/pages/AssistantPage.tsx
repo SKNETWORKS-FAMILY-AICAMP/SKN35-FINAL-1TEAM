@@ -206,26 +206,34 @@ function AssistantChat({ storageKey }: { storageKey: string }) {
                         <p className="text-caption uppercase tracking-[0.16em] text-foreground-600">
                           출처
                         </p>
-                        {message.sources.map((source, index) => (
-                          <div
-                            // 같은 문서의 여러 버전이 출처로 함께 올 수 있어 순서([n])까지 키에 넣는다
-                            key={`${index}-${source.doc}-${source.version}-${source.section}`}
-                            className="flex flex-wrap items-center gap-1.5 rounded-md border border-background-700/70 bg-background-900/60 px-2.5 py-1.5"
-                          >
-                            {/* 답변 속 [n]과 같은 번호 */}
-                            <span className="text-caption tabular-nums text-primary-300">
-                              [{index + 1}]
-                            </span>
-                            <i className="ri-file-text-line text-body text-primary-400" />
-                            <span className="text-small text-foreground-200">{source.doc}</span>
-                            <span className="rounded-sm px-1.5 py-0.5 text-caption text-primary-300">
-                              {source.version}
-                            </span>
-                            <span className="text-caption text-foreground-500">
-                              {source.section}
-                            </span>
-                          </div>
-                        ))}
+                        {message.sources.map((source, index) => {
+                          const key = `${index}-${source.doc}-${source.version}-${source.section}`
+                          const path = source.version_id ? `/versions/${source.version_id}` :
+                            source.document_id ? `/documents/${source.document_id}` : null
+                          const className = 'flex flex-wrap items-center gap-1.5 rounded-md border border-background-700/70 bg-background-900/60 px-2.5 py-1.5'
+                          const content = (
+                            <>
+                              {/* 답변 속 [n]과 같은 번호 */}
+                              <span className="text-caption tabular-nums text-primary-300">
+                                [{index + 1}]
+                              </span>
+                              <i className="ri-file-text-line text-body text-primary-400" />
+                              <span className="text-small text-foreground-200">{source.doc}</span>
+                              <span className="rounded-sm px-1.5 py-0.5 text-caption text-primary-300">
+                                {source.version}
+                              </span>
+                              <span className="text-caption text-foreground-500">
+                                {source.section}
+                              </span>
+                            </>
+                          )
+                          return path ? (
+                            <Link key={key} to={path} className={`${className} transition hover:border-primary-500/50 hover:bg-background-800/60 focus-visible:outline-2 focus-visible:outline-primary-400`}>
+                              {content}
+                              <i className="ri-arrow-right-up-line ml-auto text-body text-primary-300" aria-hidden />
+                            </Link>
+                          ) : <div key={key} className={className}>{content}</div>
+                        })}
                       </div>
                     )}
                   </div>
