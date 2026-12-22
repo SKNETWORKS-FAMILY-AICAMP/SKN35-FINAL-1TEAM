@@ -64,3 +64,29 @@ def test_only_earlier_changes_are_seen():
     assert seen("S1") == []
     assert seen("C3") == [("C1", 4)]                   # 같은 날(C2)은 못 본다
     assert seen("C1") == []
+
+
+def test_decisions_answers_become_team_judgments():
+    """모델 비교 ⑥ Luna Decisions 어댑터: 팀마다 질문 하나, 확률 ≥ 0.5면 영향 있음, 거절한 팀은 빠진 팀으로."""
+    from types import SimpleNamespace as NS
+
+    from eval_judge import DecisionsClient
+
+    sent = {}
+
+    def create(**kwargs):
+        sent.update(kwargs)
+        return NS(usage=NS(input_tokens=100, output_tokens=3), answers=[
+            NS(type="predicate", name="1", probability=0.83),
+            NS(type="predicate", name="2", probability=0.49),
+            NS(type="refusal", name="3"),
+        ])
+
+    client = DecisionsClient(NS(decisions=NS(create=create)))
+    problem = json.dumps({"changes": [], "teams": [{"team_id": i, "name": f"팀{i}"} for i in (1, 2, 3)]}, ensure_ascii=False)
+    out = client.responses.parse(model="gpt-6-luna", instructions="판정 기준", input=problem, text_format=None,
+                                 reasoning={"effort": "medium"})
+    assert sent["input"][0] == {"role": "developer", "content": "판정 기준"}
+    assert [q["name"] for q in sent["questions"]] == ["1", "2", "3"]
+    assert [(t.team_id, t.affected, t.reason) for t in out.output_parsed.teams] == [(1, True, "p=0.8300"), (2, False, "p=0.4900")]
+    assert out.usage.input_tokens == 100
