@@ -473,6 +473,55 @@ async def get_latest_team_impacts(db: AsyncSession, version_id: int) -> dict[int
     return {row.project_team_id: row for row in rows}
 
 
+async def list_alert_history(
+    db: AsyncSession, project_id: int, limit: int = 100,
+) -> list[tuple[DocumentVersion, DocumentApproval, dict[int, bool]]]:
+    """영향 팀 판정 재료 4-6 알림 이력: 승인된 변경과 그때 팀마다 확정한 알림 (최근 승인 limit건).
+
+    - 같은 프로젝트, 승인된 버전만. 팀 내부 문서는 뺀다 (다른 팀 판정에 그 문서 이야기를 넣지 않는다, 규칙 3)
+    - 알림 = 버전·팀마다 최신 줄(승인권자가 고쳤으면 그 줄)의 final_affected. AI 판정이 없던 버전(경미 등)은 줄이 없어 빠진다
+    반환: (버전, 승인, 팀 ID → 알림을 받았는지). 최근 승인부터
+    """
+    versions = (
+        await db.execute(
+            select(DocumentVersion, DocumentApproval)
+            .join(DocumentApproval, DocumentApproval.version_id == DocumentVersion.version_id)
+            .join(Document, Document.document_id == DocumentVersion.document_id)
+            .where(
+                Document.project_id == project_id,
+                DocumentApproval.status == ApprovalStatus.APPROVED,
+                DocumentVersion.document_grade != DocumentGrade.TEAM_PRIVATE,
+            )
+            .order_by(DocumentApproval.decided_at.desc(), DocumentVersion.version_id.desc())
+            .limit(limit)
+        )
+    ).all()
+    if not versions:
+        return []
+    latest = (
+        select(
+            VersionTeamImpact.version_id,
+            VersionTeamImpact.project_team_id,
+            VersionTeamImpact.final_affected,
+            func.row_number().over(
+                partition_by=(VersionTeamImpact.version_id, VersionTeamImpact.project_team_id),
+                order_by=VersionTeamImpact.impact_id.desc(),
+            ).label("nth"),
+        )
+        .where(VersionTeamImpact.version_id.in_([version.version_id for version, _ in versions]))
+        .subquery()
+    )
+    alerted: dict[int, dict[int, bool]] = {}
+    for version_id, team_id, final in (
+        await db.execute(
+            select(latest.c.version_id, latest.c.project_team_id, latest.c.final_affected)
+            .where(latest.c.nth == 1, latest.c.final_affected.is_not(None))
+        )
+    ).all():
+        alerted.setdefault(version_id, {})[team_id] = final == YN.Y
+    return [(version, approval, alerted[version.version_id]) for version, approval in versions if version.version_id in alerted]
+
+
 async def list_past_team_impacts(
     db: AsyncSession, project_id: int, team_ids: set[int], per_team: int = 200,
 ) -> list[tuple[VersionTeamImpact, str, int]]:

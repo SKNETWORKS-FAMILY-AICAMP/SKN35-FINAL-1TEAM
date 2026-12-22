@@ -1,8 +1,7 @@
 """영향 팀 판정 새 재료: 켜고 끄기와 재료 만들기 (테스트계획 5단계 ③, 26.12.18)
 
 켜고 끄는 곳
-    ENABLED      운영(판정 워커 worker/tasks/impact.py)의 스위치. 기본값은 모두 꺼짐 = v_base(judge_v4, 해시 8a1b6e4a).
-                 효과가 확인된 재료는 여기 기본값만 True로 바꾼다.
+    ENABLED      운영(판정 워커 worker/tasks/impact.py)의 스위치. 지금 v_final(해시 0c2edc66). 모두 끄면 v_base(해시 8a1b6e4a).
     실험         tools/eval_judge.py가 재료마다 옵션(--keyword, --context …)으로 Materials를 만들어 넘긴다. ENABLED는 건드리지 않는다.
     4-2ⓑ 표 행 단위 청크는 측정 뒤 채택하지 않아 코드를 되돌렸다 (26.12.18, 운영 청크 지문을 바꾸지 않으려고).
 
@@ -25,7 +24,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 
 from app.pipeline.diff.diff import ParagraphRef, location_label, paragraph_refs
@@ -55,7 +54,15 @@ class Materials:
 
 
 OFF = Materials()       # 모두 꺼짐 = v_base. 함수 인자의 기본값으로 쓴다
-ENABLED = Materials()   # 운영 스위치. 효과가 확인된 재료만 True로 바꾼다 (테스트계획 5단계 ⑧)
+# 운영 스위치 = v_final (5단계 ⑧, 26.12.22). 유사 문단 5·5·전체는 related_paragraphs에 있다.
+# alert_history(4-6 v2 + ④ 문장)는 작업에 알림 이력이 있을 때만 켜진다 (worker/tasks/impact.py):
+# 있으면 프롬프트 해시 cd586ad2, 없으면 0c2edc66
+ENABLED = Materials(keyword=True, schedule=True, alert_history=True, rule_schedule=True)
+
+
+def for_job(enabled: Materials, has_alert_history: bool) -> Materials:
+    """이 작업에 쓸 스위치: 알림 이력이 없으면 alert_history를 끈다 (빈 칸과 ④ 문장을 붙이지 않는다 = 실험의 '알림 이력 없음')."""
+    return enabled if has_alert_history else replace(enabled, alert_history=False)
 
 
 # ───────────── 공통: 문서의 문단·표 행 ─────────────

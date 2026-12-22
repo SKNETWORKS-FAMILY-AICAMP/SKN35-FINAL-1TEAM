@@ -15,13 +15,14 @@ judge_impact(analysis_id)      "impact.judge"       ~40초 (팀 문서 읽기 + 
         document_name, owner_team_id(팀 없는 PM 문서면 null), document_team_private
         teams: [{"team_id", "name", "description", "keywords"}]                      프로젝트의 모든 팀
         team_documents: [{"team_id", "name", "storage_key", "file_hash", "team_private"}]  팀 소유 HEAD 문서 (바뀐 문서 제외)
+        alert_history: 승인된 앞선 변경과 그때 팀마다 확정한 알림 (4-6, 형식은 worker/judge_materials.py). 비면 재료를 끈다
 
 판정 재료 5(참조 경로)는 worker/reference_signals.py가 팀 HEAD 문서와 바뀐 문서(제출본 + HEAD)의 엔티티로 그 자리에서 계산한다.
 판정 재료 6(관련 문단)은 worker/related_paragraphs.py가 다른 팀 HEAD 문서의 청크(승인 때 저장)를 검색해 채운다.
 이번 제출의 임베딩을 기다릴 필요는 없다. 둘 다 실패하면 그 재료 없이 판정한다 (log["references"]·log["related"]에 이유).
 팀 문서는 한 번만 읽어(_load_team_documents) 목차·공유 ID·참조 경로에 같이 쓴다.
 재료 7(과거 기록)은 아직 없다.
-5단계 새 재료(4-2ⓐ~4-7)는 judge/materials.ENABLED에서 켠 것만 worker/judge_materials.py가 모은다. 기본값은 모두 꺼짐(v_base).
+5단계 새 재료(4-2ⓐ~4-7)는 judge/materials.ENABLED에서 켠 것만 worker/judge_materials.py가 모은다. 운영은 v_final.
 
 실패 처리:
     판정 실패·키 없음·변경 행을 못 만듦 → teamsError("failed"·"not_configured")를 남기고, 후보 팀은 모두
@@ -508,7 +509,7 @@ def _judge_impact(self, analysis_id: int, record: dict, store) -> str:
             )
             signals = merge_signals(signals, paths)
             # 5단계 새 재료: 켠 것만 (기본값 모두 꺼짐 → 아무것도 하지 않는다). 한 작업 안에서는 같은 값을 쓴다
-            enabled = materials.ENABLED
+            enabled = materials.for_job(materials.ENABLED, bool(info.get("alert_history")))
             rows, extra, materials_log = material_signals(record, info, rows, loaded, enabled)
             if materials_log:
                 log["materials"] = materials_log
