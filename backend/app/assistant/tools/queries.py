@@ -12,8 +12,15 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+# passages가 tools.base를 가져오므로 이름이 아니라 모듈로 참조한다 (순환 가져오기 방지)
+from app.assistant import passages as passage_rules
 from app.core.enums import YN, ApprovalStatus, DocumentGrade, NotificationType
-from app.documents.models import Document, DocumentApproval, DocumentVersion
+from app.documents.models import (
+    Document,
+    DocumentApproval,
+    DocumentChunk,
+    DocumentVersion,
+)
 from app.notifications.models import Notification
 from app.organizations.models import User
 from app.projects.models import Project, ProjectMember, ProjectTeam
@@ -66,6 +73,43 @@ async def list_unanswered_change_notifications(
                 func.coalesce(Notification.reminded_at, Notification.created_at).desc(),
                 Notification.notification_id.desc(),
             ).limit(limit)
+        )
+    ).all()
+    return rows, total or 0
+
+
+async def list_unread_approval_notifications(
+    db: AsyncSession, user: User, project_id: int, *,
+    types: tuple[NotificationType, ...], exclude_approval_ids: list[int], limit: int,
+):
+    """내가 받고 아직 읽지 않은 승인 요청·승인 결과 알림 (화면의 미확인 알림에 함께 세는 것). 최근순.
+
+    (Notification, DocumentApproval, DocumentVersion) 목록과 전체 건수를 돌려준다.
+    """
+    base = (
+        select(Notification, DocumentApproval, DocumentVersion)
+        .join(ProjectMember, ProjectMember.project_member_id == Notification.to_user_id)
+        .join(Project, Project.project_id == ProjectMember.project_id)
+        .join(DocumentApproval, DocumentApproval.approval_id == Notification.approval_id)
+        .join(DocumentVersion, DocumentVersion.version_id == DocumentApproval.version_id)
+        .join(Document, Document.document_id == DocumentVersion.document_id)
+        .where(
+            ProjectMember.user_id == user.user_id,
+            ProjectMember.project_id == project_id,
+            ProjectMember.is_deleted == YN.N,
+            Project.company_id == user.company_id,
+            Notification.project_id == project_id,
+            Notification.type.in_(types),
+            Notification.is_read == YN.N,
+            Notification.approval_id.not_in(exclude_approval_ids),
+            Document.is_deleted == YN.N,
+        )
+    )
+    total = await db.scalar(
+        select(func.count()).select_from(base.with_only_columns(Notification.notification_id).subquery()))
+    rows = (
+        await db.execute(
+            base.order_by(Notification.created_at.desc(), Notification.notification_id.desc()).limit(limit)
         )
     ).all()
     return rows, total or 0
@@ -231,6 +275,71 @@ async def head_owner_teams(
         )
     )
     return dict(rows.all())
+
+
+async def pending_document_ids(db: AsyncSession, project_id: int) -> set[int]:
+    """새 버전이 승인 대기 중인 문서 ID."""
+    return set((await db.execute(
+        select(DocumentVersion.document_id)
+        .join(DocumentApproval, DocumentApproval.version_id == DocumentVersion.version_id)
+        .join(Document, Document.document_id == DocumentVersion.document_id)
+        .where(Document.project_id == project_id, DocumentApproval.status == ApprovalStatus.PENDING)
+    )).scalars())
+
+
+async def version_headings(db: AsyncSession, version_id: int) -> list[str]:
+    """한 버전 문단들의 제목 ("SCR-007 주문서 > Description")."""
+    return list((await db.execute(
+        select(DocumentChunk.heading).where(DocumentChunk.version_id == version_id, DocumentChunk.heading.is_not(None))
+        .distinct())).scalars())
+
+
+LITERAL_SCAN = 1000  # 글자로 찾을 때 훑는 문단 수
+
+
+async def head_passages_with(
+    db: AsyncSession, user: User, project_id: int, team_id: int | None, words: list[str], *,
+    owner_team: str | None = None, owned: list[str] | None = None,
+) -> list[dict]:
+    """HEAD 문단 중 words 가운데 하나라도 글자 그대로(띄어쓰기 무시) 적힌 것. 검색 결과(hit)와 같은 모양 + 소유 팀.
+    owner_team이 있으면 그 팀 문서와, 다른 팀 문서라도 그 팀이 담당하는 산출물(owned)이 적힌 문단만.
+    owned를 주지 않으면 그 팀 이름이 적힌 문단(담당 개발팀)을 찾는다. 볼 수 없는 '팀 내부' 문서는 뺀다."""
+    if not words:
+        return []
+    squashed = func.lower(func.replace(DocumentChunk.text, " ", ""))
+    query = (
+        select(DocumentChunk.chunk_id, DocumentChunk.heading, DocumentChunk.text, DocumentVersion, ProjectTeam.name)
+        .join(Document, Document.head_version_id == DocumentChunk.version_id)
+        .join(DocumentVersion, DocumentVersion.version_id == DocumentChunk.version_id)
+        .join(Project, Project.project_id == Document.project_id)
+        .join(ProjectTeam, ProjectTeam.project_team_id == DocumentVersion.project_team_id)
+        .where(
+            Document.project_id == project_id,
+            Document.is_deleted == YN.N,
+            Project.company_id == user.company_id,
+            _readable(team_id),
+            or_(*(squashed.contains(word.replace(" ", "").lower(), autoescape=True) for word in words)),
+        )
+        .order_by(DocumentChunk.version_id, DocumentChunk.chunk_idx)
+        .limit(LITERAL_SCAN)
+    )
+    if owner_team:
+        mentions = [owner_team] if owned is None else owned
+        query = query.where(or_(ProjectTeam.name == owner_team,
+                                *(column.contains(word, autoescape=True) for word in mentions
+                                  for column in (DocumentChunk.text, DocumentChunk.heading))))
+    return [
+        {"chunk_id": chunk_id, "document_id": version.document_id, "version_id": version.version_id,
+         "document_name": version.name, "version_number": version.version_number, "heading": heading, "text": text,
+         "owner_team": team}
+        for chunk_id, heading, text, version, team in (await db.execute(query)).all()
+    ]
+
+
+async def team_items(db: AsyncSession, user: User, project_id: int, team_id: int | None, team: str) -> list[str]:
+    """문서에 team이 담당으로 적힌 산출물 ID (화면 목록·요구사항·테이블 목록)."""
+    rows = await head_passages_with(db, user, project_id, team_id, ["담당 개발팀", "담당 업무팀"], owner_team=team)
+    return passage_rules.owned_items(rows, team)
 
 
 async def project_teams(db: AsyncSession, project_id: int) -> list[dict]:

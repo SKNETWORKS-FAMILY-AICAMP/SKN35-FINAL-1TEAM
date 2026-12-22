@@ -83,6 +83,12 @@ def test_search_inputs_and_outputs_show_question_and_documents():
                                        "rerank_score": 0.3, "similarity": 0.8}}]
 
 
+def test_search_outputs_accept_word_matched_passage_without_similarity():
+    hit = {"text": "본문", "document_name": "정책서", "version_number": 1, "heading": "1", "rerank_score": 0.2}
+    metadata = tracing.search_outputs([hit])["documents"][0]["metadata"]
+    assert metadata["rerank_score"] == 0.2 and metadata["similarity"] is None
+
+
 def test_api_passes_run_config(monkeypatch):
     from app.assistant import router
 

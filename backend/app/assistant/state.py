@@ -12,6 +12,8 @@ Intent = Literal[
     "out_of_scope",
     "greeting",
 ]
+# 분류 LLM은 위에서만 고른다. 아래는 표현이 분명해 route_intent의 규칙이 고른다
+RuleIntent = Literal["reflection", "sql", "team_lead"]
 
 
 class Source(TypedDict):
@@ -34,7 +36,7 @@ class ChatState(TypedDict, total=False):
     team_id: (
         int | None
     )  # load_context가 채운다. 이 프로젝트에서 사용자의 팀 (PM은 없을 수 있음)
-    intent: Intent
+    intent: Intent | RuleIntent
     intent_source: Literal[
         "decision", "llm", "rule"
     ]  # route_intent가 Decisions API·LLM(구조화 출력)으로 골랐는지, 키워드 규칙으로 대신했는지
@@ -46,6 +48,7 @@ class ChatState(TypedDict, total=False):
     topic_passages: bool  # db_tools: 변경 이력·영향 질문에 주제어가 있어 문서 문단(고칠 위치 근거)도 검색한다
     clarify: bool  # route_intent: "이 변경"처럼 가리키는 대상을 알 수 없어 되묻는다
     project_teams: list[dict]  # 가정형: 프로젝트 팀 이름·담당 업무 (답변 근거)
+    unmatched_team: str | None  # 가정형: 질문한 팀인데 그 팀 문서에서 항목을 찾지 못했으면 팀 이름
     hidden_documents: int  # 가정형: 사용자가 볼 수 없는 HEAD 문서 수 (팀 내부)
     doc_query: str | None  # route_intent: 문서 내용을 묻는 부분만 떼어 낸 질문. 도구 의도여도 있으면 문서도 검색한다
     search_query: str
@@ -64,6 +67,8 @@ class ChatState(TypedDict, total=False):
     evidence: list[str]  # 인용한 출처의 근거 글 (sources와 같은 순서). 값 대조용
     common_evidence: str  # 출처와 별개로 대조에 쓰는 글 (도구 문장의 건수·기간)
     llm_failed: bool  # 답변 LLM 호출 실패·키 없음 → rule_answer
+    restricted: str | None  # 볼 수 없는 문서를 이름으로 물었을 때의 안내 문구
+    asker_team: str | None  # 문서 내용 질문이 "우리 팀"을 말할 때 질문한 사람의 팀 이름
     insufficient: bool  # 답변 LLM이 근거로 답할 수 없다고 함 → out_of_scope
     answer_source: Literal["llm", "rule"]  # 답을 LLM이 썼는지, 원문·도구 문장인지
     answer: str
