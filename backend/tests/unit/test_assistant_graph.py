@@ -1601,3 +1601,21 @@ async def test_rule_intents_answer_without_llm(member, tools, route, monkeypatch
 ])
 def test_asks_owner(question, expected):
     assert nodes.asks_owner(question) is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("list_all", [True, None])
+async def test_find_head_list_request_skips_document_search(route, member, tools, monkeypatch, list_all):
+    """분류 LLM이 최신본 전체 목록 요청(list_all)으로 보면 질문으로 후보 문서를 검색하지 않는다 (검색하면 일부만 남는다)."""
+    async def list_head_documents(db, user, project_id):
+        return [(None, SimpleNamespace(name="02_화면설계서.docx"), "기획팀", "담당", False)]
+
+    monkeypatch.setattr(nodes.doc_repo, "list_head_documents", list_head_documents)
+    tools["hits"] = [{**_hit(1, "SCR-001 메인 화면", score=1.0), "version_id": 1, "document_name": "02_화면설계서.docx"}]
+    question = "프로젝트 산출물 최신본 정리해줘"  # 보조 규칙의 목록 말이 없는 표현
+    route["output"] = RouteOutput(standalone_question=question, intent="find_head", document_name=None,
+                                  period=None, team=None, list_all=list_all)
+    await run(question)
+    intent, _, args = tools["calls"][0]
+    assert intent == "find_head" and args.list_all is bool(list_all)
+    assert args.document_candidates is None if list_all else args.document_candidates == ["02_화면설계서.docx"]
