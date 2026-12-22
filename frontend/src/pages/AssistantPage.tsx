@@ -327,7 +327,7 @@ function AssistantChat({ storageKey }: { storageKey: string }) {
             className="panel flex items-center gap-2.5 p-4 text-small text-foreground-300 transition hover:text-primary-200"
           >
             <i className="ri-plug-2-line text-body text-foreground-400" aria-hidden />
-            <span className="flex-1">Claude·Cursor에서도 쓰기</span>
+            <span className="flex-1">Claude·ChatGPT에서도 쓰기</span>
             <i className="ri-arrow-right-line" aria-hidden />
           </Link>
         </aside>
