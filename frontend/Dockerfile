@@ -9,5 +9,10 @@ RUN npm run build
 
 FROM nginx:1.28-alpine
 COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY nginx.locations.conf /etc/nginx/snippets/app-locations.conf
+COPY nginx.https.conf.template nginx.bootstrap.conf /opt/nginx/
+COPY configure-https.sh /opt/nginx/configure-https.sh
+RUN printf '#!/bin/sh\nexec sh /opt/nginx/configure-https.sh\n' > /docker-entrypoint.d/40-configure-https.sh \
+    && chmod +x /docker-entrypoint.d/40-configure-https.sh
 COPY --from=build /app/dist /usr/share/nginx/html
-EXPOSE 80
+EXPOSE 80 443
