@@ -36,7 +36,8 @@ def env(tmp_path, monkeypatch):
 def put(storage, key, text):
     path = storage.root / key
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    # Windows에서도 문자열로 계산한 예상 해시와 같은 바이트를 저장한다.
+    path.write_bytes(text.encode("utf-8"))
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 

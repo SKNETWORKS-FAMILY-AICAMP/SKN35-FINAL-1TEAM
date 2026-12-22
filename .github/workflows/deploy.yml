@@ -23,5 +23,8 @@ jobs:
             set -e
             cd ~/SKN35-FINAL-1TEAM                  # EC2에 미리 clone 해둔 프로젝트 경로
             git pull origin main
+            docker compose -f docker-compose.prod.yml config --quiet
             docker compose -f docker-compose.prod.yml up -d --build
+            docker compose -f docker-compose.prod.yml exec -T frontend nginx -t
+            bash scripts/https.sh status
             docker image prune -f                   # 이전 빌드 이미지 정리 (디스크 확보)
