@@ -283,3 +283,10 @@ def test_shared_graph_keeps_out_of_scope_response(qa):
     assert data["intent"] == "out_of_scope" and data["status"] == "out_of_scope"
     assert data["sources"] == []
     qa.search.assert_not_awaited()
+
+
+def test_personal_information_in_question_is_masked_before_graph(qa):
+    result = ask(qa, question="세션 만료 문의는 010-1234-5678이야?")
+    assert not result.get("isError"), result
+    sent = str((qa.search.call_args, qa.answer.call_args, nodes.llm.classify.call_args, nodes.llm.decide_route.call_args))
+    assert "[PHONE_" in sent and "1234-5678" not in sent

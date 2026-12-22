@@ -243,6 +243,81 @@ async def test_my_todo_approvals_only_and_non_approver(database):
     assert [item["kind"] for item in notes.items] == ["change_notification"]
 
 
+@pytest.mark.asyncio
+async def test_my_todo_lists_responded_notifications(database):
+    mine = await call(database, "my_todo", QA, 2, todo_kind="responded", question="내가 작업 필요 누른 거 뭐야?")
+    assert [item["version_id"] for item in mine.items] == [2] and "내 응답 작업 필요" in mine.text
+    mine = await call(database, "my_todo", QA, 2, todo_kind="responded", team="mine", question="내가 응답한 알림")
+    assert "내가 응답한 변경은 1건" in mine.text  # 분류기가 team=mine을 줘도 내 응답이다
+    assert (await call(database, "my_todo", QA, 2, todo_kind="responded", question="내가 작업 불필요로 답한 거?")).empty
+    assert (await call(database, "my_todo", QA_PL, 2, todo_kind="responded", question="내가 응답한 알림")).empty  # 미응답
+    # 팀: QA PL은 미응답, 팀원은 작업 필요
+    team = await call(database, "my_todo", QA_PL, 2, todo_kind="responded", question="우리 팀이 작업 필요로 응답한 건?")
+    assert "우리 팀(QA)이" in team.text and "작업 필요 1명, 작업 불필요 0명, 미응답 1명" in team.text
+    other = await call(database, "my_todo", DEV, 1, todo_kind="responded", question="QA팀이 작업 필요로 답한 변경")
+    assert "QA 팀이" in other.text and len(other.items) == 1
+    late = await call(database, "my_todo", QA, 2, todo_kind="responded", period="today", question="오늘 내가 응답한 거")
+    assert late.empty and "오늘 받은 알림 중" in late.text
+
+
+@pytest.mark.asyncio
+async def test_responded_notifications_hide_unreadable_documents_and_need_team(database):
+    session = database[1]
+    session.get(DocumentVersion, 2).document_grade = DocumentGrade.TEAM_PRIVATE  # 개발팀 내부 문서로 바뀜
+    session.flush()
+    assert (await call(database, "my_todo", QA_PL, 2, todo_kind="responded", question="우리 팀이 응답한 변경")).empty
+    pm = await call(database, "my_todo", PM, None, todo_kind="responded", question="우리 팀이 응답한 변경")
+    assert pm.empty and "소속 팀이 없어" in pm.text
+
+
+@pytest.mark.parametrize(("question", "expected"), [
+    ("작업 필요로 응답한 건", "NEED_WORK"), ("'작업 불필요'로 답한 변경", "NOT_NEED"), ("작업 없음 누른 거", "NOT_NEED"),
+    ("작업 필요 없다고 한 거", "NOT_NEED"), ("응답한 알림 전부", None), ("작업 필요랑 작업 불필요 응답한 거", None),
+])
+def test_asked_response(question, expected):
+    from app.assistant.tools.my_todo import asked_response
+    assert asked_response(question) == expected
+
+
+@pytest.mark.parametrize(("question", "expected"), [
+    ("지난주 바뀐 거 요약하고 우리 팀 영향 있는지 알려줘", True),
+    ("배송 정책 뭐가 바뀌었고 우리 팀도 고쳐야 해?", True),
+    ("승인된 변경 정리하고 우리 팀이 봐야 할 거 알려줘", True),
+    ("전결 한도 언제 바뀌었어?", False),
+    ("지난주에 우리 팀 영향 있는 변경 있어?", False),
+    ("비밀번호 바뀐 거 우리 팀도 작업해야 돼?", False),
+])
+def test_asks_changes_and_impact(question, expected):
+    from app.assistant.nodes import asks_changes_and_impact
+    assert asks_changes_and_impact(question) is expected
+
+
+@pytest.mark.asyncio
+async def test_impact_with_changes_tells_contents_for_untargeted_team(database):
+    # 개발팀은 요구사항정의서 v2의 알림 대상이 아니다: 대상이 아니라는 답과 함께 무엇이 바뀌었는지도 나온다
+    result = await call(database, "impact", DEV, 1, document_name="요구사항정의서", with_changes=True)
+    item = next(i for i in result.items if i["version_id"] == 2)
+    assert item["my_team_targeted"] is False and item["summary"]
+    assert "알림 대상이 아니었습니다" in result.text and item["summary"][0] in result.text
+
+
+@pytest.mark.asyncio
+async def test_impact_with_changes_hides_unreadable_documents(database):
+    session = database[1]
+    session.get(DocumentVersion, 2).document_grade = DocumentGrade.TEAM_PRIVATE  # 개발팀 내부 문서로 바뀜
+    session.flush()
+    result = await call(database, "impact", QA_PL, 2, with_changes=True)
+    assert all(item["version_id"] != 2 for item in result.items)
+
+
+@pytest.mark.asyncio
+async def test_items_tell_requested_period(database):
+    asked = await call(database, "change_history", QA_PL, 2, period="this_month")
+    plain = await call(database, "change_history", QA_PL, 2, document_name="요구사항정의서")
+    assert all("이번 달" in item["조회 기간"] for item in asked.items)
+    assert plain.items and "조회 기간" not in plain.items[0]
+
+
 def test_rule_todo_kind():
     from app.assistant.nodes import rule_todo_kind
     assert rule_todo_kind("반려된 내 제출본 사유 알려줘") == "submissions"
@@ -250,6 +325,10 @@ def test_rule_todo_kind():
     assert rule_todo_kind("내가 승인할 요청 몇 건이야?") == "approvals"
     assert rule_todo_kind("리마인드 온 거 뭐야?") == "notifications"
     assert rule_todo_kind("내 할 일 뭐 있어?") is None
+    assert rule_todo_kind("우리 팀이 작업 필요로 응답한 건 뭐였지?") == "responded"
+    assert rule_todo_kind("작업 불필요 누른 변경") == "responded"
+    for unanswered in ("응답 안 한 알림 있어?", "응답해야 할 알림", "아직 응답하지 않은 알림", "내가 응답한 적 없는 알림"):
+        assert rule_todo_kind(unanswered) == "notifications"
 
 
 # ── find_head ──
@@ -357,6 +436,35 @@ async def test_change_history_by_document_ignores_period(database):
 
 
 @pytest.mark.asyncio
+async def test_change_history_names_approver(database):
+    result = await call(database, "change_history", QA_PL, 2, document_name="요구사항정의서")
+    assert result.items[0]["approver"] == f"사용자{PM}(PM)"
+    assert f"승인, 승인자 사용자{PM}(PM))" in result.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mode", "expected", "approver"), [
+    (ApprovalMode.SELF, "자기 승인, 승인자", f"사용자{QA}(MEMBER)"),
+    (ApprovalMode.SKIP, "승인 생략 문서라 바로 반영", None),
+    (ApprovalMode.MINOR, "자동 반영(경미)", None),
+])
+async def test_change_history_does_not_invent_approver(database, mode, expected, approver):
+    database[1].get(DocumentApproval, 6).approval_mode = mode
+    database[1].flush()
+    result = await call(database, "change_history", QA_PL, 2, document_name="QA 테스트")
+    assert expected in result.text and result.items[0]["approver"] == approver
+    assert ("승인자" in result.text) is bool(approver)
+
+
+@pytest.mark.asyncio
+async def test_change_history_names_approver_who_left_project(database):
+    database[1].get(ProjectMember, 30).is_deleted = YN.Y
+    database[1].flush()
+    result = await call(database, "change_history", QA_PL, 2, document_name="요구사항정의서")
+    assert result.items[0]["approver"] == f"사용자{PM}(PM)"
+
+
+@pytest.mark.asyncio
 async def test_change_history_empty_period(database):
     result = await call(database, "change_history", QA_PL, 2, since=NOW + timedelta(days=1))
     assert result.empty and "없습니다" in result.text
@@ -369,9 +477,9 @@ async def test_impact_for_targeted_team_shows_my_response_and_team_status(databa
     result = await call(database, "impact", QA_PL, 2)
     assert len(result.items) == 1
     item = result.items[0]
-    assert item["version_id"] == 2 and item["my_response"] is None
+    assert item["version_id"] == 2 and item["my_response"] == "미응답"
     assert re.fullmatch(r"\d{2}/\d{2} \d{2}:\d{2}", item["decided_at"])
-    assert item["teams"][0]["team_name"] == "QA" and item["teams"][0]["responded_count"] == 1
+    assert item["teams"][0]["팀"] == "QA" and item["teams"][0]["응답한 팀원 수"] == 1
     assert "미응답" in result.text and "QA 확인 완료(1/2명)" in result.text
     assert "우리 팀(QA)이 영향 대상인 변경은 1건" in result.text and "전체 영향 팀" not in result.text
 
@@ -473,6 +581,21 @@ async def test_change_history_topic_adds_rejected_and_pending_notes(database):
 
 
 @pytest.mark.asyncio
+async def test_impact_with_changes_counts_only_approved_and_notes_rejected(database):
+    _, session = database
+    _version(session, 8, 1, 3, team=1, member=10, name="01_요구사항정의서.xlsx", base=2, summary=["쿠폰 2장 허용"])
+    session.add(DocumentApproval(approval_id=8, version_id=8, to_user_id=30, from_user_id=10,
+                                 status=ApprovalStatus.REJECTED, approval_mode=ApprovalMode.NORMAL,
+                                 is_self_approval=YN.N, decided_at=RECENT, created_at=RECENT,
+                                 reject_reason="SFR-011과 불일치"))
+    session.flush()
+    result = await call(database, "impact", QA_PL, 2, topic_terms=["쿠폰"], with_changes=True)
+    assert "'쿠폰' 관련 승인된 변경이 없어 우리 팀(QA)에 영향이 있는 변경도 없습니다." in result.lead
+    assert "승인된 변경 0건" in result.text  # 반려 건은 승인된 변경으로 세지 않는다
+    assert "(참고·반려)" in result.text and "반려 사유: SFR-011과 불일치" in result.text
+
+
+@pytest.mark.asyncio
 async def test_impact_topic_lead_states_verdict_for_asked_team(database):
     qa = await call(database, "impact", QA_PL, 2, topic_terms=["7만 원"])
     assert qa.lead == "우리 팀(QA)은 01_요구사항정의서.xlsx HEAD v2 승인 변경의 영향 대상입니다."
@@ -515,6 +638,27 @@ def test_filter_by_topic_falls_back_to_distinct_words():
     assert [row[1].version_id for row in filter_by_topic(["비밀번호 최소 길이"], rows)] == [1]
     assert filter_by_topic(["최소 길이"], rows) == []  # 일반어만 남으면 찾지 않는다
     assert filter_by_topic(["SFR-999"], rows) == []  # ID는 정확히만
+
+
+def test_partial_topic_marks_rows_matching_only_some_words():
+    from app.assistant.tools.base import filter_by_topic, partial_topic
+    rows = [(None, _ver(1, "인수 테스트 파일럿 협력사 5개사 → 10개사")), (None, _ver(2, "구매 단가 유효기간 12개월"))]
+    def found(*terms):
+        matched = filter_by_topic(list(terms), rows)
+        return [row[1].version_id for row in matched], partial_topic(list(terms), matched)
+    assert found("협력사 평가", "평가 기준") == ([1], True)  # '협력사'만 맞는다: 확정하지 않는다
+    assert found("파일럿 업체") == ([1], True)  # 맞는 변경일 수도 있어 버리지 않는다
+    assert found("협력사 정책") == ([1], False)  # 일반어를 빼면 모두 맞는다
+    assert found("구매 기획") == ([2], False)
+    assert found("파일럿") == ([1], False) and found("리뷰") == ([], False)
+
+
+@pytest.mark.asyncio
+async def test_change_history_does_not_assert_partial_topic_match(database):
+    result = await call(database, "change_history", QA_PL, 2, topic_terms=["무료배송 쿠폰"])
+    assert "정확히 일치하는 것을 찾지 못했습니다" in result.text and result.items[0]["topic_match"] == "partial"
+    exact = await call(database, "change_history", QA_PL, 2, topic_terms=["무료배송 기준"])
+    assert "승인된 변경은 1건입니다" in exact.text and "topic_match" not in exact.items[0]
 
 
 def test_follow_up_rows_link_same_changed_value():

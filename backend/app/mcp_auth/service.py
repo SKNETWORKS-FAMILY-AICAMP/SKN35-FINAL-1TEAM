@@ -197,11 +197,9 @@ def callback(record: dict, **values) -> str:
     return urlunsplit(parts._replace(query=urlencode(query)))
 
 
-async def approve_authorization(
-    db: AsyncSession, form: dict, browser: str, policy
-) -> str:
-    flow = form.get("flow_id", "")
-    csrf = form.get("csrf_token", "")
+async def authorization_context(params: dict, browser: str) -> dict:
+    flow = params.get("flow_id", "")
+    csrf = params.get("csrf_token", "")
     if not all(RANDOM_PATTERN.fullmatch(value) for value in (flow, csrf, browser)):
         raise OAuthError("invalid_request", "승인 요청이 없거나 만료되었습니다.")
     key = redis_key("flow", flow)
@@ -212,6 +210,15 @@ async def approve_authorization(
         and hmac.compare_digest(record["csrf_hash"], hash_oauth_token(csrf))
     ):
         raise OAuthError("invalid_request", "승인 요청이 없거나 만료되었습니다.")
+    validate_redirect(record["redirect_uri"])
+    return record
+
+
+async def approve_authorization(
+    db: AsyncSession, form: dict, browser: str, policy
+) -> str:
+    record = await authorization_context(form, browser)
+    key = redis_key("flow", form["flow_id"])
     if form.get("decision") == "deny":
         if await redis_client.getdel(key) is None:
             raise OAuthError("invalid_request", "이미 처리한 승인 요청입니다.")

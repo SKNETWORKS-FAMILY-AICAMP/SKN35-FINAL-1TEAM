@@ -6,6 +6,7 @@ from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 
 from app.assistant.graph import RECURSION_LIMIT, graph
+from app.assistant.privacy import graph_input
 from app.assistant.schemas import AskRequest, AssistantAnswer
 from app.assistant.state import ChatContext
 from app.assistant.tracing import run_config
@@ -30,10 +31,7 @@ TOOL_STEPS = {
 def _run(body: AskRequest, current_user, mode: str) -> tuple[dict, dict]:
     """그래프 입력과 실행 옵션. mode(ask·stream)는 LangSmith 태그로 남는다."""
     return (
-        {
-            "question": body.question.strip(),
-            "history": [turn.model_dump() for turn in body.history],
-        },
+        graph_input(body.question, [turn.model_dump() for turn in body.history]),
         {
             "context": ChatContext(
                 user_id=current_user.user_id, project_id=body.project_id

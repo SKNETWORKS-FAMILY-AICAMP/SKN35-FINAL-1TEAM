@@ -15,36 +15,33 @@ import Page from '../components/Page'
 import { QueryError, SkeletonRows } from '../components/QueryState'
 import SegmentedTabs from '../components/SegmentedTabs'
 
-type ClientId = 'claude-code' | 'cursor' | 'claude' | 'chatgpt'
+type ClientId = 'claude' | 'chatgpt'
 
-const CLIENT_TABS: { id: ClientId; label: string; count?: string }[] = [
+const CLIENT_TABS: { id: ClientId; label: string }[] = [
   { id: 'chatgpt', label: 'ChatGPT' },
-  { id: 'claude-code', label: 'Claude Code', count: '테스트 중' },
-  { id: 'cursor', label: 'Cursor', count: '테스트 중' },
-  { id: 'claude', label: 'Claude', count: '테스트 중' },
+  { id: 'claude', label: 'Claude' },
+]
+
+const MCP_SETUP_URL = 'https://subtly-dictation-pebbly.ngrok-free.dev/mcp/protocol'
+
+const FINISH_STEPS = [
+  { title: '인증 화면 기다리기', body: 'HEADY 사용자 인증 화면이 열릴 때까지 기다립니다.' },
+  { title: 'HEADY 계정으로 인증', body: 'DB에 등록된 사용자 계정의 이메일과 비밀번호를 입력하고 로그인 및 연결 승인을 누릅니다.' },
+  { title: '플러그인에서 인증 완료 확인', body: '플러그인 화면으로 돌아가 인증이 완료될 때까지 기다립니다.' },
 ]
 
 const CHATGPT_STEPS = [
-  {
-    title: 'ChatGPT에서 서버 추가',
-    body: 'ChatGPT 웹의 플러그인(Plugins) 메뉴에서 + → 사용자 지정 MCP 서버 추가(Add custom MCP server)를 선택합니다.',
-  },
-  {
-    title: 'HEADY 연결 정보 입력',
-    body: '이름은 HEADY, 서버 URL은 위에서 복사한 MCP 주소를 입력하고 인증 방식은 OAuth를 선택합니다.',
-  },
-  {
-    title: 'HEADY 로그인 및 권한 허용',
-    body: '화면의 안내를 확인하고 생성을 진행합니다. HEADY 로그인 화면이 열리면 기존 계정으로 로그인한 뒤 요청 권한을 확인하고 허용합니다.',
-  },
-  {
-    title: '도구 확인 및 설치',
-    body: 'ChatGPT로 돌아와 도구 불러오기가 끝날 때까지 기다립니다. HEADY 도구 목록을 확인하고 설치를 완료합니다.',
-  },
-  {
-    title: '새 대화에서 HEADY 사용',
-    body: '새 대화를 열고 입력창에 @를 입력해 HEADY를 선택합니다. 프로젝트나 문서를 질문하고, 업로드할 때는 원본 파일을 함께 첨부합니다.',
-  },
+  { title: '플러그인 메뉴 접속', body: 'ChatGPT에서 플러그인 메뉴를 엽니다.' },
+  { title: '사용자 지정 MCP 서버 추가', body: '추가 버튼을 누르고 사용자 지정 MCP 서버 추가를 선택합니다.' },
+  { title: '서버 정보 입력 및 생성', body: `이름과 설명을 입력하고 연결 서버 URL에 ${MCP_SETUP_URL}을 입력합니다. 인증은 OAuth를 선택한 뒤 체크박스를 선택하고 플러그인으로 생성을 누릅니다.` },
+  ...FINISH_STEPS,
+]
+
+const CLAUDE_STEPS = [
+  { title: '플러그인 메뉴 접속', body: 'Claude에서 플러그인 메뉴를 엽니다.' },
+  { title: '커스텀 커넥터 추가', body: '추가 버튼을 누르고 커스텀 커넥터를 선택합니다.' },
+  { title: 'MCP 주소 입력 및 연결', body: `MCP URL에 ${MCP_SETUP_URL}을 입력합니다. 권한 영역이 자동으로 선택되는 것을 확인하고 연결을 누릅니다.` },
+  ...FINISH_STEPS,
 ]
 
 // 실제 MCP 도구(backend/app/mcp/tools)와 맞춘 설명. 도구가 늘면 여기도 함께 고친다
@@ -76,27 +73,57 @@ const CAPABILITIES = [
   },
 ]
 
+function copyWithExecCommand(text: string): boolean {
+  const previousFocus = document.activeElement
+  const textarea = document.createElement('textarea')
+  textarea.value = text
+  textarea.readOnly = true
+  textarea.style.position = 'fixed'
+  textarea.style.top = '0'
+  textarea.style.left = '0'
+  textarea.style.opacity = '0'
+  document.body.appendChild(textarea)
+  try {
+    textarea.focus({ preventScroll: true })
+    textarea.select()
+    textarea.setSelectionRange(0, text.length)
+    return document.execCommand('copy')
+  } catch {
+    return false
+  } finally {
+    textarea.remove()
+    if (previousFocus instanceof HTMLElement) previousFocus.focus({ preventScroll: true })
+  }
+}
+
 function CopyButton({ text, label = '복사' }: { text: string; label?: string }) {
-  const [copied, setCopied] = useState(false)
+  const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
   const timer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(timer.current), [])
   return (
     <button
       type="button"
       onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(text)
-          setCopied(true)
-          window.clearTimeout(timer.current)
-          timer.current = window.setTimeout(() => setCopied(false), 1600)
-        } catch {
-          setCopied(false)
+        let copied: boolean
+        // HTTP 환경에서는 Clipboard API가 없으므로 클릭 처리 중 바로 대체 복사를 실행한다.
+        if (window.isSecureContext && navigator.clipboard?.writeText) {
+          try {
+            await navigator.clipboard.writeText(text)
+            copied = true
+          } catch {
+            copied = copyWithExecCommand(text)
+          }
+        } else {
+          copied = copyWithExecCommand(text)
         }
+        setStatus(copied ? 'copied' : 'failed')
+        window.clearTimeout(timer.current)
+        timer.current = window.setTimeout(() => setStatus('idle'), copied ? 1600 : 4000)
       }}
       className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-600/80 px-3 text-small text-foreground-200 transition hover:border-primary-500/40 hover:text-primary-200"
     >
-      <i className={copied ? 'ri-check-line text-accent-400' : 'ri-file-copy-line'} aria-hidden />
-      <span aria-live="polite">{copied ? '복사됨' : label}</span>
+      <i className={status === 'copied' ? 'ri-check-line text-accent-400' : status === 'failed' ? 'ri-error-warning-line text-amber-300' : 'ri-file-copy-line'} aria-hidden />
+      <span aria-live="polite">{status === 'copied' ? '복사됨' : status === 'failed' ? '복사 실패' : label}</span>
     </button>
   )
 }
@@ -132,7 +159,7 @@ function ConnectionsPage() {
   return (
     <Page
       title="AI 도구 연결"
-      meta="ChatGPT에서 HEADY 문서를 조회하고 파일 분석과 승인 요청을 이어갈 수 있습니다."
+      meta="ChatGPT와 Claude에서 HEADY 문서를 조회하고 파일 분석과 승인 요청을 이어갈 수 있습니다."
     >
       <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
         <div className="space-y-4">
@@ -153,7 +180,7 @@ function ConnectionsPage() {
             {url && isLocalUrl(url) && (
               <p className="mt-2 flex items-start gap-1.5 text-caption leading-relaxed text-amber-200/90">
                 <i className="ri-information-line mt-px" aria-hidden />
-                현재 주소는 이 컴퓨터 안에서만 접근할 수 있습니다. ChatGPT에 연결하려면 외부에서
+                현재 주소는 이 컴퓨터 안에서만 접근할 수 있습니다. ChatGPT와 Claude에 연결하려면 외부에서
                 접근할 수 있는 HTTPS MCP 주소를 사용해야 합니다.
               </p>
             )}
@@ -170,17 +197,15 @@ function ConnectionsPage() {
               value={client}
               onChange={setClient}
             />
-            {client === 'chatgpt' ? (
-              <>
                 <ol className="mt-4 space-y-4">
-                  {CHATGPT_STEPS.map((step, i) => (
+                  {(client === 'chatgpt' ? CHATGPT_STEPS : CLAUDE_STEPS).map((step, i) => (
                     <li key={step.title} className="flex gap-3">
                       <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-primary-500/30 bg-primary-500/10 text-caption tabular-nums text-primary-300">
                         {i + 1}
                       </span>
                       <div className="min-w-0">
                         <p className="text-body font-medium text-foreground-100">{step.title}</p>
-                        <p className="mt-1 text-small leading-relaxed text-foreground-400">
+                        <p className="mt-1 break-words text-small leading-relaxed text-foreground-400">
                           {step.body}
                         </p>
                       </div>
@@ -194,40 +219,13 @@ function ConnectionsPage() {
                     완료되면 아래 ‘연결된 도구’에도 표시됩니다.
                   </p>
                 </div>
-                <p className="mt-3 text-caption leading-relaxed text-foreground-500">
-                  기존 앱 화면에서는 설정 → 앱 → 만들기에서 같은 연결 정보를 입력합니다. 추가 메뉴가
-                  보이지 않으면 계정·워크스페이스의 연결 권한을 확인하세요.
-                </p>
-                <p className="mt-2 text-caption leading-relaxed text-foreground-500">
-                  승인 요청을 사용하려면 아래 연결 정보에 ‘승인 요청’ 권한이 있어야 합니다. 권한이
-                  없으면 다시 연결하고, 새 기능이 보이지 않으면 ChatGPT에서 HEADY 도구 목록을
-                  새로고침하세요.
-                </p>
-                <a
-                  href="https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="mt-3 inline-flex items-center gap-1 text-caption text-primary-300 hover:text-primary-200"
-                >
-                  ChatGPT 공식 연결 가이드
-                  <i className="ri-external-link-line" aria-hidden />
-                </a>
-              </>
-            ) : (
-              <div className="mt-4 flex min-h-40 items-center justify-center rounded-md border border-background-700/80 bg-background-900/40">
-                <span className="inline-flex items-center gap-2 text-body text-foreground-400">
-                  <i className="ri-flask-line text-primary-400" aria-hidden />
-                  테스트 중
-                </span>
-              </div>
-            )}
           </section>
         </div>
 
         <aside className="space-y-4">
           <section className="panel p-5" aria-labelledby="mcp-can-title">
             <h2 id="mcp-can-title" className="text-subtitle font-semibold text-foreground-50">
-              ChatGPT에서 할 수 있는 일
+              AI 도구에서 할 수 있는 일
             </h2>
             <ul className="mt-3 space-y-3">
               {CAPABILITIES.map((item) => (

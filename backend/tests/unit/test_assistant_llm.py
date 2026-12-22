@@ -153,6 +153,8 @@ async def test_decide_route_maps_choices(decisions_on):
     # 변경 이력·영향은 주제가 없어도 기존 분류로 넘긴다 (주제어·가정형은 기존 분류만 만든다)
     [choice("intent", "change_history"), SimpleNamespace(type="predicate", name="topic", probability=0.1)],
     [choice("intent", "impact")],
+    # 최신본 조회 + 기간: "최근 승인된 문서 보여 줘"는 변경 이력일 수 있다
+    [choice("intent", "find_head"), choice("period", "recent")],
     [],
 ])
 async def test_decide_route_defers(decisions_on, answers):
@@ -318,6 +320,32 @@ async def test_rewrite_returns_none_on_blank_or_error():
     assert await llm.rewrite("q", "q", [], [], client=FakeClient(llm.RewriteOutput(search_query=" "))) is None
     error = openai.APITimeoutError(request=httpx.Request("POST", "https://api.openai.com/v1/responses"))
     assert await llm.rewrite("q", "q", [], [], client=FakeClient(error=error)) is None
+
+
+def test_validate_route_drops_version_labels_from_topic_terms():
+    output = validate_route(route(topic_terms=["v1", "V2", "v2→v3", "HEAD v3", "비밀번호"]), [])
+    assert output.topic_terms == ["비밀번호"]
+    assert validate_route(route(topic_terms=["v1", "v2"]), []).topic_terms is None
+    # 버전처럼 보여도 문서에 적힌 값·ID는 남긴다
+    assert validate_route(route(topic_terms=["TLS v1.2", "IF-012", "/api/v1"]), []).topic_terms == ["TLS v1.2", "IF-012", "/api/v1"]
+
+
+@pytest.mark.parametrize(("terms", "expected"), [
+    (["결제"], ["결제"]),
+    (["결제", "기획"], ["결제"]),
+    (["구매 기획"], ["구매 기획"]),  # 낱말로 나눠 찾는 일은 filter_by_topic이 한다
+    (["구매"], ["구매"]),
+    (["결제", "쿠폰"], ["쿠폰"]),  # 더 구체적인 주제어가 있으면 업무 이름으로 넓히지 않는다
+    (["요구사항"], None),
+    (["ERD"], None),
+    (["인터페이스정의서"], None),
+    (["정책"], None),
+])
+def test_validate_route_keeps_business_area_in_document_names(terms, expected):
+    names = ["인터페이스정의서_주문결제", "구매정책기준서", "요구사항정의서", "ERD"]
+    assert validate_route(route(intent="change_history", topic_terms=terms), names).topic_terms == expected
+    if terms == ["결제"]:  # 최신본 조회는 질문 전체로 검색하던 방식 그대로
+        assert validate_route(route(intent="find_head", topic_terms=terms), names).topic_terms is None
 
 
 def test_validate_route_keeps_hypothetical_only_for_impact():

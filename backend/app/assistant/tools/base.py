@@ -40,8 +40,10 @@ class ToolArgs(BaseModel):
     team: Literal["mine", "all"] | None = None
     # 질문의 주제어 (ID·기능·규칙). 있으면 변경 이력·영향 도구가 요약·변경 상세·문서 이름에서 이 말로 거른다
     topic_terms: list[str] | None = Field(default=None, max_length=MAX_TOPIC_TERMS)
-    # 내 할 일의 종류: 내 제출본·내가 승인할 요청·미응답 알림. 없으면 알림 + 승인 요청 + 최근 반려된 내 제출본
-    todo_kind: Literal["submissions", "approvals", "notifications"] | None = None
+    # 내 할 일의 종류: 내 제출본·내가 승인할 요청·미응답 알림·이미 응답한 알림. 없으면 알림 + 승인 요청 + 최근 반려된 내 제출본
+    todo_kind: Literal["submissions", "approvals", "notifications", "responded"] | None = None
+    # 변경 내용과 영향을 함께 묻는 질문 (route_intent가 채운다). 영향 도구가 대상이 아닌 변경의 내용도 답한다
+    with_changes: bool = False
     # 아래 둘은 LLM이 아니라 db_tools 노드가 채운다 (최신본 조회)
     # 문서 이름 대신 내용으로 문서를 가리킬 때 검색으로 찾은 후보 문서 이름 (점수 순). []면 찾지 못함
     document_candidates: list[str] | None = None
@@ -105,6 +107,11 @@ def resolve_scoped_period(
     return resolve_period(args, default_days=default_days, now=now)
 
 
+def period_note(args: ToolArgs, period: str) -> dict:
+    """항목에 붙이는 조회 기간. 알려 주지 않으면 LLM이 날짜만 보고 "어제인지 확인할 수 없다"고 답한다."""
+    return {"조회 기간": f"{period} (이 기간에 승인된 것만 고른 결과)"} if args.period else {}
+
+
 def topic_label(terms: list[str] | None) -> str:
     return "·".join(terms or [])
 
@@ -136,26 +143,40 @@ def matches_topic(terms: list[str] | None, version) -> bool:
 GENERIC_WORDS = frozenset({
     "기준", "정책", "규칙", "변경", "길이", "최소", "최대", "주기", "형식", "시간", "문구", "항목", "정보",
     "화면", "문서", "관련", "내용", "설명", "값", "개수", "수량", "방식", "처리", "기능", "기한", "범위",
+    "한도", "금액", "기간", "횟수", "자릿수", "비율", "단위", "업무", "기획",
 })
 
 
 def filter_by_topic(terms: list[str] | None, rows: list, version_of=lambda row: row[1]) -> list:
     """주제어로 변경을 거른다. 정확히(낱말 모두) 찾아 0건이면, 주제어를 낱말로 나눠 일반어를 빼고
-    가장 많은 낱말이 맞는 변경만 남긴다. 분류 LLM이 "비밀번호 최소 길이"를 한 덩어리로 주면
+    가장 많은 낱말이 맞는 변경만 남긴다. 이때 일부 낱말만 맞는 변경이 섞일 수 있다 (partial_topic으로 가린다). 분류 LLM이 "비밀번호 최소 길이"를 한 덩어리로 주면
     요약("비밀번호 규칙 8~20자 → 10~20자")에 '최소'가 없어 0건이 되던 것을 막는다. ID는 정확히만 찾는다."""
     if not terms:
         return rows
     strict = [row for row in rows if matches_topic(terms, version_of(row))]
     if strict or _has_id(terms):
         return strict
-    words = list(dict.fromkeys(
-        word for term in terms for word in term.split() if len(word) >= 2 and word not in GENERIC_WORDS
-    ))
+    words = list(dict.fromkeys(word for term in terms for word in _core_words(term)))
     if not words:
         return []
-    scored = [(sum(_squash(word) in _squash(_topic_text(version_of(row))) for word in words), row) for row in rows]
+    scored = [(sum(word in _squash(_topic_text(version_of(row))) for word in words), row) for row in rows]
     best = max((score for score, _ in scored), default=0)
     return [row for score, row in scored if best and score == best]
+
+
+def _core_words(term: str) -> list[str]:
+    """주제어에서 일반어를 뺀 낱말 ("비밀번호 최소 길이" → 비밀번호)."""
+    return [_squash(word) for word in term.split() if len(word) >= 2 and word not in GENERIC_WORDS]
+
+
+def partial_topic(terms: list[str], rows: list, version_of=lambda row: row[1]) -> bool:
+    """찾은 변경이 모두 주제어의 일부 낱말만 맞는지. "협력사 평가"로 '협력사'만 있는 변경을 찾은 경우다.
+    "파일럿 업체"로 '파일럿 협력사'를 찾은 것처럼 맞는 변경일 수도 있어 버리지 않고, 확정이 아니라고 알린다."""
+    if not rows or any(matches_topic(terms, version_of(row)) for row in rows):
+        return False
+    cores = [words for term in terms if (words := _core_words(term))]
+    texts = [_squash(_topic_text(version_of(row))) for row in rows]
+    return not any(all(word in text for word in words) for text in texts for words in cores)
 
 
 # 요약의 "→ 값"에서 바뀐 값을 뽑는다. 숫자와 단위가 있는 값만 쓴다 ("있음·없음" 같은 말로는 잇지 않는다)
