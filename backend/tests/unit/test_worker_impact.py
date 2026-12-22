@@ -151,7 +151,7 @@ def test_summary_shows_before_judgment_finishes(env):
     assert impact.summaryReady and impact.teamsReady and not impact.placeholder
     assert impact.summary == ["무료배송 기준 50,000원 → 70,000원"]  # 판정이 요약을 덮어쓰지 않는다
     # related: 관련 문단 검색 기록, references: 참조 경로 계산 기록
-    assert set(record["impact_log"]) == {"summary", "related", "past", "references", "judge"}
+    assert set(record["impact_log"]) == {"summary", "related", "past", "references", "materials", "judge"}
     assert "error" not in record["impact_log"]["references"]
     assert tasks.summarize_impact.apply(args=[11]).get() == "SKIPPED"  # 다시 돌려도 그대로
 
@@ -518,6 +518,32 @@ def test_record_without_stored_rows_still_builds_new_document_rows(env):
     assert len(client.inputs["JudgeOutput"]["changes"]) == len(expected)
 
 
+def test_v_final_turns_alert_history_on_only_when_backend_sent_some(env):
+    # 운영 = v_final: 알림 이력이 없으면 해시 0c2edc66(칸 없음), 있으면 cd586ad2(칸 + ④ 문장)
+    client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, True), judgment(6, False)]))
+    use_llm(env, client)
+    analyzed(env, 41)
+    assert run(41) == "COMPLETED"
+    assert impact_of(env, 41)[1]["impact_log"]["judge"]["prompt_hash"] == "0c2edc66"
+    assert all("alert_history" not in team for team in client.inputs["JudgeOutput"]["teams"])
+
+    analyzed(env, 42)
+    key = doc_tasks.analysis_key(42)
+    record = json.loads(env.redis.get(key))
+    record["impact_input"]["alert_history"] = [{   # analysis_service._impact_input이 만드는 모양 (JSON이라 팀 ID는 글자)
+        "document": "정책서", "rows": [{"유형": "수정", "위치": "배송비", "항목": "무료 기준", "이전 값": "기준은 50,000원입니다.", "이후 값": "기준은 70,000원입니다."}],
+        "days_ago": 3, "alerted": {"4": True, "6": False}, "owner_team_id": 1,
+    }]
+    env.redis.set(key, json.dumps(record), ex=3600)
+    assert run(42) == "COMPLETED"
+    _, record = impact_of(env, 42)
+    assert record["impact_log"]["judge"]["prompt_hash"] == "cd586ad2"
+    assert record["impact_log"]["materials"]["alert_history"] == 3   # 팀 1(소유)·4·6
+    teams = {t["team_id"]: t for t in client.inputs["JudgeOutput"]["teams"]}
+    assert teams[4]["alert_history"]["alerted_before"]["document"] == "정책서"
+    assert teams[6]["alert_history"]["alerted_before"] is None
+
+
 def test_related_paragraphs_reach_the_judge_problem(env):
     from app.intelligence.judge.inputs import RelatedParagraph, TeamSignals
 
@@ -534,6 +560,7 @@ def test_related_paragraphs_reach_the_judge_problem(env):
     teams = {t["team_id"]: t for t in client.inputs["JudgeOutput"]["teams"]}
     assert teams[4]["related_paragraphs"] == [{
         "document": "인터페이스정의서_주문결제", "location": "IF-008 주문 생성", "text": "배송비 계산 규칙", "score": 0.61,
+        "found_by": "",   # 운영 v_final은 키워드 섞기를 켜서 칸이 생긴다
     }]
     assert teams[6]["related_paragraphs"] == []
     assert impact_of(env, 21)[1]["impact_log"]["related"] == {"paragraphs": 1}

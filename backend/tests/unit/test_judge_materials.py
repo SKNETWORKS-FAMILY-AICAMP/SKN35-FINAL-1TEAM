@@ -1,5 +1,7 @@
 """5단계 새 재료 (app/intelligence/judge/materials.py)와 켜고 끄는 스위치. 모두 끄면 v_base와 같아야 한다."""
 
+import sys
+
 from app.intelligence.judge import materials as m
 from app.intelligence.judge.inputs import Team, TeamSignals, build_judge_input
 from app.intelligence.judge.llm import _fingerprint
@@ -10,6 +12,7 @@ from app.pipeline.entities.references import (
     team_followed_documents,
 )
 from app.pipeline.models import Block, BlockKind, Entity, Location, ParsedDocument
+from app.worker import related_paragraphs
 from app.worker.related_paragraphs import top_paragraphs
 
 COLUMNS = ("화면 ID", "화면명", "담당 개발팀")
@@ -50,7 +53,12 @@ def test_all_off_keeps_v_base_prompt_and_problem():
     ruled = build_system_prompt(materials=m.Materials(rule_schedule=True, rule_named=True))
     assert "8. truncated" in ruled and "\n9. 일정이 바뀐 경우" in ruled and "\n10. 바뀐 내용이나 재료에" in ruled
     assert ruled.index("10. 바뀐 내용") < ruled.index("# 확신도") and "# 추가 재료" not in ruled
-    assert m.ENABLED == m.OFF == m.Materials() and m.OFF.names() == ()
+    assert m.OFF == m.Materials() and m.OFF.names() == ()
+    # 운영 = v_final (5단계 ⑧): 알림 이력 없으면 해시 0c2edc66, 있으면 cd586ad2. 유사 문단 팀당 5·후보 5·청크 전체
+    assert m.ENABLED.names() == ("keyword", "schedule", "alert_history", "rule_schedule")
+    assert _fingerprint(build_system_prompt(materials=m.for_job(m.ENABLED, False))) == "0c2edc66"
+    assert _fingerprint(build_system_prompt(materials=m.for_job(m.ENABLED, True))) == "cd586ad2"
+    assert (related_paragraphs.PER_TEAM, related_paragraphs.PER_QUERY, related_paragraphs.TEXT_CHARS) == (5, 5, sys.maxsize)
     on = build_system_prompt(materials=m.Materials(context=True))
     assert on.startswith(build_system_prompt()) and "# 추가 재료" in on and "context" in on
 

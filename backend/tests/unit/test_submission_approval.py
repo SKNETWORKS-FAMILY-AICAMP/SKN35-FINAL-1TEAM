@@ -1600,6 +1600,38 @@ async def test_past_impacts_are_approved_disagreements_from_latest_row(env):
 
 
 @pytest.mark.asyncio
+async def test_alert_history_reaches_impact_input_from_the_day_after_approval(env):
+    from datetime import timedelta
+
+    from app.documents import repository as doc_repo
+    from app.documents.analysis_service import _impact_input
+
+    started = await analyzed(env, 3, 102, 10, existing_document(env))
+    await _set_judged(env, started.version_id, affected=True)
+    response = await service.request_document_approval(
+        env.db, started.version_id, ApprovalRequest(teams=[], excludeReason="범위 밖", summaryOverride=""), env.user(3),
+    )
+    assert await doc_repo.list_alert_history(env.db, 1) == []   # 승인 전은 확정이 아니다
+
+    await service.approve_document(env.db, response.approval_id, env.user(2))
+    [(version, approval, alerted)] = await doc_repo.list_alert_history(env.db, 1)
+    assert version.version_id == response.version_id and alerted == {20: False}   # 사람이 확정한 값 (AI는 '있음')
+    assert await doc_repo.list_alert_history(env.db, 2) == []
+
+    async def history():
+        info = await _impact_input(env.db, project_id=1, owner_team_id=10, document_id=None, document_name="새 문서",
+                                   team_private=False, company_id=1)
+        return info["alert_history"]
+
+    assert await history() == []   # 오늘 승인된 것은 못 본 것으로 본다
+    approval.decided_at -= timedelta(days=2)
+    await env.db.flush()
+    [item] = await history()
+    assert (item["document"], item["days_ago"], item["alerted"], item["owner_team_id"]) == (version.name, 2, {20: False}, 10)
+    assert item["rows"] == version.analysis_changes and item["rows"]
+
+
+@pytest.mark.asyncio
 async def test_approver_correction_back_to_ai_leaves_no_past_impact(env):
     from app.documents import repository as doc_repo
 
