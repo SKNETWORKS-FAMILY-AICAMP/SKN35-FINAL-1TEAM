@@ -8,8 +8,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from langgraph.graph import END
 
+from app.assistant import answer_post, nodes, retrieval_extra
 from app.assistant import graph as graph_module
-from app.assistant import nodes
 from app.assistant.graph import (
     MAX_GENERATE,
     MAX_RETRIEVE,
@@ -58,6 +58,12 @@ def route(monkeypatch):
         return state["preparing"]
 
     monkeypatch.setattr(nodes, "_preparing_documents", preparing_documents)
+
+    async def is_already_approved(chat_state, runtime, question, terms):
+        return state["already_approved"]
+
+    state["already_approved"] = False
+    monkeypatch.setattr(nodes, "_is_already_approved", is_already_approved)
     monkeypatch.setattr(nodes.llm, "classify", classify)
 
     async def decide_route(question, documents, client=None):
@@ -66,11 +72,11 @@ def route(monkeypatch):
 
     monkeypatch.setattr(nodes.llm, "decide_route", decide_route)
 
-    async def answer(question, materials, *, feedback, effort, mode=None, lead=None, on_delta=None):
+    async def answer(question, materials, *, feedback, effort, mode=None, lead=None, with_conditions=False, asker_team=None, on_delta=None):
         """answers에 넣은 AnswerOutput을 차례로 돌려준다. 비면 None (LLM 없음 → 원문 답).
         스트리밍이면 답 글자를 두 조각으로 넘긴다 (근거 부족이면 넘기지 않는다)."""
         state["answer_calls"].append({"materials": materials, "feedback": feedback, "effort": effort, "mode": mode,
-                                      "lead": lead})
+                                      "lead": lead, "asker_team": asker_team})
         output = state["answers"].pop(0) if state["answers"] else None
         if output and on_delta and not output.insufficient:
             half = len(output.answer) // 2
@@ -171,7 +177,37 @@ def tools(monkeypatch):
     monkeypatch.setattr(nodes, "search_documents", search_documents)
     monkeypatch.setattr(nodes, "gather_candidates", gather_candidates)
     monkeypatch.setattr(nodes, "rerank", rerank)
+    # 가정형 검색(hypothetical_retrieve)은 retrieval_extra에 있다
+    monkeypatch.setattr(retrieval_extra, "gather_candidates", gather_candidates)
+    monkeypatch.setattr(retrieval_extra, "rerank", rerank)
     monkeypatch.setattr(nodes.queries, "head_owner_teams", head_owner_teams)
+
+    async def head_passages_with(db, user, project_id, team_id, words, *, owner_team=None, owned=None):
+        """항목·값이 글자 그대로 적힌 문단. state["literal"]에 넣은 것만 돌려준다."""
+        state["literal_calls"].append((words, owner_team))
+        mentions = [owner_team] if owned is None else owned
+        return [row for row in state["literal"] if owner_team in (None, row["owner_team"])
+                or any(word in row["text"] for word in mentions)] if words else []
+
+    async def hidden_heads(db, project_id, team_id):
+        return state["hidden"]
+
+    monkeypatch.setattr(nodes.queries, "hidden_heads", hidden_heads)
+
+    async def team_items(db, user, project_id, team_id, team):
+        return state["team_items"]
+
+    async def all_team_names(db, project_id):
+        return {7: "주문·결제", 8: "QA", 9: "디자인"}
+
+    async def pending_document_ids(db, project_id):
+        return state["pending"]
+
+    state.update(hidden=[], literal=[], literal_calls=[], pending=set(), team_items=[])
+    monkeypatch.setattr(nodes.queries, "team_items", team_items)
+    monkeypatch.setattr(nodes.queries, "pending_document_ids", pending_document_ids)
+    monkeypatch.setattr(nodes.queries, "head_passages_with", head_passages_with)
+    monkeypatch.setattr(nodes.queries, "all_team_names", all_team_names)
     return state
 
 
@@ -354,8 +390,8 @@ def test_section_label_keeps_last_two_levels(heading, expected):
 def test_passages_answer_caps_passages_and_length():
     hits = [_hit(i, f"본문 {i} " + "가" * 400, score=1.0) for i in range(5)]
     answer, sources = nodes.passages_answer(hits)
-    assert len(sources) == nodes.ANSWER_PASSAGES
-    assert answer.count("…") == nodes.ANSWER_PASSAGES and "[3]" in answer and "[4]" not in answer
+    assert len(sources) == answer_post.ANSWER_PASSAGES
+    assert answer.count("…") == answer_post.ANSWER_PASSAGES and "[3]" in answer and "[4]" not in answer
 
 
 @pytest.mark.asyncio
@@ -467,6 +503,19 @@ async def test_history_skips_decision(member, tools, route):
     await run("그럼 화면설계서에도 반영됐어?", [{"question": "요구사항정의서 뭐 바뀌었어?", "answer": "전결 기준 [1]"}])
     assert route["decided"] == []  # 독립 질문이 필요해서 기존 분류만 쓴다
     assert route["questions"][0][0] == "그럼 화면설계서에도 반영됐어?"
+
+
+@pytest.mark.asyncio
+async def test_approved_documents_after_todo_question_is_change_history(member, tools, route):
+    """앞에서 내 할 일을 물은 뒤 "최근 승인된 문서"를 물으면 분류기가 가끔 my_todo로 고른다."""
+    route["output"] = RouteOutput(standalone_question="내가 확인 안 한 최근 승인된 문서", intent="my_todo",
+                                  document_name=None, period=None, team=None, todo_kind="submissions")
+    result = await run("최근 승인된 문서 보여 줘", [{"question": "내가 아직 확인 안 한 거 있어?", "answer": "없습니다."}])
+    assert result["intent"] == "change_history" and result["tool_args"] == {"period": "recent"}
+    assert result["standalone_question"] == "최근 승인된 문서 보여 줘"
+    route["output"] = RouteOutput(standalone_question="내가 올린 문서 승인됐어?", intent="my_todo",
+                                  document_name=None, period=None, team=None, todo_kind="submissions")
+    assert (await run("내가 올린 문서 승인됐어?"))["intent"] == "my_todo"
 
 
 @pytest.mark.asyncio
@@ -805,7 +854,7 @@ async def test_no_history_sends_none_to_classifier(member, tools, route):
 def test_without_internal_ids_drops_db_ids_only():
     item = {"notification_id": 55, "document": "요구사항정의서", "requirement": "SFR-014",
             "teams": [{"project_team_id": 3, "name": "기획팀"}]}
-    assert nodes.without_internal_ids(item) == {"document": "요구사항정의서", "requirement": "SFR-014",
+    assert answer_post.without_internal_ids(item) == {"document": "요구사항정의서", "requirement": "SFR-014",
                                                 "teams": [{"name": "기획팀"}]}
 
 
@@ -876,9 +925,9 @@ def test_after_intent_sends_hypothetical_impact_to_search():
 
 
 def test_hypothetical_queries_and_best_per_document():
-    assert nodes.hypothetical_queries({"question": "q", "tool_args": {"topic_terms": ["주문번호", "ORD_NO"]}}) == [
+    assert retrieval_extra.hypothetical_queries({"question": "q", "tool_args": {"topic_terms": ["주문번호", "ORD_NO"]}}) == [
         "주문번호 ORD_NO", "주문번호", "ORD_NO"]
-    assert nodes.hypothetical_queries({"question": "q", "tool_args": {}}) == ["q"]
+    assert retrieval_extra.hypothetical_queries({"question": "q", "tool_args": {}}) == ["q"]
     a = {"document_name": "A", "rerank_score": 1.0, "text": "a1"}
     a2 = {"document_name": "A", "rerank_score": 3.0, "text": "a2"}
     b = {"document_name": "B", "rerank_score": 2.0, "text": "b"}
@@ -927,8 +976,8 @@ async def test_hypothetical_impact_answers_from_documents_with_owner_teams(route
     hypothetical["hidden"] = 2
     result = await run("주문번호 형식이 바뀌면 어느 팀이 고쳐야 해?")
     # 추정 안내(앞·뒤)와 볼 수 없는 문서 수는 코드가 붙이고, 근거 의미 대조에는 본문만 넘긴다
-    assert result["answer"].startswith(nodes.HYPOTHETICAL_INTRO + "\n" + body)
-    assert nodes.HYPOTHETICAL_OUTRO in result["answer"]
+    assert result["answer"].startswith(answer_post.HYPOTHETICAL_INTRO + "\n" + body)
+    assert answer_post.HYPOTHETICAL_OUTRO in result["answer"]
     assert route["grounding_calls"][0][0] == body
     assert tools["calls"] == []  # 승인 기록(도구)은 부르지 않는다
     assert tools["searches"] == ["주문번호"]
@@ -1052,6 +1101,12 @@ async def test_impact_answer_starts_with_tool_lead(route, member, tools, monkeyp
 
 def test_without_lead_strips_repeated_verdict():
     lead = "우리 팀(QA)은 영향 대상입니다."
+    assert nodes.without_lead(lead, "우리 팀은 영향 대상입니다. TC-013을 보세요 [1].") == "TC-013을 보세요 [1]."  # 괄호를 뺀 반복
+    assert nodes.with_lead(lead, "우리 팀은 영향 대상이에요 . TC-013 [1].").count("영향 대상") == 1  # 해요체로 바꾼 반복
+    nested = "우리 팀(공통기술·연계&데이터(DA))은 영향 대상입니다 (정책서 v4)."
+    assert nodes.without_lead(nested, "우리 팀은 영향 대상입니다 (정책서 v4). 내용은 [1].") == "내용은 [1]."
+    denied = "우리 팀(QA)은 영향 알림 대상이 아니었습니다."
+    assert nodes.without_lead(denied, "우리 팀은 영향 알림 대상이 아니었어요. 내용은 [1].") == "내용은 [1]."
     assert nodes.without_lead(lead, f"{lead} TC-013을 보세요 [1].") == "TC-013을 보세요 [1]."
     assert nodes.without_lead(lead, "TC-013을 보세요 [1].") == "TC-013을 보세요 [1]."
     assert nodes.without_lead(None, "본문 [1]") == "본문 [1]"
@@ -1059,7 +1114,29 @@ def test_without_lead_strips_repeated_verdict():
     quoted = "'결제' 관련 승인된 변경이 없습니다."
     rewritten = "‘결제’ 관련  승인된 변경이 없습니다. 반려된 요청은 있어요 [1]."
     assert nodes.without_lead(quoted, rewritten) == "반려된 요청은 있어요 [1]."
-    assert nodes.with_lead(quoted, rewritten) == rewritten
+    assert nodes.with_lead(quoted, rewritten) == f"{quoted} 반려된 요청은 있어요 [1]."
+    two = "우리 팀은 대상이 아니었습니다. 고칠 곳이 확인되지 않습니다."
+    assert nodes.with_lead(two, "우리 팀은 대상이 아니었어요. 내용은 [1].") == f"{two} 내용은 [1]."  # 앞 문장만 반복
+
+
+def test_without_lead_strips_shortened_verdict():
+    lead = ("우리 팀(기획팀)은 04_구매정책기준서.hwpx HEAD v2 승인 변경의 영향 알림 대상이 아니었습니다. "
+            "바뀐 항목이 이 팀 관련 문서에 적힌 곳: '전결' 01_요구사항정의서.xlsx.")
+    body = "한도가 2,000만원으로 바뀌었어요. [1]"
+    for again in ("우리 팀(기획팀)은 영향 알림 대상이 아니었어요. [1]", "우리 팀은 영향 대상이 아니었습니다 [1].",
+                  "우리 팀(기획팀)은 이번 승인 변경의 영향 알림 대상이 아니었어요."):
+        assert nodes.without_lead(lead, f"{body} {again} 다만 SFR-014에 지금 값이 있어요. [2]") == (
+            f"{body} 다만 SFR-014에 지금 값이 있어요. [2]")
+        assert nodes.without_lead(lead, f"{again} {body}") == body
+    # 빼면 안 되는 문장: 다른 팀, 판정이 반대, 그 문장에만 있는 출처
+    for kept in ("QA 팀은 영향 알림 대상이 아니었어요. [1]", "우리 팀은 영향 대상이에요. [1]",
+                 "우리 팀은 영향 대상이 아니었어요. [3]"):
+        assert nodes.without_lead(lead, f"{body} {kept}") == f"{body} {kept}"
+    one = "우리 팀(QA)은 정책서.docx HEAD v2 승인 변경의 영향 대상입니다."
+    assert nodes.without_lead(one, f"{body} 우리 팀은 영향 대상이에요 [1].") == body
+    # 변경마다 판정이 다르면 어느 변경 이야기인지 알 수 없어 둔다
+    some = "우리 팀(QA)은 관련 승인 변경 3건 중 1건의 영향 대상입니다 (정책서.docx HEAD v2)."
+    assert nodes.without_lead(some, f"{body} 우리 팀은 영향 대상이에요 [1].") == f"{body} 우리 팀은 영향 대상이에요 [1]."
 
 
 # ── 승인 직후 검색 준비 중 안내 (26.12.21) ──
@@ -1104,3 +1181,423 @@ async def test_preparing_documents_reads_embedding_status(monkeypatch):
     monkeypatch.setattr(nodes.doc_repo, "list_head_documents", list_head_documents)
     runtime = SimpleNamespace(context=ChatContext(user_id=1, project_id=1))
     assert await preparing_documents(runtime) == ["PENDING.docx", "RUNNING.docx", "FAILED.docx"]
+
+
+# ── 영향 질문: 고칠 위치를 글자로 찾기 (26.12.21) ──
+
+def _literal(chunk_id, text, team, **extra):
+    return {"chunk_id": chunk_id, "document_id": chunk_id, "version_id": chunk_id, "document_name": f"문서{chunk_id}.xlsx",
+            "version_number": 1, "heading": None, "text": text, "owner_team": team, "rerank_score": -4.0, **extra}
+
+
+def _impact_tool(monkeypatch, tools, *, targeted=True):
+    async def impact(db, user, project_id, team_id, args):
+        tools["calls"].append(("impact", team_id, args))
+        return ToolResult(items=[{"my_team": "QA", "my_team_targeted": targeted,
+                                  "summary": "SFR-013 표준 리드타임 7영업일 → 10영업일, SFR-020 허용 오차 ±2% → ±1%"}],
+                          sources=[{"doc": "요구사항정의서", "version": "HEAD v4", "section": "영향"}], text="판정 [1]", lead="판정.")
+    monkeypatch.setitem(nodes.TOOLS, "impact", impact)
+
+
+@pytest.mark.asyncio
+async def test_impact_adds_target_team_passages_with_old_value(route, member, tools, monkeypatch):
+    """의미 검색 점수가 낮아도 바뀐 값이 적힌 대상 팀 문단을 근거 앞에 넣는다."""
+    _impact_tool(monkeypatch, tools)
+    tools["literal"] = [_literal(21, "TC-014 납기요청일 7영업일", "QA"), _literal(22, "TC-099 17영업일", "QA"),
+                        _literal(23, "요구사항 ID: SFR-013 | 리드타임 | 관련 화면: SCR-008 | 담당 개발팀: QA", "기획")]
+    tools["pending"] = {21}
+    tools["team_items"] = ["SFR-013"]
+    route["output"] = RouteOutput(standalone_question="리드타임 바뀐 거 우리 팀 영향 있어?", intent="impact",
+                                  document_name=None, period=None, team="mine", topic_terms=["리드타임"])
+    route["answers"] = [AnswerOutput(answer="TC-014에 아직 7영업일이 적혀 있어요 [2].", insufficient=False)]
+    await run("리드타임 바뀐 거 우리 팀 영향 있어?")
+    words, team = tools["literal_calls"][0]
+    assert team == "QA" and "7영업일" in words and "SFR-013" in words
+    assert "±2%" not in words  # 같은 요약에 적힌 다른 변경의 값은 찾지 않는다
+    contents = [m["content"] for m in route["answer_calls"][0]["materials"]]
+    assert "TC-014" in contents[1] and "승인 대기 중" in contents[1]
+    assert any("SCR-008" in c for c in contents) and not any("TC-099" in c for c in contents)
+
+
+@pytest.mark.asyncio
+async def test_impact_untargeted_team_gets_only_passages_in_its_charge(route, member, tools, monkeypatch):
+    """대상이 아니어도 그 팀이 맡은 산출물에 항목이 적혀 있으면 근거로 준다. 다른 팀 산출물은 주지 않는다."""
+    _impact_tool(monkeypatch, tools, targeted=False)
+    tools["team_items"] = ["SCR-008"]
+    tools["literal"] = [_literal(23, "화면 ID: SCR-008 | 설명: 표준 리드타임 7영업일 안내", "기획"),
+                        _literal(24, "화면 ID: SCR-009 | 설명: 리드타임 표", "기획")]
+    route["output"] = RouteOutput(standalone_question="리드타임 바뀐 거 우리 팀 영향 있어?", intent="impact",
+                                  document_name=None, period=None, team="mine", topic_terms=["리드타임"])
+    route["answers"] = [AnswerOutput(answer="SCR-008에 리드타임이 적혀 있어요 [2].", insufficient=False)]
+    await run("리드타임 바뀐 거 우리 팀 영향 있어?")
+    words, _ = tools["literal_calls"][0]
+    assert "7영업일" not in words  # 대상이 아니면 값만 같은 문단은 찾지 않는다
+    contents = [m["content"] for m in route["answer_calls"][0]["materials"]]
+    assert any("SCR-008" in c for c in contents) and not any("SCR-009" in c for c in contents)
+
+
+@pytest.mark.asyncio
+async def test_which_team_answers_without_document_passages(route, member, tools, monkeypatch):
+    """"누가 작업해?"는 알림 기록으로 답한다. 일정표에 적힌 작업 담당은 근거로 주지 않는다."""
+    _impact_tool(monkeypatch, tools)
+    tools["hits"] = [_hit(9, "WBS 5.5 인수 테스트 담당 팀: QA", score=5.0)]
+    route["output"] = RouteOutput(standalone_question="파일럿 늘린 거 누가 작업해?", intent="impact",
+                                  document_name=None, period=None, team=None, topic_terms=["파일럿"])
+    await run("파일럿 늘린 거 누가 작업해?")
+    assert not any("WBS 5.5" in m["content"] for m in route["answer_calls"][0]["materials"])
+
+
+@pytest.mark.asyncio
+async def test_hypothetical_follows_current_value_to_linked_passage(route, member, tools, hypothetical):
+    """항목 이름이 없어도 지금 값(15분)을 쓰는 배치를 근거로 준다."""
+    tools["literal"] = [
+        _literal(31, "예외 ID: EX-08 | 상황: 결제 유효시간 경과 | 처리: 자동 취소(IF-027)\n규칙 ID: BR-13 | 내용: 결제 유효시간 15분",
+                 "주문·결제", document_name="인터페이스정의서.docx"),
+        _literal(32, "기준 | 설명: 결제대기 상태로 15분 경과", "주문·결제", heading="IF-027 자동 취소 배치 > 요청 항목",
+                 document_name="인터페이스정의서.docx"),
+        _literal(33, "세션 만료 15분", "공통", document_name="아키텍처.docx")]
+    route["output"] = RouteOutput(standalone_question="결제 유효시간이 30분으로 바뀌면 배치도 고쳐야 돼?", intent="impact",
+                                  document_name=None, period=None, team=None, topic_terms=["결제 유효시간"], hypothetical=True)
+    route["answers"] = [AnswerOutput(answer="네, IF-027에 15분이 적혀 있어요 [1].", insufficient=False)]
+    await run("결제 유효시간이 30분으로 바뀌면 배치도 고쳐야 돼?")
+    contents = [m["content"] for m in route["answer_calls"][0]["materials"]]
+    assert any("연결: 질문한 항목의 지금 값(15분)" in c and "결제대기" in c for c in contents)
+    assert not any("세션 만료" in c for c in contents)  # 값만 우연히 같은 문단
+
+
+@pytest.mark.asyncio
+async def test_hypothetical_keeps_literal_passage_and_names_unmatched_team(route, member, tools, hypothetical):
+    tools["literal"] = [_literal(31, "IF-008 주문번호", "주문·결제", document_name="인터페이스정의서.docx")]
+    tools["hits"] = [_hit(9, "관련 없음", score=-3.0)]
+    route["output"] = RouteOutput(standalone_question="주문번호 형식 바뀌면 디자인팀도 고쳐야 해?", intent="impact",
+                                  document_name=None, period=None, team=None, topic_terms=["주문번호", "배치"],
+                                  hypothetical=True)
+    route["answers"] = [AnswerOutput(answer="주문·결제 — IF-008: 주문번호 [1]", insufficient=False)]
+    result = await run("주문번호 형식 바뀌면 디자인팀도 고쳐야 해?")
+    assert "볼 수 있는 디자인 팀 문서에서는 이 항목이 적힌 곳을 찾지 못했어요." in result["answer"]
+    assert "IF-008 주문번호" in route["answer_calls"][0]["materials"][0]["content"]
+
+
+def test_passage_places_and_values():
+    from app.assistant.passages import (
+        changed_items,
+        current_values,
+        owned_items,
+        search_keys,
+        written_at,
+    )
+    assert changed_items(["TB_ORDER.DLV_FEE 설명 반영, TB_ORDER.ERP_SLIP_NO 컬럼 추가"]) == ["DLV_FEE", "ERP_SLIP_NO"]
+    assert search_keys(["무료배송 기준", "무료배송", "70,000원"], []) == ["무료배송"]
+    assert search_keys(None, ["SCR-007 문구 수정"]) == ["SCR-007"]
+    listing = [_literal(1, "화면 ID: SCR-005 | 담당 개발팀: 회원\n화면 ID: SCR-006 | 담당 개발팀: 주문", "기획", heading="화면 목록")]
+    assert owned_items(listing, "회원") == ["SCR-005"]
+    badge = [_literal(2, "설명: 50,000원 이상 무료배송 배지", "기획", heading="SCR-005 상품 상세 > Description")]
+    assert written_at(badge, "무료배송", "회원", ["SCR-005"]) == "문서2.xlsx SCR-005 (기획 문서)"
+    assert written_at(badge, "무료배송", "주문", ["SCR-006"]) is None
+    row = [_literal(3, "요구사항 ID: SFR-020 | 요구사항명: 검수 판정 | 설명: 차이가 ±1%를 넘으면 불합격이다. 판정은 3영업일 이내에 한다. 기한", "기획")]
+    assert current_values(row, "검수 판정 기한") == (["3영업일"], ["SFR-020"])
+
+
+def test_literal_matching():
+    from app.assistant.passages import (
+        changed_words,
+        literal_score,
+        main_words,
+        topic_words,
+    )
+    assert topic_words(["TB_REVIEW 내용", "내용 길이"]) == ["TB_REVIEW"]  # ID가 있으면 ID만
+    assert topic_words(["전결 한도", "정책"]) == ["전결 한도"]
+    ids, values = changed_words(["2장 발주 승인 한도 — 구매팀장 전결 1,000만원 미만 → 2,000만원 미만, 6장 허용 오차 ±2% → ±1%"], ["전결"])
+    assert (ids, values) == ([], ["1,000만원", "2,000만원"])
+    assert literal_score("납기 17영업일", [], ["7영업일"]) == 0 and literal_score("납기 7 영업일", [], ["7영업일"]) == 1
+    rows = [{"text": "월말 배치"}, {"text": "결제 유효시간 15분"}]
+    assert main_words(rows, ["결제 유효시간", "배치"]) == ["결제 유효시간"] and main_words(rows, ["없는 말"]) == []
+
+
+@pytest.mark.asyncio
+async def test_doc_qa_adds_passages_whose_line_has_the_question_words(route, member, tools):
+    """검색이 놓친 표 한 줄(다른 값)을 근거에 더한다. 낱말 하나만 맞는 문단은 더하지 않는다."""
+    tools["hits"] = [_hit(1, "상품명은 최대 100자", score=3.0)]
+    tools["literal"] = [_literal(41, "항목명: prdNm | 설명: 상품명, 최대 120자", "공통"), _literal(42, "상품명 검색", "기획")]
+    route["output"] = RouteOutput(standalone_question="상품명 최대 몇 자야?", intent="doc_qa", document_name=None,
+                                  period=None, team=None, topic_terms=None)
+    route["answers"] = [AnswerOutput(answer="최대 100자 [1], 연계는 최대 120자예요 [2].", insufficient=False)]
+    await run("상품명 최대 몇 자야?")
+    contents = [m["content"] for m in route["answer_calls"][0]["materials"]]
+    assert "120자" in contents[-1] and not any("상품명 검색" in c for c in contents)
+
+
+@pytest.mark.asyncio
+async def test_doc_qa_without_relevant_hits_does_not_add_same_line_passages(route, member, tools):
+    tools["hits"] = [_hit(1, "관련 없음", score=-9.0)]
+    tools["literal"] = [_literal(41, "점심 메뉴 추천", "공통")]
+    route["output"] = RouteOutput(standalone_question="점심 메뉴 추천", intent="doc_qa", document_name=None,
+                                  period=None, team=None, topic_terms=None)
+    await run("점심 메뉴 추천")
+    assert route["answer_calls"] == []  # 한 줄에 낱말이 같이 있어도 관련 문단이 없으면 근거로 쓰지 않는다
+
+
+def test_question_words_and_same_line_ranking():
+    from app.assistant.passages import question_words, same_line_passages
+    assert question_words("ERP 전표번호 컬럼은 왜 생겼어?") == ["ERP", "전표번호", "컬럼", "생겼어"]
+    rows = [_literal(1, "컬럼 한글명: ERP전표번호", "공통"), _literal(2, "컬럼명: A | 설명: ERP 값", "공통"),
+            _literal(3, "컬럼명: B", "공통"), _literal(4, "ERP 연계\n컬럼 목록", "공통")]
+    assert [row["chunk_id"] for row in same_line_passages(rows, ["ERP", "전표번호", "컬럼"], 5)] == [1, 2]  # 줄이 다르면 빼고, 드문 말 먼저
+
+
+@pytest.mark.asyncio
+async def test_doc_qa_answers_even_if_same_line_search_fails(route, member, tools, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    async def broken(*args, **kwargs):
+        raise OperationalError("select", {}, Exception("연결 끊김"))
+
+    monkeypatch.setattr(nodes.queries, "head_passages_with", broken)
+    tools["hits"] = [_hit(1, "상품명은 최대 100자", score=3.0)]
+    route["output"] = RouteOutput(standalone_question="상품명 최대 몇 자야?", intent="doc_qa", document_name=None,
+                                  period=None, team=None, topic_terms=None)
+    route["answers"] = [AnswerOutput(answer="최대 100자예요 [1].", insufficient=False)]
+    result = await run("상품명 최대 몇 자야?")
+    assert result["answer"] == "최대 100자예요 [1]."
+
+
+@pytest.mark.asyncio
+async def test_doc_qa_finds_passage_written_only_with_column_name(route, member, tools, monkeypatch):
+    """이행계획서는 신용등급을 CREDIT_GRADE로만 적는다. 테이블정의서의 한글명으로 이어 찾고 한글명을 붙여 넘긴다."""
+    tools["hits"] = [_hit(1, "관련 없음", score=-4.0)]
+    tools["literal"] = [
+        _literal(51, "컬럼명: CREDIT_GRADE | 컬럼 한글명: 신용평가등급 | 설명: B 이상만 승인", "DA"),
+        _literal(52, "대상: TB_SUPPLIER.CREDIT_GRADE | 규칙: 'B'", "DA"),
+    ]
+
+    async def passages_with(db, user, project_id, team_id, words, **kwargs):
+        return [row for row in tools["literal"] if any(word in row["text"] for word in words)]
+
+    monkeypatch.setattr(nodes.queries, "head_passages_with", passages_with)
+    route["output"] = RouteOutput(standalone_question="이행할 때 신용등급은 어떻게 넣어?", intent="doc_qa",
+                                  document_name=None, period=None, team=None, topic_terms=None)
+    route["answers"] = [AnswerOutput(answer="고정값 'B'로 넣어요 [1].", insufficient=False)]
+    await run("이행할 때 신용등급은 어떻게 넣어?")
+    contents = [m["content"] for m in route["answer_calls"][0]["materials"]]
+    assert len(contents) == 1 and "CREDIT_GRADE(신용평가등급)" in contents[0] and "'B'" in contents[0]
+
+
+def test_named_columns():
+    from app.assistant.passages import named_columns, with_column_names
+    rows = ["컬럼명: CREDIT_GRADE | 컬럼 한글명: 신용평가등급\n컬럼명: STAT_CD | 컬럼 한글명: 상태코드"]
+    assert named_columns(rows, ["신용등급"]) == {"CREDIT_GRADE": "신용평가등급"}
+    assert named_columns(rows, ["상태", "등급"]) == {}  # 짧은 말은 쓰지 않는다
+    many = [f"컬럼명: A{n} | 컬럼 한글명: 주문번호" for n in range(4)]
+    assert named_columns(many, ["주문번호"]) == {}  # 너무 많이 걸리면 쓰지 않는다
+    assert with_column_names("X.CREDIT_GRADE, CREDIT_GRADE_OLD", {"CREDIT_GRADE": "신용평가등급"}) == (
+        "X.CREDIT_GRADE(신용평가등급), CREDIT_GRADE_OLD")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("question", "team"), [("포인트 소멸 배치 우리 팀 거야?", "주문·결제"), ("포인트 소멸 배치 언제 돌아?", None)])
+async def test_doc_qa_knows_which_team_is_ours(route, member, tools, question, team):
+    """"우리 팀"을 말한 질문에만 질문한 사람의 팀을 넘긴다. 모르면 다른 팀 것인데도 "네"라고 답한다."""
+    tools["hits"] = [_hit(1, "IF-026 포인트 소멸 배치", score=3.0)]
+    route["output"] = RouteOutput(standalone_question=question, intent="doc_qa", document_name=None,
+                                  period=None, team=None, topic_terms=None)
+    route["answers"] = [AnswerOutput(answer="IF-026이에요 [1].", insufficient=False)]
+    await run(question)
+    assert route["answer_calls"][0]["asker_team"] == team
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("question", "restricted"), [
+    ("로그인 이력 보관 기간 이행 정책서에 뭐라고 돼 있어?", True),
+    ("이행 대상 회원 몇 명이야?", False),  # 문서 이름과 같은 말이지만 주제를 묻는다
+])
+async def test_doc_qa_about_restricted_document_is_not_answered_from_others(route, member, tools, question, restricted):
+    """볼 수 없는 문서를 이름으로 물으면 다른 문서의 값으로 답하지 않는다."""
+    tools["hits"] = [_hit(1, "로그인 이력 3개월 보관", score=3.0)]
+    tools["hidden"] = [("11_데이터이행_보관정책서.docx", "공통기술")]
+    route["output"] = RouteOutput(standalone_question=question, intent="doc_qa", document_name=None,
+                                  period=None, team=None, topic_terms=None)
+    route["answers"] = [AnswerOutput(answer="3개월이에요 [1].", insufficient=False)]
+    result = await run(question)
+    assert ("볼 수 없어요" in result["answer"] and "공통기술" in result["answer"]) is restricted
+    assert bool(route["answer_calls"]) is not restricted
+    assert "데이터이행_보관정책서" not in result["answer"]  # 문서 이름은 알리지 않는다
+
+
+def test_names_with_kind():
+    from app.assistant.tools.find_head import names_with_kind
+    name = "11_데이터이행_보관정책서.docx"
+    assert all(names_with_kind(q, name) for q in ("이행 정책서 내용", "데이터 이행 계획서 보여줘", "보관정책서에 있어?"))
+    assert not any(names_with_kind(q, name) for q in ("보관 기간 얼마야?", "요구사항정의서에 이행 얘기 있어?", "정책서 뭐 있어?"))
+
+
+@pytest.mark.asyncio
+async def test_rule_answer_does_not_show_unscored_passages(route, member, tools):
+    """LLM이 끊겼을 때 원문 답에는 점수가 확인된 문단만 쓴다. 낱말만 같은 문단은 엉뚱할 수 있다."""
+    tools["hits"] = [_hit(1, "리뷰는 10~1,000자", score=3.0)]
+    tools["literal"] = [_literal(41, "리뷰 정책 회의 일정", "PMO")]
+    route["output"] = RouteOutput(standalone_question="리뷰 정책 알려줘", intent="doc_qa", document_name=None,
+                                  period=None, team=None, topic_terms=None)
+    route["answers"] = []  # LLM 실패
+    result = await run("리뷰 정책 알려줘")
+    assert "10~1,000자" in result["answer"] and "회의 일정" not in result["answer"]
+
+
+def test_passages_follow_trace_table_and_screens():
+    """요구사항 추적표·관련 화면으로 이어지는 산출물 찾기."""
+    from app.assistant import passages as p
+    define = "요구사항 ID: SFR-020 | 요구사항명: 수입검사 판정 | 상세 설명: 검수 판정은 3영업일 이내"
+    trace = ("요구사항 ID: SFR-020 | 요구사항명: 수입검사 판정 | 화면: SCR-011 | 인터페이스(화면·프로세스 경유): IF-017, IF-018 | "
+             "테이블: TB_INSPECTION | 테스트케이스: TC-024")
+    other = trace.replace("SFR-020", "SFR-021")
+    assert p.requirement_ids([_literal(1, define, "기획"), _literal(2, other, "기획")], ["검수 판정"]) == ["SFR-020"]
+    assert [row["text"] for row in p.trace_rows([_literal(3, f"{define}\n{trace}\n{other}", "기획")], ["SFR-020"])] == [trace]
+    rows = [_literal(4, "IF ID: IF-008 | 인터페이스명: 주문 생성 | 관련 화면: SCR-007\nIF ID: IF-009 | 관련 화면: SCR-010", "주문")]
+    assert p.screens_of(rows, ["IF-008"]) == ["SCR-007"]
+    listing = [_literal(5, "화면 ID: SCR-006 | 파일: cart.html\n화면 ID: SCR-007 | 파일: checkout.html", "디자인")]
+    assert [row["text"] for row in p.lines_with(listing, ["SCR-007"], 2)] == ["화면 ID: SCR-007 | 파일: checkout.html"]
+    assert p.value_units("리뷰를 2000자로 늘리면") == ["자"]
+    assert p.has_unit_value("content | 설명: 10~500자", ["자"]) and not p.has_unit_value("사진 최대 3장", ["자"])
+
+
+@pytest.mark.parametrize("question, summaries, expected", [
+    ("전자계약 수신이 웹훅으로 바뀌면 뭐 고쳐야 해?", ["IF-036 전자계약 수신 폴링 → 실시간(웹훅)"], True),
+    ("전자계약 수신이 폴링으로 바뀌면 뭐 고쳐야 해?", ["IF-036 전자계약 수신 폴링 → 실시간(웹훅)"], False),  # 옛 값으로 되돌리는 가정
+    ("리드타임이 15영업일로 바뀌면?", ["표준 리드타임 7영업일 → 10영업일"], False),
+])
+def test_approved_already(question, summaries, expected):
+    from app.assistant.passages import approved_already
+    terms = ["전자계약 수신"] if "전자계약" in question else ["리드타임"]
+    assert approved_already(question, terms, summaries) is expected
+
+
+def test_with_owner_teams_uses_document_owner():
+    hits = [{"owner_team": "기획"}, {"owner_team": "회원·상품"}]
+    teams = ["기획", "회원·상품"]
+    fixed = nodes.with_owner_teams("- 회원·상품 — 요구사항정의서 SFR-021 [1]; 인터페이스정의서 IF-015 [2]\n설명 문장", hits, teams)
+    assert fixed == ("- 기획 — 요구사항정의서 SFR-021 [1] (담당: 회원·상품)\n"
+                     "- 회원·상품 — 인터페이스정의서 IF-015 [2]\n설명 문장")
+    assigned = "회원·상품 — 담당 개발팀으로 적힌 SFR-021 [1]"
+    assert nodes.with_owner_teams(assigned, hits, teams) == assigned
+
+
+@pytest.mark.asyncio
+async def test_already_approved_value_uses_approval_record(route, member, tools):
+    route["already_approved"] = True
+    question = "전자계약이 웹훅으로 바뀌면 우리 팀 뭐 고쳐야 해?"
+    route["output"] = RouteOutput(standalone_question=question, intent="impact", document_name=None,
+                                  period=None, team=None, topic_terms=["전자계약"], hypothetical=True)
+    result = await run(question)
+    assert not result["hypothetical"] and tools["calls"][0][0] == "impact"
+
+
+def test_passage_values_and_leftovers():
+    """옛 값이 남은 곳, 값으로 찾는 요구사항, 추적표 안내 문장."""
+    from app.assistant import passages as p
+    define = _literal(1, "요구사항 ID: SFR-014 | 상세 설명: 그룹웨어로 상신한다. 2,000만원 미만은 구매팀장 전결 | 관련 화면: SCR-008", "기획")
+    assert p.requirements_with_value([define], ["전결 한도"], ["2,000만원"]) == ["SFR-014"]  # 마침표 바로 뒤의 값도 찾는다
+    assert p.requirements_with_value([define], ["전결 한도"], ["5,000만원"]) == []
+    table = _literal(2, "테이블명: TB_MEMBER | 컬럼명: PWD_HASH | 컬럼 한글명: 비밀번호해시 | 설명: 원문 규칙 8~20자\n"
+                        "테이블명: TB_LOG | 컬럼명: PWD | 설명: 비밀번호 10~20자", "공통")
+    summary = ["SFR-001 비밀번호 규칙 8~20자 → 10~20자"]
+    assert p.stale_places([table], "비밀번호", summary, "공통", []) == [("문서2.xlsx TB_MEMBER.PWD_HASH", "8~20자", "공통")]
+    assert p.stale_places([table], "비밀번호", ["비밀번호 화면 추가"], "공통", []) == []
+    trace = ("요구사항 ID: SFR-020 | 화면: SCR-011 | 인터페이스(화면·프로세스 경유): IF-017 | 테이블: TB_INSPECTION | "
+             "테스트케이스: TC-024 | 담당 개발팀: 구매")
+    assert p.traced_requirements([_literal(3, trace, "기획")], ["TB_INSPECTION"]) == ["SFR-020"]
+    assert p.traced_requirements([_literal(3, trace, "기획")], ["TB_INSP"]) == []
+    guide = p.trace_sentence(trace)[0]
+    material = {"n": 2, "content": f"소유 팀: 기획\n연결: 요구사항 추적표에서 …\n안내: {guide}\n{trace}"}
+    added = nodes.with_guides("답 [1]", [material], with_owner=True)
+    assert added == "답 [1]\n기획 — 요구사항 추적표에서 SFR-020에 연결된 화면·인터페이스: SCR-011, IF-017 (담당 개발팀: 구매) [2]"
+    said = "SFR-020의 SCR-011과 IF-017 [1]"
+    assert nodes.with_guides(said, [material]) == said
+
+
+def test_interface_and_flow_summaries():
+    from app.assistant import passages as p
+    detail = _literal(1, "열1: 주기 | 열2: 실시간(주문 생성·취소 시) | 열3: 관련 화면", "공통", heading="상세 > IF-034 재고 변경 ERP 전송")
+    assert p.interface_summary(detail) == "IF-034 재고 변경 ERP 전송 (주기: 실시간(주문 생성·취소 시))"
+    flow = _literal(2, "No: 5 | 단계: 서명 완료 수신 | 관련 인터페이스: IF-036\nNo: 6 | 단계: 단가 전송 | 관련 인터페이스: IF-028", "기획")
+    assert p.flow_summary(flow, ["IF-036"]) == "서명 완료 수신(IF-036) → 단가 전송(IF-028)"
+    assert p.flow_summary(flow, ["IF-028"]) == ""  # 마지막 단계
+
+
+def test_missing_team_line_is_added():
+    hits = [{**_literal(1, "목록\nTC ID: TC-020 | 주문번호 형식 확인", "QA"), "literal": 2},
+            {**_literal(2, "주문번호 지금 값", "기획"), "literal": 1, "note": "연결"}]
+    state = {"hits": hits, "tool_args": {"topic_terms": ["주문번호"]}}
+    assert nodes.with_missing_teams("답", state) == "답\nQA — 문서1.xlsx TC-020: '주문번호'이(가) 적혀 있어요 [1]"
+    assert nodes.with_missing_teams("QA — TC-020 [1]", state) == "QA — TC-020 [1]"
+
+
+@pytest.mark.asyncio
+async def test_impact_rule_answer_keeps_linked_guides():
+    state = {"intent": "impact", "tool_result": {"text": "기록 [1]", "sources": [{"doc": "a", "version": "", "section": ""}]},
+             "hits": [{**_literal(3, "x", "기획"), "guide": "연결된 화면: SCR-008"}, _literal(4, "y", "기획")]}
+    result = await nodes.rule_answer(state, None)
+    assert result["answer"] == "기록 [1]\n연결된 화면: SCR-008 [2]" and len(result["sources"]) == 2
+
+
+def test_same_topic_interface_uses_team_table():
+    from app.assistant import passages as p
+    rows = [_literal(1, "주기: 실시간 | 관련 테이블: TB_ORDER_ITEM", "공통", heading="5. 상세 > IF-034 재고 변경 ERP 전송"),
+            _literal(2, "관련 테이블: TB_ORDER_ITEM", "공통", heading="5. 상세 > IF-033 ERP 재고 동기화"),
+            _literal(3, "관련 테이블: TB_ORDER_ITEM", "공통", heading="5. 상세 > IF-021 결제 승인")]
+    found = p.same_topic_interfaces(rows, ["ERP 재고 주기"], ["IF-033"], ["TB_ORDER_ITEM"])
+    assert [(row["chunk_id"], table) for row, table in found] == [(1, "TB_ORDER_ITEM")]
+
+
+def test_hypothetical_frame_states_screen_condition():
+    hits = [{"text": "화면 ID: SCR-007", "condition": "화면에 보이는 항목이 바뀔 때만 이 팀도 영향이 있어요."}]
+    framed = nodes.with_hypothetical_frame("본문", None, nodes.screen_condition({"hits": hits}))
+    assert framed.index("바뀔 때만") < framed.index("본문")
+    assert nodes.screen_condition({"hits": [{"text": "x"}]}) == ""
+
+
+def test_repeated_verdict_with_no_work_is_removed():
+    lead = "우리 팀(주문)은 07.docx v2 승인 변경의 영향 알림 대상이 아니었습니다. 이 변경으로 이 팀에 요청된 작업은 없습니다."
+    body = "우리 팀(주문)은 영향 알림 대상이 아니었고, 이 변경으로 요청된 작업은 없습니다. 주기는 5분이에요 [1]."
+    assert nodes.with_lead(lead, body) == f"{lead} 주기는 5분이에요 [1]."
+
+
+def test_which_team_answer_starts_with_team_lines():
+    assert nodes.without_yes("네, 함께 확인해요 [1]. 기획 — SFR-020 [1]", ["기획"]) == "기획 — SFR-020 [1]"
+    assert nodes.without_yes("네, 적혀 있어요 [1].", ["기획"]) == "네, 적혀 있어요 [1]."
+
+
+def test_joined_team_lines_are_split():
+    hits = [{"owner_team": "기획팀"}, {"owner_team": "QA"}]
+    joined = "기획팀 — SFR-004 [1]. QA — TC-001 [2]"
+    assert nodes.with_owner_teams(joined, hits, ["기획팀", "QA"]) == "기획팀 — SFR-004 [1]\nQA — TC-001 [2]"
+    assert "기획팀 문서에서는" in nodes.with_hypothetical_frame("본문", "기획팀")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("question, routed, expected", [
+    ("우리 팀 리더 누구야?", None, "team_lead"),
+    ("정책서 바뀐 거 다 반영됐어?", "impact", "reflection"),
+    ("TB_ORDER 월별 매출 SQL 짜줘", "out_of_scope", "sql"),
+])
+async def test_rule_intents_answer_without_llm(member, tools, route, monkeypatch, question, routed, expected):
+    async def tool(db, user, project_id, team_id, args):
+        return ToolResult(items=[{}], sources=[{"doc": "가", "version": "", "section": ""}], text="조회한 답 [1].", final=True)
+
+    monkeypatch.setitem(nodes.TOOLS, expected, tool)
+    if routed:
+        route["output"] = RouteOutput(standalone_question=question, intent=routed, document_name=None, period=None, team=None)
+    result = await run(question)
+    assert result["intent"] == expected and result["answer"] == "조회한 답 [1]." and len(result["sources"]) == 1
+    assert route["answer_calls"] == [] and result["verified"] is True
+    assert bool(route["questions"]) is bool(routed)  # 리더 질문은 분류 LLM도 부르지 않는다
+
+
+
+@pytest.mark.parametrize("question, expected", [
+    ("단가 만료 알림 배치 우리 거야?", True),
+    ("IF-023 누구 담당이야?", True),
+    ("이 배치 어느 팀 거야?", True),
+    ("단가 바뀐 거 우리 팀 거야?", False),
+    ("배송비 바뀌면 우리 팀 영향 있어?", False),
+])
+def test_asks_owner(question, expected):
+    assert nodes.asks_owner(question) is expected

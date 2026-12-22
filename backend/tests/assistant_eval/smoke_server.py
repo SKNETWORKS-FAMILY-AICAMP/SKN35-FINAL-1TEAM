@@ -29,13 +29,9 @@ import openai
 from pydantic import BaseModel
 from sqlalchemy import text
 
+from app.assistant.answer_post import build_materials
 from app.assistant.graph import RECURSION_LIMIT, graph
-from app.assistant.nodes import (
-    FALLBACK_ANSWER,
-    GREETING_ANSWER,
-    OUT_OF_SCOPE_ANSWER,
-    build_materials,
-)
+from app.assistant.nodes import FALLBACK_ANSWER, GREETING_ANSWER, OUT_OF_SCOPE_ANSWER
 from app.assistant.prompts import ANSWER_PROMPT_VERSION, PROMPT_VERSION
 from app.assistant.state import ChatContext
 from app.core.config import settings

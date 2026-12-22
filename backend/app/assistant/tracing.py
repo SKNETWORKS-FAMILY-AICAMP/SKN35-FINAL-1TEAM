@@ -100,8 +100,9 @@ def search_outputs(outputs) -> dict:
                     "document": hit["document_name"],
                     "version": hit["version_number"],
                     "heading": hit["heading"],
-                    "rerank_score": hit["rerank_score"],
-                    "similarity": hit["similarity"],
+                    # 낱말로 찾은 문단에는 임베딩 유사도가 없다
+                    "rerank_score": hit.get("rerank_score"),
+                    "similarity": hit.get("similarity"),
                 },
             }
             for hit in hits or []

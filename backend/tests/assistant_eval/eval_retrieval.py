@@ -35,7 +35,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from load_eval_docset import PROJECTS
 from retrieval_gold import GOLD
 
-from app.assistant.nodes import CANDIDATE_SCORE, MATERIAL_PASSAGES, unique_hits
+from app.assistant.answer_post import MATERIAL_PASSAGES
+from app.assistant.retrieval_extra import CANDIDATE_SCORE, unique_hits
 from app.assistant.search import search_documents
 from app.db.session import SessionLocal, engine
 from app.intelligence.embedding.factory import get_embedder, model_revision
