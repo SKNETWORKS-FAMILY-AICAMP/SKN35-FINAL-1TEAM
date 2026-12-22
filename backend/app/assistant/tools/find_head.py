@@ -18,6 +18,7 @@ from app.assistant.tools.base import (
 from app.documents import repository as doc_repo
 from app.organizations.models import User
 
+EMPTY_PROJECT = "이 프로젝트에는 아직 볼 수 있는 승인된 최신본(HEAD) 문서가 없어요. 문서가 승인되면 여기서 찾을 수 있어요."
 SIMILAR_NAMES = 5  # 문서를 찾지 못했을 때 보여 주는 비슷한 문서 이름 수
 # "최신본 링크 보내줘", "열어줘", "원본 다운로드": 문서 화면 주소를 함께 준다 (원본은 그 화면에서 내려받는다)
 _ASKS_OPEN = re.compile(r"링크|주소|열어|열기|다운|내려받|받을\s*수|파일|원본|URL", re.IGNORECASE)
@@ -188,7 +189,9 @@ def named_document(question: str, names: list[str]) -> str | None:
     return None
 
 
-LIST_WORDS = ("목록", "전체", "모든", "모두", "다 보여", "리스트", "뭐 있", "뭐가 있", "어떤 문서")
+# 분류 LLM이 목록 요청(list_all)을 판단한다. 이 말은 LLM을 쓰지 못할 때(키 없음·호출 실패)의 보조 규칙이다
+LIST_WORDS = ("목록", "전체", "모든", "모두", "다 보여", "리스트", "뭐 있", "뭐가 있", "어떤 문서",
+              "문서들", "최신본들", "올라와", "올라온", "등록된")
 
 
 def asks_for_list(question: str) -> bool:
@@ -209,6 +212,12 @@ async def find_head(
     rows = await doc_repo.list_head_documents(db, user, project_id)
     visible = [row[1].name for row in rows]
     question = args.question or ""
+    if not rows:
+        # 볼 수 있는 HEAD가 하나도 없으면 문서 이름을 다시 묻지 않는다 (물어도 찾을 문서가 없다).
+        # 다른 팀의 팀 내부 문서를 가리키면 그 사실은 알린다
+        hidden = [team for name, team in await queries.hidden_heads(db, project_id, team_id)
+                  if question and mentions_loosely(question, name)]
+        return ToolResult(text=restricted_notice(hidden[0]) if hidden else EMPTY_PROJECT, empty=True)
     specific = bool(args.document_name or args.topic_terms or args.document_candidates is not None)
 
     if args.document_name:
