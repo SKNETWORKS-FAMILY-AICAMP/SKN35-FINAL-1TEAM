@@ -130,7 +130,7 @@ async def sql(
             if (found := _COLUMN_ROW.search(line)) and found.group(1) in columns:
                 columns[found.group(1)].add(found.group(2))
                 kept.append(line)
-                source = source or {"doc": row["document_name"], "version": f"HEAD v{row['version_number']}", "section": ", ".join(tables)}
+                source = source or {"doc": row["document_name"], "version": f"HEAD v{row['version_number']}", "section": ", ".join(tables), "version_id": row["version_id"]}
     groups = list(dict.fromkeys(group for line in kept for group in _CODE_GROUP.findall(line)))
     codes = await queries.head_passages_with(db, user, project_id, team_id, [f"코드그룹:{group}" for group in groups])
     kept += [line for row in codes for line in row["text"].splitlines()

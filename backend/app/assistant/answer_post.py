@@ -49,6 +49,7 @@ def hit_source(hit: dict) -> Source:
         "doc": hit["document_name"],
         "version": f"HEAD v{hit['version_number']}",
         "section": section_label(hit.get("heading")),
+        "version_id": hit["version_id"],
     }
 
 
@@ -94,7 +95,7 @@ def _passage_materials(
     materials = [
         {
             "n": n,
-            **source,
+            **without_internal_ids(source),
             "content": (
                 f"소유 팀: {hit['owner_team']}\n" if hit.get("owner_team") else ""
             )
@@ -126,7 +127,7 @@ def build_materials(state: ChatState) -> tuple[list[dict], list[Source], str]:
     materials = [
         {
             "n": n,
-            **source,
+            **without_internal_ids(source),
             "content": json.dumps(
                 without_internal_ids(item), ensure_ascii=False, default=str
             ),
@@ -162,7 +163,7 @@ def _hypothetical_materials(state: ChatState) -> tuple[list[dict], list[Source],
     materials = [
         {
             "n": n,
-            **source,
+            **without_internal_ids(source),
             "content": f"소유 팀: {hit.get('owner_team') or '없음'}\n"
             + (
                 f"연결: 질문한 항목의 지금 값({hit['linked']})이 적힌 곳\n"

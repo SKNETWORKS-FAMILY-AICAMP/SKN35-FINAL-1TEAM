@@ -212,12 +212,12 @@ def tools(monkeypatch):
 
 
 def nodes_hit(chunk_id, text):
-    return {"chunk_id": chunk_id, "document_name": "업무규칙서.docx", "version_number": 1,
+    return {"chunk_id": chunk_id, "document_id": 10 + chunk_id, "version_id": 20 + chunk_id, "document_name": "업무규칙서.docx", "version_number": 1,
             "heading": f"{chunk_id}번", "text": text, "rerank_score": 1.0}
 
 
 def _hit(chunk_id, text, *, score, heading=None):
-    return {"chunk_id": chunk_id, "document_name": "주문배송_업무규칙서.docx", "version_number": 1,
+    return {"chunk_id": chunk_id, "document_id": 10, "version_id": 11, "document_name": "주문배송_업무규칙서.docx", "version_number": 1,
             "heading": heading, "text": text, "rerank_score": score}
 
 
@@ -333,7 +333,8 @@ async def test_doc_qa_answers_with_relevant_passages(member, tools):
     # 점수 0 미만은 빠지고, 같은 문서·같은 본문 중복은 하나로 합친다. 본문 첫 줄의 제목 경로는 떼어 낸다
     assert result["answer"] == "관련 문단입니다.\n1. [가나몰 업무규칙서 > 2. 업무 규칙] 규칙 ID: BR-02 | 내용: 배송비는 3,000원이다. [1]"
     assert result["sources"] == [
-        {"doc": "주문배송_업무규칙서.docx", "version": "HEAD v1", "section": "가나몰 업무규칙서 > 2. 업무 규칙"}
+        {"doc": "주문배송_업무규칙서.docx", "version": "HEAD v1", "section": "가나몰 업무규칙서 > 2. 업무 규칙",
+         "version_id": 11}
     ]
 
 
@@ -442,6 +443,7 @@ def test_ask_returns_frontend_contract(client):
     body = response.json()
     assert set(body) == {"text", "sources"}
     assert body["sources"][0]["doc"] == "주문배송_업무규칙서.docx"
+    assert body["sources"][0]["version_id"] == 11
 
 
 def test_ask_rejects_non_member(client, member):
@@ -540,10 +542,12 @@ async def test_llm_answer_is_verified_and_renumbered(member, tools, route):
     call = route["answer_calls"][0]
     assert call["effort"] == nodes.DOC_QA_EFFORT
     assert [m["n"] for m in call["materials"]] == [1, 2]
+    assert all("document_id" not in m and "version_id" not in m for m in call["materials"])
     assert result["verified"] is True and result["answer_source"] == "llm"
     # 먼저 인용된 [2]가 [1]이 된다. 출처도 같은 순서
     assert result["answer"] == "도서산간은 추가 3,000원이에요 [1]. 기본 배송비도 3,000원이에요 [1][2]."
     assert [s["section"] for s in result["sources"]] == ["2번", "1번"]
+    assert [s["version_id"] for s in result["sources"]] == [22, 21]
 
 
 @pytest.mark.asyncio
@@ -680,6 +684,7 @@ def test_stream_sends_steps_then_verified_final(client, route):
         "질문 이해 중", "문서 검색 중", "답변 작성 중", "근거 확인 중"]
     final = events[-1][1]  # /ask 응답과 같은 모양
     assert set(final) == {"text", "sources"} and final["text"] == "배송비는 3,000원이에요 [1]"
+    assert final["sources"][0]["version_id"] == 11
 
 
 def test_stream_withholds_invalid_number_and_ends_with_rule_answer(client, route):

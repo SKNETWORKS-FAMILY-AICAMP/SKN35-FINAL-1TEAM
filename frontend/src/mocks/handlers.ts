@@ -1047,6 +1047,7 @@ export const implementedHandlers = [
     const started = uploads.get(Number(params.versionId))
     const doc = documents.find((d) => d.headVersionId === Number(params.versionId) || d.documentId === started?.documentId)
     const pending = pendingApprovals.find((p) => p.version_id === Number(params.versionId))
+    const head = doc?.headVersionId === Number(params.versionId) ? doc : undefined
     return HttpResponse.json({
       version_id: Number(params.versionId),
       document_id: started?.documentId ?? doc?.documentId ?? Number(documentReview.id),
@@ -1054,11 +1055,11 @@ export const implementedHandlers = [
       name: started?.fileName ?? pending?.name ?? doc?.name ?? documentReview.name,
       team: started?.team ?? pending?.team ?? doc?.team ?? documentReview.team,
       document_grade: started?.grade ?? SCOPE_TO_GRADE[doc?.scope ?? documentReview.scope],
-      head_version_number: 1,
-      base_version_number: 1,
-      version_number: null,
+      head_version_number: head?.version ?? 1,
+      base_version_number: head ? Math.max(1, head.version - 1) : 1,
+      version_number: head?.version ?? null,
       approval_id: started ? Number(params.versionId) : pending?.approval_id ?? documentReview.approvalId,
-      approval_status: started?.approvalStatus ?? documentReview.status,
+      approval_status: started?.approvalStatus ?? (head ? 'APPROVED' : documentReview.status),
       submitter: started ? nameOf(started.userId) : pending?.submitter ?? documentReview.submitter,
       submitter_user_id: started?.userId,
       approver: started ? nameOf(started.approverUserId) : documentReview.approver,

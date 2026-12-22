@@ -103,8 +103,9 @@ async def ask_head_documents(
     sources = []
     evidence = state.get("evidence", []) if generated else []
     for number, source in enumerate(state.get("sources", []), 1):
-        # 웹 graph의 출처 순서를 유지한다. 이름으로 DB ID를 추측해 붙이지 않는다.
-        item = {**source, "citation": number}
+        # 웹 graph의 출처 순서를 유지한다. 웹 버전 이동용 ID는 MCP 계약에서 제외한다.
+        item = {key: value for key, value in source.items() if key != "version_id"}
+        item["citation"] = number
         if number <= len(evidence):
             item["excerpt"] = evidence[number - 1]
         sources.append(item)
