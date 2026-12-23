@@ -1,0 +1,1357 @@
+[
+  {
+    "stage": "intent",
+    "model": "intent-rule",
+    "project": "A",
+    "attempted": 294,
+    "ok": 294,
+    "errors": 0,
+    "skipped": 0,
+    "unsupported": 0,
+    "partial": 0,
+    "api_failure_rate": null,
+    "completion_rate": 1.0,
+    "mean_seconds": 3.756802723320125e-05,
+    "p50_seconds": 2.7950000003329478e-05,
+    "p95_seconds": 6.56000011076685e-05,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_tokens": 0,
+    "output_tokens": 0,
+    "reasoning_tokens": 0,
+    "api_calls": 0,
+    "usage_coverage": 1.0,
+    "cost_usd": 0.0,
+    "cost_per_1000_usd": 0.0,
+    "accuracy_any_gold": 0.5918367346938775,
+    "accuracy_primary": 0.5612244897959183,
+    "macro_precision": 0.7265500036686477,
+    "macro_recall": 0.5268547589976161,
+    "macro_f1": 0.5485517674300164,
+    "weighted_f1": 0.5339844182916295,
+    "compound_all_intents": 0.0,
+    "compound_recognition": null,
+    "per_class": {
+      "change_history": {
+        "precision": 0.5454545454545454,
+        "recall": 0.375,
+        "f1": 0.4444444444444444,
+        "support": 48
+      },
+      "doc_qa": {
+        "precision": 0.423728813559322,
+        "recall": 0.9259259259259259,
+        "f1": 0.5813953488372093,
+        "support": 81
+      },
+      "find_head": {
+        "precision": 0.8666666666666667,
+        "recall": 0.7222222222222222,
+        "f1": 0.7878787878787877,
+        "support": 54
+      },
+      "greeting": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 9
+      },
+      "impact": {
+        "precision": 0.75,
+        "recall": 0.21428571428571427,
+        "f1": 0.3333333333333333,
+        "support": 42
+      },
+      "my_todo": {
+        "precision": 1.0,
+        "recall": 0.3076923076923077,
+        "f1": 0.47058823529411764,
+        "support": 39
+      },
+      "out_of_scope": {
+        "precision": 0.5,
+        "recall": 0.14285714285714285,
+        "f1": 0.22222222222222224,
+        "support": 21
+      }
+    },
+    "confusion": {
+      "change_history": {
+        "change_history": 18,
+        "doc_qa": 24,
+        "find_head": 3,
+        "impact": 3
+      },
+      "doc_qa": {
+        "doc_qa": 75,
+        "change_history": 3,
+        "out_of_scope": 3
+      },
+      "find_head": {
+        "find_head": 39,
+        "doc_qa": 15
+      },
+      "greeting": {
+        "greeting": 9
+      },
+      "impact": {
+        "change_history": 12,
+        "doc_qa": 18,
+        "impact": 9,
+        "find_head": 3
+      },
+      "my_todo": {
+        "my_todo": 12,
+        "doc_qa": 27
+      },
+      "out_of_scope": {
+        "out_of_scope": 3,
+        "doc_qa": 18
+      }
+    }
+  },
+  {
+    "stage": "intent",
+    "model": "intent-rule",
+    "project": "B",
+    "attempted": 195,
+    "ok": 195,
+    "errors": 0,
+    "skipped": 0,
+    "unsupported": 0,
+    "partial": 0,
+    "api_failure_rate": null,
+    "completion_rate": 1.0,
+    "mean_seconds": 6.628102585240507e-05,
+    "p50_seconds": 2.800000220304355e-05,
+    "p95_seconds": 6.999999823165126e-05,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_tokens": 0,
+    "output_tokens": 0,
+    "reasoning_tokens": 0,
+    "api_calls": 0,
+    "usage_coverage": 1.0,
+    "cost_usd": 0.0,
+    "cost_per_1000_usd": 0.0,
+    "accuracy_any_gold": 0.5538461538461539,
+    "accuracy_primary": 0.5384615384615384,
+    "macro_precision": 0.49074074074074076,
+    "macro_recall": 0.3753052503052503,
+    "macro_f1": 0.3563519813519813,
+    "weighted_f1": 0.46382463690155995,
+    "compound_all_intents": 0.0,
+    "compound_recognition": null,
+    "per_class": {
+      "change_history": {
+        "precision": 0.5,
+        "recall": 0.4166666666666667,
+        "f1": 0.45454545454545453,
+        "support": 36
+      },
+      "doc_qa": {
+        "precision": 0.4444444444444444,
+        "recall": 1.0,
+        "f1": 0.6153846153846153,
+        "support": 60
+      },
+      "find_head": {
+        "precision": 1.0,
+        "recall": 0.6923076923076923,
+        "f1": 0.8181818181818181,
+        "support": 39
+      },
+      "impact": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 27
+      },
+      "my_todo": {
+        "precision": 1.0,
+        "recall": 0.14285714285714285,
+        "f1": 0.25,
+        "support": 21
+      },
+      "out_of_scope": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 12
+      }
+    },
+    "confusion": {
+      "change_history": {
+        "doc_qa": 21,
+        "change_history": 15
+      },
+      "doc_qa": {
+        "doc_qa": 60
+      },
+      "find_head": {
+        "find_head": 27,
+        "doc_qa": 12
+      },
+      "impact": {
+        "change_history": 12,
+        "doc_qa": 15
+      },
+      "my_todo": {
+        "doc_qa": 15,
+        "my_todo": 3,
+        "change_history": 3
+      },
+      "out_of_scope": {
+        "doc_qa": 12
+      }
+    }
+  },
+  {
+    "stage": "intent",
+    "model": "intent-rule",
+    "project": "미지정",
+    "attempted": 15,
+    "ok": 15,
+    "errors": 0,
+    "skipped": 0,
+    "unsupported": 0,
+    "partial": 0,
+    "api_failure_rate": null,
+    "completion_rate": 1.0,
+    "mean_seconds": 5.308000011912858e-05,
+    "p50_seconds": 2.6399997295811772e-05,
+    "p95_seconds": 0.0003152999997837469,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_tokens": 0,
+    "output_tokens": 0,
+    "reasoning_tokens": 0,
+    "api_calls": 0,
+    "usage_coverage": 1.0,
+    "cost_usd": 0.0,
+    "cost_per_1000_usd": 0.0,
+    "accuracy_any_gold": 0.6,
+    "accuracy_primary": 0.6,
+    "macro_precision": 0.375,
+    "macro_recall": 0.5,
+    "macro_f1": 0.41666666666666663,
+    "weighted_f1": 0.4666666666666667,
+    "compound_all_intents": null,
+    "compound_recognition": null,
+    "per_class": {
+      "doc_qa": {
+        "precision": 0.5,
+        "recall": 1.0,
+        "f1": 0.6666666666666666,
+        "support": 6
+      },
+      "find_head": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 3
+      },
+      "my_todo": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 3
+      },
+      "out_of_scope": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 3
+      }
+    },
+    "confusion": {
+      "doc_qa": {
+        "doc_qa": 6
+      },
+      "find_head": {
+        "find_head": 3
+      },
+      "my_todo": {
+        "doc_qa": 3
+      },
+      "out_of_scope": {
+        "doc_qa": 3
+      }
+    }
+  },
+  {
+    "stage": "intent",
+    "model": "luna-decisions",
+    "project": "A",
+    "attempted": 294,
+    "ok": 294,
+    "errors": 0,
+    "skipped": 0,
+    "unsupported": 0,
+    "partial": 0,
+    "api_failure_rate": 0.0,
+    "completion_rate": 1.0,
+    "mean_seconds": 0.3723594404761453,
+    "p50_seconds": 0.31896969999979774,
+    "p95_seconds": 0.6558457999999519,
+    "input_tokens": 532698,
+    "cached_input_tokens": 0,
+    "cache_write_tokens": 0,
+    "output_tokens": 0,
+    "reasoning_tokens": 0,
+    "api_calls": 294,
+    "usage_coverage": 1.0,
+    "cost_usd": 0.053269800000000006,
+    "cost_per_1000_usd": 0.18118979591836737,
+    "accuracy_any_gold": 0.9387755102040817,
+    "accuracy_primary": 0.9387755102040817,
+    "macro_precision": 0.9417989417989417,
+    "macro_recall": 0.9492993778708064,
+    "macro_f1": 0.9418800853674804,
+    "weighted_f1": 0.9394661832987163,
+    "compound_all_intents": 0.0,
+    "compound_recognition": 0.875,
+    "per_class": {
+      "change_history": {
+        "precision": 0.8888888888888888,
+        "recall": 1.0,
+        "f1": 0.9411764705882353,
+        "support": 48
+      },
+      "doc_qa": {
+        "precision": 0.9259259259259259,
+        "recall": 0.9259259259259259,
+        "f1": 0.9259259259259259,
+        "support": 81
+      },
+      "find_head": {
+        "precision": 1.0,
+        "recall": 0.9444444444444444,
+        "f1": 0.9714285714285714,
+        "support": 54
+      },
+      "greeting": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 9
+      },
+      "impact": {
+        "precision": 1.0,
+        "recall": 0.9285714285714286,
+        "f1": 0.962962962962963,
+        "support": 42
+      },
+      "my_todo": {
+        "precision": 1.0,
+        "recall": 0.8461538461538461,
+        "f1": 0.9166666666666666,
+        "support": 39
+      },
+      "out_of_scope": {
+        "precision": 0.7777777777777778,
+        "recall": 1.0,
+        "f1": 0.8750000000000001,
+        "support": 21
+      }
+    },
+    "confusion": {
+      "change_history": {
+        "change_history": 48
+      },
+      "doc_qa": {
+        "doc_qa": 75,
+        "out_of_scope": 6
+      },
+      "find_head": {
+        "find_head": 51,
+        "doc_qa": 3
+      },
+      "greeting": {
+        "greeting": 9
+      },
+      "impact": {
+        "impact": 39,
+        "doc_qa": 3
+      },
+      "my_todo": {
+        "my_todo": 33,
+        "change_history": 6
+      },
+      "out_of_scope": {
+        "out_of_scope": 21
+      }
+    }
+  },
+  {
+    "stage": "intent",
+    "model": "luna-decisions",
+    "project": "B",
+    "attempted": 195,
+    "ok": 195,
+    "errors": 0,
+    "skipped": 0,
+    "unsupported": 0,
+    "partial": 0,
+    "api_failure_rate": 0.0,
+    "completion_rate": 1.0,
+    "mean_seconds": 0.40049810923092316,
+    "p50_seconds": 0.3184436999981699,
+    "p95_seconds": 0.6586762000006274,
+    "input_tokens": 352800,
+    "cached_input_tokens": 0,
+    "cache_write_tokens": 0,
+    "output_tokens": 0,
+    "reasoning_tokens": 0,
+    "api_calls": 195,
+    "usage_coverage": 1.0,
+    "cost_usd": 0.03528,
+    "cost_per_1000_usd": 0.18092307692307694,
+    "accuracy_any_gold": 0.9538461538461539,
+    "accuracy_primary": 0.9384615384615385,
+    "macro_precision": 0.9515151515151515,
+    "macro_recall": 0.912037037037037,
+    "macro_f1": 0.9267866636287689,
+    "weighted_f1": 0.9379112115954221,
+    "compound_all_intents": 0.0,
+    "compound_recognition": 1,
+    "per_class": {
+      "change_history": {
+        "precision": 1.0,
+        "recall": 0.8333333333333334,
+        "f1": 0.9090909090909091,
+        "support": 36
+      },
+      "doc_qa": {
+        "precision": 0.9090909090909091,
+        "recall": 1.0,
+        "f1": 0.9523809523809523,
+        "support": 60
+      },
+      "find_head": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 39
+      },
+      "impact": {
+        "precision": 0.8,
+        "recall": 0.8888888888888888,
+        "f1": 0.8421052631578948,
+        "support": 27
+      },
+      "my_todo": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 21
+      },
+      "out_of_scope": {
+        "precision": 1.0,
+        "recall": 0.75,
+        "f1": 0.8571428571428571,
+        "support": 12
+      }
+    },
+    "confusion": {
+      "change_history": {
+        "change_history": 30,
+        "impact": 6
+      },
+      "doc_qa": {
+        "doc_qa": 60
+      },
+      "find_head": {
+        "find_head": 39
+      },
+      "impact": {
+        "impact": 24,
+        "doc_qa": 3
+      },
+      "my_todo": {
+        "my_todo": 21
+      },
+      "out_of_scope": {
+        "out_of_scope": 9,
+        "doc_qa": 3
+      }
+    }
+  },
+  {
+    "stage": "intent",
+    "model": "luna-decisions",
+    "project": "미지정",
+    "attempted": 15,
+    "ok": 15,
+    "errors": 0,
+    "skipped": 0,
+    "unsupported": 0,
+    "partial": 0,
+    "api_failure_rate": 0.0,
+    "completion_rate": 1.0,
+    "mean_seconds": 0.42192008666679615,
+    "p50_seconds": 0.41993010000078357,
+    "p95_seconds": 0.8989333999998053,
+    "input_tokens": 27819,
+    "cached_input_tokens": 0,
+    "cache_write_tokens": 0,
+    "output_tokens": 0,
+    "reasoning_tokens": 0,
+    "api_calls": 15,
+    "usage_coverage": 1.0,
+    "cost_usd": 0.0027819000000000003,
+    "cost_per_1000_usd": 0.18546,
+    "accuracy_any_gold": 0.8,
+    "accuracy_primary": 0.8,
+    "macro_precision": 0.6666666666666666,
+    "macro_recall": 0.75,
+    "macro_f1": 0.7,
+    "weighted_f1": 0.7200000000000001,
+    "compound_all_intents": null,
+    "compound_recognition": null,
+    "per_class": {
+      "doc_qa": {
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "support": 6
+      },
+      "find_head": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 3
+      },
+      "my_todo": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 3
+      },
+      "out_of_scope": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 3
+      }
+    },
+    "confusion": {
+      "doc_qa": {
+        "doc_qa": 6
+      },
+      "find_head": {
+        "find_head": 3
+      },
+      "my_todo": {
+        "my_todo": 3
+      },
+      "out_of_scope": {
+        "doc_qa": 3
+      }
+    }
+  },
+  {
+    "stage": "intent",
+    "model": "luna-medium",
+    "project": "A",
+    "attempted": 294,
+    "ok": 294,
+    "errors": 0,
+    "skipped": 0,
+    "unsupported": 0,
+    "partial": 0,
+    "api_failure_rate": 0.0,
+    "completion_rate": 1.0,
+    "mean_seconds": 1.566235331972927,
+    "p50_seconds": 1.40992284999993,
+    "p95_seconds": 2.831402600000729,
+    "input_tokens": 1262700,
+    "cached_input_tokens": 1246694,
+    "cache_write_tokens": 15124,
+    "output_tokens": 46450,
+    "reasoning_tokens": 24749,
+    "api_calls": 294,
+    "usage_coverage": 1.0,
+    "cost_usd": 0.03767064,
+    "cost_per_1000_usd": 0.12813142857142856,
+    "accuracy_any_gold": 0.9965986394557823,
+    "accuracy_primary": 0.9863945578231292,
+    "macro_precision": 0.989010989010989,
+    "macro_recall": 0.9920634920634921,
+    "macro_f1": 0.9902551830113107,
+    "weighted_f1": 0.9865545075374534,
+    "compound_all_intents": 0.25,
+    "compound_recognition": 0.25,
+    "per_class": {
+      "change_history": {
+        "precision": 0.9230769230769231,
+        "recall": 1.0,
+        "f1": 0.9600000000000001,
+        "support": 48
+      },
+      "doc_qa": {
+        "precision": 1.0,
+        "recall": 0.9629629629629629,
+        "f1": 0.9811320754716981,
+        "support": 81
+      },
+      "find_head": {
+        "precision": 1.0,
+        "recall": 0.9814814814814815,
+        "f1": 0.9906542056074767,
+        "support": 54
+      },
+      "greeting": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 9
+      },
+      "impact": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 42
+      },
+      "my_todo": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 39
+      },
+      "out_of_scope": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 21
+      }
+    },
+    "confusion": {
+      "change_history": {
+        "change_history": 48
+      },
+      "doc_qa": {
+        "doc_qa": 78,
+        "change_history": 3
+      },
+      "find_head": {
+        "find_head": 53,
+        "change_history": 1
+      },
+      "greeting": {
+        "greeting": 9
+      },
+      "impact": {
+        "impact": 42
+      },
+      "my_todo": {
+        "my_todo": 39
+      },
+      "out_of_scope": {
+        "out_of_scope": 21
+      }
+    }
+  },
+  {
+    "stage": "intent",
+    "model": "luna-medium",
+    "project": "B",
+    "attempted": 195,
+    "ok": 195,
+    "errors": 0,
+    "skipped": 0,
+    "unsupported": 0,
+    "partial": 0,
+    "api_failure_rate": 0.0,
+    "completion_rate": 1.0,
+    "mean_seconds": 1.6264009841028055,
+    "p50_seconds": 1.5502812000013364,
+    "p95_seconds": 2.411297500002547,
+    "input_tokens": 836985,
+    "cached_input_tokens": 826440,
+    "cache_write_tokens": 9960,
+    "output_tokens": 31984,
+    "reasoning_tokens": 17186,
+    "api_calls": 195,
+    "usage_coverage": 1.0,
+    "cost_usd": 0.0255599,
+    "cost_per_1000_usd": 0.13107641025641026,
+    "accuracy_any_gold": 0.9846153846153847,
+    "accuracy_primary": 0.9692307692307692,
+    "macro_precision": 0.9694444444444444,
+    "macro_recall": 0.9777777777777777,
+    "macro_f1": 0.9730656770130455,
+    "weighted_f1": 0.9694383888715873,
+    "compound_all_intents": 0.25,
+    "compound_recognition": 0.25,
+    "per_class": {
+      "change_history": {
+        "precision": 0.9166666666666666,
+        "recall": 0.9166666666666666,
+        "f1": 0.9166666666666666,
+        "support": 36
+      },
+      "doc_qa": {
+        "precision": 1.0,
+        "recall": 0.95,
+        "f1": 0.9743589743589743,
+        "support": 60
+      },
+      "find_head": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 39
+      },
+      "impact": {
+        "precision": 0.9,
+        "recall": 1.0,
+        "f1": 0.9473684210526316,
+        "support": 27
+      },
+      "my_todo": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 21
+      },
+      "out_of_scope": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 12
+      }
+    },
+    "confusion": {
+      "change_history": {
+        "change_history": 33,
+        "impact": 3
+      },
+      "doc_qa": {
+        "doc_qa": 57,
+        "change_history": 3
+      },
+      "find_head": {
+        "find_head": 39
+      },
+      "impact": {
+        "impact": 27
+      },
+      "my_todo": {
+        "my_todo": 21
+      },
+      "out_of_scope": {
+        "out_of_scope": 12
+      }
+    }
+  },
+  {
+    "stage": "intent",
+    "model": "luna-medium",
+    "project": "미지정",
+    "attempted": 15,
+    "ok": 15,
+    "errors": 0,
+    "skipped": 0,
+    "unsupported": 0,
+    "partial": 0,
+    "api_failure_rate": 0.0,
+    "completion_rate": 1.0,
+    "mean_seconds": 1.755662800000088,
+    "p50_seconds": 1.5137069000011252,
+    "p95_seconds": 3.310005399998772,
+    "input_tokens": 65064,
+    "cached_input_tokens": 64026,
+    "cache_write_tokens": 993,
+    "output_tokens": 2004,
+    "reasoning_tokens": 916,
+    "api_calls": 15,
+    "usage_coverage": 1.0,
+    "cost_usd": 0.001770885,
+    "cost_per_1000_usd": 0.118059,
+    "accuracy_any_gold": 0.8,
+    "accuracy_primary": 0.8,
+    "macro_precision": 0.6666666666666666,
+    "macro_recall": 0.75,
+    "macro_f1": 0.7,
+    "weighted_f1": 0.7200000000000001,
+    "compound_all_intents": null,
+    "compound_recognition": null,
+    "per_class": {
+      "doc_qa": {
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "support": 6
+      },
+      "find_head": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 3
+      },
+      "my_todo": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 3
+      },
+      "out_of_scope": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 3
+      }
+    },
+    "confusion": {
+      "doc_qa": {
+        "doc_qa": 6
+      },
+      "find_head": {
+        "find_head": 3
+      },
+      "my_todo": {
+        "my_todo": 3
+      },
+      "out_of_scope": {
+        "doc_qa": 3
+      }
+    }
+  },
+  {
+    "stage": "intent",
+    "model": "sol-medium",
+    "project": "A",
+    "attempted": 294,
+    "ok": 294,
+    "errors": 0,
+    "skipped": 0,
+    "unsupported": 0,
+    "partial": 0,
+    "api_failure_rate": 0.0,
+    "completion_rate": 1.0,
+    "mean_seconds": 2.167231413265289,
+    "p50_seconds": 2.001874850000604,
+    "p95_seconds": 3.42832289999933,
+    "input_tokens": 1273872,
+    "cached_input_tokens": 341762,
+    "cache_write_tokens": 15124,
+    "output_tokens": 28952,
+    "reasoning_tokens": 2299,
+    "api_calls": 294,
+    "usage_coverage": 1.0,
+    "cost_usd": 2.1954782,
+    "cost_per_1000_usd": 7.4676129251700685,
+    "accuracy_any_gold": 1.0,
+    "accuracy_primary": 0.9897959183673469,
+    "macro_precision": 0.9915966386554622,
+    "macro_recall": 0.9947089947089947,
+    "macro_f1": 0.9929755778812382,
+    "weighted_f1": 0.9898542607437486,
+    "compound_all_intents": 0.25,
+    "compound_recognition": 0.25,
+    "per_class": {
+      "change_history": {
+        "precision": 0.9411764705882353,
+        "recall": 1.0,
+        "f1": 0.9696969696969697,
+        "support": 48
+      },
+      "doc_qa": {
+        "precision": 1.0,
+        "recall": 0.9629629629629629,
+        "f1": 0.9811320754716981,
+        "support": 81
+      },
+      "find_head": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 54
+      },
+      "greeting": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 9
+      },
+      "impact": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 42
+      },
+      "my_todo": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 39
+      },
+      "out_of_scope": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 21
+      }
+    },
+    "confusion": {
+      "change_history": {
+        "change_history": 48
+      },
+      "doc_qa": {
+        "doc_qa": 78,
+        "change_history": 3
+      },
+      "find_head": {
+        "find_head": 54
+      },
+      "greeting": {
+        "greeting": 9
+      },
+      "impact": {
+        "impact": 42
+      },
+      "my_todo": {
+        "my_todo": 39
+      },
+      "out_of_scope": {
+        "out_of_scope": 21
+      }
+    }
+  },
+  {
+    "stage": "intent",
+    "model": "sol-medium",
+    "project": "B",
+    "attempted": 195,
+    "ok": 195,
+    "errors": 0,
+    "skipped": 0,
+    "unsupported": 0,
+    "partial": 0,
+    "api_failure_rate": 0.0,
+    "completion_rate": 1.0,
+    "mean_seconds": 2.1824445461539232,
+    "p50_seconds": 2.060494399996969,
+    "p95_seconds": 3.369721399998525,
+    "input_tokens": 844395,
+    "cached_input_tokens": 226230,
+    "cache_write_tokens": 9960,
+    "output_tokens": 18887,
+    "reasoning_tokens": 1212,
+    "api_calls": 195,
+    "usage_coverage": 1.0,
+    "cost_usd": 1.452803,
+    "cost_per_1000_usd": 7.450271794871796,
+    "accuracy_any_gold": 0.9846153846153847,
+    "accuracy_primary": 0.9692307692307692,
+    "macro_precision": 0.9694444444444444,
+    "macro_recall": 0.9777777777777777,
+    "macro_f1": 0.9730656770130455,
+    "weighted_f1": 0.9694383888715873,
+    "compound_all_intents": 0.25,
+    "compound_recognition": 0.25,
+    "per_class": {
+      "change_history": {
+        "precision": 0.9166666666666666,
+        "recall": 0.9166666666666666,
+        "f1": 0.9166666666666666,
+        "support": 36
+      },
+      "doc_qa": {
+        "precision": 1.0,
+        "recall": 0.95,
+        "f1": 0.9743589743589743,
+        "support": 60
+      },
+      "find_head": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 39
+      },
+      "impact": {
+        "precision": 0.9,
+        "recall": 1.0,
+        "f1": 0.9473684210526316,
+        "support": 27
+      },
+      "my_todo": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 21
+      },
+      "out_of_scope": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 12
+      }
+    },
+    "confusion": {
+      "change_history": {
+        "change_history": 33,
+        "impact": 3
+      },
+      "doc_qa": {
+        "doc_qa": 57,
+        "change_history": 3
+      },
+      "find_head": {
+        "find_head": 39
+      },
+      "impact": {
+        "impact": 27
+      },
+      "my_todo": {
+        "my_todo": 21
+      },
+      "out_of_scope": {
+        "out_of_scope": 12
+      }
+    }
+  },
+  {
+    "stage": "intent",
+    "model": "sol-medium",
+    "project": "미지정",
+    "attempted": 15,
+    "ok": 15,
+    "errors": 0,
+    "skipped": 0,
+    "unsupported": 0,
+    "partial": 0,
+    "api_failure_rate": 0.0,
+    "completion_rate": 1.0,
+    "mean_seconds": 2.148764239999825,
+    "p50_seconds": 2.02367840000079,
+    "p95_seconds": 3.913112199999887,
+    "input_tokens": 65634,
+    "cached_input_tokens": 17856,
+    "cache_write_tokens": 993,
+    "output_tokens": 1387,
+    "reasoning_tokens": 97,
+    "api_calls": 15,
+    "usage_coverage": 1.0,
+    "cost_usd": 0.1117081,
+    "cost_per_1000_usd": 7.447206666666667,
+    "accuracy_any_gold": 1.0,
+    "accuracy_primary": 1.0,
+    "macro_precision": 1.0,
+    "macro_recall": 1.0,
+    "macro_f1": 1.0,
+    "weighted_f1": 1.0,
+    "compound_all_intents": null,
+    "compound_recognition": null,
+    "per_class": {
+      "doc_qa": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 6
+      },
+      "find_head": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 3
+      },
+      "my_todo": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 3
+      },
+      "out_of_scope": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 3
+      }
+    },
+    "confusion": {
+      "doc_qa": {
+        "doc_qa": 6
+      },
+      "find_head": {
+        "find_head": 3
+      },
+      "my_todo": {
+        "my_todo": 3
+      },
+      "out_of_scope": {
+        "out_of_scope": 3
+      }
+    }
+  },
+  {
+    "stage": "intent",
+    "model": "terra-medium",
+    "project": "A",
+    "attempted": 294,
+    "ok": 294,
+    "errors": 0,
+    "skipped": 0,
+    "unsupported": 0,
+    "partial": 0,
+    "api_failure_rate": 0.0,
+    "completion_rate": 1.0,
+    "mean_seconds": 2.61639392176883,
+    "p50_seconds": 2.387557400001242,
+    "p95_seconds": 4.365226199999597,
+    "input_tokens": 1262700,
+    "cached_input_tokens": 1246694,
+    "cache_write_tokens": 15124,
+    "output_tokens": 26616,
+    "reasoning_tokens": 6061,
+    "api_calls": 294,
+    "usage_coverage": 1.0,
+    "cost_usd": 0.2152017,
+    "cost_per_1000_usd": 0.7319785714285714,
+    "accuracy_any_gold": 0.9931972789115646,
+    "accuracy_primary": 0.9829931972789115,
+    "macro_precision": 0.9880252100840337,
+    "macro_recall": 0.9894179894179894,
+    "macro_f1": 0.9885390206496499,
+    "weighted_f1": 0.9830308118048152,
+    "compound_all_intents": 0.25,
+    "compound_recognition": 0.25,
+    "per_class": {
+      "change_history": {
+        "precision": 0.9411764705882353,
+        "recall": 1.0,
+        "f1": 0.9696969696969697,
+        "support": 48
+      },
+      "doc_qa": {
+        "precision": 0.975,
+        "recall": 0.9629629629629629,
+        "f1": 0.9689440993788819,
+        "support": 81
+      },
+      "find_head": {
+        "precision": 1.0,
+        "recall": 0.9629629629629629,
+        "f1": 0.9811320754716981,
+        "support": 54
+      },
+      "greeting": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 9
+      },
+      "impact": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 42
+      },
+      "my_todo": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 39
+      },
+      "out_of_scope": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 21
+      }
+    },
+    "confusion": {
+      "change_history": {
+        "change_history": 48
+      },
+      "doc_qa": {
+        "doc_qa": 78,
+        "change_history": 3
+      },
+      "find_head": {
+        "find_head": 52,
+        "doc_qa": 2
+      },
+      "greeting": {
+        "greeting": 9
+      },
+      "impact": {
+        "impact": 42
+      },
+      "my_todo": {
+        "my_todo": 39
+      },
+      "out_of_scope": {
+        "out_of_scope": 21
+      }
+    }
+  },
+  {
+    "stage": "intent",
+    "model": "terra-medium",
+    "project": "B",
+    "attempted": 195,
+    "ok": 195,
+    "errors": 0,
+    "skipped": 0,
+    "unsupported": 0,
+    "partial": 0,
+    "api_failure_rate": 0.0,
+    "completion_rate": 1.0,
+    "mean_seconds": 2.7194683158974677,
+    "p50_seconds": 2.4626556000002893,
+    "p95_seconds": 4.492464899998595,
+    "input_tokens": 836985,
+    "cached_input_tokens": 826440,
+    "cache_write_tokens": 9960,
+    "output_tokens": 18352,
+    "reasoning_tokens": 4569,
+    "api_calls": 195,
+    "usage_coverage": 1.0,
+    "cost_usd": 0.146117,
+    "cost_per_1000_usd": 0.7493179487179487,
+    "accuracy_any_gold": 0.9794871794871794,
+    "accuracy_primary": 0.9641025641025641,
+    "macro_precision": 0.9652777777777778,
+    "macro_recall": 0.9638888888888889,
+    "macro_f1": 0.963709595560101,
+    "weighted_f1": 0.964231158017686,
+    "compound_all_intents": 0.25,
+    "compound_recognition": 0.25,
+    "per_class": {
+      "change_history": {
+        "precision": 0.9166666666666666,
+        "recall": 0.9166666666666666,
+        "f1": 0.9166666666666666,
+        "support": 36
+      },
+      "doc_qa": {
+        "precision": 1.0,
+        "recall": 0.95,
+        "f1": 0.9743589743589743,
+        "support": 60
+      },
+      "find_head": {
+        "precision": 0.975,
+        "recall": 1.0,
+        "f1": 0.9873417721518987,
+        "support": 39
+      },
+      "impact": {
+        "precision": 0.9,
+        "recall": 1.0,
+        "f1": 0.9473684210526316,
+        "support": 27
+      },
+      "my_todo": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 21
+      },
+      "out_of_scope": {
+        "precision": 1.0,
+        "recall": 0.9166666666666666,
+        "f1": 0.9565217391304348,
+        "support": 12
+      }
+    },
+    "confusion": {
+      "change_history": {
+        "change_history": 33,
+        "impact": 3
+      },
+      "doc_qa": {
+        "doc_qa": 57,
+        "change_history": 3
+      },
+      "find_head": {
+        "find_head": 39
+      },
+      "impact": {
+        "impact": 27
+      },
+      "my_todo": {
+        "my_todo": 21
+      },
+      "out_of_scope": {
+        "out_of_scope": 11,
+        "find_head": 1
+      }
+    }
+  },
+  {
+    "stage": "intent",
+    "model": "terra-medium",
+    "project": "미지정",
+    "attempted": 15,
+    "ok": 15,
+    "errors": 0,
+    "skipped": 0,
+    "unsupported": 0,
+    "partial": 0,
+    "api_failure_rate": 0.0,
+    "completion_rate": 1.0,
+    "mean_seconds": 2.578863199999857,
+    "p50_seconds": 2.463093000002118,
+    "p95_seconds": 3.856711100001121,
+    "input_tokens": 65064,
+    "cached_input_tokens": 64026,
+    "cache_write_tokens": 993,
+    "output_tokens": 1057,
+    "reasoning_tokens": 61,
+    "api_calls": 15,
+    "usage_coverage": 1.0,
+    "cost_usd": 0.00977255,
+    "cost_per_1000_usd": 0.6515033333333332,
+    "accuracy_any_gold": 0.8,
+    "accuracy_primary": 0.8,
+    "macro_precision": 0.6666666666666666,
+    "macro_recall": 0.75,
+    "macro_f1": 0.7,
+    "weighted_f1": 0.7200000000000001,
+    "compound_all_intents": null,
+    "compound_recognition": null,
+    "per_class": {
+      "doc_qa": {
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "support": 6
+      },
+      "find_head": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 3
+      },
+      "my_todo": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 3
+      },
+      "out_of_scope": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 3
+      }
+    },
+    "confusion": {
+      "doc_qa": {
+        "doc_qa": 6
+      },
+      "find_head": {
+        "find_head": 3
+      },
+      "my_todo": {
+        "my_todo": 3
+      },
+      "out_of_scope": {
+        "doc_qa": 3
+      }
+    }
+  }
+]

@@ -204,6 +204,14 @@ RANGE_VALUE = _RANGE_VALUE  # 값 (10~20자, ±1%, 70,000원)
 _COLUMN_NAME = re.compile(r"컬럼명\s*:\s*([A-Z][A-Z0-9_]+)")
 
 
+_CHANGE_LOG = re.compile(r"(?:문서|변경)\s*이력")
+
+
+def _is_change_log(row: dict) -> bool:
+    """변경 이력 문서에는 옛 값이 적혀 있는 것이 맞다: 고칠 곳이 아니다."""
+    return bool(_CHANGE_LOG.search(row.get("document_name") or ""))
+
+
 def stale_places(rows: list[dict], key: str, summaries: list[str], team: str, owned: list[str]) -> list[tuple[str, str, str]]:
     """바뀐 항목이 옛 값으로 남아 있는 곳: (문서와 산출물, 옛 값, 문서를 가진 팀)."""
     found = []
@@ -212,6 +220,8 @@ def stale_places(rows: list[dict], key: str, summaries: list[str], team: str, ow
         if not old or not new or old[-1] == new[0]:
             continue
         for row in rows:
+            if _is_change_log(row):
+                continue
             for line in row["text"].splitlines():
                 squashed = re.sub(r"\s+", "", line)
                 if _has_value(old[-1], squashed) and not _has_value(new[0], squashed) and (
@@ -268,6 +278,8 @@ def unreflected_places(rows: list[dict], changes: list[ValueChange]) -> list[tup
     found, seen = [], set()
     for change in changes:
         for row in rows:
+            if _is_change_log(row):
+                continue
             for line in row["text"].splitlines():
                 squashed = re.sub(r"\s+", "", line)
                 if not _has_value(change.old, squashed) or _has_value(change.new, squashed):

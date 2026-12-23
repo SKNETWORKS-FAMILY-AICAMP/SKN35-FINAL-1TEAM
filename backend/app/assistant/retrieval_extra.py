@@ -58,6 +58,7 @@ from app.assistant.tools.base import (
     team_label,
     term_in_text,
 )
+from app.assistant.tools.find_head import named_document
 from app.db.session import SessionLocal
 from app.documents import repository as doc_repo
 
@@ -440,12 +441,17 @@ async def hypothetical_retrieve(
         )
         if extra:
             hits.append(extra)
+    # 검색이 이미 고른 문단에도 "지금 값이 적힌 곳" 표시를 붙인다: 표시가 없으면 LLM이 그 팀을 빠뜨린다
+    marks = {hit["chunk_id"]: hit["linked"] for hit in linked}
+    hits = [{**hit, "linked": marks[hit["chunk_id"]]} if hit["chunk_id"] in marks else hit for hit in hits]
     chosen = {hit["chunk_id"] for hit in hits}
     covered = {hit["document_name"] for hit in hits}
+    batch = "배치" in asked(state)
+    # 아직 없는 문서 먼저. "배치도 고쳐야 해?"는 문서가 이미 있어도 배치 항목을 가장 먼저 둔다 (상한에 잘리면 답하지 못한다)
     linked = sorted(
         (hit for hit in linked if hit["chunk_id"] not in chosen),
-        key=lambda hit: hit["document_name"] in covered,
-    )[:LINKED_PASSAGES]  # 아직 없는 문서 먼저
+        key=lambda hit: (not (batch and "배치" in (hit.get("heading") or "")), hit["document_name"] in covered),
+    )[:LINKED_PASSAGES]
     question = asked(state)
     team_id = mentioned_team(question, team_names) or (
         state.get("team_id") if OUR_TEAM.search(question) else None
@@ -471,6 +477,78 @@ async def hypothetical_retrieve(
         "project_teams": teams,
         "hidden_documents": hidden,
     }
+
+
+# "화면 몇 개야?"처럼 문서 전체를 봐야 하는 질문은 검색 상위 문단만으로 답하지 못한다
+_COUNT = re.compile(r"(화면|요구사항|인터페이스|테이블|테스트\s*케이스)\S{0,8}?\s*(?:총\s*)?(?:몇\s*(?:개|건)|개수|갯수)")
+_COUNT_LABELS = {"화면": "화면ID", "요구사항": "요구사항ID", "인터페이스": "인터페이스ID", "테이블": "테이블명", "테스트케이스": "테스트케이스ID"}
+_SUMMARY = re.compile(r"요약|개요|전체\s*내용")
+DEFINITION_HITS = 2  # ID 하나마다 더하는 정의 문단 수
+OVERVIEW_SECTIONS = 30
+OVERVIEW_CHARS = 150
+
+
+def _definitions(rows: list[dict], item: str) -> list[dict]:
+    """item의 값을 정의하는 문단: 'ID: item'이 적힌 줄이 긴 것부터 (권한표·추적표의 짧은 줄보다 요구사항 본문)."""
+    line = re.compile(rf"(?:ID|테이블명)\s*:\s*{re.escape(item)}(?![A-Za-z0-9_-])")
+    scored = [(max(len(found) for found in row["text"].splitlines() if line.search(found)), row)
+              for row in rows if line.search(row["text"])]
+    return [row for _, row in sorted(scored, key=lambda pair: -pair[0])[:DEFINITION_HITS]]
+
+
+def _count_hits(rows: list[dict], kind: str) -> list[dict]:
+    """문서마다 그 종류의 ID를 모두 세어 근거 한 덩어리로 만든다."""
+    label = _COUNT_LABELS[kind]
+    pattern = re.compile(rf"{label.removesuffix('ID')}\s*{'ID' if label.endswith('ID') else ''}\s*:\s*([A-Z]+[-_][A-Z0-9_-]+)")
+    found: dict[int, tuple[dict, list[str]]] = {}
+    for row in rows:
+        if ids := pattern.findall(row["text"]):
+            found.setdefault(row["version_id"], (row, []))[1].extend(ids)
+    hits = []
+    for row, ids in sorted(found.values(), key=lambda pair: -len(set(pair[1])))[:DEFINITION_HITS + 1]:
+        ids = sorted(set(ids))
+        hits.append({**row, "chunk_id": -row["version_id"], "heading": f"{kind} 전체", "literal": 1,
+                     "text": f"{row['document_name']}의 {kind} 수: {len(ids)}개. 목록: {', '.join(ids)}"})
+    return hits
+
+
+def _overview_hits(rows: list[dict]) -> list[dict]:
+    """문서 요약: 구간마다 첫 문단의 앞부분을 모은다."""
+    sections: dict[str, str] = {}
+    for row in rows:
+        sections.setdefault(section_label(row.get("heading")), " ".join(row["text"].split())[:OVERVIEW_CHARS])
+    if not sections:
+        return []
+    text = "\n".join(f"- {name}: {body}" for name, body in list(sections.items())[:OVERVIEW_SECTIONS])
+    return [{**rows[0], "chunk_id": -rows[0]["version_id"], "heading": "문서 전체 구성", "literal": 1, "text": text}]
+
+
+async def lookup_hits(state: ChatState, user, project_id: int) -> list[dict]:
+    """검색 순위에 맡기면 빠지는 근거: 물은 ID의 정의 문단, 개수를 셀 전체 목록, 요약할 문서의 구간들."""
+    question = asked(state)
+    items = list(dict.fromkeys(ID_PATTERN.findall(question)))[:DEFINITION_HITS]
+    count = _COUNT.search(question)
+    named = named_document(question, state.get("head_documents") or []) if _SUMMARY.search(question) else None
+    if not (items or count or named):
+        return []
+    team_id = state.get("team_id")
+    hits: list[dict] = []
+    try:
+        async with SessionLocal() as db:
+            if items:
+                rows = await queries.head_passages_with(db, user, project_id, team_id, items)
+                hits += [{**row, "literal": 1} for item in items for row in _definitions(rows, item)]
+            if count:
+                kind = re.sub(r"\s", "", count[1])
+                rows = await queries.head_passages_with(db, user, project_id, team_id, [f"{_COUNT_LABELS[kind]}:"])
+                hits += _count_hits(rows, kind)
+            if named:
+                rows = await queries.head_passages_with(db, user, project_id, team_id, [""], named=named)
+                hits += _overview_hits([row for row in rows if row["version_id"] == rows[0]["version_id"]])
+    except SQLAlchemyError:
+        logger.warning("보조 근거 조회에 실패했습니다. 기본 검색 결과로 답합니다.", exc_info=True)
+        return []
+    return hits
 
 
 async def same_line_hits(

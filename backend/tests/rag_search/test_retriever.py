@@ -53,7 +53,7 @@ async def test_searches_and_includes_evidence_for_more_than_five_groups(monkeypa
     monkeypatch.setattr(query_planner.settings, "LLM_API_KEY", "test")
     monkeypatch.setattr(retriever, "model_revision", lambda: "revision")
     search = AsyncMock(side_effect=[
-        [Mock(chunk_id=number)] for number in range(1, 7)
+        [Mock(chunk_id=number, heading=None, text=f"본문 {number}")] for number in range(1, 7)
     ])
     monkeypatch.setattr(retriever, "_retrieve_one", search)
 

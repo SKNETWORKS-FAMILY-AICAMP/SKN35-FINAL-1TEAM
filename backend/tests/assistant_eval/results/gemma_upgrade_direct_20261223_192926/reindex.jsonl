@@ -1,0 +1,9 @@
+{"version_id": 1, "filename": "01_요구사항정의서.xlsx", "version": 1, "is_head": false, "chunks": 80, "worker_return": 80, "seconds": 180.41561959999672}
+{"version_id": 2, "filename": "01_요구사항정의서.xlsx", "version": 2, "is_head": false, "chunks": 80, "worker_return": 1, "seconds": 3.6182059999991907}
+{"version_id": 3, "filename": "01_요구사항정의서.xlsx", "version": 3, "is_head": true, "chunks": 80, "worker_return": 1, "seconds": 3.6095951000024797}
+{"version_id": 4, "filename": "02_업무프로세스정의서.docx", "version": 1, "is_head": true, "chunks": 56, "worker_return": 56, "seconds": 65.36571930000355}
+{"version_id": 5, "filename": "03_화면설계서.pptx", "version": 1, "is_head": false, "chunks": 61, "worker_return": 61, "seconds": 40.639032499995665}
+{"version_id": 6, "filename": "03_화면설계서.pptx", "version": 2, "is_head": false, "chunks": 61, "worker_return": 2, "seconds": 3.829486000002362}
+{"version_id": 7, "filename": "03_화면설계서.pptx", "version": 3, "is_head": true, "chunks": 61, "worker_return": 1, "seconds": 2.2609737000020687}
+{"version_id": 8, "filename": "04_UI가이드_퍼블리싱목록.xlsx", "version": 1, "is_head": false, "chunks": 26, "worker_return": 26, "seconds": 11.195547700001043}
+{"version_id": 9, "filename": "04_UI가이드_퍼블리싱목록.xlsx", "version": 2, "is_head": true, "chunks": 26, "worker_return": 1, "seconds": 1.2144391999972868}

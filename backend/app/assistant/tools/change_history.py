@@ -118,9 +118,11 @@ async def change_history(
     if partial:
         intro = (f"{period} 동안 {target}승인된 변경은 정확히 일치하는 것을 찾지 못했습니다. "
                  f"낱말 일부만 일치하는 변경은 {total}건이며, 질문하신 내용과 다를 수 있습니다.")
+    only_open = False  # 승인된 변경 없이 반려·승인 대기만 있다
     if terms:
         notes = await open_lines(db, user, project_id, team_id, args)
         if notes and not lines:
+            only_open = True
             intro = f"{period} 동안 {target}승인된 변경은 없습니다. 참고로 승인되지 않은 변경이 있습니다."
         if notes:  # 승인 변경이 많아도 참고 줄이 잘리지 않게 앞쪽만 남긴다
             lines = lines[:MAX_ITEMS - len(notes)] + notes
@@ -145,6 +147,8 @@ async def change_history(
         if result.notes:  # 규칙 답(LLM 없이)에도 보이게. LLM 답에는 빠진 것만 다시 붙는다
             stale = [note for note in result.notes if note.startswith("아직 옛 값")]
             result.text += "".join(f"\n{note}" for note in stale)
+    if only_open:  # LLM이 다시 쓰면 "승인된 변경은 없다"는 결론을 빠뜨리고 반려 내용만 답하기도 한다
+        result.final = True
     return result
 
 
