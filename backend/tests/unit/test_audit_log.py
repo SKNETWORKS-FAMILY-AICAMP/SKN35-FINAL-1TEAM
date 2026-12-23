@@ -375,5 +375,41 @@ def test_to_item_texts_and_flags(log, target, detail, flag):
     assert (item.target, item.detail, item.flag) == (target, detail, flag)
 
 
+def test_search_finds_every_text_shown_on_screen(env, client):
+    """화면에 보이는 문구(대상·상세·배지·행위)로 검색하면 그 기록이 나와야 한다."""
+    env.session.add_all(samples := [
+        make_log(AuditAction.UPLOAD, approval_mode="SELF"),
+        make_log(AuditAction.UPLOAD, approval_mode="SKIP", base_version_number=4),
+        make_log(AuditAction.UPLOAD, approval_mode="MINOR", base_version_number=4),
+        make_log(AuditAction.UPLOAD, approval_mode="NORMAL", approver_name="최유진", filename="a.docx"),
+        make_log(AuditAction.APPROVE, approval_mode="NORMAL", version_number=5),
+        make_log(AuditAction.APPROVE, approval_mode="SELF", version_number=5),
+        make_log(AuditAction.APPROVE, approval_mode="SKIP", version_number=5, overwrite_count=2),
+        make_log(AuditAction.REJECT, approval_mode="NORMAL", reject_reason="형식 오류"),
+        make_log(AuditAction.DELETE, version_number=5),
+        make_log(AuditAction.VIEW, version_number=5),
+        make_log(AuditAction.DOWNLOAD, version_number=5, filename="a.docx"),
+    ])
+    for index, log in enumerate(samples, 1):
+        log.audit_log_id = index
+    samples[-1].channel = next(c for c in AuditChannel if c != AuditChannel.WEB)
+    env.session.commit()
+    client.actor["user_id"] = 1
+
+    def search(keyword):
+        rows = client.get("/api/v1/projects/1/audit-logs", params={"q": keyword}).json()
+        return {int(row["id"]) for row in rows}
+
+    for log in samples:
+        item = audit_service.to_item(log)
+        for text in filter(None, [item.target, item.action, item.flag, *item.detail.split(" · ")]):
+            assert log.audit_log_id in search(text), text
+
+    assert search("승인 생략") == {2, 7}
+    assert search("자기 승인") == {1, 6}
+    assert search("승인 없는 덮어쓰기") == {7}
+    assert search("없는 문구") == set()
+
+
 def test_mode_values_match_approval_mode():
     assert set(audit_service.UPLOAD_MODE_TEXT) <= {m.value for m in ApprovalMode}

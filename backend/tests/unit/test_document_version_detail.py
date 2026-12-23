@@ -51,6 +51,7 @@ async def test_pending_version_detail_http_contract_without_redis_or_files(env, 
         payload = result.json()
         expected = {
             "version_id": response.version_id,
+            "project_id": 1,
             "document_id": response.document_id,
             "approval_id": approval.approval_id,
             "approval_status": "PENDING",

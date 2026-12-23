@@ -1,6 +1,8 @@
 import { useNavigate } from 'react-router'
 
 import { NOTIFICATION_KIND_LABEL, type NotificationKind } from '../api/notifications'
+import { projectNameOf, type Project } from '../api/project'
+import { useCurrentUser } from '../hooks/useAuth'
 import type { LiveToast } from '../hooks/useLiveToasts'
 
 // 오른쪽 위(종 아이콘 아래) 실시간 알림 토스트. 누르면 그 문서나 알림 페이지로 간다
@@ -23,12 +25,14 @@ interface LiveToastsProps {
   onPause: (paused: boolean) => void
 }
 
-function content(toast: LiveToast) {
+function content(toast: LiveToast, projects: Project[]) {
   if (toast.type === 'notification') {
     const n = toast.notification
     return {
       ...KIND_ICON[n.kind],
-      label: NOTIFICATION_KIND_LABEL[n.kind],
+      label: [NOTIFICATION_KIND_LABEL[n.kind], projectNameOf(projects, n.projectId)]
+        .filter(Boolean)
+        .join(' · '),
       title: n.title,
       detail: n.summary[0] ?? '',
       href: n.href,
@@ -56,6 +60,7 @@ function content(toast: LiveToast) {
 
 function LiveToasts({ items, onDismiss, onPause }: LiveToastsProps) {
   const navigate = useNavigate()
+  const { projects } = useCurrentUser()
   if (items.length === 0) return null
 
   return (
@@ -66,7 +71,7 @@ function LiveToasts({ items, onDismiss, onPause }: LiveToastsProps) {
       className="pointer-events-none fixed right-4 top-[76px] z-[60] flex w-[min(360px,calc(100vw-2rem))] flex-col gap-2 md:right-8"
     >
       {items.map((toast) => {
-        const c = content(toast)
+        const c = content(toast, projects)
         return (
           <div
             key={toast.id}

@@ -79,6 +79,7 @@ class MyChangeNotification(BaseModel):
 class SentChangeResponse(BaseModel):
     """제출자가 보낸 변경 1건과 영향 팀별 확인 현황."""
 
+    project_id: int
     approval_id: int
     document_id: int
     version_id: int

@@ -195,6 +195,7 @@ class DocumentAnalysisResult(BaseModel):
 class DocumentVersionAnalysisResult(DocumentAnalysisResult):
     """DB version_id 기준 문서 상세 및 저장된 분석 결과."""
 
+    project_id: int = Field(description="문서가 속한 프로젝트. 알림 링크로 열 때 현재 프로젝트와 비교한다")
     document_id: int
     analysis_version_id: int | None = None
     approval_id: int | None = None

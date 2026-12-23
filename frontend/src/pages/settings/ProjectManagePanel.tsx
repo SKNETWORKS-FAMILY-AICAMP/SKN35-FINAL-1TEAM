@@ -119,6 +119,7 @@ function ProjectManagePanel() {
               onChange={(e) => {
                 setName(e.target.value)
                 setNameSaved(false)
+                setNameError('')
               }}
               maxLength={MAX_PROJECT_NAME}
               aria-label="프로젝트 이름"
@@ -126,12 +127,15 @@ function ProjectManagePanel() {
             />
             <button
               type="submit"
-              disabled={rename.isPending || name.trim() === project.name}
+              disabled={rename.isPending || !name.trim() || name.trim() === project.name}
               className={submitClass}
             >
               {rename.isPending ? '저장 중…' : '저장'}
             </button>
           </div>
+          {!name.trim() && (
+            <p className="text-small text-foreground-500">프로젝트 이름은 비워 둘 수 없습니다.</p>
+          )}
           {nameError && <p className="text-small text-red-300">{nameError}</p>}
           {nameSaved && !nameError && (
             <p className="text-small text-accent-400">이름을 바꿨습니다.</p>

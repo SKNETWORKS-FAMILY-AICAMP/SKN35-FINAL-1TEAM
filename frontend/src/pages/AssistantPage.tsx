@@ -16,6 +16,8 @@ interface Message {
   failed?: boolean
 }
 
+const newMessageId = (prefix: 'u' | 'a') => `${prefix}-${Date.now()}`
+
 // 앞 대화로 보내는 최근 턴 수 (서버도 3턴만 쓴다)
 const HISTORY_TURNS = 3
 
@@ -119,7 +121,7 @@ function AssistantChat({ storageKey }: { storageKey: string }) {
       setMessages((prev) => [
         ...prev,
         {
-          id: `a-${Date.now()}`,
+          id: newMessageId('a'),
           role: 'assistant',
           text: answer.text,
           sources: answer.sources,
@@ -130,7 +132,7 @@ function AssistantChat({ storageKey }: { storageKey: string }) {
       setMessages((prev) => [
         ...prev,
         {
-          id: `a-${Date.now()}`,
+          id: newMessageId('a'),
           role: 'assistant',
           text: errorMessage(err, '답변 중 문제가 생겼습니다. 잠시 후 다시 질문해 주세요.'),
           failed: true,
@@ -147,13 +149,19 @@ function AssistantChat({ storageKey }: { storageKey: string }) {
     if (stickToBottom.current) endRef.current?.scrollIntoView({ behavior: 'instant', block: 'end' })
   }, [messages, ask.isPending, draft])
 
-  const send = (question: string) => {
+  const send = (question: string, previous = messages) => {
     const q = question.trim()
     if (!q || ask.isPending) return
     stickToBottom.current = true
     setInput('')
-    setMessages((prev) => [...prev, { id: `u-${Date.now()}`, role: 'user', text: q }])
-    ask.mutate({ question: q, project_id: project.project_id, history: recentHistory(messages) })
+    setMessages([...previous, { id: newMessageId('u'), role: 'user', text: q }])
+    ask.mutate({ question: q, project_id: project.project_id, history: recentHistory(previous) })
+  }
+
+  // 마지막 질문이 실패했으면 그 질문과 오류 안내를 지우고 같은 질문을 다시 보낸다
+  const failedQuestion = messages.at(-1)?.failed ? messages.at(-2) : undefined
+  const retry = () => {
+    if (failedQuestion?.role === 'user') send(failedQuestion.text, messages.slice(0, -2))
   }
 
   const startNewChat = () => {
@@ -201,6 +209,16 @@ function AssistantChat({ storageKey }: { storageKey: string }) {
                     <p className="whitespace-pre-line rounded-lg rounded-tl-sm border border-background-700/70 bg-background-800/50 px-3.5 py-3 text-body leading-[1.75] text-foreground-200">
                       {message.text}
                     </p>
+                    {message.failed && message === messages.at(-1) && failedQuestion?.role === 'user' && (
+                      <button
+                        type="button"
+                        onClick={retry}
+                        disabled={ask.isPending}
+                        className="mt-2 flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-background-600/80 px-3 text-small text-foreground-200 transition hover:border-background-500 hover:text-foreground-50 disabled:opacity-60"
+                      >
+                        <i className="ri-refresh-line text-body" aria-hidden /> 다시 시도
+                      </button>
+                    )}
                     {!!message.sources?.length && (
                       <div className="mt-2 space-y-1.5">
                         <p className="text-caption uppercase tracking-[0.16em] text-foreground-600">

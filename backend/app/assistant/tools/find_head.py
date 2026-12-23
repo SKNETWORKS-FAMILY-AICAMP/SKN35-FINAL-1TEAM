@@ -260,7 +260,7 @@ async def find_head(
     # "바뀐 부분"을 물으면 후보가 몇 건 안 될 때는 문서마다 바뀐 내용을 붙인다
     detail = single or (len(rows) <= 3 and bool(_ASKS_CHANGES.search(question)))
     lines = []
-    for document, version, team_name, owner, pending in rows:
+    for document, version, team_name, owner, pending, *_ in rows:
         decided = approved.get(version.version_id)
         reflected = f"승인 반영 {format_kst(decided)}" if decided else f"등록 {format_kst(version.created_at)}"
         sentence = (

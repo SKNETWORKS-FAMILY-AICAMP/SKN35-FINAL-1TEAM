@@ -300,6 +300,7 @@ export const SCOPE_TO_GRADE: Record<Scope, DocumentGrade> = {
 
 export interface VersionDetail {
   version_id: number
+  project_id: number
   document_id: number
   analysis_version_id: number | null
   name: string
@@ -379,7 +380,7 @@ export function reviewFromVersion(detail: VersionDetail, extra?: DocumentReview)
       : undefined,
     verification: { passed: false, rewrites: 0, checkedAt: '', agent: '' },
     lines: 0,
-    owner: detail.team,
+    owner: detail.submitter,
     analysisId: detail.analysis_version_id ?? 0,
     ...extra,
     teams: detail.impact_teams?.map(teamFromSent) ?? extra?.teams ?? [],
@@ -450,7 +451,7 @@ function isAnalysis(value: unknown): value is VersionAnalysis {
 }
 
 function isVersionDetail(value: unknown): value is VersionDetail {
-  return isRecord(value) && isAnalysis(value) && typeof value.document_id === 'number' &&
+  return isRecord(value) && isAnalysis(value) && typeof value.project_id === 'number' && typeof value.document_id === 'number' &&
     typeof value.name === 'string' && typeof value.team === 'string' && typeof value.submitter === 'string' &&
     Object.keys(GRADE_TO_SCOPE).some((grade) => grade === value.document_grade) &&
     (value.approval_status == null || ['PENDING', 'APPROVED', 'REJECTED', 'CANCELED'].some((status) => status === value.approval_status)) &&

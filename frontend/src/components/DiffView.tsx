@@ -21,6 +21,7 @@ interface DiffViewProps {
   oldLabel: string
   newLabel: string
   view: ChangeView
+  firstVersion?: boolean // 비교할 이전 버전이 없는 첫 등록
 }
 
 // side 쪽 글만 그리고, 바뀐 구간은 강조한다. 구간 정보가 없으면(추가·삭제·단순 이동) 글 전체를 그대로.
@@ -224,7 +225,7 @@ export function MetaSection({ meta }: { meta: ParagraphDiff[] }) {
   )
 }
 
-function DiffView({ oldLabel, newLabel, view }: DiffViewProps) {
+function DiffView({ oldLabel, newLabel, view, firstVersion = false }: DiffViewProps) {
   const meta = view.meta ?? []
   // 본문 변경 순번 ('3 / 12'): 긴 문서에서 지금 어디쯤인지
   const changedIds = view.hunks.flatMap((h) =>
@@ -239,9 +240,11 @@ function DiffView({ oldLabel, newLabel, view }: DiffViewProps) {
         <MetaSection meta={meta} />
         {view.hunks.length === 0 ? (
           <p className="px-1 py-8 text-center text-body text-foreground-500">
-            {meta.length > 0
-              ? '본문은 바뀌지 않았습니다. 문서 정보(표지·개정 이력)만 바뀌었어요.'
-              : '바뀐 문단이 없습니다. 서식·이미지만 바뀌었을 수 있으니 원본을 확인해 주세요.'}
+            {firstVersion
+              ? '첫 등록이라 비교할 이전 버전이 없습니다. 내용은 원본 다운로드로 확인해 주세요.'
+              : meta.length > 0
+                ? '본문은 바뀌지 않았습니다. 문서 정보(표지·개정 이력)만 바뀌었어요.'
+                : '바뀐 문단이 없습니다. 서식·이미지만 바뀌었을 수 있으니 원본을 확인해 주세요.'}
           </p>
         ) : (
           <>

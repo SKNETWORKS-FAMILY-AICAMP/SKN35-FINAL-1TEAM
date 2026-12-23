@@ -42,6 +42,15 @@ const APPROVAL_STATUS = {
   },
 } satisfies Record<ApprovalStatus, { icon: string; color: string; label: string; desc: string }>
 
+// 승인된 문서의 알림 안내. 요약이나 대상 팀이 없는데 "3줄 요약 발송"이라고 하지 않는다
+function approvedDesc(review: DocumentReview) {
+  if (review.autoMinor) return '경미한 변경으로 바로 반영되었습니다.'
+  if (review.scope === '팀 내부') return '소유 팀에 승인 완료 알림이 발송되었습니다.'
+  if (review.teams.length === 0) return '알림 대상 영향 팀이 없어 변경 알림은 보내지 않았습니다.'
+  if (review.summary.length === 0) return '확정된 팀에 요약 없이 승인 알림만 발송되었습니다.'
+  return APPROVAL_STATUS.approved.desc
+}
+
 function scrollToParagraph(paragraphId: string) {
   document
     .getElementById(`anchor-${paragraphId}`)
@@ -113,6 +122,9 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
             </Badge>
           )}
         </div>
+        {review.summary.length === 0 && (
+          <p className="mt-3 text-small text-foreground-500">저장된 요약이 없습니다.</p>
+        )}
         <ol className="mt-3 space-y-2">
           {review.summary.map((line, i) => (
             <li key={line} className="flex gap-2 text-small leading-relaxed text-foreground-300">
@@ -169,7 +181,9 @@ function ReviewSidebar({ review, approvalStatus, onResetApproval }: ReviewSideba
           <i className={status.icon} />
           {status.label}
         </p>
-        <p className="mt-1.5 text-caption leading-relaxed text-foreground-500">{approvalStatus === 'approved' && review.autoMinor ? '경미한 변경으로 바로 반영되었습니다.' : approvalStatus === 'approved' && review.scope === '팀 내부' ? '소유 팀에 승인 완료 알림이 발송되었습니다.' : status.desc}</p>
+        <p className="mt-1.5 text-caption leading-relaxed text-foreground-500">
+          {approvalStatus === 'approved' ? approvedDesc(review) : status.desc}
+        </p>
         <dl className="mt-3 space-y-1 border-t border-background-700/60 pt-2.5 text-caption">
           <div className="flex justify-between gap-2">
             <dt className="text-foreground-500">승인권자</dt>
