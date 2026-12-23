@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useLocation, useNavigationType, useSearchParams } from 'react-router'
 
 import { errorMessage } from '../api/client'
 import {
@@ -12,6 +12,7 @@ import {
   type FileExt,
   type Scope,
 } from '../api/documents'
+import { projectQueries } from '../api/project'
 import Badge, { type BadgeTone } from '../components/Badge'
 import ConfirmDialog from '../components/ConfirmDialog'
 import DocumentHistoryDrawer from '../components/DocumentHistoryDrawer'
@@ -38,9 +39,31 @@ const EXT_ICON: Partial<Record<FileExt, string>> = {
 function DocumentsPage() {
   const { project, teams, isPM, isPL } = useCurrentUser()
   const queryClient = useQueryClient()
-  const [team, setTeam] = useState(ALL_TEAMS)
-  const [keyword, setKeyword] = useState('')
-  const [pendingOnly, setPendingOnly] = useState(false)
+  // 검색 조건은 주소에 남겨 문서를 열었다 뒤로 와도 유지한다 (?q= &team= &pending=1)
+  const [params, setParams] = useSearchParams()
+  const setParam = (key: string, value: string) =>
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        if (value) next.set(key, value)
+        else next.delete(key)
+        return next
+      },
+      { replace: true },
+    )
+  const teamParam = params.get('team')
+  // 프로젝트를 바꿔 없는 팀이 됐으면 모든 팀으로 본다
+  const team = teams.some((t) => t.name === teamParam) ? teamParam! : ALL_TEAMS
+  const pendingOnly = params.get('pending') === '1'
+  // 검색어는 주소가 늦게 바뀌어 한글 입력이 끊기지 않도록 따로 들고 있고, 메뉴 등으로 새로 들어오면 주소에 맞춘다
+  const [keyword, setKeyword] = useState(params.get('q') ?? '')
+  const location = useLocation()
+  const navigationType = useNavigationType()
+  const [seenKey, setSeenKey] = useState(location.key)
+  if (navigationType !== 'REPLACE' && location.key !== seenKey) {
+    setSeenKey(location.key)
+    setKeyword(params.get('q') ?? '')
+  }
   const [historyDoc, setHistoryDoc] = useState<DocumentSummary | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<DocumentSummary | null>(null)
   const [deleteConfirmation, setDeleteConfirmation] = useState('')
@@ -73,6 +96,15 @@ function DocumentsPage() {
     refetch,
   } = useQuery(documentQueries.list(project.project_id))
 
+  // HEAD 가 없는 최초 제출본은 문서 목록에 없다. 대시보드 승인 대기 건수와 같은 조회로 함께 보여 준다
+  const approvalsQuery = useQuery({
+    ...projectQueries.pendingApprovals(project.project_id),
+    enabled: pendingOnly,
+  })
+  const approvals = (approvalsQuery.data ?? []).filter(
+    (a) => (team === ALL_TEAMS || a.team === team) && a.doc.includes(keyword.trim()),
+  )
+
   const teamFilters = [ALL_TEAMS, ...teams.flatMap((t) => (t.name ? [t.name] : []))]
 
   const filtered = useMemo(() => {
@@ -86,9 +118,8 @@ function DocumentsPage() {
   }, [documents, team, keyword, pendingOnly])
 
   const resetFilters = () => {
-    setTeam(ALL_TEAMS)
     setKeyword('')
-    setPendingOnly(false)
+    setParams({}, { replace: true })
   }
 
   return (
@@ -104,7 +135,10 @@ function DocumentsPage() {
           </span>
           <input
             value={keyword}
-            onChange={(e) => setKeyword(e.target.value)}
+            onChange={(e) => {
+              setKeyword(e.target.value)
+              setParam('q', e.target.value.trim())
+            }}
             placeholder="문서명 또는 요약 검색"
             aria-label="문서 검색"
             className="h-10 w-full rounded-md border border-background-600/70 bg-background-800/50 pl-9 pr-3 text-body text-foreground-100 outline-none transition placeholder:text-foreground-600 focus:border-primary-500/60"
@@ -113,7 +147,7 @@ function DocumentsPage() {
         <div className="flex items-center gap-2">
           <SelectBox
             value={team}
-            onChange={(e) => setTeam(e.target.value)}
+            onChange={(e) => setParam('team', e.target.value === ALL_TEAMS ? '' : e.target.value)}
             aria-label="팀"
             wrapperClassName="block w-[180px]"
           >
@@ -125,7 +159,7 @@ function DocumentsPage() {
           </SelectBox>
           <button
             type="button"
-            onClick={() => setPendingOnly((v) => !v)}
+            onClick={() => setParam('pending', pendingOnly ? '' : '1')}
             aria-pressed={pendingOnly}
             className={`flex h-10 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-3 text-small transition ${pendingOnly ? 'border-primary-500/50 bg-primary-500/10 text-primary-200' : 'border-background-600/70 text-foreground-400 hover:text-foreground-100'}`}
           >
@@ -136,11 +170,55 @@ function DocumentsPage() {
           </button>
         </div>
         <span className="text-small text-foreground-500 md:ml-auto">
-          {filtered.length === documents.length
-            ? `${documents.length}건`
-            : `${filtered.length} / ${documents.length}건`}
+          {pendingOnly
+            ? `내가 승인할 요청 ${approvals.length}건 · 검토 중인 HEAD 문서 ${filtered.length}건`
+            : filtered.length === documents.length
+              ? `${documents.length}건`
+              : `${filtered.length} / ${documents.length}건`}
         </span>
       </section>
+
+      {pendingOnly && approvalsQuery.isError && (
+        <QueryError
+          message="승인 요청을 불러오지 못했습니다."
+          onRetry={() => approvalsQuery.refetch()}
+        />
+      )}
+      {pendingOnly && approvals.length > 0 && (
+        <section className="panel overflow-hidden" aria-labelledby="pending-approvals-title">
+          <h2
+            id="pending-approvals-title"
+            className="border-b border-background-700/60 px-5 py-2.5 text-small font-medium text-foreground-300"
+          >
+            내가 승인할 요청
+          </h2>
+          <ul className="divide-y divide-background-800/80">
+            {approvals.map((approval) => (
+              <li key={approval.id}>
+                <Link
+                  to={`/versions/${approval.versionId}`}
+                  className="group flex cursor-pointer items-center gap-3 px-5 py-3.5 transition hover:bg-background-800/50"
+                >
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-sm bg-primary-500/10 text-lead text-primary-200">
+                    <i className="ri-shield-check-line" aria-hidden />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-body font-medium text-foreground-100 transition group-hover:text-primary-200">
+                      {approval.doc}
+                    </span>
+                    <span className="mt-0.5 block truncate text-small text-foreground-500">
+                      {approval.team} · {approval.submitter} · {approval.time} 제출
+                    </span>
+                  </span>
+                  <Badge tone="warning" dot className="shrink-0">
+                    승인 대기
+                  </Badge>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {isLoading && <SkeletonRows rows={5} />}
       {isError && (
@@ -161,7 +239,11 @@ function DocumentsPage() {
           {filtered.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
               <i className="ri-file-search-line text-heading text-foreground-500" />
-              <p className="text-body text-foreground-300">조건에 맞는 문서가 없습니다.</p>
+              <p className="text-body text-foreground-300">
+                {pendingOnly && approvals.length > 0
+                  ? '새 버전을 검토 중인 HEAD 문서는 없습니다.'
+                  : '조건에 맞는 문서가 없습니다.'}
+              </p>
               <button
                 type="button"
                 onClick={resetFilters}

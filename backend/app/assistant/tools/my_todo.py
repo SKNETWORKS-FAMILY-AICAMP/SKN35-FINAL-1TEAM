@@ -222,9 +222,9 @@ async def my_todo(
             return ToolResult(text="승인권자(PM·PL)가 아니라 내가 승인할 요청이 없습니다.", empty=True)
         approvals = await doc_repo.list_pending_approval_requests(db, project_id, user)
         result = build_result(
-            intro=f"내가 승인할 요청은 {len(approvals)}건입니다.",
+            intro=f"이 프로젝트에서 내가 승인할 요청은 {len(approvals)}건입니다.",
             lines=_approval_lines(approvals, await next_numbers(db, approvals)), total=len(approvals),
-            empty_text="내가 승인할 요청이 없습니다.",
+            empty_text="이 프로젝트에서 내가 승인할 요청이 없습니다.",
         )
         # 목록이 곧 답이다. LLM이 고쳐 쓰면 버전·제출자가 빠진다
         result.final = not result.empty
@@ -241,18 +241,23 @@ async def my_todo(
                 types=(NotificationType.APPROVAL_REQUEST, NotificationType.APPROVAL_RESULT),
             )
             if unread_total:  # 화면의 미확인 알림 수와 맞춘다
-                return build_result(
-                    intro=f"확인하지 않은 알림은 {notification_total + unread_total}건입니다 "
+                result = build_result(
+                    intro=f"이 프로젝트에서 확인하지 않은 알림은 {notification_total + unread_total}건입니다 "
                           f"(응답할 변경 알림 {notification_total}건, 읽지 않은 승인 알림 {unread_total}건).",
                     lines=_notification_lines(notifications) + _unread_lines(unread),
                     total=notification_total + unread_total,
-                    empty_text="확인하지 않은 알림이 없습니다.",
+                    empty_text="이 프로젝트에서 확인하지 않은 알림이 없습니다.",
                 )
-        return build_result(
-            intro=f"응답하지 않은 변경 알림은 {notification_total}건입니다.",
+                # 알림 화면은 모든 프로젝트를 세므로 범위와 건수를 LLM이 줄이지 않게 그대로 답한다
+                result.final = True
+                return result
+        result = build_result(
+            intro=f"이 프로젝트에서 응답하지 않은 변경 알림은 {notification_total}건입니다.",
             lines=_notification_lines(notifications), total=notification_total,
-            empty_text="응답하지 않은 변경 알림이 없습니다.",
+            empty_text="이 프로젝트에서 응답하지 않은 변경 알림이 없습니다.",
         )
+        result.final = not result.empty
+        return result
 
     # 종류 없이 물으면: 승인할 요청 + 미응답 알림 + 최근 반려된 내 제출본 (다시 올려야 할 일) + 안 읽은 승인 결과
     approvals = await doc_repo.list_pending_approval_requests(db, project_id, user)  # PM·PL이 아니면 빈 목록
@@ -268,9 +273,9 @@ async def my_todo(
              + _unread_lines(unread))
     total = len(approvals) + notification_total + len(rejected) + unread_total
     result = build_result(
-        intro=f"확인이 필요한 일이 {total}건 있습니다.",
+        intro=f"이 프로젝트에서 확인이 필요한 일이 {total}건 있습니다.",
         lines=lines, total=total,
-        empty_text="응답하지 않은 변경 알림, 처리할 승인 요청, 최근 반려된 내 제출본, 읽지 않은 승인 결과가 없습니다.",
+        empty_text="이 프로젝트에는 응답하지 않은 변경 알림, 처리할 승인 요청, 최근 반려된 내 제출본, 읽지 않은 승인 결과가 없습니다.",
     )
     result.final = not result.empty  # 종류가 섞인 목록을 LLM이 줄여 쓰면 한 종류가 통째로 빠진다
     return result

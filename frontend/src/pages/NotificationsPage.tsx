@@ -13,6 +13,7 @@ import {
   type SentChange,
   type TeamCheck,
 } from '../api/notifications'
+import { projectNameOf } from '../api/project'
 import Badge, { type BadgeTone } from '../components/Badge'
 import Drawer from '../components/Drawer'
 import Page from '../components/Page'
@@ -104,7 +105,15 @@ function EmptyState({
 }
 
 // 보낸 변경 한 건의 팀별 확인 현황. 목록에서 줄을 누르면 오른쪽에서 열린다
-function SentDetailDrawer({ change, onClose }: { change: SentChange; onClose: () => void }) {
+function SentDetailDrawer({
+  change,
+  projectName,
+  onClose,
+}: {
+  change: SentChange
+  projectName: string
+  onClose: () => void
+}) {
   const answerable = change.targetTeams.filter((t) => t.state !== 'none')
   const doneCount = answerable.filter((t) => t.state === 'done').length
   return (
@@ -126,6 +135,7 @@ function SentDetailDrawer({ change, onClose }: { change: SentChange; onClose: ()
         <div className="flex items-center gap-2 text-small text-foreground-500">
           <span className="text-primary-300">{change.version}</span>
           <span>· {change.time} 승인</span>
+          {projectName && <span className="truncate">· {projectName}</span>}
         </div>
 
         {change.summary.length > 0 && (
@@ -171,7 +181,7 @@ function SentDetailDrawer({ change, onClose }: { change: SentChange; onClose: ()
 function NotificationsPage() {
   const queryClient = useQueryClient()
   const toast = useToast()
-  const { can } = useCurrentUser()
+  const { can, projects } = useCurrentUser()
   // 대시보드 "내가 보낸 변경 → 전체 보기"가 ?tab=sent 로 바로 연다
   const [params, setParams] = useSearchParams()
   const tab: Tab = params.get('tab') === 'sent' ? 'sent' : 'received'
@@ -296,6 +306,7 @@ function NotificationsPage() {
   return (
     <Page
       title="변경 알림"
+      meta="참여 중인 모든 프로젝트의 알림입니다."
       actions={<SegmentedTabs items={tabs} value={tab} onChange={setTab} label="알림 구분" />}
     >
       {tab === 'received' && (
@@ -349,6 +360,9 @@ function NotificationsPage() {
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-small">
                             <span className="text-foreground-400">
                               {NOTIFICATION_KIND_LABEL[n.kind]}
+                            </span>
+                            <span className="text-foreground-400">
+                              · {projectNameOf(projects, n.projectId) || '다른 프로젝트'}
                             </span>
                             <span className="text-foreground-600">· {n.time}</span>
                             {n.overdue && (
@@ -447,7 +461,9 @@ function NotificationsPage() {
                               </span>
                             </span>
                             <span className="mt-0.5 block truncate text-small text-foreground-500">
-                              {change.summary[0]}
+                              {[projectNameOf(projects, change.projectId), change.summary[0]]
+                                .filter(Boolean)
+                                .join(' · ')}
                             </span>
                           </span>
                           <span className="flex items-center gap-3">
@@ -489,7 +505,13 @@ function NotificationsPage() {
         </>
       )}
 
-      {openChange && <SentDetailDrawer change={openChange} onClose={() => setOpenChange(null)} />}
+      {openChange && (
+        <SentDetailDrawer
+          change={openChange}
+          projectName={projectNameOf(projects, openChange.projectId)}
+          onClose={() => setOpenChange(null)}
+        />
+      )}
 
       <Toast message={toast.message} textSize="text-small" />
     </Page>

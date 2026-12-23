@@ -225,6 +225,7 @@ async def test_my_todo_counts_unread_approval_result_like_the_screen(database):
     _result_notification(session, 14, 2, 50)  # 다른 사람
     asked = await call(database, "my_todo", QA_PL, 2, todo_kind="notifications", question="내가 아직 확인 안 한 거 있어?")
     assert "확인하지 않은 알림은 2건입니다 (응답할 변경 알림 1건, 읽지 않은 승인 알림 1건)" in asked.text
+    assert asked.text.startswith("이 프로젝트에서") and asked.final  # 범위·건수를 LLM이 고쳐 쓰지 않는다
     assert "문서 승인 결과 알림 안 읽음: 01_요구사항정의서.xlsx" in asked.text
     assert [item["kind"] for item in asked.items] == ["change_notification", "unread_notification"]
     # 분류기가 "변경 알림"으로 풀어 써도 입력한 말로 판단한다
@@ -233,7 +234,7 @@ async def test_my_todo_counts_unread_approval_result_like_the_screen(database):
     assert len(rewritten.items) == 2
     # 응답할 변경 알림만 물으면 섞지 않는다
     change = await call(database, "my_todo", QA_PL, 2, todo_kind="notifications", question="응답 안 한 변경 알림 보여줘")
-    assert change.text.startswith("응답하지 않은 변경 알림은 1건입니다.") and len(change.items) == 1
+    assert change.text.startswith("이 프로젝트에서 응답하지 않은 변경 알림은 1건입니다.") and len(change.items) == 1
     todo = await call(database, "my_todo", QA_PL, 2, question="내 할 일")
     assert "3건" in todo.text and todo.items[-1]["kind"] == "unread_notification"
     assert todo.final

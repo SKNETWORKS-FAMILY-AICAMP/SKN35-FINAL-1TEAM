@@ -131,6 +131,11 @@ function toPendingApproval(row: PendingApprovalResponse): PendingApproval {
   }
 }
 
+// 알림처럼 여러 프로젝트가 섞인 목록에 붙일 이름. 내 프로젝트 목록에 없으면 빈 값
+export function projectNameOf(projects: Project[], projectId: number) {
+  return projects.find((p) => p.project_id === projectId)?.name ?? ''
+}
+
 function isProject(value: unknown): value is Project {
   return isRecord(value) && typeof value.project_id === 'number' && typeof value.name === 'string' &&
     (value.status === 'START' || value.status === 'END') && typeof value.created_at === 'string' &&

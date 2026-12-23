@@ -254,7 +254,7 @@ async def find_head(
     approved = await queries.head_approved_at(db, [row[1].version_id for row in rows])
     single = len(rows) == 1
     lines = []
-    for document, version, team_name, owner, pending in rows:
+    for document, version, team_name, owner, pending, *_ in rows:
         decided = approved.get(version.version_id)
         reflected = f"승인 반영 {format_kst(decided)}" if decided else f"등록 {format_kst(version.created_at)}"
         sentence = (

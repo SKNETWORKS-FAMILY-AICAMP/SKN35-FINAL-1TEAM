@@ -306,6 +306,7 @@ async def list_sent_changes(
         teams = team_statuses[approval.approval_id]
         result.append(
             SentChangeResponse(
+                project_id=targets.project_id,
                 approval_id=approval.approval_id,
                 document_id=version.document_id,
                 version_id=version.version_id,

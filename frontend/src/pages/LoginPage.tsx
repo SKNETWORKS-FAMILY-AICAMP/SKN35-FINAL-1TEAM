@@ -83,7 +83,8 @@ function LoginPage() {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
 
-  const redirectTo = (location.state as { from?: string } | null)?.from ?? '/dashboard'
+  const state = location.state as { from?: string; expired?: boolean } | null
+  const redirectTo = state?.from ?? '/dashboard'
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
@@ -221,6 +222,16 @@ function LoginPage() {
                   className={inputClass}
                 />
               </label>
+              {state?.expired && !error && (
+                <p
+                  role="status"
+                  className="flex items-start gap-1.5 rounded-md border border-amber-400/30 bg-amber-400/10 px-2.5 py-2 text-caption leading-relaxed text-amber-200"
+                >
+                  <i className="ri-time-line mt-0.5 text-body" />
+                  로그인이 만료되었거나 다른 곳에서 로그인해 종료되었습니다. 다시 로그인하면 보던
+                  화면으로 돌아갑니다.
+                </p>
+              )}
               {error && (
                 <p className="flex items-center gap-1.5 rounded-md border border-red-400/30 bg-red-400/10 px-2.5 py-2 text-caption text-red-200">
                   <i className="ri-error-warning-line text-body" /> {error}

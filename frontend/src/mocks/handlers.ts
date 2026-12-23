@@ -1050,6 +1050,7 @@ export const implementedHandlers = [
     const head = doc?.headVersionId === Number(params.versionId) ? doc : undefined
     return HttpResponse.json({
       version_id: Number(params.versionId),
+      project_id: 1,
       document_id: started?.documentId ?? doc?.documentId ?? Number(documentReview.id),
       analysis_version_id: documentReview.analysisId,
       name: started?.fileName ?? pending?.name ?? doc?.name ?? documentReview.name,
