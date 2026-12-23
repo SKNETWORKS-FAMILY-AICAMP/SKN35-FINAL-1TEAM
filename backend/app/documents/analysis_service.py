@@ -3,7 +3,7 @@
 import json
 import secrets
 import time
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from redis.exceptions import RedisError, WatchError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -71,6 +71,11 @@ async def _head_source(
     }
 
 
+def _utc_date(moment: datetime) -> date:
+    """DB 시각 → UTC 날짜. 시간대가 없는 값(SQLite)은 UTC로 본다 (worker/past_decisions.to_candidates와 같은 규칙)."""
+    return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).astimezone(UTC).date()
+
+
 async def _impact_input(
     db: AsyncSession,
     *,
@@ -81,9 +86,22 @@ async def _impact_input(
     team_private: bool,
     company_id: int,
 ) -> dict:
-    """영향 팀 판정 재료 (워커 app/worker/tasks/impact.py가 DB 없이 쓴다). 팀 정보와 팀 소유 HEAD 문서."""
+    """영향 팀 판정 재료 (워커 app/worker/tasks/impact.py가 DB 없이 쓴다). 팀 정보, 팀 소유 HEAD 문서, 알림 이력(4-6)."""
     teams = await project_repo.get_project_teams(db, project_id)
     versions = await doc_repo.list_team_head_versions(db, project_id)
+    today = datetime.now(UTC).date()
+    alert_history = [
+        {
+            "document": version.name,
+            "rows": version.analysis_changes,
+            "days_ago": days_ago,
+            "alerted": alerted,
+            "owner_team_id": version.project_team_id,
+        }
+        for version, approval, alerted in await doc_repo.list_alert_history(db, project_id)
+        # 오늘 승인된 것은 뺀다: 같은 날은 순서를 몰라 못 본 것으로 본다 (테스트계획 5단계 4-6, 실험과 같은 규칙)
+        if version.analysis_changes and (days_ago := (today - _utc_date(approval.decided_at)).days) > 0
+    ]
     return {
         "document_name": document_name,
         "owner_team_id": owner_team_id,
@@ -108,6 +126,8 @@ async def _impact_input(
             for version in versions
             if version.document_id != document_id  # 바뀌는 문서 자신은 뺀다
         ],
+        # 형식은 worker/judge_materials.py 머리말. 판정 워커는 이게 비어 있으면 알림 이력 재료를 끈다 (해시 0c2edc66)
+        "alert_history": alert_history,
     }
 
 

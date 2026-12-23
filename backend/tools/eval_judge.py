@@ -63,6 +63,11 @@
              실제 변경은 요청일 순(같은 날은 못 본 것으로), 시나리오(기존·보강)는 번호 순(한 칸 = 1일로 계산, 실제 시간 아님).
              고르기는 운영과 같다: 바뀐 행과 기록 문장의 임베딩 유사도 × 시간 가중치, 팀마다 상위 5개 (pick_past_decisions).
              고른 기록은 결과 폴더의 past.jsonl에 남는다
+
+모델 비교 ⑥ Luna Decisions (--decisions, 모델은 gpt-6-luna만)
+    같은 프롬프트(developer 메시지)·같은 문제지를 POST /v1/decisions로 보내고, 팀마다 predicate 질문 하나를 묻는다.
+    확률 ≥ DECISION_THRESHOLD(0.5)면 영향 있음. 이유 글이 없어서 reason 칸에 확률(p=…)을 남긴다 (기준값을 바꿔 다시 셀 때 쓴다).
+    조각 나누기·빠진 팀 재요청·대체 판정은 judge()를 그대로 거친다 (Decisions 답을 판정 양식으로 바꾸는 어댑터)
     --hierarchy      4-7 문서 상하위 관계
     재료를 만드는 규칙은 운영과 같은 함수(app/intelligence/judge/materials.py)다. 운영 스위치는 materials.ENABLED
 
@@ -89,6 +94,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import openpyxl
@@ -121,6 +127,7 @@ from app.intelligence.judge.materials import (
     schedule_paragraphs,
 )
 from app.intelligence.judge.outline import outline
+from app.intelligence.judge.schemas import Evidence, JudgeOutput, TeamJudgment
 from app.intelligence.judge.split import Plan, judge_plan, plan_chunks
 from app.intelligence.prompts.judge import PROMPT_VERSION
 from app.pipeline.analyze import (
@@ -1050,6 +1057,51 @@ def check_targets(problems: list[tuple[Scenario, dict]], excluded: set[str]) -> 
         raise DataError(f"대상 불일치 {len(problems_found)}건:\n  " + "\n  ".join(problems_found))
 
 
+DECISION_THRESHOLD = 0.5   # 참일 확률이 더 높으면 영향 있음. A·B로 고른 값이 아니다 (모델 비교 ⑥ 주 기준)
+# 판정 양식(schemas.TeamJudgment.affected)의 정의 문장을 그대로 질문으로 쓴다
+DECISION_QUESTION = ("문제지 teams에서 team_id {team_id}({name}) 팀만 본다. 이 변경 때문에 이 팀이 자기 산출물이나 코드를 "
+                     "고쳐야 하는가? 위 판정 기준과 확신도·판정 규칙을 그대로 따른다.")
+
+
+def decision_confidence(p: float) -> str:
+    """확률 → 확신도 (표시용. 채점은 affected만 쓴다)."""
+    margin = abs(p - 0.5)
+    return "높음" if margin >= 0.3 else "중간" if margin >= 0.15 else "낮음"
+
+
+class DecisionsClient:
+    """judge()가 부르는 client.responses.parse(...)를 Luna Decisions(POST /v1/decisions) 호출로 바꾼다.
+
+    instructions → developer 메시지, input(문제지 JSON) → user 메시지, 문제지의 팀마다 predicate 질문 하나.
+    답은 판정 양식(JudgeOutput)으로 바꾼다: 확률 ≥ DECISION_THRESHOLD면 영향 있음, 이유 칸에는 확률. 거절한 팀은 빼서
+    judge()가 빠진 팀으로 다시 묻고, 그래도 없으면 '있음·낮음'으로 채우게 한다. 추론 강도는 Decisions에 칸이 없다.
+    """
+
+    def __init__(self, client) -> None:
+        self.client = client
+        self.responses = SimpleNamespace(parse=self.parse)
+
+    def parse(self, *, model: str, instructions: str, input: str, text_format=None, **_):
+        teams = json.loads(input)["teams"]
+        decision = self.client.decisions.create(
+            model=model,
+            input=[{"role": "developer", "content": instructions}, {"role": "user", "content": input}],
+            questions=[{"type": "predicate", "name": str(t["team_id"]),
+                        "instructions": DECISION_QUESTION.format(team_id=t["team_id"], name=t["name"])} for t in teams],
+        )
+        judged = []
+        for answer in decision.answers:
+            if answer.type != "predicate":   # refusal: 빠진 팀으로 둔다
+                continue
+            p = float(answer.probability)
+            judged.append(TeamJudgment(
+                team_id=int(answer.name), evidence=Evidence(change_nos=[], shared_entities=[], reference_path=[]),
+                reason=f"p={p:.4f}", affected=p >= DECISION_THRESHOLD, confidence=decision_confidence(p)))
+        usage = decision.usage
+        return SimpleNamespace(output_parsed=JudgeOutput(teams=judged), usage=SimpleNamespace(
+            input_tokens=usage.input_tokens if usage else 0, output_tokens=usage.output_tokens if usage else 0))
+
+
 def judge_once(
     plan: Plan, teams: dict[int, Team], client, model: str, effort: str, materials: Materials = OFF,
 ) -> dict:
@@ -1057,7 +1109,8 @@ def judge_once(
     materials: 문제지를 만들 때 켠 새 재료 (프롬프트에 그 칸을 읽는 문장이 붙는다)."""
     started = time.perf_counter()
     try:
-        result = judge_plan(plan, client=with_reasoning(client, model, effort), model=model, materials=materials)
+        llm = client if isinstance(client, DecisionsClient) else with_reasoning(client, model, effort)
+        result = judge_plan(plan, client=llm, model=model, materials=materials)
     except Exception as exc:  # noqa: BLE001 — LLM이 답을 못 했으니 채점하지 않고 실패로만 남긴다 (summary의 failed)
         return {"status": API_ERROR, "error": f"{type(exc).__name__}: {exc}"[:300],
                 "latency_ms": round((time.perf_counter() - started) * 1000)}
@@ -1241,6 +1294,8 @@ def main() -> int:
                     help="프롬프트 조정 ①②③ 판정 기준 문장 (④·⑤는 --alert-history·--hierarchy를 켜면 붙음)")
     ap.add_argument("--past-from", nargs="+", type=Path, default=None, metavar="RUN",
                     help="재료 7 과거 기록: 기록 없이 돌린 결과 폴더(eval_runs/…)에서 기록을 만든다 (14장). --signals related 필요")
+    ap.add_argument("--decisions", action="store_true",
+                    help="모델 비교 ⑥: Luna Decisions API(POST /v1/decisions)로 판정 (--model gpt-6-luna만, 추론 강도 없음)")
     ap.add_argument("--label", default="", help="결과 폴더 이름에 붙일 말")
     args = ap.parse_args()
     materials = Materials(keyword=args.keyword, context=args.context, schedule=args.schedule,
@@ -1248,6 +1303,8 @@ def main() -> int:
                           **{f"rule_{name}": True for name in args.rule})
     if args.keyword and RELATED not in args.signals:
         ap.error("--keyword는 유사 문단 재료라 --signals related와 같이 씁니다")
+    if args.decisions and args.model != "gpt-6-luna":
+        ap.error("--decisions는 gpt-6-luna만 지원합니다 (--model gpt-6-luna)")
     if args.past_from and RELATED not in args.signals:
         ap.error("--past-from은 기록 문장 유사도에 임베딩을 쓰므로 --signals related와 같이 씁니다")
     if args.alert_history and REAL not in args.sets:
@@ -1357,6 +1414,8 @@ def main() -> int:
         if client is None:
             print("OPENAI_API_KEY가 없습니다. --dry-run만 할 수 있습니다.", file=sys.stderr)
             return 2
+        if args.decisions:
+            client, args.effort = DecisionsClient(client), "decisions"
 
         def predict(s: Scenario, p: dict, t: dict[int, Team]) -> dict:
             return judge_once(plans[s.id], t, client, model, args.effort, materials)
@@ -1434,7 +1493,9 @@ def main() -> int:
         "gold_diff": args.gold_diff, "signals": list(signals), "min_similarity": args.min_similarity,
         # 5단계 새 재료 (켠 것만). 재료마다 프롬프트 해시가 다르다 (재료 해석 문장)
         "materials": list(materials.names()),
-        "past_from": [p.name for p in args.past_from] if args.past_from else None,   # 재료 7 과거 기록 (14장)
+        "past_from": [p.name for p in args.past_from] if args.past_from else None,
+        # 모델 비교 ⑥ Luna Decisions: 질문 문장·기준값 (prompt_hash는 developer 메시지 = 같은 프롬프트)
+        "decisions": {"question": DECISION_QUESTION, "threshold": DECISION_THRESHOLD} if args.decisions else None,   # 재료 7 과거 기록 (14장)
         "chunk_tokens": split.CHUNK_TOKENS, "per_team": related_paragraphs.PER_TEAM, "per_query": related_paragraphs.PER_QUERY, "text_chars": "전체" if related_paragraphs.TEXT_CHARS == sys.maxsize else related_paragraphs.TEXT_CHARS,
         "signal_report": report, "repeat": args.repeat, "sets": args.sets, "scenarios": len(problems),
         "input_errors": input_errors,

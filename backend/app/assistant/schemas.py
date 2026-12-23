@@ -47,8 +47,9 @@ class AnswerSource(BaseModel):
     doc: str
     version: str
     section: str
-    # 최신본 조회 출처에만 있다. 화면이 문서 화면(/documents/{document_id}) 링크를 띄울 때 쓴다 (없으면 링크 없음)
+    # 화면의 문서·버전 상세 링크에 사용한다.
     document_id: int | None = None
+    version_id: int | None = None
 
 
 class AssistantAnswer(BaseModel):

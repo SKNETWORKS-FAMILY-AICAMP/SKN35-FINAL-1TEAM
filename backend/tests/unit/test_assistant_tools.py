@@ -200,7 +200,7 @@ async def test_my_todo_lists_unanswered_live_notifications_and_pending_approvals
     assert kinds == ["approval_request", "change_notification"]
     assert result.items[1]["version_id"] == 2 and result.items[1]["reminded"] is True  # 삭제된 문서 알림은 빠짐
     assert "안 읽음" in result.items[1]["상태"] and "2일이 지나 리마인드됨" in result.items[1]["상태"]
-    assert result.sources[1] == {"doc": "01_요구사항정의서.xlsx", "version": "v2", "section": "변경 알림 · 리마인드"}
+    assert result.sources[1] == {"doc": "01_요구사항정의서.xlsx", "version": "v2", "section": "변경 알림 · 리마인드", "version_id": 2}
 
 
 @pytest.mark.asyncio
@@ -426,6 +426,8 @@ def test_name_stem_and_mentions():
     from app.assistant.tools.find_head import asks_for_list, mentions_loosely
     assert mentions_loosely("데이터 이행 정책서 최신본 줘", "11_데이터이행_보관정책서.docx")
     assert asks_for_list("최신본 목록 보여줘") and not asks_for_list("결제 승인 API 명세 최신본")
+    # LLM을 쓰지 못할 때의 보조 규칙: "목록"이라는 말 없이도 목록 요청으로 본다
+    assert asks_for_list("지금 올라와있는 문서들 알려줘") and asks_for_list("최신 HEAD 문서들 알려달라고")
 
 
 def test_named_document():
@@ -476,6 +478,25 @@ async def test_find_head_other_teams_private_document_is_refused_without_list(da
     assert result.empty and result.items == []
     assert result.text == "요청한 문서는 다른 팀의 팀 내부 문서라 볼 수 없어요. 필요하면 소유 팀(개발)에 요청하세요."
     assert "개발 메모" not in result.text  # 문서 이름은 답에 넣지 않는다
+
+
+@pytest.mark.asyncio
+async def test_find_head_without_any_visible_head_says_so(database, monkeypatch):
+    import importlib
+    module = importlib.import_module("app.assistant.tools.find_head")  # 패키지의 find_head는 함수라 모듈을 직접 가져온다
+
+    async def no_heads(*_):
+        return []
+    monkeypatch.setattr(module.doc_repo, "list_head_documents", no_heads)
+    # 분류가 후보를 찾지 못해도([]) 문서 이름을 다시 묻지 않고, 볼 수 있는 HEAD가 없다고 답한다
+    result = await call(database, "find_head", QA_PL, 2, question="지금 올라와있는 문서들 알려줘", document_candidates=[])
+    assert result.empty and result.text == module.EMPTY_PROJECT
+
+
+@pytest.mark.asyncio
+async def test_find_head_list_all_returns_every_visible_head(database):
+    result = await call(database, "find_head", QA_PL, 2, question="지금 올라와있는 문서들 알려줘", list_all=True)
+    assert {item["document"] for item in result.items} == {"01_요구사항정의서.xlsx", "QA 테스트 케이스.xlsx"}
 
 
 @pytest.mark.asyncio
@@ -987,9 +1008,11 @@ async def test_reflection_finds_old_value_and_respects_access(database):
     session.flush()
     qa = await call(database, "reflection", QA, 2, document_name="요구사항정의서")
     assert [source["section"] for source in qa.sources] == ["TC-016"] and qa.final
+    assert qa.sources[0]["version_id"] == 6
     assert "TC-099" not in qa.text and "볼 수 없는 팀 내부 문서 1개" in qa.text and "승인 대기 중" in qa.text
     dev = await call(database, "reflection", DEV, 1, document_name="요구사항정의서", team="mine")
     assert [source["section"] for source in dev.sources] == ["TC-099"]
+    assert dev.sources[0]["version_id"] == 3
     nothing = await call(database, "reflection", QA, 2, topic_terms=["회의실"])
     assert nothing.empty and "찾지 못해" in nothing.text
 

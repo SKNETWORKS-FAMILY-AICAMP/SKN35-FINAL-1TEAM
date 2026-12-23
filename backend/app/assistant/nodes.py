@@ -505,8 +505,10 @@ async def db_tools(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
                     args.document_candidates = await head_candidates(
                         user, context.project_id, args.topic_terms
                     )
-                elif not match_names(args.question, visible) and not asks_for_list(
-                    args.question
+                elif (
+                    not args.list_all
+                    and not match_names(args.question, visible)
+                    and not asks_for_list(args.question)
                 ):
                     # 이름도 주제어도 없지만 특정 문서를 찾는 질문 ("결제 승인 API 명세 최신본"): 질문으로 검색한다
                     args.document_candidates = await head_candidates(

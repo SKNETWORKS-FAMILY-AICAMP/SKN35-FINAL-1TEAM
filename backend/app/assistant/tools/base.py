@@ -44,6 +44,8 @@ class ToolArgs(BaseModel):
     todo_kind: Literal["submissions", "approvals", "notifications", "responded"] | None = None
     # 변경 내용과 영향을 함께 묻는 질문 (route_intent가 채운다). 영향 도구가 대상이 아닌 변경의 내용도 답한다
     with_changes: bool = False
+    # 최신본 조회가 문서 하나가 아니라 볼 수 있는 HEAD 전체 목록을 달라는 질문 (분류 LLM이 채운다)
+    list_all: bool = False
     # 아래 둘은 LLM이 아니라 db_tools 노드가 채운다 (최신본 조회)
     # 문서 이름 대신 내용으로 문서를 가리킬 때 검색으로 찾은 후보 문서 이름 (점수 순). []면 찾지 못함
     document_candidates: list[str] | None = None
@@ -306,7 +308,8 @@ def build_result(
         body.append(f"외 {total - len(shown)}건이 더 있습니다.")
     return ToolResult(
         items=[item for _, _, item in shown],
-        sources=[source for _, source, _ in shown],
+        sources=[{**source, **({"version_id": item["version_id"]} if item.get("version_id") is not None else {})}
+                 for _, source, item in shown],
         text="\n".join([*([lead] if lead else []), intro, *body]),
         lead=lead,
     )

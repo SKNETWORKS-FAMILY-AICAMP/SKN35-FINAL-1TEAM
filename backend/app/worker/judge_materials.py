@@ -10,7 +10,7 @@ judge/materials.ENABLED에서 켠 재료만 만든다. 모두 꺼져 있으면(�
     4-6 알림 이력         impact_input.alert_history (백엔드가 넣어 줄 칸, 아래). 없으면 빈 값
     4-7 문서 상하위 관계   참조 그래프 (worker/reference_signals.followed_signals)
 
-impact_input.alert_history (4-6, 백엔드 담당이 채울 형식. 아직 넣지 않으므로 켜도 빈 값이다)
+impact_input.alert_history (4-6, documents/analysis_service._impact_input이 채운다. 비면 impact가 재료를 끈다)
     [{"document": 문서 이름, "rows": 그때 변경 행(분석 결과 changes와 같은 열), "days_ago": 며칠 전,
       "alerted": {"팀 ID": 알림을 받았는지(사람이 확정한 값, version_team_impact.final_affected)},
       "owner_team_id": 그 문서의 소유 팀 ID(그 결정을 직접 반영한 팀, 판정 대상이 아니라 alerted에 없다)}]

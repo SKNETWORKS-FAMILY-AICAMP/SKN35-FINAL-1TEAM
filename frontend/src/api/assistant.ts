@@ -4,6 +4,8 @@ export interface AnswerSource {
   doc: string
   version: string
   section: string
+  document_id?: number | null
+  version_id?: number | null
 }
 
 export interface AssistantAnswer {
@@ -26,7 +28,9 @@ export interface AskAssistantRequest {
 }
 
 export function isAnswerSource(value: unknown): value is AnswerSource {
-  return isRecord(value) && typeof value.doc === 'string' && typeof value.version === 'string' && typeof value.section === 'string'
+  return isRecord(value) && typeof value.doc === 'string' && typeof value.version === 'string' && typeof value.section === 'string' &&
+    (value.document_id == null || (typeof value.document_id === 'number' && Number.isSafeInteger(value.document_id) && value.document_id > 0)) &&
+    (value.version_id == null || (typeof value.version_id === 'number' && Number.isSafeInteger(value.version_id) && value.version_id > 0))
 }
 
 function validateAnswer(value: unknown): AssistantAnswer {

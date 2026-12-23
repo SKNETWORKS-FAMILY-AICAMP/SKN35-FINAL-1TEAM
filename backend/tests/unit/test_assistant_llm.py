@@ -137,7 +137,7 @@ async def test_decide_route_maps_choices(decisions_on):
     call = client.calls[0]
     assert call["model"] == llm.DECISION_MODEL and call["questions"] == llm.DECISION_QUESTIONS
     assert json.loads(call["input"][1]["content"]) == {"question": "지난주 내 할 일 뭐 있어?", "documents": ["요구사항정의서"]}
-    assert [q["name"] for q in call["questions"]] == ["intent", "period", "team", "compound", "topic"]  # 문서 이름은 묻지 않는다
+    assert [q["name"] for q in call["questions"]] == ["intent", "period", "team", "compound", "topic", "list_all"]  # 문서 이름은 묻지 않는다
 
 
 @pytest.mark.asyncio
@@ -168,6 +168,26 @@ async def test_decide_route_keeps_topic_free_or_doc_questions(decisions_on):
     low = SimpleNamespace(type="predicate", name="topic", probability=0.1)
     output = await llm.decide_route("최신본 목록", [], client=FakeDecisions([choice("intent", "find_head"), low]))
     assert output.intent == "find_head" and output.topic_terms is None
+
+
+@pytest.mark.asyncio
+async def test_decide_route_marks_head_list_request(decisions_on):
+    def predicate(probability):
+        return SimpleNamespace(type="predicate", name="list_all", probability=probability)
+    listed = await llm.decide_route("지금 올라와있는 문서들 알려줘", [],
+                                    client=FakeDecisions([choice("intent", "find_head"), predicate(0.9)]))
+    assert listed.intent == "find_head" and listed.list_all is True
+    one = await llm.decide_route("화면설계서 최신본 줘", [], client=FakeDecisions([choice("intent", "find_head"), predicate(0.1)]))
+    assert one.list_all is None
+    # 목록 요청은 최신본 조회에서만 쓴다
+    other = await llm.decide_route("배송비 얼마야?", [], client=FakeDecisions([choice("intent", "doc_qa"), predicate(0.9)]))
+    assert other.list_all is None
+
+
+def test_validate_route_keeps_list_all_only_for_find_head():
+    assert validate_route(route(intent="find_head", list_all=True), []).list_all is True
+    assert validate_route(route(intent="find_head", list_all=False), []).list_all is None
+    assert validate_route(route(intent="doc_qa", list_all=True), []).list_all is None
 
 
 def test_validate_route_cleans_topic_terms():

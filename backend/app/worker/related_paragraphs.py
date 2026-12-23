@@ -10,7 +10,7 @@
 - 실패해도 판정은 그대로 한다 (재료가 하나 없을 뿐이다). 이유는 판정 기록(log)에 남긴다.
 - 청크가 아직 없는 문서(임베딩 대기)는 검색되지 않는다. 그 팀은 지금처럼 목차·ID로만 판정된다.
 
-키워드 섞기 (5단계 4-2ⓐ, judge/materials.ENABLED.keyword로 켜고 끈다. 기본 꺼짐)
+키워드 섞기 (5단계 4-2ⓐ, judge/materials.ENABLED.keyword로 켜고 끈다. 운영은 켬 = v_final)
 - 켜면 질문 원문(query_text)을 같이 넘겨 search_chunks가 벡터 + 키워드(BM25) 순위를 합친다(가중 RRF).
 - 문턱 규칙 (26.12.18 결정): 문턱은 유지하고 키워드는 예외. 합친 점수는 0.005~0.016 같은 작은 값이라 유사도 문턱을 걸 수 없다.
   그래서 벡터 유사도가 MIN_SIMILARITY 이상인 문단, 그리고 키워드 후보에 걸린 문단(유사도가 낮아도)을 넣는다.
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 import threading
 import time
 from collections.abc import Iterable, Mapping, Sequence
@@ -41,13 +42,13 @@ logger = logging.getLogger(__name__)
 
 MAX_QUERIES = 20  # 검색에 쓰는 바뀐 행 수 (앞에서부터). 행마다 팀 수만큼 검색한다
 QUERY_CHARS = 300  # 질문 한 개 길이
-PER_QUERY = 3  # 행·팀마다 가져오는 후보 수
-PER_TEAM = 3  # 팀마다 판정에 넣는 문단 수
+PER_QUERY = 5  # 행·팀마다 가져오는 후보 수 (v_final 5단계 ⑧. v_base는 3)
+PER_TEAM = 5  # 팀마다 판정에 넣는 문단 수 (v_final 5단계 ⑧. v_base는 3)
 # 이보다 낮으면 관련 없다고 본다. 12/13 측정 (주문결제 인터페이스정의서 대상): 결제 변경 → IF-009 결제 승인 0.43~0.45,
 # 무관한 회원가입 변경 → 0.33~0.35. 둘 사이에 둔다. 판정 평가 스크립트로 다시 맞춘다
 # 실험에서는 이 파일을 고치지 않고 eval_judge.py --min-similarity로 바꿔 본다. 최종값은 LLM 판정 결과(G2)로 A·B에서 정해 여기에 확정한다
 MIN_SIMILARITY = 0.40
-TEXT_CHARS = 400  # 문단 한 개 길이 (판정 입력이 길어지지 않게)
+TEXT_CHARS = sys.maxsize  # 문단 한 개 길이 = 청크 전체 (v_final 4-1. v_base는 400자, 근거 값이 잘렸다)
 
 # 판정 워커는 스레드 4개로 돈다. 모델을 동시에 두 번 올리거나 같은 모델로 동시에 인코딩하지 않게 잠근다
 _MODEL_LOCK = threading.Lock()

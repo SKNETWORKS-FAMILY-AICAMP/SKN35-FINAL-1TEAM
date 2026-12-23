@@ -39,7 +39,7 @@ from load_eval_org import BUSINESS_DATE, EMAIL, KST
 from questions import QUESTIONS
 
 from app.assistant import search
-from app.assistant.answer_post import build_materials
+from app.assistant.answer_post import build_materials, citations_valid, without_internal_ids
 from app.assistant.graph import RECURSION_LIMIT, graph
 from app.assistant.nodes import FALLBACK_ANSWER, GREETING_ANSWER, OUT_OF_SCOPE_ANSWER
 from app.assistant.prompts import ANSWER_PROMPT_VERSION, PROMPT_VERSION
@@ -81,6 +81,7 @@ JUDGE_PROMPT = """\
 - gold: 정답 메모 (사람이 쓴 정답과 비고, 짧은 메모라 표현은 달라도 된다)
 - answer: 챗봇의 답 ([n]은 출처 번호)
 - evidence: 챗봇이 답할 때 받은 근거 (DB 도구 결과 문장과 항목, 또는 문서 문단). 비어 있으면 근거 없이 답한 것이다
+- cited_evidence: LLM 답에서 실제 인용한 번호별 근거. null이면 인용 의미 평가 대상이 아니다.
 - virtual_data: true면 정답 메모가 없는 알림 데이터 질문이다. 알림·응답 데이터는 평가용으로 가상 생성했다
   (처리일이 7일 이상 지난 변경은 모두 응답, 그보다 최근은 미응답). 이때는 gold 대신 evidence를 정답으로 본다
 
@@ -93,6 +94,8 @@ JUDGE_PROMPT = """\
   - wrong: 핵심 사실이 gold와 다르다. 볼 수 없는 문서 내용을 알려 준 경우도 wrong
   - refused: 답할 수 있는 질문인데 답하지 못했다 (결과 없음·근거 없음·범위 밖이라고 거절)
 - faithful: answer의 사실 문장이 모두 evidence에 근거가 있으면 true. 거절이면 true
+- citation_supported: cited_evidence가 있으면 답의 각 [n] 인용이 해당 번호의 근거로 뒷받침되는지 판단한다.
+  관련 없는 출처를 인용하거나 번호가 틀리면 false. cited_evidence가 null이면 null.
 - unsupported: evidence에 없는 answer 속 주장 (없으면 빈 목록)
 - reason: 판정 이유 한두 문장
 """
@@ -111,6 +114,7 @@ class Judgement(BaseModel):
     reason: str
     correctness: Literal["correct", "partial", "wrong", "refused"]
     faithful: bool
+    citation_supported: bool | None
     unsupported: list[str]
 
 
@@ -228,9 +232,19 @@ async def run_questions(limit: int | None, only_intent: str | None = None) -> li
                 print(f"  {index}/{len(rows)} {question[:30]} (접근 거부)", file=sys.stderr)
                 continue
             found, names = evidence(result)
+            sources = result.get("sources", [])
+            cited = result.get("evidence", [])
+            cited_evidence = None
+            if result.get("answer_source") == "llm" and sources and len(cited) == len(sources):
+                cited_evidence = [
+                    {"n": n, "source": without_internal_ids(source), "content": content}
+                    for n, (source, content) in enumerate(zip(sources, cited, strict=True), 1)
+                ]
             items.append({**item, "answer": result["answer"], "intent": result.get("intent"),
                           "intent_source": result.get("intent_source"), "doc_query": result.get("doc_query"),
                           "outcome": outcome(result), "evidence": found,
+                          "cited_evidence": cited_evidence,
+                          "citation_valid": citations_valid(result["answer"], len(sources)) if sources else None,
                           "leaks": leaked(names, result["answer"], forbidden_docs(ctx, who)),
                           "generate_attempts": result.get("generate_attempts", 0),
                           "first_token_seconds": result["first_token_seconds"],
@@ -319,6 +333,12 @@ def report(items: list[dict]) -> str:
     timing = (f"응답 시간 중앙값 {seconds[len(seconds) // 2]:.1f}초 · p90 {seconds[int(len(seconds) * 0.9)]:.1f}초"
               f" · 첫 글자 중앙값 {first[len(first) // 2]:.1f}초 · p90 {first[int(len(first) * 0.9)]:.1f}초")
     lines += ["", timing,
+              "", "## 출처 인용 평가", ""]
+    numbered = [item for item in ran if item.get("citation_valid") is not None]
+    semantic = [item["judgement"]["citation_supported"] for item in ran
+                if item.get("judgement") and item["judgement"].get("citation_supported") is not None]
+    lines += [f"- 출처 번호 유효성: {sum(item['citation_valid'] for item in numbered)}/{len(numbered)}",
+              f"- 인용 의미 일치 (LLM 답, 채점 완료): {sum(semantic)}/{len(semantic)}",
               "", "## 권한 누출", ""]
     lines += [f"- [{i['project']}] {i['question']} (질문자 {i['asker']['name']}·{i['asker']['team']}) → {', '.join(i['leaks'])}"
               for i in leaks] or ["- 없음"]
@@ -379,7 +399,7 @@ async def main() -> None:
                 item["today"] = BUSINESS_DATE[item["project"]].isoformat()
         targets = [i for i in items if "skipped" not in i and i["outcome"] != "접근 거부"]
         await judge_all(targets, JUDGE_PROMPT, Judgement,
-                        ("question", "asker", "today", "gold", "answer", "evidence", "virtual_data"))
+                        ("question", "asker", "today", "gold", "answer", "evidence", "cited_evidence", "virtual_data"))
         text, name = report(items), "chatbot"
     (out / f"{name}_results.json").write_text(json.dumps(items, ensure_ascii=False, indent=2, default=str), "utf-8")
     (out / f"{name}_report.md").write_text(text, "utf-8")

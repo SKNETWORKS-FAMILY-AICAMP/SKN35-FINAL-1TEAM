@@ -22,7 +22,8 @@ class Source(TypedDict):
     doc: str
     version: str
     section: str
-    document_id: NotRequired[int]  # 최신본 조회 출처만 (문서 화면 링크용)
+    document_id: NotRequired[int]  # 문서 화면 링크용
+    version_id: NotRequired[int]  # 인용한 버전 화면 링크용
 
 
 class ChatState(TypedDict, total=False):

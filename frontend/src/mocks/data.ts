@@ -770,7 +770,7 @@ export const assistantKnowledge: { keywords: string[]; answer: AssistantAnswer }
     keywords: ['무료배송', '배송 기준', '배송비', '무료 배송'],
     answer: {
       text: '7만 원입니다. 12월 1일 주문부터 적용됩니다.',
-      sources: [{ doc: '요구사항정의서', version: 'HEAD v2', section: 'FR-012' }],
+      sources: [{ doc: '요구사항정의서', version: 'HEAD v2', section: 'FR-012', document_id: 1, version_id: 10 }],
     },
   },
   {
@@ -778,8 +778,8 @@ export const assistantKnowledge: { keywords: string[]; answer: AssistantAnswer }
     answer: {
       text: '지난주에는 4개 문서가 승인되었습니다. ① 요구사항정의서 v1→v2: 무료배송 기준 5만 원 → 7만 원, ② UI 가이드 v3→v4: 장바구니 무료배송 배지 위치를 결제 버튼 위로 이동, ③ 배송비 계산 API 명세서 v1→v2: 도서산간 추가 배송비 3,000원 → 5,000원, ④ QA 테스트 케이스 v4→v5: 무료배송 경계값 4건 추가.',
       sources: [
-        { doc: '요구사항정의서', version: 'HEAD v2', section: '4. 주문·배송 정책' },
-        { doc: '배송비 계산 API 명세서', version: 'HEAD v2', section: '2. 배송비 계산' },
+        { doc: '요구사항정의서', version: 'HEAD v2', section: '4. 주문·배송 정책', document_id: 1 },
+        { doc: '배송비 계산 API 명세서', version: 'HEAD v2', section: '2. 배송비 계산', document_id: 3, version_id: 30 },
       ],
     },
   },
@@ -788,8 +788,8 @@ export const assistantKnowledge: { keywords: string[]; answer: AssistantAnswer }
     answer: {
       text: '이번 요구사항정의서 v2는 QA팀에 직접 영향이 있습니다. 69,999원과 70,000원 경계값 케이스를 다시 확인해야 하고, 12월 1일 이전 주문의 기존 기준 회귀 테스트도 필요합니다. 알림 대상에는 디자인&퍼블리싱, 주문·결제 개발, 공통기술·데이터, QA 4팀이 포함되었습니다.',
       sources: [
-        { doc: '요구사항정의서', version: '검토 중 v2', section: 'FR-012 · 적용 시점' },
-        { doc: 'QA 테스트 케이스', version: 'HEAD v5', section: '무료배송 경계값 4건' },
+        { doc: '요구사항정의서', version: '검토 중 v2', section: 'FR-012 · 적용 시점', document_id: 1 },
+        { doc: 'QA 테스트 케이스', version: 'HEAD v5', section: '무료배송 경계값 4건', document_id: 5, version_id: 50 },
       ],
     },
   },
@@ -810,7 +810,7 @@ export const assistantKnowledge: { keywords: string[]; answer: AssistantAnswer }
     keywords: ['최신본', '화면설계서', '장바구니', '최신'],
     answer: {
       text: '장바구니 화면설계서의 최신 HEAD 문서는 UI 가이드 v4입니다. 승인 2026.11.23 16:40, 공개 범위는 사내 공개이며, 무료배송 배지는 결제 버튼 위에 배치됩니다. 승인 대기 중인 v5 초안은 검색 대상이 아닙니다.',
-      sources: [{ doc: 'UI 가이드', version: 'HEAD v4', section: '장바구니 · 무료배송 배지' }],
+      sources: [{ doc: 'UI 가이드', version: 'HEAD v4', section: '장바구니 · 무료배송 배지', document_id: 2, version_id: 20 }],
     },
   },
 ]

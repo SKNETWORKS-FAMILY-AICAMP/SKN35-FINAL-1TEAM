@@ -19,6 +19,7 @@ from app.assistant.prompts import (
     DECIDE_CONTEXT,
     DECIDE_INTENT_CHOICES,
     DECIDE_INTENT_INSTRUCTIONS,
+    DECIDE_LIST_ALL_INSTRUCTIONS,
     DECIDE_NONE,
     DECIDE_PERIOD_CHOICES,
     DECIDE_PROMPT_VERSION,
@@ -71,6 +72,10 @@ class RouteOutput(BaseModel):
     hypothetical: bool = Field(
         default=False,
         description="아직 일어나지 않은 변경을 가정하고 영향(고칠 팀·알릴 사람)을 묻는 impact 질문이면 true",
+    )
+    list_all: bool | None = Field(
+        default=None,
+        description="find_head 질문이 문서 하나가 아니라 볼 수 있는 최신본 전체 목록을 달라면 true, 아니면 null",
     )
 
 
@@ -140,6 +145,8 @@ def validate_route(output: RouteOutput, documents: Iterable[str]) -> RouteOutput
             # 가정형은 영향 질문에서만 뜻이 있다
             "hypothetical": output.hypothetical and output.intent == "impact",
             "todo_kind": output.todo_kind if output.intent == "my_todo" else None,
+            # 목록 요청은 최신본 조회에서만 뜻이 있다. 거짓은 null로 둔다 (조회 조건에 넣지 않는다)
+            "list_all": True if output.list_all and output.intent == "find_head" else None,
         }
     )
     documents = list(documents)
@@ -232,7 +239,9 @@ DECISION_QUESTIONS = [
      "choices": _choices(DECIDE_TEAM_CHOICES)},
     {"name": "compound", "type": "predicate", "instructions": DECIDE_COMPOUND_INSTRUCTIONS},
     {"name": "topic", "type": "predicate", "instructions": DECIDE_TOPIC_INSTRUCTIONS},
+    {"name": "list_all", "type": "predicate", "instructions": DECIDE_LIST_ALL_INSTRUCTIONS},
 ]
+DECISION_LIST_ALL_PROBABILITY = 0.5  # 이 이상이면 최신본 전체 목록 요청으로 본다
 
 
 @traceable(
@@ -294,6 +303,9 @@ async def decide_route(question: str, documents: list[str], client=None) -> Rout
 
     if intent.choice == "find_head" and picked("period"):  # 최신본 조회는 기간을 쓰지 않는다
         return None
+    list_all = answers.get("list_all")
+    wants_list = (intent.choice == "find_head" and list_all is not None and list_all.type == "predicate"
+                  and list_all.probability >= DECISION_LIST_ALL_PROBABILITY)
 
     try:
         return RouteOutput(
@@ -302,6 +314,7 @@ async def decide_route(question: str, documents: list[str], client=None) -> Rout
             document_name=None,
             period=picked("period"),
             team=picked("team"),
+            list_all=True if wants_list else None,
         )
     except ValueError:  # 선택지 밖 값 (API가 지키지만 상태 값이 틀어지지 않게)
         return None
