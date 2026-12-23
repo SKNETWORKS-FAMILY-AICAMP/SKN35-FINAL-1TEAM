@@ -757,6 +757,17 @@ def test_stream_reports_error_event(client, tools, monkeypatch):
     assert events[-1][0] == "error" and "final" not in [name for name, _ in events]
 
 
+def test_ask_error_hides_internal_details(client, tools, monkeypatch):
+    async def broken(*args):
+        raise RuntimeError("DB 끊김")
+
+    monkeypatch.setitem(nodes.TOOLS, "change_history", broken)
+    response = TestClient(client.app, raise_server_exceptions=False).post(
+        "/assistant/ask", json={"question": "지난주에 바뀐 문서 알려 줘", "project_id": 1})
+    assert response.status_code == 500
+    assert "DB 끊김" not in response.text and "Traceback" not in response.text
+
+
 @pytest.mark.asyncio
 async def test_only_one_retry_by_default(member, tools, route):
     route["answers"] = [AnswerOutput(insufficient=True, answer="")] * 2
@@ -765,6 +776,17 @@ async def test_only_one_retry_by_default(member, tools, route):
     assert MAX_RETRIEVE == 2 and len(route["rewrite_calls"]) == 1
     assert tools["rewritten_searches"] == [False, True]
     assert result["answer"] == nodes.FALLBACK_ANSWER
+
+
+@pytest.mark.asyncio
+async def test_longest_path_ends_with_rule_answer_within_recursion_limit(member, tools, route, retry):
+    """근거 부족 → 재검색 → 검증 실패 2번. 상한을 넘으면 run()이 GraphRecursionError를 낸다."""
+    wrong = AnswerOutput(insufficient=False, answer="배송비는 5,000원이에요 [1]")
+    route["answers"] = [AnswerOutput(insufficient=True, answer=""), *[wrong] * MAX_GENERATE]
+    route["rewrites"] = ["배송비 기준 금액"]
+    result = await run("배송비 정책 알려줘")
+    assert len(tools["searches"]) == retry and len(route["answer_calls"]) == 1 + MAX_GENERATE
+    assert result["answer_source"] == "rule" and result["answer"].startswith("관련 문단입니다.")
 
 
 # ── 멀티턴 (앞 대화 → 독립 질문) ──
@@ -1609,18 +1631,33 @@ def test_asks_owner(question, expected):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("list_all", [True, None])
-async def test_find_head_list_request_skips_document_search(route, member, tools, monkeypatch, list_all):
+@pytest.mark.parametrize("list_all, question", [
+    (True, "프로젝트 산출물 최신본 정리해줘"), (None, "프로젝트 산출물 최신본 정리해줘"), (None, "결제 문서들 중 최신본 줘"),
+])
+async def test_find_head_list_request_skips_document_search(route, member, tools, monkeypatch, list_all, question):
     """분류 LLM이 최신본 전체 목록 요청(list_all)으로 보면 질문으로 후보 문서를 검색하지 않는다 (검색하면 일부만 남는다)."""
     async def list_head_documents(db, user, project_id):
         return [(None, SimpleNamespace(name="02_화면설계서.docx"), "기획팀", "담당", False)]
 
     monkeypatch.setattr(nodes.doc_repo, "list_head_documents", list_head_documents)
     tools["hits"] = [{**_hit(1, "SCR-001 메인 화면", score=1.0), "version_id": 1, "document_name": "02_화면설계서.docx"}]
-    question = "프로젝트 산출물 최신본 정리해줘"  # 보조 규칙의 목록 말이 없는 표현
     route["output"] = RouteOutput(standalone_question=question, intent="find_head", document_name=None,
                                   period=None, team=None, list_all=list_all)
     await run(question)
     intent, _, args = tools["calls"][0]
     assert intent == "find_head" and args.list_all is bool(list_all)
     assert args.document_candidates is None if list_all else args.document_candidates == ["02_화면설계서.docx"]
+
+
+@pytest.mark.parametrize("answer, evidence", [
+    ("SFR-01", "SFR-012"), ("TB_ORDER", "TB_ORDER_ITEM"), ("v1", "HEAD v12"),
+])
+def test_unsupported_values_rejects_prefix_of_longer_value(answer, evidence):
+    assert nodes.unsupported_values(answer, evidence) == [answer]
+
+
+@pytest.mark.asyncio
+async def test_rule_answer_says_document_part_is_unanswered():
+    state = {"intent": "my_todo", "doc_query": "배송비 기준", "tool_result": {"text": "할 일 [1]", "sources": []}}
+    assert nodes.DOC_PART_UNANSWERED in (await nodes.rule_answer(state, None))["answer"]
+    assert nodes.DOC_PART_UNANSWERED not in (await nodes.rule_answer({**state, "doc_query": None}, None))["answer"]

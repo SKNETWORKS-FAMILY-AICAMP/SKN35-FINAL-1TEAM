@@ -1120,3 +1120,14 @@ async def test_change_history_notes_stale_places_of_topic(database, monkeypatch)
     result = await call(database, "change_history", QA, 2, topic_terms=["무료배송"])
     assert result.notes == ["아직 옛 값(5만원)이 적힌 곳: QA 테스트 케이스.xlsx TC-016"]
     assert result.text.endswith(result.notes[0])
+
+
+@pytest.mark.asyncio
+async def test_my_todo_hides_other_teams_private_notification(database):
+    """알림을 받은 뒤 팀을 옮긴 사람에게 옛 팀의 '팀 내부' 문서가 보이지 않는다."""
+    _, session = database
+    version = session.get(DocumentVersion, 2)
+    version.document_grade, version.project_team_id = DocumentGrade.TEAM_PRIVATE, 1
+    session.flush()
+    result = await call(database, "my_todo", QA_PL, 2, todo_kind="notifications")
+    assert all(item.get("version_id") != 2 for item in result.items)

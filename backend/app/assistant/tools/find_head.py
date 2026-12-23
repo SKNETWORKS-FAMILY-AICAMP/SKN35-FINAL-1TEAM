@@ -77,7 +77,7 @@ async def section_history(db, user, project_id, team_id, version, question: str,
 
 # 문서 이름 끝의 종류 말. 빼고 남은 핵심어로 맞춘다 ("데이터 이행 정책서" → 데이터이행계획서)
 _KIND_SUFFIX = re.compile(r"(정의서|계획서|정책서|설계서|결과서|기준서|명세서|목록|일정표|가이드|문서)+$")
-_NAME_PREFIX = re.compile(r"^\s*(\[[^\]]*\]\s*)?\d+[_.\-\s]+")
+_NAME_PREFIX = re.compile(r"^\s*(\[[^\]]*\]\s*)?(?:[A-Za-z]{1,5}_)?\d+[_.\-\s]+")  # "em_02_…"
 
 
 def _core(name: str) -> str:
@@ -109,7 +109,8 @@ def mentions(question: str, name: str) -> bool:
     ("협력사포털 인터페이스정의서" → 06_인터페이스정의서_협력사포털)."""
     compact = _compact(question).lower()
     stem = name_stem(name)
-    if len(stem) >= 3 and stem.lower() in compact:
+    whole = _compact(_core(name)).lower()  # '화면설계서'는 종류 말을 떼면 '화면' 두 글자라 전체 이름으로도 본다
+    if (len(stem) >= 3 and stem.lower() in compact) or (len(whole) >= 4 and whole in compact):
         return True
     parts = [part.lower() for part in name_parts(name) if len(part) >= 2]
     return len(parts) > 1 and all(part in compact for part in parts)
@@ -196,6 +197,7 @@ LIST_WORDS = ("목록", "전체", "모든", "모두", "다 보여", "리스트",
 
 def asks_for_list(question: str) -> bool:
     """특정 문서가 아니라 최신본 목록을 달라는 질문."""
+    question = re.sub(r"(?:문서|최신본)들\s*중", " ", question)  # "결제 문서들 중 …"은 그중 하나를 찾는 말
     return any(word in question for word in LIST_WORDS)
 
 
@@ -220,7 +222,9 @@ async def find_head(
         return ToolResult(text=restricted_notice(hidden[0]) if hidden else EMPTY_PROJECT, empty=True)
     specific = bool(args.document_name or args.topic_terms or args.document_candidates is not None)
 
-    if args.document_name:
+    # 분류는 문서를 하나만 고른다. 질문이 둘 이상을 이름으로 부르면 이름을 따른다
+    named_many = len(match_names(question, visible)) > 1 if question else False
+    if args.document_name and not named_many:
         keyword = args.document_name.lower()
         rows = [row for row in rows if keyword in row[1].name.lower()]
     elif question and (matched := match_names(question, visible)):
@@ -253,6 +257,8 @@ async def find_head(
 
     approved = await queries.head_approved_at(db, [row[1].version_id for row in rows])
     single = len(rows) == 1
+    # "바뀐 부분"을 물으면 후보가 몇 건 안 될 때는 문서마다 바뀐 내용을 붙인다
+    detail = single or (len(rows) <= 3 and bool(_ASKS_CHANGES.search(question)))
     lines = []
     for document, version, team_name, owner, pending in rows:
         decided = approved.get(version.version_id)
@@ -266,17 +272,17 @@ async def find_head(
                          "새 버전이 승인 대기 중이라 아직 반영 전입니다")
         summary = list(version.summary or [])
         history = {}
-        if single and _ASKS_CHANGES.search(question) and (found := await section_history(
+        if detail and _ASKS_CHANGES.search(question) and (found := await section_history(
                 db, user, project_id, team_id, version, question, args.topic_terms)):
             text, history = found
             sentence += " · " + text
-        elif single and summary:  # 문서 하나면 이 버전에서 바뀐 내용(승인 때 3줄 요약)도 붙인다
+        elif detail and summary:  # 문서 하나면 이 버전에서 바뀐 내용(승인 때 3줄 요약)도 붙인다
             sentence += " · 이 버전 변경 요약: " + " / ".join(summary)
         if single and not history and (args.topic_terms or _ASKS_OPEN.search(question)) and (sections := asked_sections(
                 question, args.topic_terms, await queries.version_headings(db, version.version_id))):
             # "주문서 화면 설계 최신 거 열어줘": 문서 안에서 물은 화면이 어디인지
             sentence += " · 물은 항목: " + ", ".join(f"{name}({key})" for key, name in sections.items())
-        if single and _ASKS_OPEN.search(question):
+        if _ASKS_OPEN.search(question):
             sentence += f" · 문서 화면: /documents/{document.document_id} (이 화면의 '원본 다운로드'로 파일을 받을 수 있어요)"
         lines.append((
             sentence,
@@ -287,7 +293,7 @@ async def find_head(
              "team": team_name, "owner": owner, "pending": "새 버전이 승인 대기 중 (아직 반영 전)" if pending else "없음",
              # 참·거짓 값을 넘기면 답에 "승인 여부가 false"처럼 그대로 나온다: 문장으로 넘긴다
              "reflected": reflected,
-             **({"summary": summary} if single and summary and not history else {}), **history},
+             **({"summary": summary} if detail and summary and not history else {}), **history},
         ))
 
     if args.document_candidates:

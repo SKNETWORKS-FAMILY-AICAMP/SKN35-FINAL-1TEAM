@@ -59,8 +59,13 @@ _NAME_VALUE = r"(?:[가-힣]{2,5}|[A-Za-z]+(?:[ '-][A-Za-z]+){0,4})"
 # 라벨 뒤 콜론이나 등호로 입력된 이름을 name 그룹으로 읽는다.
 _LABELED_NAME = re.compile(rf"(?<!\w){_NAME_LABEL}\s*[:=]\s*(?P<name>{_NAME_VALUE})(?=$|[^\w])")
 
-def document_input(text: str) -> str:
-    """길이 검사와 실제 적재가 같은 입력 포맷을 쓰는 공용 함수. EmbeddingGemma 문서 접두어를 붙인다."""
+def document_input(text: str, heading: str | None = None) -> str:
+    """마스킹된 청크 제목을 Gemma의 title 필드로 옮기고 본문은 한 번만 넣는다."""
+    title = (heading or "").strip()
+    if title and text.startswith(title + "\n"):
+        body = text[len(title) + 1:]
+        if body.strip():
+            return f"title: {title} | text: {body}"
     return f"title: none | text: {text}"
 
 
@@ -327,9 +332,9 @@ def build_chunks(
     if sentence_overlap_tokens < 0:
         raise ValueError("문장 오버랩 토큰 수는 음수일 수 없습니다.")
 
-    # 모델의 실제 입력 포맷을 적용한 결과를 해당 토크나이저로 센다.
+    # 기존 청크 경계를 되도록 보존하면서, 새 모델 입력도 예산 안에 들어오도록 한다.
     def count(text: str) -> int:
-        return count_tokens(document_input(text))
+        return max(count_tokens(document_input(text)), count_tokens(document_input(text, heading)))
 
     # 현재 그룹의 제목과 본문을 줄바꿈으로 연결한다.
     def join(body: str) -> str:
@@ -384,11 +389,12 @@ def build_chunks(
         if pending:
             text = join("\n".join(value for value, _ in pending))
             # 확정 직전에 공통 상한을 다시 검사하고 조각 순서대로 출처를 모은다.
-            token_count = count(text)
+            encoded_input = document_input(text, heading)
+            token_count = count_tokens(encoded_input)
             if token_count > max_tokens:
                 raise ValueError("청크가 공통 토큰 상한을 초과했습니다.")
             sources = tuple(source for _, piece_sources in pending for source in piece_sources)
-            chunks.append(Chunk(len(chunks), text, embedding_input_hash(text), sources, token_count,
+            chunks.append(Chunk(len(chunks), text, embedding_input_hash(encoded_input), sources, token_count,
                                 heading or None))
             pending.clear()
 

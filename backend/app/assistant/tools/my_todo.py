@@ -231,7 +231,7 @@ async def my_todo(
         return result
 
     notifications, notification_total = await queries.list_unanswered_change_notifications(
-        db, user, project_id, limit=MAX_ITEMS
+        db, user, project_id, team_id, limit=MAX_ITEMS
     )
     if kind == "notifications":
         # 분류기가 "확인 안 한 거"를 "확인 안 한 변경 알림"으로 풀어 쓰기도 해서 입력한 말로 판단한다

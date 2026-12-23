@@ -16,9 +16,8 @@ from app.assistant.tools.base import (
 _STUB_INTENT_KEYWORDS: tuple[tuple[Intent, tuple[str, ...]], ...] = (
     (
         "out_of_scope",
-        ("날씨", "점심"),
+        ("날씨", "점심 뭐", "점심 메뉴", "점심 추천", "점심 먹"),  # "점심시간 마감 규칙"은 문서 질문
     ),  # 인사·감사는 rule_intent가 먼저 greeting으로 본다
-    ("find_head", ("최신본", "최신", "화면설계서")),
     (
         "change_history",
         ("지난주", "이번주", "뭐 바뀐", "바뀐", "변경 이력", "최근 승인"),
@@ -152,15 +151,25 @@ def is_hypothetical(question: str) -> bool:
 
 
 _GREETING_WORDS = ("안녕", "고마워", "고맙", "감사", "땡큐", "수고")
-_GREETING_MAX_CHARS = 12  # 짧은 말만 인사로 본다 ("고마워 근데 배송비는?"은 질문)
+_GREETING_MAX_CHARS = 12  # 짧은 말만 인사로 본다
+_ASKS_MORE = re.compile(r"근데|그런데|[은는]\s*\?")  # "고마워 근데 배송비는?"은 질문
+# "최신 환불 정책"·"화면설계서에서 버튼 문구"는 내용 질문이다: 최신본·파일을 달라는 꼴만 최신본 조회로 본다
+_ASKS_HEAD = re.compile(
+    r"최신본|최신\s*(?:문서|버전|파일)|^\s*화면설계서\s*[?.]?\s*$"
+    r"|(?:최신|화면설계서)(?:\s*(?:거|것|파일|문서|링크))?\s*(?:좀\s*)?(?:줘|주세요|보여|열어|어디|링크|찾아)"
+)
 
 
 def rule_intent(question: str) -> Intent:
     compact = re.sub(r"[\s!.~?ㅎㅋ^]+", "", question)
-    if len(compact) <= _GREETING_MAX_CHARS and any(
-        word in compact for word in _GREETING_WORDS
+    if (
+        len(compact) <= _GREETING_MAX_CHARS
+        and any(word in compact for word in _GREETING_WORDS)
+        and not _ASKS_MORE.search(question)
     ):
         return "greeting"
+    if _ASKS_HEAD.search(question) and not any(word in question for word in _STUB_INTENT_KEYWORDS[0][1]):
+        return "find_head"
     for candidate, keywords in _STUB_INTENT_KEYWORDS:
         if any(keyword in question for keyword in keywords):
             return candidate
@@ -223,7 +232,7 @@ def search_question(state: ChatState) -> str:
 OUR_TEAM = re.compile(r"(?<![가-힣])(?:우리|저희)(?!\s*(?:회사|나라))")
 
 
-_NAME_PREFIX = re.compile(r"^\s*\[[^\]]*\]\s*|^\s*\d+[_.\-\s]+")
+_NAME_PREFIX = re.compile(r"^\s*\[[^\]]*\]\s*|^\s*(?:[A-Za-z]{1,5}_)?\d+[_.\-\s]+")
 
 
 def document_core_name(name: str) -> str:
