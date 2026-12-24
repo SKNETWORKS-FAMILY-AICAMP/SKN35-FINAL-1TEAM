@@ -31,7 +31,13 @@ from app.documents import service, upload_service
 from app.documents.schemas import ApprovalRequest
 from app.mcp import analysis as document_analysis
 from app.mcp.analysis import AnalysisParameters
-from app.mcp.attachments import AttachedFile, AttachmentURLRejected, attached_upload
+from app.mcp.attachments import (
+    AttachedFile,
+    AttachmentURLRejected,
+    InlineAttachedFile,
+    attached_upload,
+    inline_upload,
+)
 from app.mcp.auth import authenticate_mcp_transfer
 from app.mcp.middleware import get_mcp_user, require_mcp_scopes
 from app.mcp.transfers import issue_transfer
@@ -255,7 +261,9 @@ async def list_pending_approval_requests(
                 for item in pending
             )
         # 여러 프로젝트를 모은 경우에도 최신 요청부터 일관되게 보여준다.
-        requests.sort(key=lambda item: (item["requested_at"], item["approval_id"]), reverse=True)
+        requests.sort(
+            key=lambda item: (item["requested_at"], item["approval_id"]), reverse=True
+        )
         return _result(
             {
                 "requests": requests,
@@ -317,35 +325,43 @@ async def list_my_approval_requests(
         requests = []
         for project in projects:
             rows = await assistant_queries.list_my_submissions(
-                db, user, project.project_id,
-                document_name=document_name, status=status, limit=limit + 1,
+                db,
+                user,
+                project.project_id,
+                document_name=document_name,
+                status=status,
+                limit=limit + 1,
             )
             for approval, version, approver_name in rows:
-                requests.append({
-                    "project_id": project.project_id,
-                    "project_name": project.name,
-                    "document_id": version.document_id,
-                    "document_name": version.name,
-                    "version_id": version.version_id,
-                    "version_number": version.version_number,
-                    "approval_id": approval.approval_id,
-                    "approval_status": approval.status.value,
-                    "approval_status_label": labels[approval.status],
-                    "is_approved": approval.status == ApprovalStatus.APPROVED,
-                    "approver": approver_name,
-                    "reject_reason": approval.reject_reason,
-                    "requested_at": timestamp(approval.created_at),
-                    "decided_at": timestamp(approval.decided_at),
-                })
+                requests.append(
+                    {
+                        "project_id": project.project_id,
+                        "project_name": project.name,
+                        "document_id": version.document_id,
+                        "document_name": version.name,
+                        "version_id": version.version_id,
+                        "version_number": version.version_number,
+                        "approval_id": approval.approval_id,
+                        "approval_status": approval.status.value,
+                        "approval_status_label": labels[approval.status],
+                        "is_approved": approval.status == ApprovalStatus.APPROVED,
+                        "approver": approver_name,
+                        "reject_reason": approval.reject_reason,
+                        "requested_at": timestamp(approval.created_at),
+                        "decided_at": timestamp(approval.decided_at),
+                    }
+                )
         requests.sort(
             key=lambda item: (item["requested_at"], item["approval_id"]), reverse=True
         )
-        return _result({
-            "requests": requests[:limit],
-            "count": min(len(requests), limit),
-            "limit": limit,
-            "has_more": len(requests) > limit,
-        })
+        return _result(
+            {
+                "requests": requests[:limit],
+                "count": min(len(requests), limit),
+                "limit": limit,
+                "has_more": len(requests) > limit,
+            }
+        )
 
 
 @_errors
@@ -380,12 +396,12 @@ async def upload_document(
 ) -> CallToolResult:
     """첨부 원본의 가드레일 검사·저장부터 문서 분석·영향 팀 판정·3줄 요약까지 시작한다.
 
-    file은 AI 클라이언트의 첨부파일 입력이다. 클라이언트가 이 인자를 절대 로컬 파일 경로로
-    표시하면 사용자가 첨부한 실제 파일의 경로를 전달한다. openai/fileParams 전송 계층이
-    원본을 업로드하고 서버용 download_url/file_id 객체로 변환한다. 모델이 HTTPS 링크를
-    만들거나 서버에서 클라이언트 경로를 열 필요는 없다. 경로 형식이 다르다는 이유만으로
-    호출을 생략하거나 웹 업로드로 우회하지 않는다. 임의 URL·서버 파일 경로·추출 텍스트로
-    원본을 대체하지 않는다. filename은 file_name이 생략된 경우의 원본 파일명이다.
+    file은 download_url/file_id를 포함한 첨부파일 객체다. openai/fileParams를 지원하는
+    클라이언트에서만 첨부파일 경로가 전송 계층을 통해 객체로 변환된다.
+    Claude 등 이 전송 계층을 지원하지 않는 클라이언트는 이 도구에 경로를 전달하지 않는다.
+    원본 바이트를 읽고 전송할 수 있다면 upload_document_from_claude를 사용한다.
+    파일 참조나 Base64를 추측하거나 추출 텍스트로 대체하지 않는다.
+    filename은 file_name이 생략된 경우의 원본 파일명이다.
     analysis는 get_document_upload_options로 확인한 웹 분석 API의 선택값이다. document_mode는
     new 또는 existing이며 의도가 모호하면 묻는다. 필요한 선택이 없으면 workflow_status=needs_input과
     missing_fields를 반환한다. 사용자 답변 후 analyze_uploaded_document로 재개하고 파일을 다시 올리지 않는다.
@@ -394,13 +410,47 @@ async def upload_document(
     프로젝트 ID가 불명확하면 list_upload_projects와 get_document_upload_options로 조회하고
     대상이 모호하면 사용자에게 물어본다. file 참조를 추측하거나 만들어내지 않는다.
     """
+    return await _upload_document(ctx, project_id, file, filename, analysis)
+
+
+@_errors
+async def upload_document_from_claude(
+    ctx: Context,
+    project_id: PositiveId,
+    file: InlineAttachedFile,
+    analysis: AnalysisParameters | None = None,
+) -> CallToolResult:
+    """Claude 등 파일 전송 메타데이터 미지원 클라이언트의 원본 Base64 업로드.
+
+    원본 파일을 읽고 그 바이트를 인코딩해 실제 도구 인자로 보낼 수 있는 환경에서만 사용한다.
+    file.content_base64에는 원본 전체의 표준 Base64, file.file_name에는 원본 파일명을 넣는다.
+    /mnt/user-data/attachments 경로 자체, 추출 텍스트, 추측한 Base64는 받지 않는다.
+    원본 최대 2MiB이며 호스트의 도구 인자 크기 한도가 더 작을 수 있다.
+    커스텀 커넥터가 원본 바이트를 전달할 수 없으면 업로드 불가를 안내한다.
+    analysis는 upload_document와 동일하며 get_document_upload_options로 선택값을 확인한다.
+    업로드 후 분석 조회와 승인 요청은 기존 도구를 사용한다. 자동 승인은 하지 않는다.
+    """
+    return await _upload_document(ctx, project_id, file, "", analysis)
+
+
+async def _upload_document(
+    ctx: Context,
+    project_id: int,
+    file: AttachedFile | InlineAttachedFile,
+    filename: str,
+    analysis: AnalysisParameters | None,
+) -> CallToolResult:
     # 외부 파일을 받는 동안 DB 연결을 점유하지 않는다.
     async with _document_context(ctx, MCPScope.DOCUMENTS_UPLOAD) as (_, db, user):
         await service.validate_document_upload(db, project_id, user)
     stage = "attachment"
     try:
         async with (
-            attached_upload(file, filename) as uploaded_file,
+            (
+                inline_upload(file)
+                if isinstance(file, InlineAttachedFile)
+                else attached_upload(file, filename)
+            ) as uploaded_file,
             _document_context(ctx, MCPScope.DOCUMENTS_UPLOAD) as (request, db, _),
         ):
             identity = await _live_identity(request, db)
@@ -688,6 +738,7 @@ def register_tools(server: MCPServer) -> None:
         (list_my_approval_requests, True),
         (get_document_version_detail, True),
         (upload_document, False),
+        (upload_document_from_claude, False),
         (analyze_uploaded_document, False),
         (get_document_analysis, True),
         (request_document_approval, False),

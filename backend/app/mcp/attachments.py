@@ -1,5 +1,7 @@
 """AI 호스트가 전달한 첨부파일 참조를 원본 바이트로 읽는 어댑터."""
 
+import base64
+import binascii
 import http.client
 import ipaddress
 import logging
@@ -32,7 +34,9 @@ class AttachmentURLRejected(AppError):
     def __init__(self, reason: str, host: str | None = None):
         self.error_code = f"attachment_{reason}"
         # URL의 경로·쿼리·사용자 정보는 진단 응답이나 로그에 넣지 않는다.
-        self.received_host = host if host and re.fullmatch(r"[a-z0-9.-]{1,253}", host) else None
+        self.received_host = (
+            host if host and re.fullmatch(r"[a-z0-9.-]{1,253}", host) else None
+        )
         messages = {
             "invalid_url": "첨부파일 다운로드 URL 형식이 올바르지 않습니다. 클라이언트의 파일 전송 연동을 확인해주세요.",
             "https_required": "AI 클라이언트가 HTTPS 다운로드 링크를 전달하지 않았습니다. 첨부파일 전송 연동을 확인해주세요.",
@@ -42,7 +46,8 @@ class AttachmentURLRejected(AppError):
         super().__init__(messages[reason])
         logger.warning(
             "MCP 첨부파일 URL 거절: error_code=%s host=%s",
-            self.error_code, self.received_host,
+            self.error_code,
+            self.received_host,
         )
 
 
@@ -59,6 +64,7 @@ class AttachedFile(BaseModel):
 
 def _allowed_attachment_host(host: str) -> bool:
     """정확한 DNS 이름 또는 *.domain의 하위 도메인만 허용한다. 루트 도메인은 별도 지정한다."""
+
     def valid_dns_name(name: str) -> bool:
         return len(name) <= 253 and all(
             re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
@@ -268,3 +274,42 @@ async def attached_upload(file: AttachedFile, filename: str = ""):
         finally:
             with anyio.CancelScope(shield=True):
                 await anyio.to_thread.run_sync(stream.close)
+
+
+# JSON 도구 인자의 크기를 제한한다. 더 큰 파일은 URL 기반 전송이 필요하다.
+INLINE_FILE_MAX_BYTES = 2 * 1024 * 1024
+
+
+class InlineAttachedFile(BaseModel):
+    """파일을 읽을 수 있는 클라이언트가 원본 바이트를 Base64로 전달한다."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    content_base64: str = Field(
+        min_length=1, max_length=4 * ((INLINE_FILE_MAX_BYTES + 2) // 3), repr=False
+    )
+    file_name: str = Field(min_length=1, max_length=255)
+    mime_type: str = Field(default="application/octet-stream", max_length=255)
+
+
+@asynccontextmanager
+async def inline_upload(file: InlineAttachedFile):
+    name = check_filename(file.file_name)
+    try:
+        content = base64.b64decode(file.content_base64, validate=True)
+    except (ValueError, binascii.Error):
+        raise AppError(
+            "원본 파일을 표준 Base64로 인코딩해 전달해주세요. 파일 경로·추출 텍스트는 사용할 수 없습니다."
+        ) from None
+    if not content:
+        raise AppError("빈 파일은 업로드할 수 없습니다.")
+    if len(content) > INLINE_FILE_MAX_BYTES:
+        raise ContentTooLargeError("Base64 업로드는 원본 2MiB까지 지원합니다.")
+    with SpooledTemporaryFile(max_size=INLINE_FILE_MAX_BYTES, mode="w+b") as stream:
+        stream.write(content)
+        stream.seek(0)
+        yield UploadFile(
+            file=stream,
+            filename=name,
+            headers=Headers({"content-type": file.mime_type}),
+        )

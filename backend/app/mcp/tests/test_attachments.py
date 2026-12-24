@@ -5,7 +5,6 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-
 from app.core.exceptions import AppError, ServiceUnavailableError
 from app.mcp import attachments
 from app.mcp.attachments import AttachedFile
@@ -52,11 +51,31 @@ def test_untrusted_attachment_urls_are_rejected(url):
     [
         ("sandbox:/mnt/data/private.txt", "https_required", None),
         ("/mnt/data/private.txt", "https_required", None),
-        ("http://files.oaiusercontent.com/private?sig=secret", "https_required", "files.oaiusercontent.com"),
-        ("https://uploads.example.test/private?sig=secret", "host_not_allowed", "uploads.example.test"),
-        ("https://files.oaiusercontent.com:invalid/private?sig=secret", "invalid_url", None),
-        ("https://user:password@files.oaiusercontent.com/private?sig=secret", "unsafe_url", "files.oaiusercontent.com"),
-        ("https://files.oaiusercontent.com/private#secret", "unsafe_url", "files.oaiusercontent.com"),
+        (
+            "http://files.oaiusercontent.com/private?sig=secret",
+            "https_required",
+            "files.oaiusercontent.com",
+        ),
+        (
+            "https://uploads.example.test/private?sig=secret",
+            "host_not_allowed",
+            "uploads.example.test",
+        ),
+        (
+            "https://files.oaiusercontent.com:invalid/private?sig=secret",
+            "invalid_url",
+            None,
+        ),
+        (
+            "https://user:password@files.oaiusercontent.com/private?sig=secret",
+            "unsafe_url",
+            "files.oaiusercontent.com",
+        ),
+        (
+            "https://files.oaiusercontent.com/private#secret",
+            "unsafe_url",
+            "files.oaiusercontent.com",
+        ),
         ("https://files.oaiusercontent.com/private\r\nsecret", "invalid_url", None),
     ],
 )
@@ -98,7 +117,8 @@ def test_openai_subdomain_pattern_accepts_regional_hosts(monkeypatch, host):
         attachments.settings, "MCP_ATTACHMENT_DOWNLOAD_HOSTS", ["*.oaiusercontent.com"]
     )
     assert attachments.attachment_target(f"https://{host}/file?sig=secret") == (
-        host.lower(), "/file?sig=secret"
+        host.lower(),
+        "/file?sig=secret",
     )
 
 
@@ -117,7 +137,9 @@ def test_openai_subdomain_pattern_accepts_regional_hosts(monkeypatch, host):
         "127.0.0.1",
     ],
 )
-def test_openai_subdomain_pattern_rejects_lookalikes_and_invalid_hosts(monkeypatch, host):
+def test_openai_subdomain_pattern_rejects_lookalikes_and_invalid_hosts(
+    monkeypatch, host
+):
     monkeypatch.setattr(
         attachments.settings, "MCP_ATTACHMENT_DOWNLOAD_HOSTS", ["*.oaiusercontent.com"]
     )
@@ -125,9 +147,13 @@ def test_openai_subdomain_pattern_rejects_lookalikes_and_invalid_hosts(monkeypat
         attachments.attachment_target(f"https://{host}/file")
 
 
-@pytest.mark.parametrize("pattern", ["*", "*.com", "*oaiusercontent.com", "oaiusercontent.*", "*.*.com"])
+@pytest.mark.parametrize(
+    "pattern", ["*", "*.com", "*oaiusercontent.com", "oaiusercontent.*", "*.*.com"]
+)
 def test_unsupported_host_patterns_do_not_expand_access(monkeypatch, pattern):
-    monkeypatch.setattr(attachments.settings, "MCP_ATTACHMENT_DOWNLOAD_HOSTS", [pattern])
+    monkeypatch.setattr(
+        attachments.settings, "MCP_ATTACHMENT_DOWNLOAD_HOSTS", [pattern]
+    )
     with pytest.raises(attachments.AttachmentURLRejected):
         attachments.attachment_target("https://files.oaiusercontent.com/file")
 
@@ -247,3 +273,32 @@ def test_attachment_download_has_total_time_budget(source, monkeypatch):
 def test_signed_url_is_not_in_file_repr():
     file = AttachedFile(**source_ref())
     assert "private-signature" not in repr(file)
+
+
+@pytest.mark.asyncio
+async def test_inline_upload_preserves_bytes_and_closes_stream():
+    import base64
+
+    original = bytes(range(256))
+    file = attachments.InlineAttachedFile(
+        content_base64=base64.b64encode(original).decode("ascii"),
+        file_name="original.xlsx",
+    )
+    async with attachments.inline_upload(file) as uploaded:
+        assert await uploaded.read() == original
+        stream = uploaded.file
+    assert stream.closed
+
+
+@pytest.mark.asyncio
+async def test_inline_upload_rejects_decoded_size_over_limit(monkeypatch):
+    import base64
+
+    monkeypatch.setattr(attachments, "INLINE_FILE_MAX_BYTES", 2)
+    file = attachments.InlineAttachedFile(
+        content_base64=base64.b64encode(b"abc").decode("ascii"),
+        file_name="a.txt",
+    )
+    with pytest.raises(attachments.ContentTooLargeError):
+        async with attachments.inline_upload(file):
+            pytest.fail("oversized file accepted")

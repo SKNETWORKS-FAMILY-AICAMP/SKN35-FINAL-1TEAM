@@ -2,15 +2,14 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import update
-from sqlalchemy.exc import OperationalError
-
 from app.core import security
 from app.core.enums import YN
 from app.mcp.middleware import MCPAuthMiddleware
 from app.mcp.server import mcp_app
 from app.mcp_auth.models import MCPAuth
 from app.organizations.models import User, UserStatus
+from sqlalchemy import update
+from sqlalchemy.exc import OperationalError
 
 
 def rpc(connection, method="tools/list", params=None, *, token=True, headers=None):
@@ -62,6 +61,7 @@ def test_tools_list_exposes_identity_and_document_tools(connection):
         "list_my_approval_requests",
         "get_document_version_detail",
         "upload_document",
+        "upload_document_from_claude",
         "analyze_uploaded_document",
         "get_document_analysis",
         "request_document_approval",
@@ -89,8 +89,13 @@ def test_tools_list_exposes_identity_and_document_tools(connection):
         assert by_name[name]["annotations"]["readOnlyHint"] is True
         assert by_name[name]["annotations"]["idempotentHint"] is True
         assert by_name[name]["annotations"]["openWorldHint"] is False
-    assert by_name["list_pending_approval_requests"]["inputSchema"].get("required", []) == []
-    assert by_name["get_document_version_detail"]["inputSchema"]["required"] == ["version_id"]
+    assert (
+        by_name["list_pending_approval_requests"]["inputSchema"].get("required", [])
+        == []
+    )
+    assert by_name["get_document_version_detail"]["inputSchema"]["required"] == [
+        "version_id"
+    ]
     submission = by_name["request_document_approval"]
     assert submission["annotations"]["readOnlyHint"] is False
     assert submission["annotations"]["idempotentHint"] is True
@@ -100,7 +105,18 @@ def test_tools_list_exposes_identity_and_document_tools(connection):
         assert by_name[name]["annotations"]["destructiveHint"] is True
         assert by_name[name]["annotations"]["idempotentHint"] is False
     assert by_name["approve_document"]["inputSchema"]["required"] == ["approval_id"]
-    assert set(by_name["reject_document"]["inputSchema"]["required"]) == {"approval_id", "reject_reason"}
+    assert set(by_name["reject_document"]["inputSchema"]["required"]) == {
+        "approval_id",
+        "reject_reason",
+    }
+    claude = by_name["upload_document_from_claude"]
+    assert "openai/fileParams" not in claude.get("_meta", {})
+    assert set(claude["inputSchema"]["required"]) == {"project_id", "file"}
+    claude_schema = claude["inputSchema"]
+    inline = claude_schema["$defs"][
+        claude_schema["properties"]["file"]["$ref"].rsplit("/", 1)[1]
+    ]
+    assert set(inline["required"]) == {"content_base64", "file_name"}
     upload = by_name["upload_document"]
     assert upload["annotations"]["readOnlyHint"] is False
     assert upload["_meta"]["openai/fileParams"] == ["file"]
