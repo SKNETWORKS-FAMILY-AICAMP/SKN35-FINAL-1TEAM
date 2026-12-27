@@ -1,0 +1,19 @@
+{
+  "total": 1016,
+  "passed": 1008,
+  "failed": 7,
+  "skipped": 1,
+  "source_reports_in_order": [
+    "mcp-results.xml",
+    "mcp-integrity-final.xml"
+  ],
+  "merge_rule": "Latest result for each unique classname and parametrized test name",
+  "mcp": {
+    "passed": 655,
+    "failed": 7
+  },
+  "related": {
+    "passed": 353,
+    "skipped": 1
+  }
+}

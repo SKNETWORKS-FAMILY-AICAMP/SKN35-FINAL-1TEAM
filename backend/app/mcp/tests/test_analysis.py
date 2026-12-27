@@ -72,6 +72,9 @@ def workflow(files, monkeypatch):
     monkeypatch.setattr(workflow_state, "send_task", AsyncMock(side_effect=send))
     monkeypatch.setattr(document_tasks.celery_app, "send_task", enqueue)
     monkeypatch.setattr(impact_tasks, "get_llm_client", lambda: Mock())
+    # 변화량 임베딩도 외부 모델 경계다. 실제 모델 로드·DB 검색 없이
+    # MCP → 작업 상태 → 요약/판정 저장 흐름을 검증한다.
+    monkeypatch.setattr(impact_tasks, "embed_changes", lambda _rows: None)
     monkeypatch.setattr(impact_tasks, "related_signals", lambda *args: ({}, {}))
     monkeypatch.setattr(impact_tasks, "reference_signals", lambda *args: ({}, {}))
     monkeypatch.setattr(
