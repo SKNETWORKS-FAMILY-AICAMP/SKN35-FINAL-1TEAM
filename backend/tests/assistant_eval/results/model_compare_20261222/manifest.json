@@ -1,0 +1,180 @@
+{
+  "stages": [
+    "intent",
+    "answer",
+    "grounding",
+    "split"
+  ],
+  "models": {
+    "intent": [
+      {
+        "name": "luna-decisions",
+        "model": "gpt-6-luna",
+        "endpoint": "decisions",
+        "effort": null
+      },
+      {
+        "name": "luna-medium",
+        "model": "gpt-6-luna",
+        "endpoint": "responses",
+        "effort": "medium"
+      },
+      {
+        "name": "terra-medium",
+        "model": "gpt-6.1-terra",
+        "endpoint": "responses",
+        "effort": "medium"
+      },
+      {
+        "name": "sol-medium",
+        "model": "gpt-6.2-sol",
+        "endpoint": "responses",
+        "effort": "medium"
+      },
+      {
+        "name": "intent-rule",
+        "model": "intent-rule",
+        "endpoint": "rule",
+        "effort": null
+      }
+    ],
+    "answer": [
+      {
+        "name": "luna-decisions",
+        "model": "gpt-6-luna",
+        "endpoint": "decisions",
+        "effort": null
+      },
+      {
+        "name": "luna-medium",
+        "model": "gpt-6-luna",
+        "endpoint": "responses",
+        "effort": "medium"
+      },
+      {
+        "name": "terra-medium",
+        "model": "gpt-6.1-terra",
+        "endpoint": "responses",
+        "effort": "medium"
+      },
+      {
+        "name": "sol-medium",
+        "model": "gpt-6.2-sol",
+        "endpoint": "responses",
+        "effort": "medium"
+      }
+    ],
+    "grounding": [
+      {
+        "name": "luna-decisions",
+        "model": "gpt-6-luna",
+        "endpoint": "decisions",
+        "effort": null
+      },
+      {
+        "name": "luna-medium",
+        "model": "gpt-6-luna",
+        "endpoint": "responses",
+        "effort": "medium"
+      },
+      {
+        "name": "terra-medium",
+        "model": "gpt-6.1-terra",
+        "endpoint": "responses",
+        "effort": "medium"
+      },
+      {
+        "name": "sol-medium",
+        "model": "gpt-6.2-sol",
+        "endpoint": "responses",
+        "effort": "medium"
+      }
+    ],
+    "split": [
+      {
+        "name": "luna-decisions",
+        "model": "gpt-6-luna",
+        "endpoint": "decisions",
+        "effort": null
+      },
+      {
+        "name": "luna-medium",
+        "model": "gpt-6-luna",
+        "endpoint": "responses",
+        "effort": "medium"
+      },
+      {
+        "name": "terra-medium",
+        "model": "gpt-6.1-terra",
+        "endpoint": "responses",
+        "effort": "medium"
+      },
+      {
+        "name": "sol-medium",
+        "model": "gpt-6.2-sol",
+        "endpoint": "responses",
+        "effort": "medium"
+      },
+      {
+        "name": "original",
+        "model": "original",
+        "endpoint": "rule",
+        "effort": null
+      },
+      {
+        "name": "regex",
+        "model": "regex",
+        "endpoint": "rule",
+        "effort": null
+      }
+    ]
+  },
+  "repeats": 3,
+  "limit": null,
+  "judge_model": "gpt-6.1-terra",
+  "timeout": 120.0,
+  "concurrency": 16,
+  "reuse_identical_searches": true,
+  "prices": {
+    "gpt-6-luna:decisions": {
+      "input": 0.1,
+      "cached_input": 0.01,
+      "output": 0,
+      "cache_write_30m": 0.125,
+      "cache_write_12h": 0.25
+    },
+    "gpt-6-luna:responses": {
+      "input": 0.1,
+      "cached_input": 0.01,
+      "output": 0.5,
+      "cache_write_30m": 0.125,
+      "cache_write_12h": 0.25
+    },
+    "gpt-6.1-terra:responses": {
+      "input": 1,
+      "cached_input": 0.05,
+      "output": 5,
+      "cache_write_30m": 1.25,
+      "cache_write_12h": 2.5
+    },
+    "gpt-6.2-sol:responses": {
+      "input": 2,
+      "cached_input": 0.1,
+      "output": 10,
+      "cache_write_30m": 2.5,
+      "cache_write_12h": 5
+    }
+  },
+  "baseline": "C:\\sk-encoa\\01FINAL\\SKN35-FINAL-1TEAM\\backend\\tests\\assistant_eval\\results\\baseline_chatbot.json",
+  "dataset_sizes": {
+    "intent": 168,
+    "answer": 52,
+    "grounding": 68,
+    "split": 57
+  },
+  "dataset_sha256": "9981c56640a7a9a690055bf16715291f246dc897bab014b220d824637f3ccaa8",
+  "git_commit": "aeb2d7a6d5c220b1adc444a222c9db4fd3587380",
+  "route_prompt": "route_v14",
+  "answer_prompt": "answer_v13",
+  "implementation_sha256": "1600e2fdfb2f7966fa7b1acaf9a753df016fdf51090cd2448c0cfdb1eefa1719"
+}

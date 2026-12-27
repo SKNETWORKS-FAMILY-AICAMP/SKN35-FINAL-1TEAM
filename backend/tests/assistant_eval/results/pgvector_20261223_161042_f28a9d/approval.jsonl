@@ -1,0 +1,106 @@
+{"type": "approved_embedding", "project": "A", "filename": "01_요구사항정의서.xlsx", "source_version": 1, "service_version": 1, "version_id": 1, "approval_id": 1, "chunks": 80, "worker_wait_seconds": 78.84300000000076}
+{"type": "approved_embedding", "project": "A", "filename": "01_요구사항정의서.xlsx", "source_version": 2, "service_version": 2, "version_id": 2, "approval_id": 2, "chunks": 80, "worker_wait_seconds": 2.0469999999986612}
+{"type": "approved_embedding", "project": "A", "filename": "01_요구사항정의서.xlsx", "source_version": 3, "service_version": 3, "version_id": 3, "approval_id": 3, "chunks": 80, "worker_wait_seconds": 2.0309999999954016}
+{"type": "approved_embedding", "project": "A", "filename": "02_업무프로세스정의서.docx", "source_version": 1, "service_version": 1, "version_id": 4, "approval_id": 4, "chunks": 56, "worker_wait_seconds": 36.375}
+{"type": "approved_embedding", "project": "A", "filename": "03_화면설계서.pptx", "source_version": 1, "service_version": 1, "version_id": 5, "approval_id": 5, "chunks": 61, "worker_wait_seconds": 30.42199999999866}
+{"type": "approved_embedding", "project": "A", "filename": "03_화면설계서.pptx", "source_version": 2, "service_version": 2, "version_id": 6, "approval_id": 6, "chunks": 61, "worker_wait_seconds": 6.203000000001339}
+{"type": "approved_embedding", "project": "A", "filename": "03_화면설계서.pptx", "source_version": 3, "service_version": 3, "version_id": 7, "approval_id": 7, "chunks": 61, "worker_wait_seconds": 4.0939999999973224}
+{"type": "approved_embedding", "project": "A", "filename": "04_UI가이드_퍼블리싱목록.xlsx", "source_version": 1, "service_version": 1, "version_id": 8, "approval_id": 8, "chunks": 26, "worker_wait_seconds": 14.281000000002678}
+{"type": "approved_embedding", "project": "A", "filename": "04_UI가이드_퍼블리싱목록.xlsx", "source_version": 2, "service_version": 2, "version_id": 9, "approval_id": 9, "chunks": 26, "worker_wait_seconds": 2.0310000000026776}
+{"type": "approved_embedding", "project": "A", "filename": "05_인터페이스정의서_회원상품.docx", "source_version": 1, "service_version": 1, "version_id": 10, "approval_id": 10, "chunks": 60, "worker_wait_seconds": 26.42199999999866}
+{"type": "approved_embedding", "project": "A", "filename": "05_인터페이스정의서_회원상품.docx", "source_version": 2, "service_version": 2, "version_id": 11, "approval_id": 11, "chunks": 60, "worker_wait_seconds": 4.046999999998661}
+{"type": "approved_embedding", "project": "A", "filename": "06_인터페이스정의서_주문결제.docx", "source_version": 1, "service_version": 1, "version_id": 12, "approval_id": 12, "chunks": 71, "worker_wait_seconds": 30.39100000000326}
+{"type": "approved_embedding", "project": "A", "filename": "07_연계정의서.docx", "source_version": 1, "service_version": 1, "version_id": 13, "approval_id": 13, "chunks": 57, "worker_wait_seconds": 30.593999999997322}
+{"type": "approved_embedding", "project": "A", "filename": "07_연계정의서.docx", "source_version": 2, "service_version": 2, "version_id": 14, "approval_id": 14, "chunks": 57, "worker_wait_seconds": 6.078000000001339}
+{"type": "approved_embedding", "project": "A", "filename": "08_아키텍처_보안_권한설계서.docx", "source_version": 1, "service_version": 1, "version_id": 15, "approval_id": 15, "chunks": 11, "worker_wait_seconds": 8.110000000000582}
+{"type": "approved_embedding", "project": "A", "filename": "09_테이블정의서.xlsx", "source_version": 1, "service_version": 1, "version_id": 16, "approval_id": 16, "chunks": 29, "worker_wait_seconds": 40.78199999999924}
+{"type": "approved_embedding", "project": "A", "filename": "09_테이블정의서.xlsx", "source_version": 2, "service_version": 2, "version_id": 17, "approval_id": 17, "chunks": 29, "worker_wait_seconds": 6.110000000000582}
+{"type": "approved_embedding", "project": "A", "filename": "10_ERD.md", "source_version": 1, "service_version": 1, "version_id": 18, "approval_id": 18, "chunks": 49, "worker_wait_seconds": 24.29699999999866}
+{"type": "approved_embedding", "project": "A", "filename": "11_데이터이행_보관정책서.docx", "source_version": 1, "service_version": 1, "version_id": 19, "approval_id": 19, "chunks": 6, "worker_wait_seconds": 6.078000000001339}
+{"type": "approved_embedding", "project": "A", "filename": "12_테스트계획서.docx", "source_version": 1, "service_version": 1, "version_id": 20, "approval_id": 20, "chunks": 6, "worker_wait_seconds": 8.10899999999674}
+{"type": "approved_embedding", "project": "A", "filename": "13_테스트케이스_결과서.xlsx", "source_version": 1, "service_version": 1, "version_id": 21, "approval_id": 21, "chunks": 43, "worker_wait_seconds": 14.156999999999243}
+{"type": "approved_embedding", "project": "A", "filename": "14_WBS_일정표.xlsx", "source_version": 1, "service_version": 1, "version_id": 22, "approval_id": 22, "chunks": 9, "worker_wait_seconds": 10.14100000000326}
+{"type": "approved_embedding", "project": "A", "filename": "em_01_요구사항정의서.xlsx", "source_version": 1, "service_version": 1, "version_id": 23, "approval_id": 23, "chunks": 30, "worker_wait_seconds": 30.42199999999866}
+{"type": "approved_embedding", "project": "A", "filename": "em_02_업무프로세스정의서.docx", "source_version": 1, "service_version": 1, "version_id": 24, "approval_id": 24, "chunks": 59, "worker_wait_seconds": 14.125}
+{"type": "approved_embedding", "project": "A", "filename": "em_02_업무프로세스정의서.pdf", "source_version": 1, "service_version": 1, "version_id": 25, "approval_id": 25, "chunks": 60, "worker_wait_seconds": 117.31200000000536}
+{"type": "approved_embedding", "project": "A", "filename": "em_02_업무프로세스정의서_X.pdf", "source_version": 1, "service_version": 1, "version_id": 26, "approval_id": 26, "chunks": 60, "worker_wait_seconds": 72.81200000000536}
+{"type": "approved_embedding", "project": "A", "filename": "em_03_화면설계서.pptx", "source_version": 1, "service_version": 1, "version_id": 27, "approval_id": 27, "chunks": 61, "worker_wait_seconds": 10.156000000002678}
+{"type": "scope", "project": "[챗봇평가] 쇼핑몰A", "case": "authorized_head", "search": "vector", "returned": 5, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 쇼핑몰A", "case": "authorized_head", "search": "hybrid", "returned": 5, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 쇼핑몰A", "case": "other_team", "search": "vector", "returned": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 쇼핑몰A", "case": "other_team", "search": "hybrid", "returned": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 쇼핑몰A", "case": "same_company_nonmember", "search": "vector", "returned": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 쇼핑몰A", "case": "same_company_nonmember", "search": "hybrid", "returned": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 쇼핑몰A", "case": "other_company", "search": "vector", "returned": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 쇼핑몰A", "case": "other_company", "search": "hybrid", "returned": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 쇼핑몰A", "case": "non_head_default", "search": "vector", "returned": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 쇼핑몰A", "case": "non_head_default", "search": "hybrid", "returned": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 쇼핑몰A", "case": "approved_history_explicit", "search": "vector", "returned": 5, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 쇼핑몰A", "case": "approved_history_explicit", "search": "hybrid", "returned": 5, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 쇼핑몰A", "case": "broad_other_team", "search": "vector", "returned": 20, "violations": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 쇼핑몰A", "case": "broad_other_team", "search": "hybrid", "returned": 20, "violations": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 쇼핑몰A", "case": "broad_nonmember", "search": "vector", "returned": 0, "violations": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 쇼핑몰A", "case": "broad_nonmember", "search": "hybrid", "returned": 0, "violations": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 쇼핑몰A", "case": "broad_other_company", "search": "vector", "returned": 0, "violations": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 쇼핑몰A", "case": "broad_other_company", "search": "hybrid", "returned": 0, "violations": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 쇼핑몰A", "case": "broad_non_head", "search": "vector", "returned": 20, "violations": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 쇼핑몰A", "case": "broad_non_head", "search": "hybrid", "returned": 20, "violations": 0, "passed": true}
+{"type": "approved_embedding", "project": "B", "filename": "01_요구사항정의서.xlsx", "source_version": 1, "service_version": 1, "version_id": 28, "approval_id": 28, "chunks": 72, "worker_wait_seconds": 46.61000000000058}
+{"type": "approved_embedding", "project": "B", "filename": "01_요구사항정의서.xlsx", "source_version": 2, "service_version": 2, "version_id": 29, "approval_id": 29, "chunks": 72, "worker_wait_seconds": 2.0159999999959837}
+{"type": "approved_embedding", "project": "B", "filename": "01_요구사항정의서.xlsx", "source_version": 3, "service_version": 3, "version_id": 30, "approval_id": 30, "chunks": 72, "worker_wait_seconds": 2.0469999999986612}
+{"type": "approved_embedding", "project": "B", "filename": "01_요구사항정의서.xlsx", "source_version": 4, "service_version": 4, "version_id": 31, "approval_id": 31, "chunks": 72, "worker_wait_seconds": 2.0309999999954016}
+{"type": "approved_embedding", "project": "B", "filename": "02_업무프로세스정의서.docx", "source_version": 1, "service_version": 1, "version_id": 32, "approval_id": 32, "chunks": 48, "worker_wait_seconds": 32.39100000000326}
+{"type": "approved_embedding", "project": "B", "filename": "02_업무프로세스정의서.docx", "source_version": 2, "service_version": 2, "version_id": 33, "approval_id": 33, "chunks": 48, "worker_wait_seconds": 2.0309999999954016}
+{"type": "approved_embedding", "project": "B", "filename": "02_업무프로세스정의서.docx", "source_version": 3, "service_version": 3, "version_id": 34, "approval_id": 34, "chunks": 48, "worker_wait_seconds": 2.0309999999954016}
+{"type": "approved_embedding", "project": "B", "filename": "03_화면설계서.pptx", "source_version": 1, "service_version": 1, "version_id": 35, "approval_id": 35, "chunks": 49, "worker_wait_seconds": 20.25}
+{"type": "approved_embedding", "project": "B", "filename": "03_화면설계서.pptx", "source_version": 2, "service_version": 2, "version_id": 36, "approval_id": 36, "chunks": 49, "worker_wait_seconds": 2.014999999999418}
+{"type": "approved_embedding", "project": "B", "filename": "03_화면설계서.pptx", "source_version": 3, "service_version": 3, "version_id": 37, "approval_id": 37, "chunks": 49, "worker_wait_seconds": 4.062999999994645}
+{"type": "approved_embedding", "project": "B", "filename": "04_구매정책기준서.hwpx", "source_version": 1, "service_version": 1, "version_id": 38, "approval_id": 38, "chunks": 13, "worker_wait_seconds": 10.10899999999674}
+{"type": "approved_embedding", "project": "B", "filename": "04_구매정책기준서.hwpx", "source_version": 2, "service_version": 2, "version_id": 39, "approval_id": 39, "chunks": 13, "worker_wait_seconds": 2.014999999999418}
+{"type": "approved_embedding", "project": "B", "filename": "04_구매정책기준서.hwpx", "source_version": 3, "service_version": 3, "version_id": 40, "approval_id": 40, "chunks": 13, "worker_wait_seconds": 4.063000000001921}
+{"type": "approved_embedding", "project": "B", "filename": "04_구매정책기준서.hwpx", "source_version": 4, "service_version": 4, "version_id": 41, "approval_id": 41, "chunks": 13, "worker_wait_seconds": 2.0319999999992433}
+{"type": "approved_embedding", "project": "B", "filename": "05_인터페이스정의서_구매발주.docx", "source_version": 1, "service_version": 1, "version_id": 42, "approval_id": 42, "chunks": 57, "worker_wait_seconds": 24.281999999999243}
+{"type": "approved_embedding", "project": "B", "filename": "05_인터페이스정의서_구매발주.docx", "source_version": 2, "service_version": 2, "version_id": 43, "approval_id": 43, "chunks": 57, "worker_wait_seconds": 2.0310000000026776}
+{"type": "approved_embedding", "project": "B", "filename": "05_인터페이스정의서_구매발주.docx", "source_version": 3, "service_version": 3, "version_id": 44, "approval_id": 44, "chunks": 57, "worker_wait_seconds": 4.0460000000020955}
+{"type": "approved_embedding", "project": "B", "filename": "06_인터페이스정의서_협력사포털.docx", "source_version": 1, "service_version": 1, "version_id": 45, "approval_id": 45, "chunks": 58, "worker_wait_seconds": 36.59300000000076}
+{"type": "approved_embedding", "project": "B", "filename": "06_인터페이스정의서_협력사포털.docx", "source_version": 2, "service_version": 2, "version_id": 46, "approval_id": 46, "chunks": 58, "worker_wait_seconds": 4.061999999998079}
+{"type": "approved_embedding", "project": "B", "filename": "07_연계정의서.hwpx", "source_version": 1, "service_version": 1, "version_id": 47, "approval_id": 47, "chunks": 74, "worker_wait_seconds": 38.75}
+{"type": "approved_embedding", "project": "B", "filename": "07_연계정의서.hwpx", "source_version": 2, "service_version": 2, "version_id": 48, "approval_id": 48, "chunks": 74, "worker_wait_seconds": 4.061999999998079}
+{"type": "approved_embedding", "project": "B", "filename": "07_연계정의서.hwpx", "source_version": 3, "service_version": 3, "version_id": 49, "approval_id": 49, "chunks": 74, "worker_wait_seconds": 6.110000000000582}
+{"type": "approved_embedding", "project": "B", "filename": "08_아키텍처_보안_권한설계서.pdf", "source_version": 1, "service_version": 1, "version_id": 50, "approval_id": 50, "chunks": 12, "worker_wait_seconds": 46.65600000000268}
+{"type": "approved_embedding", "project": "B", "filename": "08_아키텍처_보안_권한설계서.pdf", "source_version": 2, "service_version": 2, "version_id": 51, "approval_id": 51, "chunks": 12, "worker_wait_seconds": 36.48399999999674}
+{"type": "approved_embedding", "project": "B", "filename": "09_테이블정의서.xlsx", "source_version": 1, "service_version": 1, "version_id": 52, "approval_id": 52, "chunks": 31, "worker_wait_seconds": 36.57800000000134}
+{"type": "approved_embedding", "project": "B", "filename": "09_테이블정의서.xlsx", "source_version": 2, "service_version": 2, "version_id": 53, "approval_id": 53, "chunks": 31, "worker_wait_seconds": 6.093000000000757}
+{"type": "approved_embedding", "project": "B", "filename": "09_테이블정의서.xlsx", "source_version": 3, "service_version": 3, "version_id": 54, "approval_id": 54, "chunks": 31, "worker_wait_seconds": 6.078000000001339}
+{"type": "approved_embedding", "project": "B", "filename": "10_ERD.md", "source_version": 1, "service_version": 1, "version_id": 55, "approval_id": 55, "chunks": 49, "worker_wait_seconds": 28.531000000002678}
+{"type": "approved_embedding", "project": "B", "filename": "10_ERD.md", "source_version": 2, "service_version": 2, "version_id": 56, "approval_id": 56, "chunks": 49, "worker_wait_seconds": 2.0460000000020955}
+{"type": "approved_embedding", "project": "B", "filename": "11_데이터이행계획서.txt", "source_version": 1, "service_version": 1, "version_id": 57, "approval_id": 57, "chunks": 6, "worker_wait_seconds": 4.078000000001339}
+{"type": "approved_embedding", "project": "B", "filename": "11_데이터이행계획서.txt", "source_version": 2, "service_version": 2, "version_id": 58, "approval_id": 58, "chunks": 6, "worker_wait_seconds": 4.063000000001921}
+{"type": "approved_embedding", "project": "B", "filename": "12_테스트계획서.pdf", "source_version": 1, "service_version": 1, "version_id": 59, "approval_id": 59, "chunks": 7, "worker_wait_seconds": 30.4690000000046}
+{"type": "approved_embedding", "project": "B", "filename": "12_테스트계획서.pdf", "source_version": 2, "service_version": 2, "version_id": 60, "approval_id": 60, "chunks": 7, "worker_wait_seconds": 22.32800000000134}
+{"type": "approved_embedding", "project": "B", "filename": "13_테스트케이스_결과서.xlsx", "source_version": 1, "service_version": 1, "version_id": 61, "approval_id": 61, "chunks": 34, "worker_wait_seconds": 14.203000000001339}
+{"type": "approved_embedding", "project": "B", "filename": "13_테스트케이스_결과서.xlsx", "source_version": 2, "service_version": 2, "version_id": 62, "approval_id": 62, "chunks": 34, "worker_wait_seconds": 2.0319999999992433}
+{"type": "approved_embedding", "project": "B", "filename": "14_WBS_일정표.xlsx", "source_version": 1, "service_version": 1, "version_id": 63, "approval_id": 63, "chunks": 11, "worker_wait_seconds": 14.203000000001339}
+{"type": "approved_embedding", "project": "B", "filename": "14_WBS_일정표.xlsx", "source_version": 2, "service_version": 2, "version_id": 64, "approval_id": 64, "chunks": 11, "worker_wait_seconds": 6.094000000004598}
+{"type": "approved_embedding", "project": "B", "filename": "14_WBS_일정표.xlsx", "source_version": 3, "service_version": 3, "version_id": 65, "approval_id": 65, "chunks": 11, "worker_wait_seconds": 10.5}
+{"type": "scope", "project": "[챗봇평가] 구매B", "case": "authorized_head", "search": "vector", "returned": 5, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 구매B", "case": "authorized_head", "search": "hybrid", "returned": 5, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 구매B", "case": "other_team", "search": "vector", "returned": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 구매B", "case": "other_team", "search": "hybrid", "returned": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 구매B", "case": "same_company_nonmember", "search": "vector", "returned": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 구매B", "case": "same_company_nonmember", "search": "hybrid", "returned": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 구매B", "case": "other_company", "search": "vector", "returned": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 구매B", "case": "other_company", "search": "hybrid", "returned": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 구매B", "case": "non_head_default", "search": "vector", "returned": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 구매B", "case": "non_head_default", "search": "hybrid", "returned": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 구매B", "case": "approved_history_explicit", "search": "vector", "returned": 5, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 구매B", "case": "approved_history_explicit", "search": "hybrid", "returned": 5, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 구매B", "case": "broad_other_team", "search": "vector", "returned": 20, "violations": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 구매B", "case": "broad_other_team", "search": "hybrid", "returned": 20, "violations": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 구매B", "case": "broad_nonmember", "search": "vector", "returned": 0, "violations": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 구매B", "case": "broad_nonmember", "search": "hybrid", "returned": 0, "violations": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 구매B", "case": "broad_other_company", "search": "vector", "returned": 0, "violations": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 구매B", "case": "broad_other_company", "search": "hybrid", "returned": 0, "violations": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 구매B", "case": "broad_non_head", "search": "vector", "returned": 20, "violations": 0, "passed": true}
+{"type": "scope", "project": "[챗봇평가] 구매B", "case": "broad_non_head", "search": "hybrid", "returned": 20, "violations": 0, "passed": true}
+{"type": "completed"}

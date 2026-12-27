@@ -1,0 +1,37 @@
+﻿{
+    "database":  "pgvector_eval_20261223_161042_f28a9d",
+    "output":  "C:\\sk-encoa\\01FINAL\\SKN35-FINAL-1TEAM\\backend\\tests\\assistant_eval\\results\\pgvector_20261223_161042_f28a9d",
+    "started":  "2026-12-23T16:10:42.0505821+09:00",
+    "resumed":  "2026-12-23T16:43:41.1164246+09:00",
+    "previous_launcher_error":  "Approval/embedding/scope evaluation failed. Inspect its actual logs; later evaluations require a complete corpus.",
+    "steps":  {
+                  "approval":  {
+                                   "status":  "completed_verified_from_jsonl",
+                                   "approved_versions":  65,
+                                   "scope_tests":  40,
+                                   "original_exit_code":  null
+                               },
+                  "ann":  {
+                              "status":  "process_completed",
+                              "started":  "2026-12-23T16:43:45.4845554+09:00",
+                              "exit_code":  0,
+                              "finished":  "2026-12-23T16:44:57.4186173+09:00"
+                          },
+                  "models":  {
+                                 "status":  "process_completed",
+                                 "started":  "2026-12-23T16:44:57.4309027+09:00",
+                                 "exit_code":  0,
+                                 "finished":  "2026-12-23T17:02:03.2824598+09:00"
+                             },
+                  "retrieval":  {
+                                    "status":  "process_completed",
+                                    "started":  "2026-12-23T17:02:03.3016240+09:00",
+                                    "exit_code":  0,
+                                    "finished":  "2026-12-23T17:10:59.7098998+09:00"
+                                }
+              },
+    "redis":  "heady-pgvector-eval-20261223_164340_26a2ba",
+    "storage":  "C:\\sk-encoa\\01FINAL\\SKN35-FINAL-1TEAM\\backend\\storage\\pgvector_eval_20261223_161042_f28a9d",
+    "status":  "processes_completed_review_required",
+    "finished":  "2026-12-23T17:11:00.4006574+09:00"
+}

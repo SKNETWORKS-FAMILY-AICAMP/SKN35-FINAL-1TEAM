@@ -916,6 +916,7 @@ async def test_sent_changes_count_team_responses_and_empty_teams(database):
     )
     submitter = SimpleNamespace(user_id=11, company_id=1)
     [change] = await service.list_sent_changes(database, submitter, limit=20, offset=0)
+    assert change.project_id == 1
     assert (change.approval_id, change.document_name, change.summary) == (1, "document", "요약")
     team, empty = change.teams
     assert (team.team_name, team.recipient_count, team.responded_count) == ("team", 2, 1)

@@ -16,6 +16,17 @@ from app.audit.schemas import (
     DocumentAccessAction,
     DocumentAccessItem,
 )
+from app.audit.search import (
+    ACTION_LABEL,
+    DELETE_TEXT,
+    NEW_DOCUMENT_TEXT,
+    OVERWRITE_FLAG,
+    RETENTION_TEXT,
+    SELF_FLAG,
+    SELF_TEXT,
+    SKIP_TEXT,
+    UPLOAD_MODE_TEXT,
+)
 from app.core.enums import ApprovalMode, AuditAction, AuditChannel
 from app.core.exceptions import ForbiddenError, NotFoundError
 from app.core.redis_keys import audit_view_key
@@ -37,19 +48,6 @@ AUDIT_VIEWER_TEAM = "PMO"
 CATEGORY_ACTIONS: dict[str, list[AuditAction]] = {
     "SUBMISSION": [AuditAction.UPLOAD, AuditAction.APPROVE, AuditAction.REJECT, AuditAction.DELETE],
     "ACCESS": [AuditAction.VIEW, AuditAction.DOWNLOAD],
-}
-ACTION_LABEL = {
-    AuditAction.VIEW: "열람",
-    AuditAction.DOWNLOAD: "다운로드",
-    AuditAction.UPLOAD: "업로드",
-    AuditAction.APPROVE: "승인",
-    AuditAction.REJECT: "반려",
-    AuditAction.DELETE: "삭제",
-}
-UPLOAD_MODE_TEXT = {
-    ApprovalMode.SELF.value: "자기 승인으로 바로 반영",
-    ApprovalMode.SKIP.value: "승인 생략 문서라 바로 반영",
-    ApprovalMode.MINOR.value: "경미한 변경으로 자동 반영",
 }
 
 
@@ -199,7 +197,7 @@ def _file_text(detail: dict) -> str | None:
 
 
 def to_item(log: AuditLog) -> AuditLogItem:
-    """저장된 기록을 화면 한 줄로 바꾼다 (문구·배지는 여기서만 정한다)."""
+    """저장된 기록을 화면 한 줄로 바꾼다 (문구를 바꾸면 검색 조건 audit/search.py도 맞춘다)."""
     d = log.detail or {}
     mode = d.get("approval_mode")
     overwrite = d.get("overwrite_count")
@@ -212,7 +210,7 @@ def to_item(log: AuditLog) -> AuditLogItem:
         parts.append(_file_text(d) if log.action == AuditAction.DOWNLOAD else None)
     elif log.action == AuditAction.UPLOAD:
         base = d.get("base_version_number")
-        target = f"{log.target_name} ({f'v{base} 기준' if base is not None else '새 문서'})"
+        target = f"{log.target_name} ({f'v{base} 기준' if base is not None else NEW_DOCUMENT_TEXT})"
         parts.append(
             UPLOAD_MODE_TEXT.get(mode)
             or (f"승인권자 {d['approver_name']} 지정" if d.get("approver_name") else None)
@@ -221,19 +219,19 @@ def to_item(log: AuditLog) -> AuditLogItem:
     elif log.action == AuditAction.APPROVE:
         target = _with_version(log.target_name, d.get("version_number"))
         if mode == ApprovalMode.SELF.value:
-            flag = "자기 승인"
-            parts.append("본인 제출 문서")
+            flag = SELF_FLAG
+            parts.append(SELF_TEXT)
         elif mode == ApprovalMode.SKIP.value:
-            parts.append("승인 생략 문서")
+            parts.append(SKIP_TEXT)
             if overwrite:
-                flag = "승인 없는 덮어쓰기"
+                flag = OVERWRITE_FLAG
                 parts.append(f"덮어쓰기 경고(사라진 문단 {overwrite}곳)를 확인하고 반영")
     elif log.action == AuditAction.REJECT:
         parts.append(f"사유: {d['reject_reason']}" if d.get("reject_reason") else None)
     elif log.action == AuditAction.DELETE:
         target = _with_version(log.target_name, d.get("version_number"))
-        parts.append(f"{log.actor_role.value} 권한으로 논리 삭제")
-        parts.append("원본 파일 30일 보존 후 영구 삭제 대상")
+        parts.append(f"{log.actor_role.value} {DELETE_TEXT}")
+        parts.append(RETENTION_TEXT)
 
     if log.channel != AuditChannel.WEB:
         parts.append(log.channel.value)

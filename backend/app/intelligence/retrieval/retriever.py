@@ -46,7 +46,7 @@ async def retrieve(
     for row in zip_longest(*rankings):
         for hit in row:
             if hit is not None:
-                merged.setdefault(hit.chunk_id, hit)
+                merged.setdefault(_content_key(hit), hit)
             if len(merged) == result_limit:
                 return list(merged.values())
     return list(merged.values())
@@ -62,9 +62,16 @@ async def _retrieve_one(db, question, *, project_id, user, limit, revision, cand
     if not candidates:
         return []
 
-    print(f"\n[RRF 후보] {len(candidates)}건")
-    for rank, hit in enumerate(candidates, start=1):
-        print(f"{rank:>2}위 | 청크 {hit.chunk_id} | {hit.document_name}")
-
     ranked = await rerank_hits(question, candidates)
-    return ranked[:limit]
+    unique = {}
+    for hit in ranked:
+        unique.setdefault(_content_key(hit), hit)
+    return list(unique.values())[:limit]
+
+
+def _content_key(hit) -> tuple[str, str]:
+    """같은 문서를 형식만 바꿔 올린 복사본은 근거 한 칸만 쓴다 (다른 문서의 문단이 밀려난다).
+    제목의 마지막 두 단계까지 같아야 같은 문단이다: 인터페이스마다 반복되는 같은 표는 남긴다."""
+    heading = hit.heading or ""
+    body = (hit.text or "").removeprefix(heading)
+    return " ".join(" > ".join(heading.split(" > ")[-2:]).split()), " ".join(body.split())

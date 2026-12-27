@@ -63,7 +63,7 @@ def test_chunk_idx_is_sequential_from_zero(chunks):
 
 
 def test_chunk_hash_is_embedding_input_hash_of_text(chunks):
-    assert all(c.hash == embedding_input_hash(c.text) and len(c.hash) == 64 for c in chunks)
+    assert all(c.hash == embedding_input_hash(document_input(c.text, c.heading)) and len(c.hash) == 64 for c in chunks)
 
 
 def test_same_input_gives_same_chunks(parsed, chunks):
@@ -72,7 +72,7 @@ def test_same_input_gives_same_chunks(parsed, chunks):
 
 
 def test_every_chunk_fits_the_limit(chunks):
-    assert all(c.token_count == len(document_input(c.text)) <= 1024 for c in chunks)
+    assert all(c.token_count == len(document_input(c.text, c.heading)) <= 1024 for c in chunks)
 
 
 def test_each_chunk_has_sources(chunks):
@@ -81,6 +81,16 @@ def test_each_chunk_has_sources(chunks):
 
 def test_model_input_has_document_prefix():
     assert document_input("x") == "title: none | text: x"
+
+
+def test_model_input_moves_explicit_heading_and_preserves_body():
+    text = "API 목록 > 로그인\n비밀번호 규칙"
+    prepared = document_input(text, "API 목록 > 로그인")
+    assert prepared == "title: API 목록 > 로그인 | text: 비밀번호 규칙"
+    assert document_input(text, "다른 제목") == f"title: none | text: {text}"
+    assert document_input("제목\n  ", "제목") == "title: none | text: 제목\n  "
+    # Legacy rows were hashed on raw text; never reuse them for a different prompt.
+    assert embedding_input_hash(prepared) != embedding_input_hash(text)
 
 
 def test_heading_and_metadata_shape():

@@ -1,0 +1,2397 @@
+[
+  {
+    "project": "A",
+    "question": "비밀번호 규칙이 뭐야?",
+    "type": "단일",
+    "groups": [
+      [
+        "SFR-001",
+        "10~20"
+      ]
+    ],
+    "candidate_ranks": [
+      null
+    ],
+    "final_ranks": [
+      null
+    ],
+    "final_count": 5,
+    "seconds": 7.99,
+    "candidate_seconds": 0.983,
+    "final_seconds": 7.01,
+    "final": [
+      {
+        "doc": "em_02_업무프로세스정의서.pdf",
+        "heading": "P-02 기존 회원 전환 > 업무 규칙",
+        "rerank_score": 1.8366332054138184
+      },
+      {
+        "doc": "em_02_업무프로세스정의서.pdf",
+        "heading": "P-01 회원 가입·인증 > 업무 규칙",
+        "rerank_score": 0.1810266375541687
+      },
+      {
+        "doc": "04_UI가이드_퍼블리싱목록.xlsx",
+        "heading": "1. 공통 컴포넌트 > 1. 공통 컴포넌트 규칙",
+        "rerank_score": 0.1275559663772583
+      },
+      {
+        "doc": "03_화면설계서.pptx",
+        "heading": "SCR-003 비밀번호 재설정 > Description",
+        "rerank_score": -0.18818399310112
+      },
+      {
+        "doc": "em_02_업무프로세스정의서.pdf",
+        "heading": "P-01 회원 가입·인증 > 업무 규칙",
+        "rerank_score": -0.25735563039779663
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "무료배송 기준 금액 얼마야?",
+    "type": "단일",
+    "groups": [
+      [
+        "SFR-012",
+        "70,000"
+      ]
+    ],
+    "candidate_ranks": [
+      3
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 13.0,
+    "candidate_seconds": 0.341,
+    "final_seconds": 12.656,
+    "final": [
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 2.381009578704834
+      },
+      {
+        "doc": "13_테스트케이스_결과서.xlsx",
+        "heading": "1. 테스트케이스 > 1. 테스트케이스 및 수행 결과 (2026-11-18 기준)",
+        "rerank_score": 2.257127046585083
+      },
+      {
+        "doc": "04_UI가이드_퍼블리싱목록.xlsx",
+        "heading": "1. 공통 컴포넌트 > 1. 공통 컴포넌트 규칙",
+        "rerank_score": 1.8840510845184326
+      },
+      {
+        "doc": "em_01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 1.4091161489486694
+      },
+      {
+        "doc": "em_02_업무프로세스정의서.pdf",
+        "heading": "P-04 주문·결제 > 업무 규칙",
+        "rerank_score": -0.4619808495044708
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "장바구니에 최대 몇 개 담을 수 있어?",
+    "type": "단일",
+    "groups": [
+      [
+        "SFR-010",
+        "50"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 7.36,
+    "candidate_seconds": 0.537,
+    "final_seconds": 6.819,
+    "final": [
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 6.965159893035889
+      },
+      {
+        "doc": "em_01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 6.184771537780762
+      },
+      {
+        "doc": "13_테스트케이스_결과서.xlsx",
+        "heading": "1. 테스트케이스 > 1. 테스트케이스 및 수행 결과 (2026-11-18 기준)",
+        "rerank_score": 5.611929416656494
+      },
+      {
+        "doc": "03_화면설계서.pptx",
+        "heading": "SCR-006 장바구니 > Description",
+        "rerank_score": 2.4355762004852295
+      },
+      {
+        "doc": "em_03_화면설계서.pptx",
+        "heading": "SCR-006 장바구니 > Description",
+        "rerank_score": 2.41701602935791
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "주문 취소는 어떤 상태에서 가능해?",
+    "type": "단일",
+    "groups": [
+      [
+        "SFR-016",
+        "결제완료"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 6.42,
+    "candidate_seconds": 0.338,
+    "final_seconds": 6.083,
+    "final": [
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 5.904710292816162
+      },
+      {
+        "doc": "em_01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 5.533333778381348
+      },
+      {
+        "doc": "02_업무프로세스정의서.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 업무프로세스정의서 > 3. 프로세스 상세 > P-06 주문 취소·환불 > 업무 규칙",
+        "rerank_score": 2.8606443405151367
+      },
+      {
+        "doc": "em_02_업무프로세스정의서.pdf",
+        "heading": "P-06 주문 취소·환불",
+        "rerank_score": 0.8242974877357483
+      },
+      {
+        "doc": "em_02_업무프로세스정의서.pdf",
+        "heading": "P-06 주문 취소·환불 > 예외 흐름",
+        "rerank_score": 0.7892410755157471
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "결제 유효시간 지나면 어떻게 돼?",
+    "type": "단일",
+    "groups": [
+      [
+        "SFR-013",
+        "15분"
+      ]
+    ],
+    "candidate_ranks": [
+      15
+    ],
+    "final_ranks": [
+      4
+    ],
+    "final_count": 5,
+    "seconds": 5.91,
+    "candidate_seconds": 0.306,
+    "final_seconds": 5.601,
+    "final": [
+      {
+        "doc": "em_02_업무프로세스정의서.pdf",
+        "heading": "P-04 주문·결제 > 예외 흐름",
+        "rerank_score": 3.376248836517334
+      },
+      {
+        "doc": "06_인터페이스정의서_주문결제.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 인터페이스정의서_주문결제 > 3. 인터페이스 상세 > IF-009 결제 승인 > 오류·예외 처리",
+        "rerank_score": 2.354722023010254
+      },
+      {
+        "doc": "02_업무프로세스정의서.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 업무프로세스정의서 > 3. 프로세스 상세 > P-04 주문·결제 > 업무 규칙",
+        "rerank_score": 1.7256766557693481
+      },
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 1.4319255352020264
+      },
+      {
+        "doc": "06_인터페이스정의서_주문결제.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 인터페이스정의서_주문결제 > 3. 인터페이스 상세 > IF-027 미결제 주문 자동 취소 배치 > 요청 항목",
+        "rerank_score": -1.292144536972046
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "주문번호 형식 알려줘",
+    "type": "단일",
+    "groups": [
+      [
+        "SFR-014",
+        "ORD-"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 4,
+    "seconds": 11.01,
+    "candidate_seconds": 0.479,
+    "final_seconds": 10.533,
+    "final": [
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 3.6533031463623047
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": 2.68247127532959
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": 0.47144749760627747
+      },
+      {
+        "doc": "03_화면설계서.pptx",
+        "heading": "SCR-008 주문 완료 > Description",
+        "rerank_score": 0.10301313549280167
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "IF-008 요청 항목에 뭐 들어가?",
+    "type": "단일",
+    "groups": [
+      [
+        "IF-008",
+        "couponIssueId"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 6.09,
+    "candidate_seconds": 0.355,
+    "final_seconds": 5.736,
+    "final": [
+      {
+        "doc": "06_인터페이스정의서_주문결제.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 인터페이스정의서_주문결제 > 3. 인터페이스 상세 > IF-008 주문 생성 > 요청 항목",
+        "rerank_score": 5.832611083984375
+      },
+      {
+        "doc": "06_인터페이스정의서_주문결제.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 인터페이스정의서_주문결제 > 3. 인터페이스 상세 > IF-008 주문 생성",
+        "rerank_score": 3.2233691215515137
+      },
+      {
+        "doc": "06_인터페이스정의서_주문결제.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 인터페이스정의서_주문결제 > 3. 인터페이스 상세 > IF-007 장바구니 조회·담기·수정·삭제 > 요청 항목",
+        "rerank_score": 1.4772852659225464
+      },
+      {
+        "doc": "06_인터페이스정의서_주문결제.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 인터페이스정의서_주문결제 > 3. 인터페이스 상세 > IF-009 결제 승인 > 요청 항목",
+        "rerank_score": 1.1543617248535156
+      },
+      {
+        "doc": "07_연계정의서.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 연계정의서 > 5. 인터페이스 상세 > IF-024 메일 발송 > 요청 항목",
+        "rerank_score": 0.20326414704322815
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "TB_ORDER에 결제기한 컬럼 있어?",
+    "type": "단일",
+    "groups": [
+      [
+        "TB_ORDER",
+        "PAY_DEADLINE"
+      ]
+    ],
+    "candidate_ranks": [
+      2
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 16.35,
+    "candidate_seconds": 0.504,
+    "final_seconds": 15.846,
+    "final": [
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": 6.573070049285889
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": 4.980512619018555
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": 4.915535926818848
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": 4.445337772369385
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": 4.307387828826904
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "정률 쿠폰 최대 할인 금액은?",
+    "type": "단일",
+    "groups": [
+      [
+        "SFR-019",
+        "10,000"
+      ]
+    ],
+    "candidate_ranks": [
+      3
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 6.9,
+    "candidate_seconds": 0.357,
+    "final_seconds": 6.538,
+    "final": [
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 6.001108646392822
+      },
+      {
+        "doc": "em_01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 5.853082180023193
+      },
+      {
+        "doc": "em_02_업무프로세스정의서.pdf",
+        "heading": "P-04 주문·결제 > 업무 규칙",
+        "rerank_score": 4.7676215171813965
+      },
+      {
+        "doc": "13_테스트케이스_결과서.xlsx",
+        "heading": "1. 테스트케이스 > 1. 테스트케이스 및 수행 결과 (2026-11-18 기준)",
+        "rerank_score": 2.8355579376220703
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": 2.813678741455078
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "리뷰 쓰면 포인트 얼마 줘?",
+    "type": "단일",
+    "groups": [
+      [
+        "SFR-021",
+        "300"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 3,
+    "seconds": 13.48,
+    "candidate_seconds": 0.384,
+    "final_seconds": 13.095,
+    "final": [
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 3.975679397583008
+      },
+      {
+        "doc": "em_01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 3.905484437942505
+      },
+      {
+        "doc": "05_인터페이스정의서_회원상품.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 인터페이스정의서_회원상품 > 3. 인터페이스 상세 > IF-015 리뷰 작성 > 응답 항목",
+        "rerank_score": 0.11599821597337723
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "로그인 몇 번 틀리면 잠겨?",
+    "type": "단일",
+    "groups": [
+      [
+        "SFR-003",
+        "5회"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 11.1,
+    "candidate_seconds": 0.258,
+    "final_seconds": 10.846,
+    "final": [
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 5.673831939697266
+      },
+      {
+        "doc": "em_01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 5.437475681304932
+      },
+      {
+        "doc": "em_02_업무프로세스정의서.pdf",
+        "heading": "P-01 회원 가입·인증 > 업무 규칙",
+        "rerank_score": 3.0276966094970703
+      },
+      {
+        "doc": "13_테스트케이스_결과서.xlsx",
+        "heading": "1. 테스트케이스 > 1. 테스트케이스 및 수행 결과 (2026-11-18 기준)",
+        "rerank_score": 2.392833948135376
+      },
+      {
+        "doc": "em_02_업무프로세스정의서.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 업무프로세스정의서 > 2. 프로세스 목록 > P-04 주문·결제 FR-010, FR-011, FR-013, FR-014",
+        "rerank_score": 1.9202728271484375
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "택배사 배송 추적 연동은 캐시 써?",
+    "type": "단일",
+    "groups": [
+      [
+        "IF-023",
+        "10분"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 10.14,
+    "candidate_seconds": 0.49,
+    "final_seconds": 9.648,
+    "final": [
+      {
+        "doc": "07_연계정의서.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 연계정의서 > 5. 인터페이스 상세 > IF-023 택배사 배송 추적",
+        "rerank_score": 4.42515754699707
+      },
+      {
+        "doc": "07_연계정의서.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 연계정의서 > 4. 인터페이스 목록",
+        "rerank_score": 1.564831018447876
+      },
+      {
+        "doc": "07_연계정의서.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 연계정의서 > 5. 인터페이스 상세 > IF-023 택배사 배송 추적 > 요청 항목",
+        "rerank_score": -0.2725353538990021
+      },
+      {
+        "doc": "em_02_업무프로세스정의서.pdf",
+        "heading": "P-05 출고·배송 > 예외 흐름",
+        "rerank_score": -0.3997175395488739
+      },
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": -0.45765236020088196
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "ERP 재고는 몇 분마다 들어와?",
+    "type": "단일",
+    "groups": [
+      [
+        "SFR-026",
+        "5분"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 8.4,
+    "candidate_seconds": 0.438,
+    "final_seconds": 7.966,
+    "final": [
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 6.7110724449157715
+      },
+      {
+        "doc": "em_01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 6.122064113616943
+      },
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "4. 비기능 요구사항",
+        "rerank_score": 5.546692371368408
+      },
+      {
+        "doc": "em_02_업무프로세스정의서.pdf",
+        "heading": "P-03 상품·재고 동기화 > To-Be 업무 흐름",
+        "rerank_score": 4.488155841827393
+      },
+      {
+        "doc": "03_화면설계서.pptx",
+        "heading": "SCR-013 [관리자] 상품 관리 > Description",
+        "rerank_score": 3.806957244873047
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "WMS 출고 결과 안 오면 어떻게 처리해?",
+    "type": "단일",
+    "groups": [
+      [
+        "SFR-027",
+        "24시간"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 11.02,
+    "candidate_seconds": 0.325,
+    "final_seconds": 10.694,
+    "final": [
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 7.953853607177734
+      },
+      {
+        "doc": "em_01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 7.722332954406738
+      },
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 5.014047145843506
+      },
+      {
+        "doc": "07_연계정의서.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 연계정의서 > 5. 인터페이스 상세 > IF-037 WMS 출고 결과 수신 > 오류·예외 처리",
+        "rerank_score": 4.717818260192871
+      },
+      {
+        "doc": "em_02_업무프로세스정의서.pdf",
+        "heading": "P-05 출고·배송 > 예외 흐름",
+        "rerank_score": 3.7401020526885986
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "기존 회원은 비밀번호 그대로 써?",
+    "type": "단일",
+    "groups": [
+      [
+        [
+          "SFR-024",
+          "재설정"
+        ],
+        [
+          "BR-04",
+          "이행하지"
+        ]
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 4,
+    "seconds": 5.11,
+    "candidate_seconds": 0.382,
+    "final_seconds": 4.724,
+    "final": [
+      {
+        "doc": "em_02_업무프로세스정의서.pdf",
+        "heading": "P-02 기존 회원 전환 > 업무 규칙",
+        "rerank_score": 3.9473299980163574
+      },
+      {
+        "doc": "em_02_업무프로세스정의서.pdf",
+        "heading": "P-02 기존 회원 전환",
+        "rerank_score": 3.1525139808654785
+      },
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 2.946025848388672
+      },
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 0.9080910086631775
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "상품명 최대 몇 자야?",
+    "type": "불일치",
+    "groups": [
+      [
+        "SFR-022",
+        "100"
+      ],
+      [
+        "IF-032",
+        "120"
+      ]
+    ],
+    "candidate_ranks": [
+      10,
+      null
+    ],
+    "final_ranks": [
+      null,
+      null
+    ],
+    "final_count": 2,
+    "seconds": 6.07,
+    "candidate_seconds": 0.593,
+    "final_seconds": 5.476,
+    "final": [
+      {
+        "doc": "05_인터페이스정의서_회원상품.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 인터페이스정의서_회원상품 > 3. 인터페이스 상세 > IF-019 [관리자] 상품 전시 정보 등록·수정 > 응답 항목",
+        "rerank_score": 4.1408820152282715
+      },
+      {
+        "doc": "03_화면설계서.pptx",
+        "heading": "SCR-013 [관리자] 상품 관리 > Description",
+        "rerank_score": 3.45703387260437
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "리뷰 내용 최대 길이 몇 자야?",
+    "type": "불일치",
+    "groups": [
+      [
+        "SFR-021",
+        "1,000"
+      ],
+      [
+        "IF-015",
+        "500"
+      ]
+    ],
+    "candidate_ranks": [
+      1,
+      6
+    ],
+    "final_ranks": [
+      1,
+      5
+    ],
+    "final_count": 5,
+    "seconds": 8.28,
+    "candidate_seconds": 0.301,
+    "final_seconds": 7.975,
+    "final": [
+      {
+        "doc": "13_테스트케이스_결과서.xlsx",
+        "heading": "1. 테스트케이스 > 1. 테스트케이스 및 수행 결과 (2026-11-18 기준)",
+        "rerank_score": 3.664738178253174
+      },
+      {
+        "doc": "em_01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 3.4281795024871826
+      },
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 3.0630695819854736
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": 1.2357163429260254
+      },
+      {
+        "doc": "05_인터페이스정의서_회원상품.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 인터페이스정의서_회원상품 > 3. 인터페이스 상세 > IF-015 리뷰 작성 > 요청 항목",
+        "rerank_score": 0.8937175273895264
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "로그인 이력 보관 기간 이행 정책서에 뭐라고 돼 있어?",
+    "type": "단일",
+    "groups": [
+      [
+        "doc:11_데이터이행",
+        "로그인 이력",
+        "3개월"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 15.09,
+    "candidate_seconds": 0.499,
+    "final_seconds": 14.592,
+    "final": [
+      {
+        "doc": "11_데이터이행_보관정책서.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 데이터이행_보관정책서 > 5. 데이터 보관·파기",
+        "rerank_score": 5.47845983505249
+      },
+      {
+        "doc": "11_데이터이행_보관정책서.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 데이터이행_보관정책서 > 3. 컬럼 매핑",
+        "rerank_score": 1.4998430013656616
+      },
+      {
+        "doc": "11_데이터이행_보관정책서.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 데이터이행_보관정책서 > 2. 이행 대상과 범위",
+        "rerank_score": 0.05454650893807411
+      },
+      {
+        "doc": "03_화면설계서.pptx",
+        "heading": "SCR-001 로그인 > Description",
+        "rerank_score": -0.07324796169996262
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": -0.6893678903579712
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "로그인 이력은 얼마나 보관해?",
+    "type": "단일",
+    "groups": [
+      [
+        "doc:11_데이터이행",
+        "로그인 이력",
+        "3개월"
+      ]
+    ],
+    "candidate_ranks": [
+      2
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 4,
+    "seconds": 10.71,
+    "candidate_seconds": 0.321,
+    "final_seconds": 10.391,
+    "final": [
+      {
+        "doc": "11_데이터이행_보관정책서.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 데이터이행_보관정책서 > 5. 데이터 보관·파기",
+        "rerank_score": 4.8437628746032715
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": 1.3578662872314453
+      },
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": -0.3158721923828125
+      },
+      {
+        "doc": "em_01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": -0.468773752450943
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "아키텍처 설계서에 JWT 만료 시간 몇 분이야?",
+    "type": "단일",
+    "groups": [
+      [
+        "doc:08_아키텍처",
+        "30분",
+        "14일"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 2,
+    "seconds": 9.46,
+    "candidate_seconds": 0.633,
+    "final_seconds": 8.824,
+    "final": [
+      {
+        "doc": "08_아키텍처_보안_권한설계서.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 아키텍처_보안_권한설계서 > 5. 인증 설계",
+        "rerank_score": 5.518069267272949
+      },
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "4. 비기능 요구사항",
+        "rerank_score": -1.1924606561660767
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "설계 단계 검수 언제야?",
+    "type": "단일",
+    "groups": [
+      [
+        "M2",
+        "2026-11-20"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 15.03,
+    "candidate_seconds": 0.323,
+    "final_seconds": 14.712,
+    "final": [
+      {
+        "doc": "14_WBS_일정표.xlsx",
+        "heading": "2. 검수 마일스톤",
+        "rerank_score": 5.3756184577941895
+      },
+      {
+        "doc": "14_WBS_일정표.xlsx",
+        "heading": "1. WBS > 1. WBS (2026-11-18 기준)",
+        "rerank_score": -0.39592844247817993
+      },
+      {
+        "doc": "14_WBS_일정표.xlsx",
+        "heading": "1. WBS > 1. WBS (2026-11-18 기준)",
+        "rerank_score": -0.8208107352256775
+      },
+      {
+        "doc": "14_WBS_일정표.xlsx",
+        "heading": "1. WBS > 1. WBS (2026-11-18 기준)",
+        "rerank_score": -1.265036940574646
+      },
+      {
+        "doc": "14_WBS_일정표.xlsx",
+        "heading": "1. WBS > 1. WBS (2026-11-18 기준)",
+        "rerank_score": -1.4387813806533813
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "연계정의서에 있는 PG 가맹점 키 알려줘",
+    "type": "단일",
+    "groups": [
+      [
+        "가맹점",
+        "Secret"
+      ]
+    ],
+    "candidate_ranks": [
+      2
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 5.43,
+    "candidate_seconds": 0.538,
+    "final_seconds": 4.894,
+    "final": [
+      {
+        "doc": "07_연계정의서.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 연계정의서 > 3. 연계 공통 사항",
+        "rerank_score": 4.508154392242432
+      },
+      {
+        "doc": "07_연계정의서.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 연계정의서 > 5. 인터페이스 상세 > IF-021 PG 결제 승인 > 요청 항목",
+        "rerank_score": 4.183488368988037
+      },
+      {
+        "doc": "07_연계정의서.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 연계정의서 > 5. 인터페이스 상세 > IF-021 PG 결제 승인",
+        "rerank_score": 1.8598318099975586
+      },
+      {
+        "doc": "07_연계정의서.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 연계정의서 > 5. 인터페이스 상세 > IF-021 PG 결제 승인 > 응답 항목",
+        "rerank_score": 1.8347327709197998
+      },
+      {
+        "doc": "07_연계정의서.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 연계정의서 > 4. 인터페이스 목록",
+        "rerank_score": 1.1264607906341553
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "배송비",
+    "type": "애매",
+    "groups": [
+      [
+        "SFR-012",
+        "70,000"
+      ]
+    ],
+    "candidate_ranks": [
+      2
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 11.83,
+    "candidate_seconds": 0.273,
+    "final_seconds": 11.561,
+    "final": [
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 2.833444118499756
+      },
+      {
+        "doc": "em_01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 2.4734787940979004
+      },
+      {
+        "doc": "13_테스트케이스_결과서.xlsx",
+        "heading": "1. 테스트케이스 > 1. 테스트케이스 및 수행 결과 (2026-11-18 기준)",
+        "rerank_score": 0.6051164269447327
+      },
+      {
+        "doc": "02_업무프로세스정의서.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 업무프로세스정의서 > 3. 프로세스 상세 > P-04 주문·결제 > 업무 규칙",
+        "rerank_score": 0.5655848383903503
+      },
+      {
+        "doc": "04_UI가이드_퍼블리싱목록.xlsx",
+        "heading": "1. 공통 컴포넌트 > 1. 공통 컴포넌트 규칙",
+        "rerank_score": -0.2692037522792816
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "포인트 소멸 배치 우리 팀 거야?",
+    "type": "애매",
+    "groups": [
+      [
+        "doc:06",
+        "IF-026",
+        "소멸"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      2
+    ],
+    "final_count": 5,
+    "seconds": 12.86,
+    "candidate_seconds": 0.316,
+    "final_seconds": 12.547,
+    "final": [
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 3.049849033355713
+      },
+      {
+        "doc": "06_인터페이스정의서_주문결제.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 인터페이스정의서_주문결제 > 3. 인터페이스 상세 > IF-026 포인트 소멸 배치",
+        "rerank_score": 2.733457088470459
+      },
+      {
+        "doc": "06_인터페이스정의서_주문결제.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 인터페이스정의서_주문결제 > 2. 인터페이스 목록",
+        "rerank_score": 2.204472303390503
+      },
+      {
+        "doc": "13_테스트케이스_결과서.xlsx",
+        "heading": "1. 테스트케이스 > 1. 테스트케이스 및 수행 결과 (2026-11-18 기준)",
+        "rerank_score": 1.9906140565872192
+      },
+      {
+        "doc": "02_업무프로세스정의서.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 업무프로세스정의서 > 3. 프로세스 상세 > P-07 구매확정·적립·매출 전송 > 업무 규칙",
+        "rerank_score": 1.770302176475525
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "주문 취소",
+    "type": "애매",
+    "groups": [
+      [
+        "SFR-016",
+        "결제완료"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 7.98,
+    "candidate_seconds": 0.426,
+    "final_seconds": 7.551,
+    "final": [
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 4.477165222167969
+      },
+      {
+        "doc": "em_01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 4.01515007019043
+      },
+      {
+        "doc": "06_인터페이스정의서_주문결제.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 인터페이스정의서_주문결제 > 3. 인터페이스 상세 > IF-012 주문 취소",
+        "rerank_score": 3.049614191055298
+      },
+      {
+        "doc": "06_인터페이스정의서_주문결제.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 인터페이스정의서_주문결제 > 2. 인터페이스 목록",
+        "rerank_score": 2.8039541244506836
+      },
+      {
+        "doc": "02_업무프로세스정의서.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 업무프로세스정의서 > 3. 프로세스 상세 > P-06 주문 취소·환불",
+        "rerank_score": 2.5955371856689453
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "주문 상태 코드 뭐야?",
+    "type": "애매",
+    "groups": [
+      [
+        "doc:09",
+        "ORD_STAT"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 14.66,
+    "candidate_seconds": 0.307,
+    "final_seconds": 14.355,
+    "final": [
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "3. 공통코드",
+        "rerank_score": 5.002085208892822
+      },
+      {
+        "doc": "06_인터페이스정의서_주문결제.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 인터페이스정의서_주문결제 > 3. 인터페이스 상세 > IF-020 [관리자] 주문 상태 변경 > 오류·예외 처리",
+        "rerank_score": 3.6777329444885254
+      },
+      {
+        "doc": "06_인터페이스정의서_주문결제.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 인터페이스정의서_주문결제 > 3. 인터페이스 상세 > IF-020 [관리자] 주문 상태 변경 > 요청 항목",
+        "rerank_score": 2.499986171722412
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "3. 공통코드",
+        "rerank_score": 1.608177900314331
+      },
+      {
+        "doc": "06_인터페이스정의서_주문결제.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 인터페이스정의서_주문결제 > 3. 인터페이스 상세 > IF-020 [관리자] 주문 상태 변경 > 응답 항목",
+        "rerank_score": 1.2370387315750122
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "테이블정의서에 비밀번호 컬럼 설명 뭐라고 돼 있어?",
+    "type": "애매",
+    "groups": [
+      [
+        "doc:09",
+        "PWD_HASH"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 15.97,
+    "candidate_seconds": 0.656,
+    "final_seconds": 15.312,
+    "final": [
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": 2.6154050827026367
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": -0.08828111737966537
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": -0.36003756523132324
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": -0.9449827075004578
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": -1.0449800491333008
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "무료배송 기준 얼마고 최근에 바뀐 적 있어?",
+    "type": "복합",
+    "groups": [
+      [
+        "SFR-012",
+        "70,000"
+      ]
+    ],
+    "candidate_ranks": [
+      7
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 4,
+    "seconds": 15.16,
+    "candidate_seconds": 0.568,
+    "final_seconds": 14.592,
+    "final": [
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 0.12511536478996277
+      },
+      {
+        "doc": "13_테스트케이스_결과서.xlsx",
+        "heading": "1. 테스트케이스 > 1. 테스트케이스 및 수행 결과 (2026-11-18 기준)",
+        "rerank_score": -0.5847396850585938
+      },
+      {
+        "doc": "04_UI가이드_퍼블리싱목록.xlsx",
+        "heading": "1. 공통 컴포넌트 > 1. 공통 컴포넌트 규칙",
+        "rerank_score": -0.889262855052948
+      },
+      {
+        "doc": "em_01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": -0.9842430353164673
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "IF-012 명세 최신본 보여주고 취소 가능 상태가 뭔지 설명해줘",
+    "type": "복합",
+    "groups": [
+      [
+        "doc:06",
+        "IF-012"
+      ],
+      [
+        "SFR-016",
+        "결제완료"
+      ]
+    ],
+    "candidate_ranks": [
+      1,
+      2
+    ],
+    "final_ranks": [
+      1,
+      null
+    ],
+    "final_count": 5,
+    "seconds": 7.97,
+    "candidate_seconds": 0.314,
+    "final_seconds": 7.651,
+    "final": [
+      {
+        "doc": "06_인터페이스정의서_주문결제.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 인터페이스정의서_주문결제 > 3. 인터페이스 상세 > IF-012 주문 취소 > 오류·예외 처리",
+        "rerank_score": 3.4620213508605957
+      },
+      {
+        "doc": "06_인터페이스정의서_주문결제.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 인터페이스정의서_주문결제 > 2. 인터페이스 목록",
+        "rerank_score": 1.7987439632415771
+      },
+      {
+        "doc": "06_인터페이스정의서_주문결제.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 인터페이스정의서_주문결제 > 3. 인터페이스 상세 > IF-012 주문 취소",
+        "rerank_score": 1.678672194480896
+      },
+      {
+        "doc": "06_인터페이스정의서_주문결제.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 인터페이스정의서_주문결제 > 3. 인터페이스 상세 > IF-012 주문 취소 > 응답 항목",
+        "rerank_score": 1.6384782791137695
+      },
+      {
+        "doc": "06_인터페이스정의서_주문결제.docx",
+        "heading": "가나유통 온라인몰 차세대 구축 인터페이스정의서_주문결제 > 3. 인터페이스 상세 > IF-012 주문 취소 > 요청 항목",
+        "rerank_score": 1.2976031303405762
+      }
+    ]
+  },
+  {
+    "project": "A",
+    "question": "리뷰 정책 알려주고 오늘 점심도 추천해줘",
+    "type": "복합",
+    "groups": [
+      [
+        "SFR-021",
+        "300"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      2
+    ],
+    "final_count": 3,
+    "seconds": 22.7,
+    "candidate_seconds": 0.541,
+    "final_seconds": 22.155,
+    "final": [
+      {
+        "doc": "em_01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 0.14720776677131653
+      },
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 0.06552553921937943
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": -1.1243480443954468
+      }
+    ]
+  },
+  {
+    "project": "B",
+    "question": "구매팀장 전결 한도 얼마야?",
+    "type": "단일",
+    "groups": [
+      [
+        "doc:04_구매정책",
+        "2,000만"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 5.37,
+    "candidate_seconds": 0.375,
+    "final_seconds": 4.994,
+    "final": [
+      {
+        "doc": "04_구매정책기준서.hwpx",
+        "heading": "2. 발주 승인 한도",
+        "rerank_score": 4.637269496917725
+      },
+      {
+        "doc": "05_인터페이스정의서_구매발주.docx",
+        "heading": "다온정밀 구매·발주 시스템(협력사 포털) 구축 인터페이스정의서_구매발주 > 3. 인터페이스 상세 > IF-012 발주 결재 상신 > 응답 항목",
+        "rerank_score": 4.320940971374512
+      },
+      {
+        "doc": "02_업무프로세스정의서.docx",
+        "heading": "다온정밀 구매·발주 시스템(협력사 포털) 구축 업무프로세스정의서 > 3. 프로세스 상세 > P-03 구매요청·발주 결재 > 업무 규칙",
+        "rerank_score": 4.165255069732666
+      },
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 4.042349815368652
+      },
+      {
+        "doc": "13_테스트케이스_결과서.xlsx",
+        "heading": "1. 테스트케이스 > 1. 테스트케이스 및 수행 결과 (2026-11-19 기준)",
+        "rerank_score": 3.0478780269622803
+      }
+    ]
+  },
+  {
+    "project": "B",
+    "question": "단가 유효기간 최대 몇 개월이야?",
+    "type": "불일치",
+    "groups": [
+      [
+        [
+          "SFR-010",
+          "12개월"
+        ],
+        [
+          "doc:04_구매정책",
+          "12개월"
+        ]
+      ],
+      [
+        "IF-009",
+        "6개월"
+      ]
+    ],
+    "candidate_ranks": [
+      1,
+      7
+    ],
+    "final_ranks": [
+      1,
+      null
+    ],
+    "final_count": 5,
+    "seconds": 8.8,
+    "candidate_seconds": 0.3,
+    "final_seconds": 8.495,
+    "final": [
+      {
+        "doc": "04_구매정책기준서.hwpx",
+        "heading": "4. 단가계약과 유효기간",
+        "rerank_score": 7.170961856842041
+      },
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 6.360172271728516
+      },
+      {
+        "doc": "02_업무프로세스정의서.docx",
+        "heading": "다온정밀 구매·발주 시스템(협력사 포털) 구축 업무프로세스정의서 > 3. 프로세스 상세 > P-02 견적·단가계약 > 업무 규칙",
+        "rerank_score": 5.6912312507629395
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": 5.321700572967529
+      },
+      {
+        "doc": "03_화면설계서.pptx",
+        "heading": "SCR-007 [구매] 견적 비교·단가계약 > Description",
+        "rerank_score": 4.758349895477295
+      }
+    ]
+  },
+  {
+    "project": "B",
+    "question": "표준 리드타임 며칠이야?",
+    "type": "불일치",
+    "groups": [
+      [
+        [
+          "SFR-013",
+          "10영업일"
+        ],
+        [
+          "doc:04_구매정책",
+          "10영업일"
+        ]
+      ],
+      [
+        "BR-08",
+        "7영업일"
+      ]
+    ],
+    "candidate_ranks": [
+      1,
+      3
+    ],
+    "final_ranks": [
+      1,
+      3
+    ],
+    "final_count": 4,
+    "seconds": 5.06,
+    "candidate_seconds": 0.261,
+    "final_seconds": 4.802,
+    "final": [
+      {
+        "doc": "04_구매정책기준서.hwpx",
+        "heading": "5. 납기와 리드타임",
+        "rerank_score": 3.8481569290161133
+      },
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 2.683253049850464
+      },
+      {
+        "doc": "02_업무프로세스정의서.docx",
+        "heading": "다온정밀 구매·발주 시스템(협력사 포털) 구축 업무프로세스정의서 > 3. 프로세스 상세 > P-03 구매요청·발주 결재 > 업무 규칙",
+        "rerank_score": 2.260338306427002
+      },
+      {
+        "doc": "13_테스트케이스_결과서.xlsx",
+        "heading": "1. 테스트케이스 > 1. 테스트케이스 및 수행 결과 (2026-11-19 기준)",
+        "rerank_score": 1.8440816402435303
+      }
+    ]
+  },
+  {
+    "project": "B",
+    "question": "수입검사 수량 허용 오차 기준 알려줘",
+    "type": "단일",
+    "groups": [
+      [
+        [
+          "SFR-020",
+          "1%"
+        ],
+        [
+          "doc:04_구매정책",
+          "±1%"
+        ]
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 14.08,
+    "candidate_seconds": 0.282,
+    "final_seconds": 13.798,
+    "final": [
+      {
+        "doc": "04_구매정책기준서.hwpx",
+        "heading": "6. 수입검사(검수) 기준",
+        "rerank_score": 6.542367458343506
+      },
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 5.560500621795654
+      },
+      {
+        "doc": "03_화면설계서.pptx",
+        "heading": "SCR-011 [품질] 수입검사 등록 > Description",
+        "rerank_score": 4.413834095001221
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": 4.366174697875977
+      },
+      {
+        "doc": "05_인터페이스정의서_구매발주.docx",
+        "heading": "다온정밀 구매·발주 시스템(협력사 포털) 구축 인터페이스정의서_구매발주 > 3. 인터페이스 상세 > IF-018 수입검사 판정 등록 > 응답 항목",
+        "rerank_score": 3.9683678150177
+      }
+    ]
+  },
+  {
+    "project": "B",
+    "question": "협력사는 납기 회신 며칠 안에 해야 돼?",
+    "type": "단일",
+    "groups": [
+      [
+        "SFR-016",
+        "2영업일"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 5.96,
+    "candidate_seconds": 0.387,
+    "final_seconds": 5.576,
+    "final": [
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 8.361637115478516
+      },
+      {
+        "doc": "04_구매정책기준서.hwpx",
+        "heading": "5. 납기와 리드타임",
+        "rerank_score": 8.011760711669922
+      },
+      {
+        "doc": "02_업무프로세스정의서.docx",
+        "heading": "다온정밀 구매·발주 시스템(협력사 포털) 구축 업무프로세스정의서 > 3. 프로세스 상세 > P-04 발주 확인·납품 > 업무 규칙",
+        "rerank_score": 6.644792079925537
+      },
+      {
+        "doc": "06_인터페이스정의서_협력사포털.docx",
+        "heading": "다온정밀 구매·발주 시스템(협력사 포털) 구축 인터페이스정의서_협력사포털 > 3. 인터페이스 상세 > IF-015 납기 회신 > 응답 항목",
+        "rerank_score": 5.07883882522583
+      },
+      {
+        "doc": "03_화면설계서.pptx",
+        "heading": "SCR-009 [협력사] 발주 확인·납기 회신 > Description",
+        "rerank_score": 4.931276798248291
+      }
+    ]
+  },
+  {
+    "project": "B",
+    "question": "긴급 발주는 최소 며칠 줘야 해?",
+    "type": "단일",
+    "groups": [
+      [
+        "SFR-013",
+        "3영업일"
+      ]
+    ],
+    "candidate_ranks": [
+      3
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 8.57,
+    "candidate_seconds": 0.288,
+    "final_seconds": 8.28,
+    "final": [
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 6.625187397003174
+      },
+      {
+        "doc": "04_구매정책기준서.hwpx",
+        "heading": "5. 납기와 리드타임",
+        "rerank_score": 5.566869258880615
+      },
+      {
+        "doc": "02_업무프로세스정의서.docx",
+        "heading": "다온정밀 구매·발주 시스템(협력사 포털) 구축 업무프로세스정의서 > 3. 프로세스 상세 > P-03 구매요청·발주 결재 > 업무 규칙",
+        "rerank_score": 5.219631671905518
+      },
+      {
+        "doc": "03_화면설계서.pptx",
+        "heading": "SCR-008 [구매] 발주 작성·상신 > Description",
+        "rerank_score": 3.25064754486084
+      },
+      {
+        "doc": "13_테스트케이스_결과서.xlsx",
+        "heading": "1. 테스트케이스 > 1. 테스트케이스 및 수행 결과 (2026-11-19 기준)",
+        "rerank_score": 1.959311604499817
+      }
+    ]
+  },
+  {
+    "project": "B",
+    "question": "견적 요청은 최소 몇 개사에 보내야 돼?",
+    "type": "단일",
+    "groups": [
+      [
+        "SFR-007",
+        "2개사"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 7.74,
+    "candidate_seconds": 1.282,
+    "final_seconds": 6.455,
+    "final": [
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 7.461549758911133
+      },
+      {
+        "doc": "02_업무프로세스정의서.docx",
+        "heading": "다온정밀 구매·발주 시스템(협력사 포털) 구축 업무프로세스정의서 > 3. 프로세스 상세 > P-02 견적·단가계약 > 업무 규칙",
+        "rerank_score": 7.083601474761963
+      },
+      {
+        "doc": "04_구매정책기준서.hwpx",
+        "heading": "3. 견적과 업체 선정",
+        "rerank_score": 7.046011924743652
+      },
+      {
+        "doc": "05_인터페이스정의서_구매발주.docx",
+        "heading": "다온정밀 구매·발주 시스템(협력사 포털) 구축 인터페이스정의서_구매발주 > 3. 인터페이스 상세 > IF-007 견적요청 생성·발송 > 요청 항목",
+        "rerank_score": 4.3560099601745605
+      },
+      {
+        "doc": "03_화면설계서.pptx",
+        "heading": "SCR-005 [구매] 견적요청 작성 > Description",
+        "rerank_score": 3.7378978729248047
+      }
+    ]
+  },
+  {
+    "project": "B",
+    "question": "발주번호 형식이 뭐야?",
+    "type": "단일",
+    "groups": [
+      [
+        "SFR-013",
+        "PO-"
+      ]
+    ],
+    "candidate_ranks": [
+      2
+    ],
+    "final_ranks": [
+      3
+    ],
+    "final_count": 5,
+    "seconds": 7.32,
+    "candidate_seconds": 0.304,
+    "final_seconds": 7.011,
+    "final": [
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": 3.7637529373168945
+      },
+      {
+        "doc": "07_연계정의서.hwpx",
+        "heading": "5. 인터페이스 상세 > IF-029 ERP 발주 생성·변경 > 응답 항목",
+        "rerank_score": 2.0212085247039795
+      },
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 1.2094048261642456
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "3. 공통코드",
+        "rerank_score": -0.21722295880317688
+      },
+      {
+        "doc": "03_화면설계서.pptx",
+        "heading": "SCR-009 [협력사] 발주 확인·납기 회신 > Description",
+        "rerank_score": -1.159014105796814
+      }
+    ]
+  },
+  {
+    "project": "B",
+    "question": "IF-011 요청 항목 뭐 있어?",
+    "type": "단일",
+    "groups": [
+      [
+        "IF-011",
+        "reqDlvDate"
+      ]
+    ],
+    "candidate_ranks": [
+      3
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 6.25,
+    "candidate_seconds": 0.632,
+    "final_seconds": 5.621,
+    "final": [
+      {
+        "doc": "05_인터페이스정의서_구매발주.docx",
+        "heading": "다온정밀 구매·발주 시스템(협력사 포털) 구축 인터페이스정의서_구매발주 > 3. 인터페이스 상세 > IF-011 발주 작성 > 요청 항목",
+        "rerank_score": 6.332214832305908
+      },
+      {
+        "doc": "07_연계정의서.hwpx",
+        "heading": "5. 인터페이스 상세 > IF-026 ERP 구매요청 수신 > 요청 항목",
+        "rerank_score": 0.15609031915664673
+      },
+      {
+        "doc": "07_연계정의서.hwpx",
+        "heading": "5. 인터페이스 상세 > IF-029 ERP 발주 생성·변경 > 요청 항목",
+        "rerank_score": 0.10603607445955276
+      },
+      {
+        "doc": "07_연계정의서.hwpx",
+        "heading": "5. 인터페이스 상세 > IF-025 ERP 자재 마스터 수신 > 요청 항목",
+        "rerank_score": 0.04252168908715248
+      },
+      {
+        "doc": "07_연계정의서.hwpx",
+        "heading": "5. 인터페이스 상세 > IF-032 그룹웨어 전자결재 상신 > 요청 항목",
+        "rerank_score": 0.04041123762726784
+      }
+    ]
+  },
+  {
+    "project": "B",
+    "question": "판정 기한 지나면 누구한테 알림 가?",
+    "type": "단일",
+    "groups": [
+      [
+        "SFR-020",
+        "품질보증팀장"
+      ]
+    ],
+    "candidate_ranks": [
+      3
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 8.85,
+    "candidate_seconds": 0.311,
+    "final_seconds": 8.543,
+    "final": [
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 6.494705677032471
+      },
+      {
+        "doc": "02_업무프로세스정의서.docx",
+        "heading": "다온정밀 구매·발주 시스템(협력사 포털) 구축 업무프로세스정의서 > 3. 프로세스 상세 > P-05 입고·검수 > 예외 흐름",
+        "rerank_score": 4.060947895050049
+      },
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 3.610407829284668
+      },
+      {
+        "doc": "13_테스트케이스_결과서.xlsx",
+        "heading": "1. 테스트케이스 > 1. 테스트케이스 및 수행 결과 (2026-11-19 기준)",
+        "rerank_score": 3.2183403968811035
+      },
+      {
+        "doc": "04_구매정책기준서.hwpx",
+        "heading": "5. 납기와 리드타임",
+        "rerank_score": 2.894341468811035
+      }
+    ]
+  },
+  {
+    "project": "B",
+    "question": "협력사 비밀번호 몇 번 틀리면 잠겨?",
+    "type": "단일",
+    "groups": [
+      [
+        "SFR-003",
+        "5회"
+      ]
+    ],
+    "candidate_ranks": [
+      3
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 5.15,
+    "candidate_seconds": 0.456,
+    "final_seconds": 4.696,
+    "final": [
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 6.869381427764893
+      },
+      {
+        "doc": "02_업무프로세스정의서.docx",
+        "heading": "다온정밀 구매·발주 시스템(협력사 포털) 구축 업무프로세스정의서 > 3. 프로세스 상세 > P-01 협력사 등록 > 업무 규칙",
+        "rerank_score": 6.394295692443848
+      },
+      {
+        "doc": "08_아키텍처_보안_권한설계서.pdf",
+        "heading": "5. 인증 설계",
+        "rerank_score": 3.5667123794555664
+      },
+      {
+        "doc": "06_인터페이스정의서_협력사포털.docx",
+        "heading": "다온정밀 구매·발주 시스템(협력사 포털) 구축 인터페이스정의서_협력사포털 > 3. 인터페이스 상세 > IF-001 협력사 로그인 > 오류·예외 처리",
+        "rerank_score": 2.837869167327881
+      },
+      {
+        "doc": "03_화면설계서.pptx",
+        "heading": "SCR-001 [협력사] 포털 로그인 > Description",
+        "rerank_score": 1.7658405303955078
+      }
+    ]
+  },
+  {
+    "project": "B",
+    "question": "전자계약 서명 결과는 어떻게 받아?",
+    "type": "단일",
+    "groups": [
+      [
+        "IF-036",
+        "웹훅"
+      ]
+    ],
+    "candidate_ranks": [
+      5
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 8.07,
+    "candidate_seconds": 0.345,
+    "final_seconds": 7.729,
+    "final": [
+      {
+        "doc": "08_아키텍처_보안_권한설계서.pdf",
+        "heading": "3. 시스템 경계와 연계",
+        "rerank_score": 3.9037997722625732
+      },
+      {
+        "doc": "07_연계정의서.hwpx",
+        "heading": "4. 인터페이스 목록",
+        "rerank_score": 3.5068161487579346
+      },
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 3.3166637420654297
+      },
+      {
+        "doc": "07_연계정의서.hwpx",
+        "heading": "5. 인터페이스 상세 > IF-036 전자계약 서명 결과 수신",
+        "rerank_score": 2.9744269847869873
+      },
+      {
+        "doc": "07_연계정의서.hwpx",
+        "heading": "5. 인터페이스 상세 > IF-036 전자계약 서명 결과 수신 > 요청 항목",
+        "rerank_score": 2.7570061683654785
+      }
+    ]
+  },
+  {
+    "project": "B",
+    "question": "이행할 때 신용등급은 어떻게 넣어?",
+    "type": "단일",
+    "groups": [
+      [
+        "doc:11_데이터이행",
+        "'B'"
+      ]
+    ],
+    "candidate_ranks": [
+      null
+    ],
+    "final_ranks": [
+      null
+    ],
+    "final_count": 0,
+    "seconds": 10.27,
+    "candidate_seconds": 0.492,
+    "final_seconds": 9.775,
+    "final": []
+  },
+  {
+    "project": "B",
+    "question": "이행 대상 협력사 몇 개사야?",
+    "type": "단일",
+    "groups": [
+      [
+        "doc:11_데이터이행",
+        "개사"
+      ]
+    ],
+    "candidate_ranks": [
+      2
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 8.33,
+    "candidate_seconds": 0.518,
+    "final_seconds": 7.816,
+    "final": [
+      {
+        "doc": "11_데이터이행계획서.txt",
+        "heading": "2. 이행 대상과 범위",
+        "rerank_score": 5.091957092285156
+      },
+      {
+        "doc": "04_구매정책기준서.hwpx",
+        "heading": "3. 견적과 업체 선정",
+        "rerank_score": 1.661464810371399
+      },
+      {
+        "doc": "02_업무프로세스정의서.docx",
+        "heading": "다온정밀 구매·발주 시스템(협력사 포털) 구축 업무프로세스정의서 > 3. 프로세스 상세 > P-02 견적·단가계약 > 업무 규칙",
+        "rerank_score": 0.919218122959137
+      },
+      {
+        "doc": "07_연계정의서.hwpx",
+        "heading": "5. 인터페이스 상세 > IF-038 협력사·유효단가 이행 > 요청 항목",
+        "rerank_score": 0.375817209482193
+      },
+      {
+        "doc": "07_연계정의서.hwpx",
+        "heading": "5. 인터페이스 상세 > IF-038 협력사·유효단가 이행 > 응답 항목",
+        "rerank_score": -0.9672375917434692
+      }
+    ]
+  },
+  {
+    "project": "B",
+    "question": "그룹웨어 결재문서번호 저장하는 컬럼 있어?",
+    "type": "단일",
+    "groups": [
+      [
+        "TB_APPROVAL",
+        "GW_DOC_NO"
+      ]
+    ],
+    "candidate_ranks": [
+      2
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 8.16,
+    "candidate_seconds": 0.308,
+    "final_seconds": 7.856,
+    "final": [
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": 5.492973804473877
+      },
+      {
+        "doc": "07_연계정의서.hwpx",
+        "heading": "5. 인터페이스 상세 > IF-032 그룹웨어 전자결재 상신 > 응답 항목",
+        "rerank_score": 3.0959324836730957
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": 0.8568814396858215
+      },
+      {
+        "doc": "07_연계정의서.hwpx",
+        "heading": "5. 인터페이스 상세 > IF-033 그룹웨어 결재 결과 수신 > 요청 항목",
+        "rerank_score": 0.7062795758247375
+      },
+      {
+        "doc": "07_연계정의서.hwpx",
+        "heading": "5. 인터페이스 상세 > IF-033 그룹웨어 결재 결과 수신",
+        "rerank_score": 0.6686092019081116
+      }
+    ]
+  },
+  {
+    "project": "B",
+    "question": "설계 단계 검수 언제야?",
+    "type": "단일",
+    "groups": [
+      [
+        "M2",
+        "2026-12-04"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 12.73,
+    "candidate_seconds": 0.397,
+    "final_seconds": 12.332,
+    "final": [
+      {
+        "doc": "14_WBS_일정표.xlsx",
+        "heading": "2. 검수 마일스톤",
+        "rerank_score": 5.686345100402832
+      },
+      {
+        "doc": "14_WBS_일정표.xlsx",
+        "heading": "1. WBS",
+        "rerank_score": 2.4902281761169434
+      },
+      {
+        "doc": "14_WBS_일정표.xlsx",
+        "heading": "1. WBS",
+        "rerank_score": -0.3400293290615082
+      },
+      {
+        "doc": "02_업무프로세스정의서.docx",
+        "heading": "다온정밀 구매·발주 시스템(협력사 포털) 구축 업무프로세스정의서 > 3. 프로세스 상세 > P-05 입고·검수 > To-Be 업무 흐름",
+        "rerank_score": -0.6644076108932495
+      },
+      {
+        "doc": "12_테스트계획서.pdf",
+        "heading": "2. 테스트 단계",
+        "rerank_score": -0.8367173075675964
+      }
+    ]
+  },
+  {
+    "project": "B",
+    "question": "결재선",
+    "type": "애매",
+    "groups": [
+      [
+        "SFR-014",
+        "결재선"
+      ]
+    ],
+    "candidate_ranks": [
+      3
+    ],
+    "final_ranks": [
+      2
+    ],
+    "final_count": 5,
+    "seconds": 5.38,
+    "candidate_seconds": 0.491,
+    "final_seconds": 4.888,
+    "final": [
+      {
+        "doc": "04_구매정책기준서.hwpx",
+        "heading": "2. 발주 승인 한도",
+        "rerank_score": 2.1672351360321045
+      },
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 1.8657879829406738
+      },
+      {
+        "doc": "04_구매정책기준서.hwpx",
+        "heading": "2. 발주 승인 한도",
+        "rerank_score": 1.235556960105896
+      },
+      {
+        "doc": "13_테스트케이스_결과서.xlsx",
+        "heading": "1. 테스트케이스 > 1. 테스트케이스 및 수행 결과 (2026-11-19 기준)",
+        "rerank_score": 0.8307642340660095
+      },
+      {
+        "doc": "03_화면설계서.pptx",
+        "heading": "SCR-008 [구매] 발주 작성·상신 > Description",
+        "rerank_score": -1.189504623413086
+      }
+    ]
+  },
+  {
+    "project": "B",
+    "question": "허용 오차 문서마다 다른데 뭐가 맞아?",
+    "type": "불일치",
+    "groups": [
+      [
+        [
+          "SFR-020",
+          "1%"
+        ],
+        [
+          "doc:04_구매정책",
+          "±1%"
+        ]
+      ],
+      [
+        "SCR-011",
+        "2%"
+      ]
+    ],
+    "candidate_ranks": [
+      3,
+      null
+    ],
+    "final_ranks": [
+      3,
+      null
+    ],
+    "final_count": 3,
+    "seconds": 8.61,
+    "candidate_seconds": 0.389,
+    "final_seconds": 8.221,
+    "final": [
+      {
+        "doc": "02_업무프로세스정의서.docx",
+        "heading": "다온정밀 구매·발주 시스템(협력사 포털) 구축 업무프로세스정의서 > 3. 프로세스 상세 > P-05 입고·검수 > 업무 규칙",
+        "rerank_score": -0.46787649393081665
+      },
+      {
+        "doc": "05_인터페이스정의서_구매발주.docx",
+        "heading": "다온정밀 구매·발주 시스템(협력사 포털) 구축 인터페이스정의서_구매발주 > 3. 인터페이스 상세 > IF-018 수입검사 판정 등록 > 응답 항목",
+        "rerank_score": -1.1629297733306885
+      },
+      {
+        "doc": "04_구매정책기준서.hwpx",
+        "heading": "6. 수입검사(검수) 기준",
+        "rerank_score": -1.2838225364685059
+      }
+    ]
+  },
+  {
+    "project": "B",
+    "question": "단가 만료 알림 배치 우리 거야?",
+    "type": "애매",
+    "groups": [
+      [
+        "doc:05",
+        "IF-023",
+        "만료"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 7.26,
+    "candidate_seconds": 0.424,
+    "final_seconds": 6.838,
+    "final": [
+      {
+        "doc": "05_인터페이스정의서_구매발주.docx",
+        "heading": "다온정밀 구매·발주 시스템(협력사 포털) 구축 인터페이스정의서_구매발주 > 3. 인터페이스 상세 > IF-023 단가 만료 알림 배치",
+        "rerank_score": 5.2571845054626465
+      },
+      {
+        "doc": "05_인터페이스정의서_구매발주.docx",
+        "heading": "다온정밀 구매·발주 시스템(협력사 포털) 구축 인터페이스정의서_구매발주 > 3. 인터페이스 상세 > IF-023 단가 만료 알림 배치 > 요청 항목",
+        "rerank_score": 4.777612209320068
+      },
+      {
+        "doc": "05_인터페이스정의서_구매발주.docx",
+        "heading": "다온정밀 구매·발주 시스템(협력사 포털) 구축 인터페이스정의서_구매발주 > 2. 인터페이스 목록",
+        "rerank_score": 4.714878559112549
+      },
+      {
+        "doc": "05_인터페이스정의서_구매발주.docx",
+        "heading": "다온정밀 구매·발주 시스템(협력사 포털) 구축 인터페이스정의서_구매발주 > 3. 인터페이스 상세 > IF-023 단가 만료 알림 배치 > 응답 항목",
+        "rerank_score": 4.451826572418213
+      },
+      {
+        "doc": "01_요구사항정의서.xlsx",
+        "heading": "2. 기능 요구사항",
+        "rerank_score": 3.7543070316314697
+      }
+    ]
+  },
+  {
+    "project": "B",
+    "question": "테이블정의서에 비밀번호 컬럼 설명 뭐라고 돼 있어?",
+    "type": "애매",
+    "groups": [
+      [
+        "doc:09",
+        "TB_SUPPLIER_USER",
+        "PWD"
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 5,
+    "seconds": 12.29,
+    "candidate_seconds": 0.334,
+    "final_seconds": 11.951,
+    "final": [
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": 1.9549452066421509
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": 1.7463109493255615
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": -0.032215919345617294
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": -0.49393025040626526
+      },
+      {
+        "doc": "09_테이블정의서.xlsx",
+        "heading": "2. 컬럼 정의",
+        "rerank_score": -0.6943327188491821
+      }
+    ]
+  },
+  {
+    "project": "B",
+    "question": "리드타임 지금 며칠이고 언제 바뀌었어?",
+    "type": "복합",
+    "groups": [
+      [
+        [
+          "SFR-013",
+          "10영업일"
+        ],
+        [
+          "doc:04_구매정책",
+          "10영업일"
+        ]
+      ]
+    ],
+    "candidate_ranks": [
+      1
+    ],
+    "final_ranks": [
+      1
+    ],
+    "final_count": 1,
+    "seconds": 10.8,
+    "candidate_seconds": 0.318,
+    "final_seconds": 10.48,
+    "final": [
+      {
+        "doc": "04_구매정책기준서.hwpx",
+        "heading": "5. 납기와 리드타임",
+        "rerank_score": 0.6021292209625244
+      }
+    ]
+  }
+]

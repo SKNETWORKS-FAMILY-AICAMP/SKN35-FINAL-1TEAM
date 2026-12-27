@@ -649,6 +649,7 @@ const team = (
 
 export const sentChanges: SentChangeResponse[] = [
   {
+    project_id: 1,
     approval_id: 901,
     document_id: 1,
     version_id: 901,
@@ -665,6 +666,7 @@ export const sentChanges: SentChangeResponse[] = [
     ],
   },
   {
+    project_id: 1,
     approval_id: 902,
     document_id: 2,
     version_id: 902,
@@ -679,6 +681,7 @@ export const sentChanges: SentChangeResponse[] = [
     teams: [team(2, '디자인&퍼블리싱', 3, ['박서연', '최유진']), team(3, '주문·결제 개발', 2, ['김민준'])],
   },
   {
+    project_id: 1,
     approval_id: 903,
     document_id: 3,
     version_id: 903,

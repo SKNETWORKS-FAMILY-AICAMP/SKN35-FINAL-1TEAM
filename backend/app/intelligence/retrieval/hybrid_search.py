@@ -153,16 +153,6 @@ async def search_chunks(
     if query_text:
         keyword_rows = await search_keyword(db, query, query_text, fetch)
 
-        # 디버깅용 코드
-        print(f"\n[벡터 후보] {len(vector_rows)}건")
-        for rank, row in enumerate(vector_rows, start=1):
-            print(f"{rank:>2}위 | 청크 {row.chunk_id} | {row.name}")
-
-        print(f"\n[BM25 후보] {len(keyword_rows)}건")
-        for rank, row in enumerate(keyword_rows, start=1):
-            print(f"{rank:>2}위 | 청크 {row.chunk_id} | {row.name}")
-        # 디버깅용 코드 끝
-        
         rows, versions, scores = fuse_rankings(
             vector_rows, keyword_rows, scope=scope, candidates=candidates,
         )

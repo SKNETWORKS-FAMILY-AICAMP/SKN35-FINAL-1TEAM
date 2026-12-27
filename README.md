@@ -467,6 +467,6 @@ npm run dev                 # http://localhost:5173
 
 > "최신 기획서? 헤디한테 물어봐."
 
-## HTTPS 배포 안내
+## HTTP + ngrok 배포 안내
 
-EC2 탄력적 IP의 Nginx + Certbot 기반 HTTPS 설정과 검증 절차는 [배포 가이드](docs/deployment-https.md)를 참고하세요.
+서버는 Nginx HTTP 80 포트로 실행하고 MCP 외부 연결은 ngrok을 사용합니다. 환경변수와 실행 절차는 [배포 가이드](docs/deployment-http.md)를 참고하세요.

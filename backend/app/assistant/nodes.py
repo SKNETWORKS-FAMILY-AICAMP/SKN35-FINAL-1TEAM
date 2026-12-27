@@ -38,6 +38,7 @@ from app.assistant.retrieval_extra import (
     column_hits,
     hypothetical_retrieve,
     is_candidate,
+    lookup_hits,
     same_line_hits,
     section_label,
     team_passages,
@@ -233,6 +234,9 @@ async def route_intent(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
         if value is not None
     }
     standalone = route.standalone_question or question
+    if history and args.get("document_name") and not named_document(standalone, [args["document_name"]]):
+        # 앞 답의 출처 문서를 조회 조건으로 고르면 "그거 언제 바뀌었어?"가 그 문서의 변경만 찾다 없다고 답한다
+        del args["document_name"]
     clarify = needs_clarification(route.intent, args, question, bool(history))
     intent = route.intent
     if intent == "my_todo" and asks_approved_documents(question):
@@ -388,6 +392,10 @@ async def retrieve(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
                     state, user, runtime.context.project_id, hits + columns
                 )
             hits = hits + columns
+            extra = await lookup_hits(state, user, runtime.context.project_id)
+            if extra:  # 앞에 둔다: 뒤에 두면 근거 수 상한에 잘린다
+                known = {hit["chunk_id"] for hit in extra}
+                hits = extra + [hit for hit in hits if hit.get("chunk_id") not in known]
             if OUR_TEAM.search(asked(state)):
                 async with SessionLocal() as db:
                     asker_team = (
@@ -508,7 +516,8 @@ async def db_tools(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
                 elif (
                     not args.list_all
                     and not match_names(args.question, visible)
-                    and not asks_for_list(args.question)
+                    # 낱말 규칙은 분류 LLM을 쓰지 못했을 때만. LLM이 분류했으면 list_all을 따른다
+                    and not (state.get("intent_source") == "rule" and asks_for_list(args.question))
                 ):
                     # 이름도 주제어도 없지만 특정 문서를 찾는 질문 ("결제 승인 API 명세 최신본"): 질문으로 검색한다
                     args.document_candidates = await head_candidates(
@@ -521,6 +530,15 @@ async def db_tools(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
     if state["intent"] == "impact" and result.lead and asks_which_team(args.question):
         topic = False  # 대상 팀은 알림 기록으로 답한다. 일정표의 작업 담당 같은 문단이 섞이면 그 팀이라고 답했다
     return {"tool_result": result.model_dump(mode="json"), "topic_passages": topic}
+# 도구 문장만 답으로 낼 때 섞여 있던 문서 내용 질문(doc_query)이 빠졌을 수 있음을 알린다.
+# 도구 문장이 이미 답한 경우도 있어 '확인하지 못했다'고 단정하지 않는다
+DOC_PART_UNANSWERED = "위는 조회한 기록이에요. 함께 물으신 내용 중 빠진 것이 있으면 그 부분만 따로 다시 물어봐 주세요."
+
+
+def _tool_text(state: ChatState, text: str) -> str:
+    return f"{text}\n{DOC_PART_UNANSWERED}" if state.get("doc_query") else text
+
+
 DOC_QA_EFFORT = "low"  # 문서 간 값 불일치를 찾으려면 약간의 추론이 필요하다
 TOOL_EFFORT = "none"
 
@@ -552,7 +570,7 @@ async def generate(state: ChatState) -> dict:
     )
     if state.get("intent") != "doc_qa" and result.get("empty") and not has_passages:
         return {
-            "answer": result.get("text", ""),
+            "answer": _tool_text(state, result.get("text", "")),
             "sources": [],
             "evidence": [],
             "generate_attempts": attempts,
@@ -720,6 +738,7 @@ async def rule_answer(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
                 if hit.get("guide"):
                     sources.append(hit_source(hit))
                     answer += f"\n{hit['guide']} [{len(sources)}]"
+        answer = _tool_text(state, answer)
     return {"answer": answer, "sources": sources, "answer_source": "rule"}
 
 

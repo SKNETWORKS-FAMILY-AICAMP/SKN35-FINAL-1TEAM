@@ -10,9 +10,6 @@ from unittest.mock import AsyncMock, Mock
 from zipfile import ZipFile
 
 import pytest
-from fakeredis.aioredis import FakeRedis
-from sqlalchemy import JSON, func, select, text, update
-
 from app.core.enums import YN, ApprovalStatus, DocumentGrade
 from app.db.base import Base
 from app.documents import service, storage_service, upload_service, workflow_state
@@ -23,6 +20,8 @@ from app.mcp_auth.models import MCPAuth
 from app.organizations.models import User
 from app.projects.models import Project, ProjectMember, ProjectMemberRole, ProjectTeam
 from app.storage.local import LocalStorage
+from fakeredis.aioredis import FakeRedis
+from sqlalchemy import JSON, func, select, text, update
 
 
 def call(connection, name, **arguments):
@@ -114,9 +113,8 @@ def files(connection, monkeypatch, tmp_path, request):
         monkeypatch.syspath_prepend(
             str(Path(__file__).resolve().parents[3] / "tests" / "unit")
         )
-        from storage_fakes import FakeS3Client
-
         from app.storage.s3 import S3Storage
+        from storage_fakes import FakeS3Client
 
         storage = S3Storage(
             "test-bucket", client=FakeS3Client(), kms_key_id="", require_versioning=True
@@ -274,7 +272,11 @@ def test_direct_upload_saves_exact_original_with_oauth_without_ticket(files, sou
 @pytest.mark.parametrize(
     "url, code, host",
     [
-        ("https://uploads.example.test/original.txt?sig=private-signature", "attachment_host_not_allowed", "uploads.example.test"),
+        (
+            "https://uploads.example.test/original.txt?sig=private-signature",
+            "attachment_host_not_allowed",
+            "uploads.example.test",
+        ),
         ("sandbox:/mnt/data/original.txt", "attachment_https_required", None),
     ],
 )
@@ -284,7 +286,9 @@ def test_attachment_rejection_reports_reason_before_download_or_storage(
     save = AsyncMock()
     monkeypatch.setattr(service, "upload_document_file", save)
     result = call(
-        files.connection, "upload_document", project_id=10,
+        files.connection,
+        "upload_document",
+        project_id=10,
         file=source_ref(download_url=url),
     )
     body = result["structuredContent"]
@@ -316,14 +320,18 @@ def test_attachment_from_configured_host_reaches_common_storage(
         attachments.settings, "MCP_ATTACHMENT_DOWNLOAD_HOSTS", [allowed]
     )
     result = call(
-        files.connection, "upload_document", project_id=10,
-        file=source_ref(download_url=f"https://{host}/original.txt?sig=private-signature"),
+        files.connection,
+        "upload_document",
+        project_id=10,
+        file=source_ref(
+            download_url=f"https://{host}/original.txt?sig=private-signature"
+        ),
     )
     assert not result.get("isError"), result
     uploaded = result["structuredContent"]
-    record = json.loads(files.portal.call(
-        files.redis.get, f"documents:upload:{uploaded['upload_id']}"
-    ))
+    record = json.loads(
+        files.portal.call(files.redis.get, f"documents:upload:{uploaded['upload_id']}")
+    )
     with files.storage.open(record["storage_key"]) as path:
         assert path.read_bytes() == source.body
     workflow_state.send_task.assert_awaited_once()
@@ -767,3 +775,57 @@ def test_changed_server_access_policy_blocks_issued_link(files, monkeypatch):
         mcp_app, "policy", MCPAccessPolicy(allowed_user_ids=frozenset())
     )
     assert files.connection.client.get(link).status_code == 403
+
+
+def test_claude_upload_preserves_original_bytes(files):
+    import base64
+
+    original = b"Claude original document\n"
+    result = call(
+        files.connection,
+        "upload_document_from_claude",
+        project_id=10,
+        file={
+            "content_base64": base64.b64encode(original).decode("ascii"),
+            "file_name": "claude.txt",
+            "mime_type": "text/plain",
+        },
+    )
+    assert not result.get("isError"), result
+    body = result["structuredContent"]
+    assert body["original_filename"] == "claude.txt"
+    record = json.loads(
+        files.portal.call(files.redis.get, f"documents:upload:{body['upload_id']}")
+    )
+    with files.storage.open(record["storage_key"]) as path:
+        assert path.read_bytes() == original
+
+
+def test_claude_upload_denied_project_never_saves(files, monkeypatch):
+    save = AsyncMock()
+    monkeypatch.setattr(service, "upload_document_file", save)
+    result = call(
+        files.connection,
+        "upload_document_from_claude",
+        project_id=20,
+        file={"content_base64": "aGVsbG8=", "file_name": "claude.txt"},
+    )
+    assert result["isError"] is True
+    save.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "content", ["/mnt/user-data/attachments/a.xlsx", "%%%", "===="]
+)
+def test_claude_upload_rejects_non_base64_without_saving(files, monkeypatch, content):
+    save = AsyncMock()
+    monkeypatch.setattr(service, "upload_document_file", save)
+    result = call(
+        files.connection,
+        "upload_document_from_claude",
+        project_id=10,
+        file={"content_base64": content, "file_name": "claude.xlsx"},
+    )
+    assert result["isError"] is True
+    assert result["structuredContent"]["stage"] == "attachment"
+    save.assert_not_awaited()

@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect } from 'react'
 import { useNavigate } from 'react-router'
 
 import { authQueries, login, logout, type LoginRequest } from '../api/auth'
@@ -36,8 +37,12 @@ export function useSession() {
     enabled: !!project,
   })
 
+  const expired = hasToken && me.error instanceof ApiError && me.error.status === 401
+
   return {
-    unauthenticated: !hasToken || (me.error instanceof ApiError && me.error.status === 401),
+    unauthenticated: !hasToken || expired,
+    // 로그인해 있다가 끊긴 경우. 처음 방문·직접 로그아웃과 구분해 로그인 화면에 이유를 알린다
+    expired,
     error: me.error ?? projects.error ?? detail.error ?? teams.error,
     retry: () => {
       if (me.isError) void me.refetch()
@@ -94,6 +99,18 @@ export function useCurrentUser() {
       setApprovalPolicy: (docTeam: string) => isPM || (isPL && docTeam === team?.name),
     },
   }
+}
+
+// 로그아웃 뒤 브라우저 뒤로 가기: 브라우저가 저장해 둔 화면(bfcache)을 그대로 되살리면
+// 로그인 확인을 거치지 않아 이전 내용이 보인다. 되살아난 화면에 토큰이 없으면 로그인으로 보낸다
+export function useRestoredPageGuard() {
+  useEffect(() => {
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted && !tokenStorage.get()) window.location.replace('/login')
+    }
+    window.addEventListener('pageshow', onPageShow)
+    return () => window.removeEventListener('pageshow', onPageShow)
+  }, [])
 }
 
 export function useSelectProject() {

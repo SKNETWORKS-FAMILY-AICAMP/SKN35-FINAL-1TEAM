@@ -15,6 +15,8 @@ import SelectBox from '../../components/SelectBox'
 import DocumentPicker from './DocumentPicker'
 
 const ACCEPTED_EXTENSIONS = ['pdf', 'docx', 'pptx', 'hwp', 'hwpx', 'xlsx', 'md', 'txt']
+// 서버 상한과 같다 (backend file_guard.MAX_FILE_SIZE, nginx client_max_body_size)
+const MAX_FILE_MB = 50
 const PROJECT_DOC_PREVIEW = 4
 
 const EXT_ICON: Record<string, string> = {
@@ -218,6 +220,12 @@ function UploadStep({
       setFileError('지원하지 않는 형식입니다. 텍스트를 추출할 수 있는 파일만 올릴 수 있습니다.')
       return
     }
+    if (next.size > MAX_FILE_MB * 1024 * 1024) {
+      setFileError(
+        `파일이 너무 큽니다 (${formatFileSize(next.size)}). 최대 ${MAX_FILE_MB}MB까지 올릴 수 있습니다.`,
+      )
+      return
+    }
     setFileError('')
     onFileChange(next)
   }
@@ -296,7 +304,7 @@ function UploadStep({
               <p className="text-subtitle text-foreground-100">파일을 끌어다 놓거나 선택하세요</p>
               <p className="mt-1 text-small text-foreground-500">
                 {ACCEPTED_EXTENSIONS.map((e) => e.toUpperCase()).join(' · ')} (텍스트 추출 가능한
-                파일, 1개)
+                파일, 1개, 최대 {MAX_FILE_MB}MB)
               </p>
             </div>
             <label className="mt-1 flex h-9 cursor-pointer items-center gap-1.5 rounded-md border border-background-600/80 px-3 text-small text-foreground-200 transition hover:border-primary-500/50 hover:text-primary-200">

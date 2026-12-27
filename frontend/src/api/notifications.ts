@@ -73,6 +73,7 @@ export interface NotificationUpdateEvent {
 // 화면용 알림. 백엔드 응답을 toReceived 로 바꿔 쓴다
 export interface ReceivedNotification {
   id: string
+  projectId: number // 알림은 참여 중인 모든 프로젝트 것이 함께 온다
   kind: NotificationKind
   href: string // 알림이 가리키는 제출 버전 화면
   versionId: number
@@ -109,6 +110,7 @@ export function toReceived(n: NotificationResponse): ReceivedNotification {
   const createdAt = new Date(n.created_at).getTime()
   return {
     id: String(n.notification_id),
+    projectId: n.project_id,
     kind: KIND_BY_TYPE[n.type],
     href: `/versions/${n.version_id}`,
     versionId: n.version_id,
@@ -125,6 +127,7 @@ export function toReceived(n: NotificationResponse): ReceivedNotification {
 
 // GET /notifications/sent 한 줄 = backend SentChangeResponse
 export interface SentChangeResponse {
+  project_id: number
   approval_id: number
   document_id: number
   version_id: number
@@ -136,7 +139,7 @@ export interface SentChangeResponse {
 }
 
 function isSentChange(value: unknown): value is SentChangeResponse {
-  return isRecord(value) && typeof value.approval_id === 'number' && typeof value.document_id === 'number' &&
+  return isRecord(value) && typeof value.project_id === 'number' && typeof value.approval_id === 'number' && typeof value.document_id === 'number' &&
     typeof value.version_id === 'number' && typeof value.document_name === 'string' && typeof value.summary === 'string' &&
     (value.decided_at == null || typeof value.decided_at === 'string') && Array.isArray(value.teams) && value.teams.every(isSentTeamStatus)
 }
@@ -169,6 +172,7 @@ export function toSent(change: SentChangeResponse): SentChange {
         : '확인 진행'
   return {
     id: String(change.approval_id),
+    projectId: change.project_id,
     docId: String(change.document_id),
     versionId: change.version_id,
     doc: change.document_name,
@@ -182,6 +186,7 @@ export function toSent(change: SentChangeResponse): SentChange {
 
 export interface SentChange {
   id: string
+  projectId: number
   docId: string
   versionId: number // 링크는 실서버에서 열리는 /versions/:versionId 로 간다
   doc: string

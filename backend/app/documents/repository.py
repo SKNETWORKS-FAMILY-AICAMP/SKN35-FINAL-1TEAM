@@ -78,6 +78,7 @@ async def list_team_head_versions(db: AsyncSession, project_id: int):
 
 
 async def list_head_documents(db: AsyncSession, user: User, project_id: int):
+    """HEAD 문서와 (버전, 팀 이름, 제출자, 승인 대기 여부, 반영 시각). 최근에 반영된 순."""
     uploader = aliased(ProjectMember)
     pending = (
         select(DocumentApproval.approval_id)
@@ -100,11 +101,16 @@ async def list_head_documents(db: AsyncSession, user: User, project_id: int):
                 ProjectTeam.name,
                 User.name,
                 pending,
+                DocumentApproval.decided_at,
             )
             .select_from(Document)
             .join(
                 DocumentVersion,
                 Document.head_version_id == DocumentVersion.version_id,
+            )
+            .outerjoin(
+                DocumentApproval,
+                DocumentApproval.version_id == DocumentVersion.version_id,
             )
             .join(Project, Document.project_id == Project.project_id)
             .join(
@@ -131,7 +137,9 @@ async def list_head_documents(db: AsyncSession, user: User, project_id: int):
                     DocumentVersion.project_team_id == ProjectMember.project_team_id,
                 ),
             )
-            .order_by(DocumentVersion.created_at.desc())
+            .order_by(
+                func.coalesce(DocumentApproval.decided_at, DocumentVersion.created_at).desc()
+            )
         )
     ).all()
 

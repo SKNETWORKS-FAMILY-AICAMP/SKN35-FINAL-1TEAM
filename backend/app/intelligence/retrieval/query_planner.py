@@ -2,6 +2,7 @@
 
 import json
 import logging
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 
 from openai import AsyncOpenAI, OpenAIError
@@ -32,11 +33,17 @@ _SPLIT_INSTRUCTIONS = """문서 검색을 위해 사용자 입력을 분석하�
 각 항목에 question과 scope가 들어 있는 queries 배열을 JSON으로 반환하세요."""
 
 
-async def classify_question(question: str) -> list[SearchQuery]:
+async def classify_question(
+    question: str, *, client=None, model: str | None = None, effort: str | None = None,
+) -> list[SearchQuery]:
     """설정된 OpenAI 요약 모델로 검색 질문과 근거 범위를 결정한다."""
-    async with AsyncOpenAI(api_key=settings.LLM_API_KEY.strip(), timeout=8, max_retries=0) as client:
+    async with AsyncExitStack() as stack:
+        if client is None:
+            client = await stack.enter_async_context(
+                AsyncOpenAI(api_key=settings.LLM_API_KEY.strip(), timeout=8, max_retries=0)
+            )
         response = await client.responses.create(
-            model=settings.LLM_SUMMARY_MODEL,
+            model=model or settings.LLM_SUMMARY_MODEL,
             instructions=_SPLIT_INSTRUCTIONS,
             input=question,
             text={"format": {
@@ -49,6 +56,7 @@ async def classify_question(question: str) -> list[SearchQuery]:
                            }}}},
             }},
             store=False,
+            **({"reasoning": {"effort": effort}} if effort is not None else {}),
         )
     data = json.loads(response.output_text)
     items = data.get("queries") if isinstance(data, dict) else None

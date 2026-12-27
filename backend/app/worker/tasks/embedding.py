@@ -31,6 +31,7 @@ from app.pipeline.chunking.chunk import (
     build_chunks,
     document_input,
 )
+from app.pipeline.chunking.hashing import embedding_input_hash
 from app.projects.models import Project
 from app.storage import get_storage
 from app.storage.base import file_sha256
@@ -198,13 +199,15 @@ def _indexed(version_id, revision: str):
 
 
 async def _store(engine, version_id, company_id, chunks, embedder) -> int:
-    inputs = {chunk.hash: document_input(chunk.text) for chunk in chunks}
+    inputs = {chunk.hash: document_input(chunk.text, chunk.heading) for chunk in chunks}
+    if any(embedding_input_hash(value) != key for key, value in inputs.items()):
+        raise ValueError("청크 해시와 실제 임베딩 입력이 일치하지 않습니다.")
     hashes = list(inputs)
     vectors = {}
     if hashes:
         async with AsyncSession(engine) as db:
             for start in range(0, len(hashes), REUSE_BATCH):
-                # shortcut: 같은 모델 리비전이면 재사용한다. 인코딩 방식(접두어·정규화)을 바꾸면 청크를 비운다.
+                # 모델 리비전과 최종 입력 해시가 일치할 때만 재사용한다.
                 found = await db.execute(
                     select(DocumentChunk.text_hash, DocumentChunk.embedding)
                     .join(DocumentVersion, DocumentVersion.version_id == DocumentChunk.version_id)

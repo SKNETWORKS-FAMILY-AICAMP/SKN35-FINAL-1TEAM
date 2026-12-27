@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Navigate, Outlet, useLocation } from 'react-router'
 
 import { authQueries } from '../../api/auth'
-import { useLogout, useSession } from '../../hooks/useAuth'
+import { useLogout, useRestoredPageGuard, useSession } from '../../hooks/useAuth'
 import { useNotificationSocket } from '../../hooks/useNotificationSocket'
 import { useApplyTheme } from '../../hooks/useTheme'
 import { useLiveToasts } from '../../hooks/useLiveToasts'
@@ -60,6 +60,7 @@ function AppLayout() {
   const logout = useLogout()
   const { data: me } = useQuery({ ...authQueries.me(), enabled: !session.unauthenticated })
   useApplyTheme()
+  useRestoredPageGuard()
   // 실시간 알림은 오른쪽 위 토스트로. 알림 페이지를 보고 있을 때는 목록이 바로 갱신되니 띄우지 않는다
   const live = useLiveToasts()
   const onNotificationsPage = location.pathname.startsWith('/notifications')
@@ -85,7 +86,8 @@ function AppLayout() {
   }, [mobileMenuOpen])
 
   if (session.unauthenticated) {
-    return <Navigate to="/login" replace state={{ from: location.pathname }} />
+    const from = location.pathname + location.search
+    return <Navigate to="/login" replace state={{ from, expired: session.expired }} />
   }
   if (session.noProject) {
     // 프로젝트가 없는 ADMIN 도 회사 관리는 열 수 있게 사이드바 없는 틀로 보여 준다

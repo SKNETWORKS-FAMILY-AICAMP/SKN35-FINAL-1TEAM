@@ -357,3 +357,33 @@ OAuth 승인부터 직접 업로드, 파일 입력 스키마, 수신 전/후 권
 임시 기록과 원본 없이 저장 분석 조회, 상태 변경 미발생, HEAD 열람의 MCP 감사 로그도 검증한다.
 LLM 응답은 테스트 대역으로 검증하며 실제 외부 LLM 호출은 테스트에서 실행하지 않는다.
 외부 AI 계정의 실제 첨부파일 전달은 배포 후 확인해야 한다. OAuth 설정과 DB 전환(`00_sync_schema.sql`) 방법은 [OAuth 가이드](README.md)를 참고한다.
+
+## Claude 원본 Base64 업로드 분기
+
+`upload_document_from_claude`는 `openai/fileParams`를 사용하지 않는 별도 도구다.
+클라이언트가 실제 파일을 읽고 원본 전체를 도구 인자로 전송할 수 있을 때만 사용한다.
+이 도구를 추가해도 Claude 커스텀 커넥터에 파일 전송 기능이 자동으로 생기지는 않는다.
+`/mnt/user-data/attachments/...` 경로 문자열만으로는 업로드할 수 없다.
+Base64를 모델이 추측하거나 추출 텍스트를 인코딩해서 원본으로 대신해서는 안 된다.
+
+```json
+{
+  "project_id": 1,
+  "file": {
+    "content_base64": "<실제 원본 바이트의 표준 Base64>",
+    "file_name": "09_테이블정의서.xlsx",
+    "mime_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+  },
+  "analysis": {
+    "document_mode": "new",
+    "name": "09_테이블정의서.xlsx",
+    "project_team_id": 3,
+    "to_user_id": 5
+  }
+}
+```
+
+원본 크기는 최대 2MiB이며 호스트의 도구 인자 크기 제한이 더 작을 수 있다.
+`to_user_id`는 사용자 ID가 아닌 프로젝트 멤버 ID로, 업로드 옵션 조회 결과를 사용한다.
+기존 도구와 같은 권한 검사·파일 가드레일·원본 저장·분석 흐름을 사용한다.
+배포 후 커넥터의 도구 목록을 새로고침해야 한다. 실제 Claude 계정에서의 전송은 별도 검증이 필요하다.
