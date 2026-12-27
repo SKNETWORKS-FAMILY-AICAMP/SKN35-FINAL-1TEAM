@@ -1,5 +1,7 @@
 # AWS 탄력적 IP HTTPS 배포 (Nginx + Certbot)
 
+> 이전 HTTPS 배포 구성의 기록입니다. 현재 운영 Compose와 프론트 이미지는 HTTP 방식으로 복원되었으므로 아래 발급·갱신 명령은 현재 구성에 적용하지 않습니다. 현재 실행 방법은 [HTTP + ngrok 배포 가이드](deployment-http.md)를 참고하세요. HTTPS 관련 템플릿과 테스트는 참고용으로 보관합니다.
+
 운영 주소는 **https://15.164.142.164** 이다. Caddy는 사용하지 않는다.
 구조: 브라우저 → Nginx(443) → backend(8000). HTTP 80은 ACME 인증과 HTTPS 전환에 사용한다.
 코드 준비와 실제 공개 인증서 발급은 별개다. EC2에서 아래 최초 발급을 실행해야 한다.
