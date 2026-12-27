@@ -10,18 +10,26 @@ from unittest.mock import AsyncMock, Mock
 from zipfile import ZipFile
 
 import pytest
+from fakeredis.aioredis import FakeRedis
+from sqlalchemy import JSON, func, select, text, update
+
+from app.audit.models import AuditLog
 from app.core.enums import YN, ApprovalStatus, DocumentGrade
 from app.db.base import Base
 from app.documents import service, storage_service, upload_service, workflow_state
-from app.documents.models import Document, DocumentApproval, DocumentVersion
+from app.documents.models import (
+    Document,
+    DocumentApproval,
+    DocumentVersion,
+    VersionTeamImpact,
+)
 from app.mcp import attachments, transfers
 from app.mcp.tests.test_server import rpc
 from app.mcp_auth.models import MCPAuth
+from app.notifications.models import Notification
 from app.organizations.models import User
 from app.projects.models import Project, ProjectMember, ProjectMemberRole, ProjectTeam
 from app.storage.local import LocalStorage
-from fakeredis.aioredis import FakeRedis
-from sqlalchemy import JSON, func, select, text, update
 
 
 def call(connection, name, **arguments):
@@ -48,6 +56,9 @@ def files(connection, monkeypatch, tmp_path, request):
             Document.__table__,
             DocumentVersion.__table__,
             DocumentApproval.__table__,
+            VersionTeamImpact.__table__,
+            Notification.__table__,
+            AuditLog.__table__,
         ],
     )
     db.session.add_all(
@@ -113,8 +124,9 @@ def files(connection, monkeypatch, tmp_path, request):
         monkeypatch.syspath_prepend(
             str(Path(__file__).resolve().parents[3] / "tests" / "unit")
         )
-        from app.storage.s3 import S3Storage
         from storage_fakes import FakeS3Client
+
+        from app.storage.s3 import S3Storage
 
         storage = S3Storage(
             "test-bucket", client=FakeS3Client(), kms_key_id="", require_versioning=True

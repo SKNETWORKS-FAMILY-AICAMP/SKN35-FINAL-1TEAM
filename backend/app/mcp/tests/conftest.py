@@ -1,5 +1,6 @@
 """인메모리 SQLite로 실제 모델·SQL·REST·MCP를 검증한다. 외부 DB는 쓰지 않는다."""
 
+import asyncio
 import secrets
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -8,12 +9,14 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from fakeredis.aioredis import FakeRedis
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app import main
+from app.audit import service as audit_service
 from app.core import security
 from app.core.enums import YN
 from app.db.base import Base
@@ -164,7 +167,14 @@ def database():
 @pytest.fixture(scope="session")
 def main_client():
     # SDK session manager는 인스턴스당 한 번 실행한다.
+    # MCP 테스트는 검색 모델 다운로드나 실제 Redis 알림 구독을 시작하지 않는다.
+    # lifespan과 SDK는 실제로 실행하고 외부 부수 작업만 격리한다.
+    async def idle_relay(_redis):
+        await asyncio.Event().wait()
+
     with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(main, "warm_up_assistant_search", lambda: None)
+        patch.setattr(main, "run_relay", idle_relay)
         close_redis = AsyncMock()
         patch.setattr(main.redis_client, "aclose", close_redis)
         with TestClient(main.app, base_url="http://127.0.0.1:8000") as client:
@@ -174,6 +184,8 @@ def main_client():
 
 @pytest.fixture
 def connection(main_client, database, monkeypatch):
+    audit_redis = FakeRedis(decode_responses=True)
+    monkeypatch.setattr(audit_service, "redis_client", audit_redis)
     monkeypatch.setattr(
         security.settings, "MCP_PUBLIC_BASE_URL", "http://127.0.0.1:8000"
     )
@@ -204,3 +216,4 @@ def connection(main_client, database, monkeypatch):
         )
     finally:
         main.app.dependency_overrides.pop(get_db, None)
+        main_client.portal.call(audit_redis.aclose)
