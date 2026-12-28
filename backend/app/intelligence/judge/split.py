@@ -16,7 +16,8 @@
     4. 못 본 부분(조각 실패·조각 수 초과·칸 잘림)이 있으면 '영향 없음'으로 끝난 팀을 코드가 '영향 있음·낮음'으로 바꾼다.
        프롬프트 지시로는 '영향 없음·낮음'이 그대로 나가 막지 못한다. 바꾼 팀은 truncated_team_ids에 남긴다.
 
-상한 숫자: 조각 16k 토큰은 1단계(26.12.15)에서 확정했다 (gpt-5.6-luna·추론 low, 새 문서 3건 8k/12k/16k 모두 p95 16초 안 → 가장 큰 16k). C 평가 전에 고정한다.
+상한 숫자: 조각 16k 토큰은 1단계(26.12.15)에서 확정했다 (gpt-5.6-luna·추론 low, 새 문서 3건 8k/12k/16k 모두 p95 16초 안 → 가장 큰 16k).
+C 첫 판정 전(26.12.26) 32k로 올렸다 (아래 CHUNK_TOKENS 주석).
 """
 
 from __future__ import annotations
@@ -35,7 +36,9 @@ from app.intelligence.judge.llm import JudgeResult, judge
 from app.intelligence.judge.materials import OFF, Materials
 from app.intelligence.judge.schemas import Evidence, JudgeOutput, TeamJudgment
 
-CHUNK_TOKENS = 16_000   # 조각 하나의 문제지 토큰 상한 (팀 정보 포함, 시스템 프롬프트 제외). 1단계 확정 (26.12.15)
+CHUNK_TOKENS = 32_000   # 조각 하나의 문제지 토큰 상한 (팀 정보 포함, 시스템 프롬프트 제외). 1단계 16k (26.12.15) → C 전 32k (26.12.26)
+# 32k로 올린 이유: 5단계 재료(유사 문단 전체·팀당 5, 키워드, 일정, 알림 이력, 과거 기록)로 팀 칸이 커져 16k에서는
+# 팀 칸만으로 상한을 넘었다 → 행 하나씩 조각이 되어 C에서 1,817행을 못 봄. 32k는 못 본 행 0, gpt-5.6-luna medium p95 23.8초.
 MAX_CHUNKS = 20         # 가장 큰 문서(176k 토큰)도 약 15조각
 CELL_CHARS = 1_000      # 줄인 뒤 칸 하나의 글자 수 상한 (지금 데이터 최대 219자 → 발동하지 않는 안전장치)
 CONTEXT_CHARS = 40      # 칸 값 줄이기: 바뀐 곳 앞뒤로 남길 글자 수

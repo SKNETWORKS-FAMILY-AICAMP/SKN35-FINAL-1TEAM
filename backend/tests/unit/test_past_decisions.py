@@ -11,10 +11,13 @@ from app.worker import past_decisions as past
 NOW = datetime(2026, 12, 18, tzinfo=UTC)
 
 
-def impact(team_id, ai, final, decided_by, days, text):
+def impact(team_id, ai, final, decided_by, days, text, ids=None):
+    evidence = {"change_text": text} if text else {}
+    if ids:
+        evidence["change_ids"] = ids
     return SimpleNamespace(
         project_team_id=team_id, ai_affected=ai, final_affected=final, decided_by=decided_by,
-        decided_at=NOW - timedelta(days=days), ai_evidence={"change_text": text} if text else {},
+        decided_at=NOW - timedelta(days=days), ai_evidence=evidence,
     )
 
 
@@ -32,6 +35,13 @@ def test_db_rows_become_past_decisions_and_rows_without_text_are_dropped():
     ]
 
 
+def test_correct_verdicts_become_kept_outcomes_with_ids():
+    # 수정 3: AI가 맞힌 줄도 기록 (all_outcomes로 읽었을 때). 승인 요청 때 남긴 ID가 같이 온다
+    rows = [(impact(4, YN.Y, YN.Y, 7, 2, "a", ["SFR-101"]), "정책서", 7), (impact(4, YN.N, YN.N, 7, 2, "b"), "정책서", 7)]
+    assert [(d.action, d.ids) for _, d in past.to_candidates(rows, NOW)] == [("있음-AI맞음", ("SFR-101",)), ("없음-AI맞음", ())]
+    assert past.change_ids([{"위치": "SFR-101", "이후 값": "IF-021"}, {"위치": "SFR-102", "노이즈": True}]) == {"SFR-101", "IF-021"}
+
+
 def test_similarity_is_the_best_match_among_changed_rows():
     current = past.np.asarray([[1.0, 0.0], [0.0, 1.0]], dtype=past.np.float32)
     assert past.best_similarity(current, [0.0, 2.0]) == 1.0
@@ -46,7 +56,7 @@ def test_past_signals_pick_per_team_by_similarity_and_recency(monkeypatch):
         (impact(6, YN.Y, YN.N, 7, 0, "다름"), "C", 7),
     ]
 
-    async def load(project_id, team_ids):
+    async def load(project_id, team_ids, *_):
         assert (project_id, team_ids) == (1, {4, 6})
         return rows
 
@@ -79,8 +89,38 @@ def test_past_signals_failures_do_not_stop_judgment(monkeypatch):
     assert past.past_signals({"project_id": 1}, {4}, None) == ({}, {"skipped": "no_embedding"})
     assert past.past_signals({}, {4}, (["q"], [[1.0]], "r")) == ({}, {"skipped": "no_project"})
 
-    async def broken(project_id, team_ids):
+    async def broken(project_id, team_ids, *_):
         raise ConnectionError("db down")
 
     monkeypatch.setattr(past, "_load", broken)
     assert past.past_signals({"project_id": 1}, {4}, (["q"], [[1.0]], "r")) == ({}, {"error": "ConnectionError"})
+
+
+def test_past_signals_with_outcomes_reads_all_and_keeps_same_item_or_similar(monkeypatch):
+    # 수정 3: 확정 결과 전부를 읽고(all_outcomes), 같은 문서·같은 ID 기록은 유사도가 낮아도 맨 위, 나머지는 문턱 이상만
+    rows = [
+        (impact(4, YN.N, YN.N, 7, 0, "다름", ["SFR-101"]), "정책서", 7),
+        (impact(4, YN.Y, YN.Y, 7, 0, "비슷함"), "가이드", 7),
+        (impact(4, YN.Y, YN.N, 7, 0, "다름"), "가이드", 7),
+    ]
+    asked = {}
+
+    async def load(project_id, team_ids, outcomes=False):
+        asked["outcomes"] = outcomes
+        return rows
+
+    def embed(texts, revision):
+        return [[1.0, 0.0] if text == "비슷함" else [0.0, 1.0] for text in texts], revision
+
+    redis = fakeredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(past, "_load", load)
+    monkeypatch.setattr(past, "embed_texts", embed)
+    monkeypatch.setattr("app.worker.tasks.documents.get_sync_redis", lambda: redis)
+    record = {"project_id": 1, "impact_input": {"document_name": "정책서"}}
+
+    signals, _ = past.past_signals(record, {4}, (["q"], [[1.0, 0.0]], "r"), [{"위치": "SFR-101 한도"}], outcomes=True)
+
+    assert asked["outcomes"] is True
+    assert [(d.document, d.action) for d in signals[4].past_decisions] == [("정책서", "없음-AI맞음"), ("가이드", "있음-AI맞음")]
+    signals, _ = past.past_signals(record, {4}, (["q"], [[1.0, 0.0]], "r"))   # 끄면 v_final: 문턱 없이 셋 다
+    assert asked["outcomes"] is False and len(signals[4].past_decisions) == 3

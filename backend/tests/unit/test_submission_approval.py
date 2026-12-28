@@ -1748,3 +1748,25 @@ async def test_stale_general_analysis_requires_fresh_analysis(env):
     await workflow_state.save_analysis(started.version_id, record)
     with pytest.raises(ConflictError, match="다시 분석"):
         await service.request_document_approval(env.db, started.version_id, BODY, env.user(3))
+
+
+@pytest.mark.asyncio
+async def test_past_impacts_with_all_outcomes_keep_agreements_and_change_ids(env):
+    # 판정기 수정 3: AI '있음'을 사람이 그대로 둔 줄도 기록이고, 승인 요청 때 바뀐 행의 ID가 같이 남는다
+    from app.documents import repository as doc_repo
+
+    started = await analyzed(env, 3, 102, 10, existing_document(env))
+    key = workflow_state.analysis_key(started.version_id)
+    record = json.loads(await env.redis.get(key))
+    record["result"]["changes"] = [{"유형": "수정", "위치": "4. 배송 > SFR-101", "항목": "기준", "이전 값": "5만", "이후 값": "IF-021 7만"}]
+    await env.redis.set(key, json.dumps(record, ensure_ascii=False))
+    await _set_judged(env, started.version_id, affected=True)
+    response = await service.request_document_approval(
+        env.db, started.version_id, ApprovalRequest(teams=["team 20"], excludeReason="", summaryOverride=""), env.user(3),
+    )
+    await service.approve_document(env.db, response.approval_id, env.user(2))
+
+    assert await doc_repo.list_past_team_impacts(env.db, 1, {20}) == []   # v_final: 고친 것만
+    [(impact, _, _)] = await doc_repo.list_past_team_impacts(env.db, 1, {20}, all_outcomes=True)
+    assert (impact.ai_affected, impact.final_affected) == (YN.Y, YN.Y)
+    assert impact.ai_evidence["change_ids"] == ["IF-021", "SFR-101"]

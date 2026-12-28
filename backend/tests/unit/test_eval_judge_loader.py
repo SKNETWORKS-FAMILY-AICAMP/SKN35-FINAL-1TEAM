@@ -140,3 +140,68 @@ def test_rule_baseline_uses_shared_entity_or_reference_distance():
     by = eval_judge.rule_by_distance(pairs)
     assert (by["거리 1"]["tp"], by["거리 1"]["fp"]) == (0, 1)
     assert (by["연결만 있으면"]["tp"], by["연결만 있으면"]["fp"]) == (1, 1)
+
+
+@pytest.mark.skipif(not eval_judge.C_DIRS["C"].is_dir(), reason="data/테스트셋C 없음")
+def test_c_splits_v1_rows_into_new_documents():
+    """C는 v1도 '변경 요청'의 한 줄이다. 기준 버전 '-' → 새 문서, 나머지 → 실제 변경 (v1이 이력에 두 번 잡히면 안 된다)."""
+    data = eval_judge.load_dataset("C")
+    by_id = {s.id: s for s in data.scenarios}
+    assert Counter(s.set for s in data.scenarios) == {"실제": 176, "새 문서": 24}
+    assert all(bool(s.gold_rows) == (s.set == "실제") for s in data.scenarios)
+    first = by_id["CHG-C-001"]   # 첫 v1: 그때 승인된 문서가 하나도 없다
+    assert first.set == "새 문서" and first.docs == {} and first.base_version == ""
+    later = by_id["CHG-C-150"]   # 요청 일시 '전에' 승인된 마지막 버전이 기준 버전
+    assert later.docs[later.document].version == later.base_version == "v5"
+
+
+def test_c_labels_match_by_team_id(tmp_path, monkeypatch):
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "영향 팀 라벨"
+    ws.append(["제목"]); ws.append([])
+    ws.append(["제출 ID", "대상 팀 ID", "대상 팀", "영향(있음/없음)", "경계(Y/N)"])
+    ws.append(["S-1", "C02", "옛 이름", "있음", "Y"])
+    ws.append(["S-1", "C03", "", "없음", "N"])
+    ws.append(["S-1", "C03", "", "없음", "N"])     # 같은 쌍 두 번
+    ws.append(["S-9", "C02", "", "있음", "N"])     # 없는 제출
+    ws.append(["S-1", "C99", "", "있음", "N"])     # 없는 팀
+    ws.append(["S-1", "C04", "", "모름", "N"])     # 값 오류
+    wb.save(tmp_path / "l.xlsx")
+    labels, problems = eval_judge._c_labels({"S-1"}, {"C02": "정산", "C03": "정책", "C04": "카드"}, tmp_path / "l.xlsx")
+    assert labels == {"S-1": {"정산": Label(True, True), "정책": Label(False, False)}}
+    assert len(problems) == 4
+
+
+def test_c_team_id_type_takes_most_standard_visible_document():
+    docs = {
+        "요구": HeadDoc("요구", Path("a"), "기획", False, "v1"),
+        "정책": HeadDoc("정책", Path("b"), "기획", False, "v1"),
+        "배치": HeadDoc("배치", Path("c"), "플랫폼", True, "v1"),    # 팀 내부 → 안 센다
+        "화면": HeadDoc("화면", Path("d"), "개발", False, "v1"),     # 바뀐 문서 → 안 센다
+    }
+    types = {"요구": "③없음", "정책": "①표준", "배치": "①표준", "화면": "②자체"}
+    got = eval_judge._team_id_types(docs, "화면", types, ["기획", "플랫폼", "개발"])
+    assert got == {"기획": "①표준", "플랫폼": "문서 없음", "개발": "문서 없음"}
+
+
+def test_breakdown_adds_c_columns_only_when_present():
+    base = {"kind": "k", "team": "QA", "label": True, "pred": True, "boundary": False}
+    assert "by_trigger" not in eval_judge.breakdown([base])          # A·B 모양 그대로
+    out = eval_judge.breakdown([{**base, "trigger": "외부 연계", "format": "xlsx", "id_type": "①표준", "team_id_type": "②자체"}])
+    assert out["by_trigger"]["외부 연계"]["recall"] == 1.0 and set(out) >= {"by_format", "by_id_type", "by_team_id_type"}
+
+
+@pytest.mark.parametrize(("project", "seen"), [("C", ["승인"]), ("A", ["승인", "반려"])])
+def test_alert_history_uses_only_approved_changes_in_c(project, seen, monkeypatch):
+    calls = []
+    monkeypatch.setattr(eval_judge, "past_change", lambda document, *a: calls.append(document))
+    def change(cid, status, as_of):
+        return Scenario(id=cid, set="실제", document=status, owner_team="기획", kind=f"실제 변경({status})",
+                        base_version="v1", file=None, group=cid, gold_rows=(), labels={}, as_of=as_of)
+    now = change("S-3", "승인", "2026-05-03 10:00")
+    data = eval_judge.Dataset(project, [], {}, [change("S-1", "승인", "2026-05-01 10:00"),
+                                             change("S-2", "반려", "2026-05-02 10:00"), now])
+    eval_judge.earlier_changes(data, now, {})
+    assert calls == seen

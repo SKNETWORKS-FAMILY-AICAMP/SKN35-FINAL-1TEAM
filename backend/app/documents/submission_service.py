@@ -37,10 +37,13 @@ from app.documents.schemas import (
 from app.notifications import service as notification_service
 from app.notifications.schemas import ImpactNotificationTargets
 from app.organizations.models import User
+from app.pipeline.entities.extract import extract_ids
 from app.projects import repository as project_repo
 
 # 과거 판정 재료로 남길 변경 근거 문장 길이.
 CHANGE_TEXT_CHARS = 200
+# 과거 기록에 남기는 변경 ID 수 상한 (판정기 수정 3: 같은 문서·같은 ID 기록을 찾는다. judge/inputs.PAST_IDS와 같다)
+CHANGE_IDS = 20
 
 
 def _submitted_temp_key(record: dict, company_id: int) -> str:
@@ -77,6 +80,10 @@ def _team_impact_rows(
         return []
     locations = judge.get("change_locations") or {}
     judged_rows = _judged_rows(record)
+    # 이 변경에 나온 산출물 ID (판정기 수정 3: 다음 판정이 같은 문서·같은 ID 기록을 먼저 고른다)
+    change_ids = sorted(frozenset().union(*(
+        extract_ids(*(str(row.get(key) or "") for key in ("위치", "항목", "이전 값", "이후 값"))) for row in judged_rows
+    )))[:CHANGE_IDS]
     judged_at = judge.get("judged_at")
     now = datetime.now(UTC)
     rows = []
@@ -94,6 +101,8 @@ def _team_impact_rows(
         source = judged_rows[cited[0] - 1] if cited else (judged_rows[0] if judged_rows else None)
         if source is not None and (text := _change_text(source)):
             evidence["change_text"] = text
+        if change_ids:
+            evidence["change_ids"] = change_ids
         rows.append(VersionTeamImpact(
             version_id=version_id,
             project_team_id=team_id,

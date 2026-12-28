@@ -126,7 +126,7 @@ async def _impact_input(
             for version in versions
             if version.document_id != document_id  # 바뀌는 문서 자신은 뺀다
         ],
-        # 형식은 worker/judge_materials.py 머리말. 판정 워커는 이게 비어 있으면 알림 이력 재료를 끈다 (해시 0c2edc66)
+        # 형식은 worker/judge_materials.py 머리말. 판정 워커는 이게 비어 있으면 알림 이력 재료를 끈다 (해시 8717c3fd, v_final은 0c2edc66)
         "alert_history": alert_history,
     }
 
