@@ -50,6 +50,7 @@ from app.intelligence.judge.materials import (
     AssignedItem,
     Materials,
     ScheduleParagraph,
+    already_alerted_rows,
 )
 from app.pipeline.entities.extract import extract_ids
 
@@ -140,13 +141,41 @@ class RelatedParagraph:
 
 @dataclass(frozen=True)
 class PastDecision:
-    """과거 변경에서 사람이 이 팀을 알림 대상에 넣거나 뺀 기록."""
+    """과거 변경에서 사람이 이 팀에 대해 확정한 기록.
+
+    v_final: 사람이 AI 판정을 고친 것만 ("추가" | "제외").
+    수정 3(materials.past_outcomes): 확정 결과 전부. AI가 맞힌 것은 "있음-AI맞음" | "없음-AI맞음".
+    """
 
     document: str                      # 그때 바뀐 문서
     change: str                        # 그때 바뀐 내용 한 줄 (마스킹된 글)
-    action: str                        # "추가" | "제외"
+    action: str                        # PAST_ACTIONS 중 하나
     actor: str                         # "제출자" | "승인권자"
     days_ago: int                      # 기록이 생긴 지 며칠 지났나. LLM이 "최근 기록을 더 믿는" 근거
+    ids: tuple[str, ...] = ()          # 수정 3: 그때 바뀐 행들에 나온 산출물 ID (같은 항목 기록을 찾는다)
+
+
+ADDED, REMOVED, KEPT_AFFECTED, KEPT_UNAFFECTED = "추가", "제외", "있음-AI맞음", "없음-AI맞음"
+PAST_ACTIONS = (ADDED, REMOVED, KEPT_AFFECTED, KEPT_UNAFFECTED)
+PAST_IDS = 20   # 기록에 남기는 ID 수 상한
+
+
+def past_action(ai_affected: bool, final_affected: bool) -> str:
+    """AI 판정과 사람의 최종 결과 → 기록 값. 운영(DB)과 실험이 같은 함수를 쓴다."""
+    if ai_affected == final_affected:
+        return KEPT_AFFECTED if final_affected else KEPT_UNAFFECTED
+    return ADDED if final_affected else REMOVED
+
+
+def past_affected(action: str) -> bool:
+    """기록 값 → 사람이 영향 있음으로 확정했는지."""
+    return action in (ADDED, KEPT_AFFECTED)
+
+
+# 수정 3: 유사도가 이보다 낮은 기록은 같은 문서·같은 ID가 아니면 넣지 않는다. 지금 기록 문장은 위치 글이 비슷하면
+# 0.24~0.45여도 1순위로 붙었다 (D 기록 붙은 쌍 97.8%). 0.6은 D 사후 계산에서 쓴 값이다
+# ponytail: 한 번 고른 값. 새 데이터에서 기록이 붙는 쌍 비율을 보고 조정한다
+PAST_MIN_SIMILARITY = 0.6
 
 
 def pick_past_decisions(
@@ -154,19 +183,28 @@ def pick_past_decisions(
     *,
     k: int = 5,
     half_life_days: float = 30.0,
+    min_similarity: float = 0.0,
+    document: str = "",
+    ids: frozenset[str] = frozenset(),
 ) -> tuple[PastDecision, ...]:
     """과거 기록 후보 중 프롬프트에 넣을 상위 k개를 고른다.
 
     candidates: (기록, 이번 변경과의 유사도 0~1) 쌍. 유사도는 호출하는 쪽이 구한다 (pgvector 등).
     점수 = 유사도 × 0.5^(경과일 / 반감기) → 비슷하면서 최근인 기록이 위로 온다.
     기록을 전부 넣으면 입력이 길어져 판정이 흐려지므로 k개로 자른다.
+    수정 3 (document·ids를 주면): 같은 문서이면서 이번 변경과 같은 ID가 나오는 기록은 문턱과 상관없이 넣고 맨 위로 올린다.
+    나머지는 min_similarity 이상만. 기본값(문턱 0, 문서·ID 없음)이면 v_final 고르기와 같다.
     """
     # ponytail: k·반감기는 고정 기본값. 실험(과거 기록 ablation)으로 조정한다.
+    def same_item(decision: PastDecision) -> bool:
+        return bool(document) and decision.document == document and not ids.isdisjoint(decision.ids)
+
     def score(item: tuple[PastDecision, float]) -> float:
         decision, similarity = item
-        return similarity * 0.5 ** (decision.days_ago / half_life_days)
+        return (similarity + same_item(decision)) * 0.5 ** (decision.days_ago / half_life_days)
 
-    return tuple(decision for decision, _ in sorted(candidates, key=score, reverse=True)[:k])
+    kept = [item for item in candidates if item[1] >= min_similarity or same_item(item[0])]
+    return tuple(decision for decision, _ in sorted(kept, key=score, reverse=True)[:k])
 
 
 @dataclass(frozen=True)
@@ -181,6 +219,7 @@ class TeamSignals:
     assigned_items: tuple[AssignedItem, ...] = ()            # 4-5 바뀐 ID를 이 팀이 맡는다고 적은 표 행
     alert_history: AlertHistory | None = None               # 4-6 같은 결정으로 보이는 앞선 변경에서 이 팀이 받은 알림·직접 바꾼 변경
     changed_document_follows: tuple[str, ...] = ()           # 4-7 바뀐 문서가 참조하는(따르는) 이 팀 문서 이름
+    shared_fields: Mapping[tuple[str, str], bool | None] | None = None  # 수정 2 (공유 ID, 팀 문서) → 바뀐 칸이 그 자리에 있나 (materials.shared_fields)
 
 
 # ───────────── 문제지 만들기 (LLM 판정기(IMP-02)에 넘기는 입력 데이터 함수) ─────────────
@@ -205,7 +244,8 @@ def build_judge_input(
     document_team_private: 바뀐 문서의 공개 범위가 '팀 내부'인지
     materials:             5단계 새 재료 중 켠 것. 켠 재료만 칸을 만든다 (기본값: 모두 꺼짐 = v_base 문제지)
     """
-    changes = [ChangeRow.from_row(row) for row in rows if not row.get("노이즈")]
+    rows = [row for row in rows if not row.get("노이즈")]
+    changes = [ChangeRow.from_row(row) for row in rows]
     teams = list(teams)
     signals = signals or {}
 
@@ -219,7 +259,8 @@ def build_judge_input(
     owner_team_id = owner_team.team_id if owner_team else None
 
     judged_teams = [] if document_team_private else [
-        _team_entry(team, change_nos_by_id, signals.get(team.team_id, TeamSignals()), private_documents, materials)
+        _team_entry(team, change_nos_by_id, signals.get(team.team_id, TeamSignals()), private_documents, materials,
+                    document_name, rows)
         for team in teams
         if team.team_id != owner_team_id and not team.judge_excluded
     ]
@@ -253,6 +294,8 @@ def _team_entry(
     signals: TeamSignals,
     private_documents: set[str],
     materials: Materials,
+    document_name: str = "",
+    rows: list[Mapping[str, object]] | None = None,
 ) -> dict:
     documents = [doc for doc in team.documents if not doc.team_private]
     # 참조 경로는 중간에 팀 내부 문서를 하나라도 지나면 통째로 뺀다 (경로 자체가 그 문서의 존재를 드러낸다).
@@ -277,10 +320,15 @@ def _team_entry(
             for paragraph in signals.related_paragraphs if paragraph.document not in private_documents
         ],
         "past_decisions": [
-            asdict(decision) for decision in signals.past_decisions if decision.document not in private_documents
+            _past_entry(decision, document_name, change_nos_by_id, materials)
+            for decision in signals.past_decisions if decision.document not in private_documents
         ],
     }
     # 5단계 새 재료: 켠 재료만 칸을 만든다. 팀 내부 문서에서 온 것은 다른 재료와 같이 뺀다 (규칙 3)
+    if materials.shared_fields:   # 수정 2: 공유 ID마다 바뀐 칸이 이 팀 문서의 그 자리에도 있는지 (못 찾으면 null)
+        found = signals.shared_fields or {}
+        for entity in entry["shared_entities"]:
+            entity["changed_in_team_doc"] = found.get((entity["id"], entity["document"]))
     if materials.schedule:
         entry["schedule_paragraphs"] = [
             asdict(item) for item in signals.schedule_paragraphs if item.document not in private_documents
@@ -301,10 +349,24 @@ def _team_entry(
             "changed_own_document": shown(history.changed_own_document),
             "recent": [asdict(item) for item in history.recent if item.document not in private_documents],
         }
+        if history is not None and materials.alert_new_values:   # 수정 1: 이 문제지(조각)의 행 번호로 센다
+            entry["alert_history"]["already_alerted_rows"] = (
+                None if history.known_words is None else already_alerted_rows(rows or [], history.known_words))
     if materials.hierarchy:
         entry["changed_document_follows"] = [
             name for name in signals.changed_document_follows if name not in private_documents
         ]
+    return entry
+
+
+def _past_entry(decision: PastDecision, document_name: str, change_nos_by_id: Mapping[str, list[int]],
+                materials: Materials) -> dict:
+    """과거 기록 한 개. 수정 3을 켜면 ID 목록 대신 이번 변경과 같은 문서인지·같이 나오는 ID를 넣는다 (꺼지면 v_final 모양)."""
+    entry = asdict(decision)
+    ids = entry.pop("ids")
+    if materials.past_outcomes:
+        entry["same_document"] = decision.document == document_name
+        entry["shared_ids"] = sorted(set(ids) & change_nos_by_id.keys())
     return entry
 
 

@@ -9,6 +9,7 @@ judge/materials.ENABLED에서 켠 재료만 만든다. 모두 꺼져 있으면(�
     4-5 담당 팀           팀 HEAD 문서 + 바뀐 문서
     4-6 알림 이력         impact_input.alert_history (백엔드가 넣어 줄 칸, 아래). 없으면 빈 값
     4-7 문서 상하위 관계   참조 그래프 (worker/reference_signals.followed_signals)
+    수정 2 공유 ID의 바뀐 칸  팀 HEAD 문서 (26.12.28)
 
 impact_input.alert_history (4-6, documents/analysis_service._impact_input이 채운다. 비면 impact가 재료를 끈다)
     [{"document": 문서 이름, "rows": 그때 변경 행(분석 결과 changes와 같은 열), "days_ago": 며칠 전,
@@ -31,6 +32,7 @@ from app.intelligence.judge.materials import (
     attach_context,
     past_change,
     schedule_paragraphs,
+    shared_fields,
 )
 from app.pipeline.models import ParsedDocument
 from app.worker.reference_signals import HEAD_LABEL, changed_documents, followed_signals
@@ -98,6 +100,8 @@ def material_signals(
             ]
             put("alert_history", alert_history(rows, past))
         attempt("alert_history", history)
+    if enabled.shared_fields:   # 수정 2: 공유 ID의 바뀐 칸이 팀 문서의 그 자리에 있는지
+        attempt("shared_fields", lambda: put("shared_fields", shared_fields(rows, _by_team(public))))
     if enabled.hierarchy:
         def follows() -> None:
             followed, log["followed"] = followed_signals(record, info, team_documents)

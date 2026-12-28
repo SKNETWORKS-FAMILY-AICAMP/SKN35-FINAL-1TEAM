@@ -71,7 +71,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(tasks, "embed_changes", lambda rows: (["q"], [[1.0]], "r"))
     monkeypatch.setattr(tasks, "related_signals", lambda record, rows, embedded=None: ({}, {"skipped": "test"}))
     # 과거 기록(DB·임베딩)은 tests/unit/test_past_decisions.py에서 따로 본다
-    monkeypatch.setattr(tasks, "past_signals", lambda record, team_ids, embedded: ({}, {"skipped": "test"}))
+    monkeypatch.setattr(tasks, "past_signals", lambda record, team_ids, embedded, *_: ({}, {"skipped": "test"}))
     return SimpleNamespace(storage=storage, redis=redis, sent=sent, monkeypatch=monkeypatch)
 
 
@@ -518,13 +518,13 @@ def test_record_without_stored_rows_still_builds_new_document_rows(env):
     assert len(client.inputs["JudgeOutput"]["changes"]) == len(expected)
 
 
-def test_v_final_turns_alert_history_on_only_when_backend_sent_some(env):
-    # 운영 = v_final: 알림 이력이 없으면 해시 0c2edc66(칸 없음), 있으면 cd586ad2(칸 + ④ 문장)
+def test_alert_history_turns_on_only_when_backend_sent_some(env):
+    # 운영 = v_final + 개선 1·2·3: 알림 이력이 없으면 해시 8717c3fd(칸 없음), 있으면 새 해시(칸 + 이미 알린 행 ④ 문장)
     client = FakeLLM(judge=JudgeOutput(teams=[judgment(4, True), judgment(6, False)]))
     use_llm(env, client)
     analyzed(env, 41)
     assert run(41) == "COMPLETED"
-    assert impact_of(env, 41)[1]["impact_log"]["judge"]["prompt_hash"] == "0c2edc66"
+    assert impact_of(env, 41)[1]["impact_log"]["judge"]["prompt_hash"] == "8717c3fd"
     assert all("alert_history" not in team for team in client.inputs["JudgeOutput"]["teams"])
 
     analyzed(env, 42)
@@ -537,11 +537,13 @@ def test_v_final_turns_alert_history_on_only_when_backend_sent_some(env):
     env.redis.set(key, json.dumps(record), ex=3600)
     assert run(42) == "COMPLETED"
     _, record = impact_of(env, 42)
-    assert record["impact_log"]["judge"]["prompt_hash"] == "cd586ad2"
+    assert record["impact_log"]["judge"]["prompt_hash"] == "b040a1d5"
     assert record["impact_log"]["materials"]["alert_history"] == 3   # 팀 1(소유)·4·6
     teams = {t["team_id"]: t for t in client.inputs["JudgeOutput"]["teams"]}
     assert teams[4]["alert_history"]["alerted_before"]["document"] == "정책서"
     assert teams[6]["alert_history"]["alerted_before"] is None
+    assert isinstance(teams[4]["alert_history"]["already_alerted_rows"], list)   # 수정 1: 이미 알린 팀만 칸이 채워진다
+    assert teams[6]["alert_history"]["already_alerted_rows"] is None
 
 
 def test_related_paragraphs_reach_the_judge_problem(env):
@@ -572,7 +574,7 @@ def test_past_decisions_reach_the_judge_problem_with_team_candidates(env):
     decision = PastDecision("요구사항정의서", "4. 배송 > FR-012: 70,000원 이상", "추가", "제출자", 3)
     seen = {}
 
-    def past(record, team_ids, embedded):
+    def past(record, team_ids, embedded, *_):
         seen.update(team_ids=team_ids, embedded=embedded)
         return {4: TeamSignals(past_decisions=(decision,))}, {"picked": 1}
 
@@ -585,7 +587,7 @@ def test_past_decisions_reach_the_judge_problem_with_team_candidates(env):
     teams = {t["team_id"]: t for t in client.inputs["JudgeOutput"]["teams"]}
     assert teams[4]["past_decisions"] == [{
         "document": "요구사항정의서", "change": "4. 배송 > FR-012: 70,000원 이상", "action": "추가", "actor": "제출자",
-        "days_ago": 3,
+        "days_ago": 3, "same_document": True, "shared_ids": [],   # 수정 3 칸 (운영 ENABLED.past_outcomes)
     }]
     assert teams[6]["past_decisions"] == []
     # 판정 대상 팀(소유 팀 제외)만 넘기고, 관련 문단과 같은 임베딩을 쓴다
@@ -599,7 +601,7 @@ def test_embedding_failure_judges_without_related_and_past(env):
         raise RuntimeError("model down")
 
     env.monkeypatch.setattr(tasks, "embed_changes", broken)
-    env.monkeypatch.setattr(tasks, "past_signals", lambda record, team_ids, embedded: (
+    env.monkeypatch.setattr(tasks, "past_signals", lambda record, team_ids, embedded, *_: (
         ({}, {"skipped": "no_embedding"}) if embedded is None else ({}, {"unexpected": True})
     ))
     use_llm(env, FakeLLM(judge=JudgeOutput(teams=[judgment(4, True), judgment(6, False)])))

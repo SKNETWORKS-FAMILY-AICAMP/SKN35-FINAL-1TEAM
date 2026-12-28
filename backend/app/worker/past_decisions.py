@@ -4,6 +4,8 @@
 
 - 기록: version_team_impact. 승인 요청 때 AI 판정과 제출자 선택이, 승인권자가 고치면 그 결정이 쌓인다.
   같은 프로젝트의 승인된 버전만, 버전·팀마다 최신 줄에서 AI와 사람이 다른 것만 쓴다 (doc_repo.list_past_team_impacts).
+- 수정 3(materials.ENABLED.past_outcomes, 26.12.28): AI가 맞힌 것도 쓴다('있음-AI맞음'·'없음-AI맞음', inputs.past_action).
+  기록의 ID(ai_evidence.change_ids)로 같은 문서·같은 ID 기록을 먼저 고르고, 나머지는 유사도 문턱(inputs.PAST_MIN_SIMILARITY) 이상만.
 - 기록의 변경 문장(ai_evidence.change_text): 근거 변경 행, 근거가 없으면 첫 변경 행 (승인 요청 때 저장, 200자).
   문장이 없는 줄(12/18 전에 저장된 줄)은 뺀다.
 - 유사도: 이번 바뀐 행들(관련 문단 검색과 같은 질문·임베딩)과 기록 문장의 코사인 유사도 중 가장 높은 값.
@@ -30,7 +32,14 @@ from app.core.config import settings
 from app.core.enums import YN
 from app.documents import repository as doc_repo
 from app.documents.models import VersionTeamImpact
-from app.intelligence.judge.inputs import PastDecision, TeamSignals, pick_past_decisions
+from app.intelligence.judge.inputs import (
+    PAST_MIN_SIMILARITY,
+    PastDecision,
+    TeamSignals,
+    past_action,
+    pick_past_decisions,
+)
+from app.pipeline.entities.extract import extract_ids
 from app.worker.related_paragraphs import EmbeddedChanges, embed_texts
 
 logger = logging.getLogger(__name__)
@@ -41,16 +50,18 @@ EMBED_CACHE_SECONDS = 30 * 24 * 3600  # 기록 문장 임베딩 캐시. 같은 �
 
 def past_signals(
     record: dict, team_ids: set[int], embedded: EmbeddedChanges | None,
+    rows: Iterable[dict] = (), outcomes: bool = False,
 ) -> tuple[dict[int, TeamSignals], dict]:
-    """팀 ID → TeamSignals(past_decisions만 채움)와 판정 기록에 남길 요약. 실패하면 빈 사전과 오류 이름."""
+    """팀 ID → TeamSignals(past_decisions만 채움)와 판정 기록에 남길 요약. 실패하면 빈 사전과 오류 이름.
+    rows: 이번 변경 행 (수정 3에서 같은 ID 기록을 찾는다). outcomes: 수정 3 (확정 결과 전부 + 같은 항목 우선 + 문턱)."""
     started = time.monotonic()
     if not record.get("project_id") or not team_ids:
         return {}, {"skipped": "no_project"}
     if embedded is None or not embedded[1]:
         return {}, {"skipped": "no_embedding"}
     try:
-        rows = asyncio.run(_load(record["project_id"], team_ids))
-        candidates = to_candidates(rows, datetime.now(UTC))
+        loaded = asyncio.run(_load(record["project_id"], team_ids, outcomes))
+        candidates = to_candidates(loaded, datetime.now(UTC))
         if not candidates:
             return {}, {"candidates": 0}
         texts = list(dict.fromkeys(decision.change for _, decision in candidates))
@@ -59,8 +70,15 @@ def past_signals(
         by_team: dict[int, list[tuple[PastDecision, float]]] = defaultdict(list)
         for team_id, decision in candidates:
             by_team[team_id].append((decision, best_similarity(current, vectors[decision.change])))
+        pick = {}
+        if outcomes:
+            pick = {
+                "min_similarity": PAST_MIN_SIMILARITY,
+                "document": str((record.get("impact_input") or {}).get("document_name") or ""),
+                "ids": change_ids(rows),
+            }
         signals = {
-            team_id: TeamSignals(past_decisions=pick_past_decisions(items))
+            team_id: TeamSignals(past_decisions=pick_past_decisions(items, **pick))
             for team_id, items in by_team.items()
         }
     except Exception as exc:
@@ -87,11 +105,20 @@ def to_candidates(
         candidates.append((impact.project_team_id, PastDecision(
             document=document_name,
             change=change,
-            action="추가" if impact.final_affected == YN.Y else "제외",
+            action=past_action(impact.ai_affected == YN.Y, impact.final_affected == YN.Y),
             actor="제출자" if impact.decided_by == submitter else "승인권자",
             days_ago=max(0, (now - decided_at).days),
+            ids=tuple((impact.ai_evidence or {}).get("change_ids") or ()),
         )))
     return candidates
+
+
+def change_ids(rows: Iterable[dict]) -> frozenset[str]:
+    """변경 행들에 나온 산출물 ID (노이즈 행 제외). 승인 요청 때 기록에 남기는 ID와 같은 규칙."""
+    return frozenset().union(*(
+        extract_ids(*(str(row.get(key) or "") for key in ("위치", "항목", "이전 값", "이후 값")))
+        for row in rows if not row.get("노이즈")
+    ))
 
 
 def best_similarity(current: np.ndarray, vector: list[float]) -> float:
@@ -120,10 +147,11 @@ def _cached_vectors(texts: list[str], revision: str) -> dict[str, list[float]]:
     return vectors
 
 
-async def _load(project_id: int, team_ids: set[int]) -> list[tuple[VersionTeamImpact, str, int]]:
+async def _load(project_id: int, team_ids: set[int], outcomes: bool = False) -> list[tuple[VersionTeamImpact, str, int]]:
     engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
     try:
         async with AsyncSession(engine) as db:
-            return await doc_repo.list_past_team_impacts(db, project_id, team_ids, PER_TEAM_CANDIDATES)
+            return await doc_repo.list_past_team_impacts(
+                db, project_id, team_ids, PER_TEAM_CANDIDATES, all_outcomes=outcomes)
     finally:
         await engine.dispose()

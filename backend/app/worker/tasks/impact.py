@@ -22,7 +22,7 @@ judge_impact(analysis_id)      "impact.judge"       ~40초 (팀 문서 읽기 + 
 이번 제출의 임베딩을 기다릴 필요는 없다. 둘 다 실패하면 그 재료 없이 판정한다 (log["references"]·log["related"]에 이유).
 팀 문서는 한 번만 읽어(_load_team_documents) 목차·공유 ID·참조 경로에 같이 쓴다.
 재료 7(과거 기록)은 아직 없다.
-5단계 새 재료(4-2ⓐ~4-7)는 judge/materials.ENABLED에서 켠 것만 worker/judge_materials.py가 모은다. 운영은 v_final.
+5단계 새 재료(4-2ⓐ~4-7)는 judge/materials.ENABLED에서 켠 것만 worker/judge_materials.py가 모은다. 운영은 v_final + 개선 수정 1·2·3 (26.12.28).
 
 실패 처리:
     판정 실패·키 없음·변경 행을 못 만듦 → teamsError("failed"·"not_configured")를 남기고, 후보 팀은 모두
@@ -267,7 +267,7 @@ def _judge(
 
     model = model_name()
     effort = reasoning_effort("LLM_JUDGE_REASONING_EFFORT")
-    # 문제지가 상한(16k 토큰, judge/split.CHUNK_TOKENS)을 넘으면 나눠서 동시에 판정하고 합친다. 수정본은 거의 1조각 = judge() 한 번 (judge/split.py)
+    # 문제지가 상한(32k 토큰, judge/split.CHUNK_TOKENS)을 넘으면 나눠서 동시에 판정하고 합친다. 수정본은 거의 1조각 = judge() 한 번 (judge/split.py)
     result = judge_plan(plan_chunks(rows, build), client=with_reasoning(client, model, effort), model=model,
                         materials=enabled)
     impact_teams = [
@@ -494,10 +494,11 @@ def _judge_impact(self, analysis_id: int, record: dict, store) -> str:
             else ({}, {"skipped": "no_embedding"}) if embedded is None
             else related_signals(record, rows, embedded)
         )
-        # 재료 7: 비슷한 변경에서 사람이 AI 제안을 고친 기록 (팀마다 그 팀 기록에서)
+        # 재료 7: 비슷한 변경에서 사람이 AI 제안을 고친 기록 (팀마다 그 팀 기록에서). 수정 3을 켜면 확정 결과 전부
         past, log["past"] = (
             ({}, {"skipped": "team_private"}) if private
-            else past_signals(record, {team["team_id"] for team in _candidates(info)}, embedded)
+            else past_signals(record, {team["team_id"] for team in _candidates(info)}, embedded,
+                              rows, materials.ENABLED.past_outcomes)
         )
         signals = merge_past(signals, past)
         try:

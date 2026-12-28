@@ -115,6 +115,55 @@ _RULES = {
                  " 이 팀의 기준 문서를 고칠 일은 없다. 바뀐 내용이 이 팀 문서의 내용이 틀렸거나 빠졌음을 드러낼 때만 영향 있음이다.",
 }
 
+# 7단계 D 평가 뒤 개선 (판정기_개선방향.md, 26.12.28). 켜면 _BASE의 해당 문장을 바꾼다 (끄면 v_final과 같다)
+# 수정 1: ④ 문장을 '이미 알린 값만 옮겨 적은 행'(alert_history.already_alerted_rows)으로 판단하게 바꾼다.
+# 26.12.28 크로스체크 뒤 행 단위로 바꿨다 (변경 전체의 새 값은 버전·개정 이력 낱말 때문에 늘 차 있었다)
+_ALERT_NEW_VALUES_RULE = (
+    "같은 결정에서 이 팀이 이미 알림을 받았거나 자기 문서에 직접 반영했으면(alert_history.alerted_before·changed_own_document)"
+    " alert_history.already_alerted_rows를 본다. 거기 적힌 번호의 변경은 이 팀이 이미 알고 있는 값을 옮겨 적은 것이라,"
+    " 바뀐 문서가 이 팀이 구현·작성의 근거로 따르는 문서가 아니면 그 변경 때문에 이 팀이 새로 고칠 것은 없다."
+    " 나머지 변경만으로 판정 기준 1~8번에 따라 판정한다. 모든 변경이 already_alerted_rows에 있으면 영향 없음이다."
+)
+_ALERT_NEW_VALUES_NOTE = (
+    " already_alerted_rows는 이번 변경 중 새로 생긴 낱말이 모두 이 팀이 이미 알림받았거나 직접 반영한 같은 결정의 앞 변경에 있던"
+    " 변경의 번호(changes[].no)다 (null이면 그런 앞 변경이 없다)."
+)
+# 수정 2: 공유 ID의 바뀐 칸 + 확신도 '높음' 정의
+_SHARED_FIELDS_RULE = (
+    "shared_entities[].changed_in_team_doc가 false인 ID는 이 팀 문서의 그 ID 자리에 바뀐 열(항목)도 옛 값도 없다는 뜻이다."
+    " 그 ID는 영향 있음의 직접 근거가 아니다(5번). 다른 근거 없이 그 ID 때문에만 영향 있음으로 본다면 확신도는 '낮음'이다."
+    " '확인·재확인이 필요하다'는 것만으로는 확신도 '높음'·'중간'을 쓰지 않는다."
+)
+_HIGH_CONFIDENCE = (
+    "- 높음: 직접 근거가 있다. 이 팀 문서의 위치(shared_entities, related_paragraphs)가 바뀐 내용을 그대로 쓰고 있거나,"
+    " 이 팀 업무와 무관함이 분명하다.\n"
+)
+_HIGH_CONFIDENCE_SHARED = (
+    "- 높음: 직접 근거가 있다. 이 팀 문서에 바뀐 열·값이 그대로 적혀 있거나(shared_entities[].changed_in_team_doc=true,"
+    " related_paragraphs에 바뀐 값이 보임), 이 팀 업무와 무관함이 분명하다. 공유 ID가 있다는 것만으로는 높음이 아니다.\n"
+)
+_SHARED_FIELDS_NOTE = (
+    "- shared_entities[].changed_in_team_doc: 그 ID에서 바뀐 열(항목)이나 옛 값이 이 팀 문서의 그 ID 자리(표 행·문단)에도 있는지."
+    " true면 있다, false면 그 자리에는 없다(문서의 다른 곳에는 있을 수 있다), null이면 판단할 수 없다(행·문단이 새로 생김 등)."
+)
+# 수정 3: 과거 기록 = 확정 결과 전부 + 좁은 우선순위
+_PAST_INPUT = "  - past_decisions: 비슷한 과거 변경에서 사람이 이 팀을 알림 대상에 넣거나(추가) 뺀(제외) 기록\n"
+_PAST_INPUT_OUTCOMES = "  - past_decisions: 비슷한 과거 변경에서 사람이 이 팀에 대해 최종 확정한 결과\n"
+_PAST_SECTION = _BASE[_BASE.index("# 과거 기록 사용\n"):_BASE.index("# 지켜야 할 것\n")]
+_PAST_SECTION_OUTCOMES = """\
+# 과거 기록 사용
+- past_decisions[].action: '추가'와 '있음-AI맞음'은 사람이 영향 있음으로 확정한 것이고, '제외'와 '없음-AI맞음'은 영향 없음으로 확정한 것이다.
+  '추가'·'제외'는 그때 AI 판정이 틀려서 사람이 고친 것이다.
+- same_document는 이번과 같은 문서의 변경인지, shared_ids는 그 기록과 이번 변경에 같이 나오는 ID다.
+- past_decisions는 참고 자료다. 이번 변경의 내용과 팀 재료가 우선한다. 과거 기록이 이번 변경과 다른 항목이나 다른 값에 관한 것이면 따르지 않는다.
+- 예외(판정 기준 3·7번보다 우선): 확신이 서지 않아 3·7번에 따라 '영향 있음·낮음'으로 판정하려는 경우에만 적용한다.
+  same_document=true인 기록이 2개 이상이고 모두 영향 없음 쪽('제외'·'없음-AI맞음')이며, 이번 변경이 이 팀 문서에 적힌 값·조건을 바꾸지 않으면
+  (changed_in_team_doc=true인 공유 ID가 없고, related_paragraphs에도 바뀐 값이 보이지 않고, alert_history.already_alerted_rows가 있으면 모든 변경이 거기 있음)
+  영향 없음·낮음으로 판정한다. 근거가 분명한 판정(높음·중간)은 과거 기록으로 바꾸지 않는다.
+- same_document=true인 기록이 모두 영향 있음 쪽('추가'·'있음-AI맞음')이면 영향 있음의 근거로 쓴다.
+
+"""
+
 _MATERIAL_NOTES = {
     "keyword": "- related_paragraphs[].found_by: 그 문단을 찾은 검색. \"벡터\"는 뜻이 비슷해서, \"키워드\"는 바뀐 내용과 같은 단어가 들어 있어서,"
                " \"둘 다\"는 두 검색 모두에서 찾았다는 뜻이다. \"키워드\" 문단은 score(뜻 유사도)가 낮아도 바뀐 항목을 직접 언급할 수 있다.",
@@ -141,13 +190,32 @@ def build_system_prompt(*, recency_rule: bool = False, materials: Materials = OF
     """
     prompt = _BASE + ("\n" + _RECENCY_RULE if recency_rule else "")
     names = materials.names()
-    if rules := [_RULES[name] for name in names if name in _RULES]:   # 판정 기준 8번 뒤에 9번부터 잇는다
-        extra = "".join(f"{n}. {rule}\n" for n, rule in enumerate(rules, start=9))
+    rules = {name: _RULES[name] for name in names if name in _RULES}
+    notes_by_name = {name: _MATERIAL_NOTES[name] for name in names if name in _MATERIAL_NOTES}
+    if materials.alert_new_values and "alert_history" in rules:   # 수정 1: ④ 문장 자리에 '이미 알린 행' 문장
+        rules["alert_history"] = _ALERT_NEW_VALUES_RULE
+        notes_by_name["alert_history"] += _ALERT_NEW_VALUES_NOTE
+    if materials.shared_fields:   # 수정 2
+        rules["shared_fields"] = _SHARED_FIELDS_RULE
+        notes_by_name["shared_fields"] = _SHARED_FIELDS_NOTE
+        prompt = _replace_once(prompt, _HIGH_CONFIDENCE, _HIGH_CONFIDENCE_SHARED)
+    if materials.past_outcomes:   # 수정 3
+        prompt = _replace_once(prompt, _PAST_INPUT, _PAST_INPUT_OUTCOMES)
+        prompt = _replace_once(prompt, _PAST_SECTION, _PAST_SECTION_OUTCOMES)
+    if rules:   # 판정 기준 8번 뒤에 9번부터 잇는다
+        extra = "".join(f"{n}. {rule}\n" for n, rule in enumerate(rules.values(), start=9))
         prompt = prompt.replace("\n\n# 확신도\n", "\n" + extra + "\n# 확신도\n", 1)
-    notes = [_MATERIAL_NOTES[name] for name in names if name in _MATERIAL_NOTES]
+    notes = list(notes_by_name.values())
     if notes:
         prompt += "\n# 추가 재료\n입력에 아래 칸이 더 있다.\n" + "\n".join(notes) + "\n"
     return prompt
+
+
+def _replace_once(prompt: str, old: str, new: str) -> str:
+    """문장 하나를 바꾼다. 없으면(_BASE를 고쳤는데 여기를 안 고침) 조용히 지나가지 않게 막는다."""
+    if prompt.count(old) != 1:
+        raise ValueError(f"프롬프트에서 바꿀 문장을 찾지 못했습니다: {old[:40]!r}")
+    return prompt.replace(old, new, 1)
 
 
 # build_system_prompt()                    # 기본: 꺼짐 → 기본 프롬프트만

@@ -54,10 +54,16 @@ def test_all_off_keeps_v_base_prompt_and_problem():
     assert "8. truncated" in ruled and "\n9. 일정이 바뀐 경우" in ruled and "\n10. 바뀐 내용이나 재료에" in ruled
     assert ruled.index("10. 바뀐 내용") < ruled.index("# 확신도") and "# 추가 재료" not in ruled
     assert m.OFF == m.Materials() and m.OFF.names() == ()
-    # 운영 = v_final (5단계 ⑧): 알림 이력 없으면 해시 0c2edc66, 있으면 cd586ad2. 유사 문단 팀당 5·후보 5·청크 전체
-    assert m.ENABLED.names() == ("keyword", "schedule", "alert_history", "rule_schedule")
-    assert _fingerprint(build_system_prompt(materials=m.for_job(m.ENABLED, False))) == "0c2edc66"
-    assert _fingerprint(build_system_prompt(materials=m.for_job(m.ENABLED, True))) == "cd586ad2"
+    # v_final (5단계 ⑧, C·D 최종 평가): 알림 이력 없으면 해시 0c2edc66, 있으면 cd586ad2. 유사 문단 팀당 5·후보 5·청크 전체
+    assert m.V_FINAL.names() == ("keyword", "schedule", "alert_history", "rule_schedule")
+    assert _fingerprint(build_system_prompt(materials=m.for_job(m.V_FINAL, False))) == "0c2edc66"
+    assert _fingerprint(build_system_prompt(materials=m.for_job(m.V_FINAL, True))) == "cd586ad2"
+    # v_improved = v_final + 개선 수정 1·2·3 (26.12.28) = 운영: 알림 이력 없으면 8717c3fd, 있으면 b040a1d5
+    assert m.ENABLED is m.V_IMPROVED
+    assert m.ENABLED.names() == (*m.V_FINAL.names(), "alert_new_values", "shared_fields", "past_outcomes")
+    assert m.for_job(m.ENABLED, False).names() == ("keyword", "schedule", "rule_schedule", "shared_fields", "past_outcomes")
+    assert _fingerprint(build_system_prompt(materials=m.for_job(m.ENABLED, False))) == "8717c3fd"
+    assert _fingerprint(build_system_prompt(materials=m.for_job(m.ENABLED, True))) == "b040a1d5"
     assert (related_paragraphs.PER_TEAM, related_paragraphs.PER_QUERY, related_paragraphs.TEXT_CHARS) == (5, 5, sys.maxsize)
     on = build_system_prompt(materials=m.Materials(context=True))
     assert on.startswith(build_system_prompt()) and "# 추가 재료" in on and "context" in on
