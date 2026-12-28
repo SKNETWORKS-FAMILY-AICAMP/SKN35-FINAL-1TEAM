@@ -44,6 +44,8 @@ async def measure(project_id, user, revision, vector, k, mode, indexes, repeats)
 
     async with SessionLocal() as db:
         await db.execute(text("SET TRANSACTION READ ONLY"))
+        # Pooled connections keep generic plans from an earlier mode; without this the timed query may not use HNSW.
+        await db.execute(text("SET LOCAL plan_cache_mode = force_custom_plan"))
         for command in MODES[mode]:
             await db.execute(text(command))
         connection = await db.connection()
