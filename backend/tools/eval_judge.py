@@ -1482,7 +1482,7 @@ def main() -> int:
     ap.add_argument("--assignment", action="store_true", help="4-5 바뀐 ID를 문서가 그 팀 담당으로 적은 표 행")
     ap.add_argument("--alert-history", action="store_true", help="4-6 같은 ID·값을 다룬 앞선 실제 변경의 알림 (실제 변경만)")
     ap.add_argument("--hierarchy", action="store_true", help="4-7 바뀐 문서가 참조하는(따르는) 팀 문서")
-    # 7단계 D 평가 뒤 개선 (판정기_개선방향.md). --improved는 셋 다
+    # 6단계 C 평가 뒤 개선 (판정기_개선방향.md). --improved는 셋 다
     ap.add_argument("--alert-new-values", action="store_true", help="수정 1 알림 이력의 새 값 (--alert-history 필요)")
     ap.add_argument("--shared-fields", action="store_true", help="수정 2 공유 ID의 바뀐 칸 + 확신도 '높음' 정의")
     ap.add_argument("--past-outcomes", action="store_true", help="수정 3 과거 기록을 확정 결과 전부로 + 좁은 우선순위 (--past-from과 같이)")

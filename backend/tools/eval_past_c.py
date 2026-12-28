@@ -12,7 +12,7 @@
 - 기록 문장은 운영과 같다: 판정이 근거로 든 첫 변경 행, 근거가 없으면('추가') 첫 변경 행 (200자). 판정이 실제로 본 diff 행을 쓴다.
 - 판정 설정은 C 주 설정 그대로다 (v_final: 재료 5·6 + 운영 스위치 ENABLED + 유사 문단 5·5·전체, 파이프라인 diff).
   '기록 없음'(운영 첫날 조건, 참고)은 eval_judge.py로 따로 낸다. 기록 효과를 보려면 같은 모델·추론으로 돌린다.
-- --materials v_improved(기본, 26.12.28 개선 수정 1·2·3 = 운영 ENABLED) / v_final(C·D 결과 재현). v_improved는 확정 결과 전부를
+- --materials v_improved(기본, 26.12.28 개선 수정 1·2·3 = 운영 ENABLED) / v_final(C 결과 재현). v_improved는 확정 결과 전부를
   기록으로 쌓는다(맞힌 쌍은 '있음-AI맞음'·'없음-AI맞음', 바뀐 행의 ID도 남김). v_final은 위처럼 고친 것만.
 - 주 점수는 전체 합친 metrics. 앞 절반 / 뒤 절반(metrics_by_half)은 기록 효과를 보는 보조 지표다.
 - 결과: eval_runs/<시각>_C_<모델>_<추론>_기록켬/ pairs.jsonl·calls.jsonl(eval_judge와 같은 모양) + past.jsonl(회차·변경·팀마다
@@ -123,7 +123,7 @@ def main() -> int:
     ap.add_argument("--days", type=int, default=None, help="앞에서부터 N일치만 (점검용)")
     ap.add_argument("--chunk-tokens", type=int, default=None, help="조각 토큰 상한 (eval_judge --chunk-tokens와 같다)")
     ap.add_argument("--materials", choices=("v_improved", "v_final"), default="v_improved",
-                    help="v_improved = 개선 수정 1·2·3 (운영 ENABLED), v_final = C·D 최종 평가 설정 재현")
+                    help="v_improved = 개선 수정 1·2·3 (운영 ENABLED), v_final = C 최종 평가 설정 재현")
     ap.add_argument("--label", default="")
     args = ap.parse_args()
     enabled = V_IMPROVED if args.materials == "v_improved" else V_FINAL

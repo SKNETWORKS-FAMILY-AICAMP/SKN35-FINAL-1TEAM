@@ -2,7 +2,7 @@
 
 켜고 끄는 곳
     ENABLED      운영(판정 워커 worker/tasks/impact.py)의 스위치. 지금 V_IMPROVED = v_final + 개선 수정 1·2·3 (해시 8717c3fd, 알림 이력 있으면 b040a1d5).
-    V_FINAL      C·D 최종 평가 설정 (해시 0c2edc66 / cd586ad2). 모두 끄면 v_base(해시 8a1b6e4a).
+    V_FINAL      C 최종 평가 설정 (해시 0c2edc66 / cd586ad2). 모두 끄면 v_base(해시 8a1b6e4a).
     실험         tools/eval_judge.py가 재료마다 옵션(--keyword, --context …)으로 Materials를 만들어 넘긴다. ENABLED는 건드리지 않는다.
     4-2ⓑ 표 행 단위 청크는 측정 뒤 채택하지 않아 코드를 되돌렸다 (26.12.18, 운영 청크 지문을 바꾸지 않으려고).
 
@@ -49,7 +49,7 @@ class Materials:
     rule_schedule: bool = False  # ① 일정이 바뀐 경우의 기준
     rule_named: bool = False     # ② 담당·대상으로 이름이 적혀 있다는 것만으로는 아님
     rule_maybe: bool = False     # ③ '가능성'은 고칠 것을 구체적으로 말할 수 있을 때
-    # 7단계 D 평가 뒤 개선 (판정기_개선방향.md, 26.12.28). 끄면 v_final과 같다
+    # 6단계 C 평가 뒤 개선 (판정기_개선방향.md, 26.12.28). 끄면 v_final과 같다
     alert_new_values: bool = False  # 수정 1: 알림 이력에 '이미 알린 값만 옮겨 적은 행 번호'(already_alerted_rows)를 넣고 ④ 문장을 그 칸으로 바꾼다
     shared_fields: bool = False     # 수정 2: 공유 ID마다 바뀐 칸이 이 팀 문서의 그 자리에 있는지 + 확신도 '높음' 정의
     past_outcomes: bool = False     # 수정 3: 과거 기록을 확정 결과 전부로('있음-AI맞음'·'없음-AI맞음' 더함) + 좁은 우선순위

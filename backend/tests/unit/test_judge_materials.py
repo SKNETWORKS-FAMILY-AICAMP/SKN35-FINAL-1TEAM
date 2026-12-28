@@ -54,7 +54,7 @@ def test_all_off_keeps_v_base_prompt_and_problem():
     assert "8. truncated" in ruled and "\n9. 일정이 바뀐 경우" in ruled and "\n10. 바뀐 내용이나 재료에" in ruled
     assert ruled.index("10. 바뀐 내용") < ruled.index("# 확신도") and "# 추가 재료" not in ruled
     assert m.OFF == m.Materials() and m.OFF.names() == ()
-    # v_final (5단계 ⑧, C·D 최종 평가): 알림 이력 없으면 해시 0c2edc66, 있으면 cd586ad2. 유사 문단 팀당 5·후보 5·청크 전체
+    # v_final (5단계 ⑧, C 최종 평가): 알림 이력 없으면 해시 0c2edc66, 있으면 cd586ad2. 유사 문단 팀당 5·후보 5·청크 전체
     assert m.V_FINAL.names() == ("keyword", "schedule", "alert_history", "rule_schedule")
     assert _fingerprint(build_system_prompt(materials=m.for_job(m.V_FINAL, False))) == "0c2edc66"
     assert _fingerprint(build_system_prompt(materials=m.for_job(m.V_FINAL, True))) == "cd586ad2"
