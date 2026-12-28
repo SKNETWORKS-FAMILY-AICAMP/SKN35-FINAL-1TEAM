@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router'
 
-import { documentQueries } from '../api/documents'
+import { documentQueries, REVIEW_MOCKED } from '../api/documents'
 import { notificationQueries } from '../api/notifications'
 import {
   formatDate,
   PROJECT_STATUS_LABEL,
+  projectNameOf,
   projectQueries,
   type ProjectMetric,
 } from '../api/project'
@@ -16,17 +17,20 @@ import Page from '../components/Page'
 
 const METRIC_LINKS: Partial<Record<ProjectMetric['key'], string>> = {
   headDocuments: '/documents',
-  pendingApprovals: '/documents',
+  pendingApprovals: '/documents?pending=1',
   confirmRate: '/notifications',
 }
 
 const SENT_PREVIEW = 5
 
 function DashboardPage() {
-  const { project } = useCurrentUser()
+  const { project, projects } = useCurrentUser()
   const { data: documents = [] } = useQuery(documentQueries.list(project.project_id))
-  // 팀 확인률은 백엔드 API가 없어 아직 목업 지표(/projects/{id}/metrics)에서 받는다
-  const { data: metrics = [] } = useQuery(projectQueries.metrics(project.project_id))
+  // 팀 확인률은 백엔드 API가 없어 목업에만 있다. 실서버에서 부르면 404 만 쌓여 목업일 때만 부른다
+  const { data: metrics = [] } = useQuery({
+    ...projectQueries.metrics(project.project_id),
+    enabled: REVIEW_MOCKED,
+  })
   const approvalsQuery = useQuery(projectQueries.pendingApprovals(project.project_id))
   const approvals = approvalsQuery.data ?? []
   // 내가 제출해 승인된 변경과 영향 팀 확인 현황 (GET /notifications/sent, 알림 페이지 보낸 변경 탭과 같은 목록)
@@ -137,7 +141,9 @@ function DashboardPage() {
                             </span>
                           </span>
                           <span className="mt-0.5 block truncate text-small text-foreground-500">
-                            {change.summary[0]}
+                            {[projectNameOf(projects, change.projectId), change.summary[0]]
+                              .filter(Boolean)
+                              .join(' · ')}
                           </span>
                         </span>
                         <span className="flex shrink-0 items-center gap-3 sm:w-[168px]">

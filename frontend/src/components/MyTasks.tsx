@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 
 import type { ReceivedNotification } from '../api/notifications'
-import type { PendingApproval } from '../api/project'
+import { projectNameOf, type PendingApproval } from '../api/project'
+import { useCurrentUser } from '../hooks/useAuth'
 import { QueryError, SkeletonRows } from './QueryState'
 import SegmentedTabs from './SegmentedTabs'
 
@@ -43,6 +44,7 @@ const KIND_BADGE: Record<TaskKind, { label: string; className: string; icon: str
 
 // 대시보드 "내 할 일": 내가 처리해야 끝나는 일만 한 목록에 모으고 탭으로 거른다
 function MyTasks({ approvals, unread, loading = false, failed = false, onRetry }: MyTasksProps) {
+  const { projects } = useCurrentUser()
   const [tab, setTab] = useState<Tab>('all')
   const toCheck = unread.filter((n) => n.kind !== 'APPROVAL_REQUEST')
 
@@ -58,7 +60,8 @@ function MyTasks({ approvals, unread, loading = false, failed = false, onRetry }
     kind: 'check',
     href: n.href,
     title: n.title,
-    meta: `${n.summary[0] ?? ''}${n.summary[0] ? ' · ' : ''}${n.time}`,
+    // 확인할 알림은 모든 프로젝트 것이 섞여 있어 어느 프로젝트인지 앞에 적는다
+    meta: [projectNameOf(projects, n.projectId), n.summary[0], n.time].filter(Boolean).join(' · '),
     overdue: n.overdue,
   }))
 
@@ -79,6 +82,9 @@ function MyTasks({ approvals, unread, loading = false, failed = false, onRetry }
         </h2>
         <SegmentedTabs items={tabs} value={tab} onChange={setTab} label="할 일 종류" />
       </div>
+      <p className="mt-1 text-caption text-foreground-500">
+        승인은 이 프로젝트, 확인은 참여 중인 모든 프로젝트 기준입니다.
+      </p>
 
       {loading && <SkeletonRows rows={3} className="mt-4" />}
       {failed && !loading && (

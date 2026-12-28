@@ -7,6 +7,8 @@ import {
   notificationQueries,
   type NotificationKind,
 } from '../api/notifications'
+import { projectNameOf } from '../api/project'
+import { useCurrentUser } from '../hooks/useAuth'
 import Drawer from './Drawer'
 import { QueryError, SkeletonRows } from './QueryState'
 import SegmentedTabs from './SegmentedTabs'
@@ -42,6 +44,7 @@ interface NotificationDrawerProps {
 // 헤더 종 아이콘으로 여는 미확인 알림 사이드 패널. 응답(작업 필요/불필요)은 알림 화면에서 한다
 function NotificationDrawer({ onClose }: NotificationDrawerProps) {
   const [filter, setFilter] = useState<Filter>('all')
+  const { projects } = useCurrentUser()
   const unreadQuery = useQuery(notificationQueries.unread())
   const unread = unreadQuery.data ?? []
 
@@ -78,6 +81,7 @@ function NotificationDrawer({ onClose }: NotificationDrawerProps) {
     >
       <div className="px-5 pb-2 pt-4">
         <SegmentedTabs items={filters} value={filter} onChange={setFilter} label="알림 종류" />
+        <p className="mt-2 text-caption text-foreground-500">참여 중인 모든 프로젝트의 알림입니다.</p>
       </div>
 
       {unreadQuery.isLoading && <SkeletonRows rows={4} className="px-5 pt-2" />}
@@ -118,10 +122,12 @@ function NotificationDrawer({ onClose }: NotificationDrawerProps) {
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-2">
-                    <span className="text-caption text-foreground-500">
-                      {NOTIFICATION_KIND_LABEL[n.kind]}
+                    <span className="min-w-0 truncate text-caption text-foreground-500">
+                      {[NOTIFICATION_KIND_LABEL[n.kind], projectNameOf(projects, n.projectId)]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </span>
-                    <span className="text-caption text-foreground-600">· {n.time}</span>
+                    <span className="shrink-0 text-caption text-foreground-600">· {n.time}</span>
                     {n.overdue && (
                       <span className="ml-auto shrink-0 rounded-full border border-amber-400/30 bg-amber-400/10 px-1.5 text-caption text-amber-300">
                         2일 경과

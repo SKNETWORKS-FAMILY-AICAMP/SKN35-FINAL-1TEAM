@@ -395,7 +395,7 @@ def without_lead(lead: str | None, answer: str) -> str:
         return answer
     body = _lead_pattern(lead).sub("", answer, count=1).strip()
     for sentence in re.split(
-        r"(?<=니다\.)\s+", lead
+        r"(?<=니다\.)\s+|(?<=\)\.)\s+", lead  # "…대상입니다 (문서 v3)."도 한 문장이다
     ):  # 판정 문장이 여러 문장이면 일부만 다시 쓰기도 한다
         body = _lead_pattern(sentence).sub("", body, count=1).strip()
     return _without_same_verdict(lead, body)
@@ -461,9 +461,11 @@ def unsupported_values(answer: str, evidence: str) -> list[str]:
     body = CITATION.sub(" ", answer)
     normalized = _normalize(evidence)
     missing: list[str] = []
-    for pattern in (_ID, _VERSION):
+    # 더 긴 값의 앞부분은 같은 값이 아니다 (SFR-01 ≠ SFR-012, TB_ORDER ≠ TB_ORDER_ITEM, v1 ≠ v12)
+    for pattern, tail in ((_ID, r"(?![A-Za-z0-9]|[-_][A-Z0-9])"), (_VERSION, r"(?![0-9])")):
         for token in pattern.findall(body):
-            if token not in evidence and token not in missing:
+            found = re.search(rf"(?<![A-Za-z0-9]){re.escape(token)}{tail}", evidence)
+            if not found and token not in missing:
                 missing.append(token)
     for token in _NUMBER.findall(_VERSION.sub(" ", _ID.sub(" ", body))):
         value = _normalize(token)

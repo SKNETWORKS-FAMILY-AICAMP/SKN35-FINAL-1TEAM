@@ -118,6 +118,7 @@ async def get_version_analysis(
     return DocumentVersionAnalysisResult.model_validate(
         {
             "version_id": version.version_id,
+            "project_id": document.project_id,
             "document_id": document.document_id,
             "analysis_version_id": version.analysis_id,
             "approval_id": approval.approval_id if approval else None,
@@ -240,6 +241,7 @@ async def list_documents(db: AsyncSession, current_user: User, project_id: int):
         team_name,
         owner_name,
         pending,
+        decided_at,
     ) in await doc_repo.list_head_documents(db, current_user, project_id):
         size = (version.analysis_metadata or {}).get("file_size", 0)
 
@@ -255,7 +257,8 @@ async def list_documents(db: AsyncSession, current_user: User, project_id: int):
                 owner=owner_name,
                 version=version.version_number,
                 scope=scopes[version.document_grade],
-                updatedAt=version.created_at.isoformat(),
+                # 업로드 시각이 아니라 HEAD로 반영(승인)된 시각. 전체 현황 화면과 같은 기준
+                updatedAt=(decided_at or version.created_at).isoformat(),
                 pending=pending,
                 changes=len(version.analysis_changes),
                 summary="\n".join(version.summary),

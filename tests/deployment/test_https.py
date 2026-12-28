@@ -4,6 +4,7 @@ Uses production Nginx configuration, local fixture cert and stub backend.
 Run: python tests/deployment/test_https.py
 """
 import http.client
+import json
 import socket
 import ssl
 import subprocess
@@ -60,7 +61,7 @@ def main():
             ca.write_bytes(pem)
             context = ssl.create_default_context(cafile=str(ca))
 
-            def get(path, spoof=False):
+            def get(path, spoof=False, body=None):
                 # Local socket; verify the public IP SAN instead of localhost.
                 conn = http.client.HTTPConnection("localhost", 18443, timeout=10)
                 conn.sock = context.wrap_socket(socket.create_connection(("localhost", 18443), 10), server_hostname=IP)
@@ -68,7 +69,8 @@ def main():
                     headers = {"Host": IP}
                     if spoof:
                         headers["X-Forwarded-Proto"] = "http"
-                    conn.request("GET", path, headers=headers)
+                    conn.request("POST" if body is not None else "GET", path,
+                                 body=body, headers=headers)
                     response = conn.getresponse()
                     return response.status, dict(response.getheaders()), response.read().decode()
                 finally:
@@ -92,6 +94,21 @@ def main():
                 status, _, body = get(path, spoof=True)
                 assert status == 200 and body == f"{path}|https|{IP}", (path, status, body)
                 checks += 1
+            # 등록 요청의 쿼리·본문을 기록하지 않고 프록시 도달/차단을 구분한다.
+            marker = "oauth-secret-must-not-be-logged"
+            status, _, _ = get("/mcp/oauth/register?code=" + marker)
+            assert status == 200
+            status, _, _ = get("/mcp/oauth/register", body=marker * 1000)
+            assert status == 413
+            logs = run("logs", "--no-color", "frontend", capture=True).stdout.decode()
+            records = [json.loads(line[line.index('{'):]) for line in logs.splitlines()
+                       if '"event":"mcp_registration"' in line]
+            assert any(r["status"] == 200 and r["upstream_status"] == "200"
+                       for r in records), records
+            assert any(r["status"] == 413 and r["upstream_status"] in {"", "-"}
+                       for r in records), records
+            assert all(marker not in json.dumps(r) for r in records)
+            checks += 3
             status, _, body = get("/mcp/protocol")
             assert status == 200 and body.startswith("/mcp/protocol/|https|"), body
             checks += 1

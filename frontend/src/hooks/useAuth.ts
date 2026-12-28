@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useSyncExternalStore } from 'react'
 import { useNavigate } from 'react-router'
 
 import { authQueries, login, logout, type LoginRequest } from '../api/auth'
@@ -7,10 +8,21 @@ import { PROJECT_ROLE_LABEL, projectQueries, type Project } from '../api/project
 
 const PROJECT_KEY = 'currentProjectId'
 let selectedProjectId: number | null = null
+const projectListeners = new Set<() => void>()
 
-function pickProject(projects: Project[]) {
-  let savedId = selectedProjectId
-  try { savedId = Number(localStorage.getItem(PROJECT_KEY)) || savedId } catch { /* 현재 선택 유지 */ }
+function readSelectedProjectId() {
+  try { return Number(localStorage.getItem(PROJECT_KEY)) || selectedProjectId } catch { return selectedProjectId }
+}
+
+function subscribeSelectedProject(listener: () => void) {
+  projectListeners.add(listener)
+  return () => { projectListeners.delete(listener) }
+}
+
+// 프로젝트를 바꾸면 이 값을 쓰는 화면이 모두 다시 그려진다 (한 화면만 이전 프로젝트로 남지 않게)
+const useSelectedProjectId = () => useSyncExternalStore(subscribeSelectedProject, readSelectedProjectId)
+
+function pickProject(projects: Project[], savedId: number | null) {
   return (
     projects.find((p) => p.project_id === savedId) ??
     projects.find((p) => p.status === 'START') ??
@@ -26,7 +38,8 @@ export function useSession() {
   const hasToken = !!tokenStorage.get()
   const me = useQuery({ ...authQueries.me(), enabled: hasToken })
   const projects = useQuery({ ...projectQueries.list(), enabled: me.isSuccess })
-  const project = projects.data && pickProject(projects.data)
+  const selectedId = useSelectedProjectId()
+  const project = projects.data && pickProject(projects.data, selectedId)
   const detail = useQuery({
     ...projectQueries.detail(project?.project_id ?? 0),
     enabled: !!project,
@@ -36,8 +49,12 @@ export function useSession() {
     enabled: !!project,
   })
 
+  const expired = hasToken && me.error instanceof ApiError && me.error.status === 401
+
   return {
-    unauthenticated: !hasToken || (me.error instanceof ApiError && me.error.status === 401),
+    unauthenticated: !hasToken || expired,
+    // 로그인해 있다가 끊긴 경우. 처음 방문·직접 로그아웃과 구분해 로그인 화면에 이유를 알린다
+    expired,
     error: me.error ?? projects.error ?? detail.error ?? teams.error,
     retry: () => {
       if (me.isError) void me.refetch()
@@ -54,7 +71,8 @@ export function useSession() {
 export function useCurrentUser() {
   const { data: user } = useQuery(authQueries.me())
   const { data: projects = [] } = useQuery(projectQueries.list())
-  const projectId = pickProject(projects)?.project_id ?? 0
+  const selectedId = useSelectedProjectId()
+  const projectId = pickProject(projects, selectedId)?.project_id ?? 0
   const { data: project } = useQuery(projectQueries.detail(projectId))
   const { data: teams = [] } = useQuery(projectQueries.teams(projectId))
 
@@ -96,13 +114,41 @@ export function useCurrentUser() {
   }
 }
 
+// 로그아웃 뒤 브라우저 뒤로 가기: 브라우저가 저장해 둔 화면(bfcache)을 그대로 되살리면
+// 로그인 확인을 거치지 않아 이전 내용이 보인다. 되살아난 화면에 토큰이 없으면 로그인으로 보낸다
+export function useRestoredPageGuard() {
+  useEffect(() => {
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted && !tokenStorage.get()) window.location.replace('/login')
+    }
+    window.addEventListener('pageshow', onPageShow)
+    return () => window.removeEventListener('pageshow', onPageShow)
+  }, [])
+}
+
 export function useSelectProject() {
   const queryClient = useQueryClient()
 
   return (projectId: number) => {
     selectedProjectId = projectId
     try { localStorage.setItem(PROJECT_KEY, String(projectId)) } catch { /* 현재 선택 유지 */ }
+    projectListeners.forEach((notify) => notify())
     queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'me' })
+  }
+}
+
+// AppLayout 안에서 프로젝트를 바꿀 때 쓴다. 새 프로젝트 정보를 먼저 받아 두고 전환한다
+// (없는 채로 바꾸면 useCurrentUser 가 오류를 낸다). 받지 못하면 전환하지 않고 오류를 던진다
+export function useSwitchProject() {
+  const queryClient = useQueryClient()
+  const selectProject = useSelectProject()
+
+  return async (projectId: number) => {
+    await Promise.all([
+      queryClient.fetchQuery(projectQueries.detail(projectId)),
+      queryClient.fetchQuery(projectQueries.teams(projectId)),
+    ])
+    selectProject(projectId)
   }
 }
 

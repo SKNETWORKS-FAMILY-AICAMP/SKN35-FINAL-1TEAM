@@ -1,0 +1,10 @@
+{
+  "selected_cases": 1104,
+  "passed": 1103,
+  "skipped": 1,
+  "deselected": 1,
+  "deselected_case": "test_concurrent_cache_misses_parse_same_original_only_once",
+  "deselected_reason": "Unchanged second issue; handed off separately",
+  "source_report": "mcp-audit-fix-regression.xml",
+  "scope": "Isolated MCP + web audit + approval + storage + worker regression"
+}

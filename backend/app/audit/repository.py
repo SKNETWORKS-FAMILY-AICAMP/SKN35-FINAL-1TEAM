@@ -2,6 +2,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.models import AuditLog
+from app.audit.search import displayed_text_conditions
 from app.core.enums import AuditAction
 
 # 검색어로 찾는 detail 항목 (키 이름·모드 값까지 걸리지 않게 글자 항목만)
@@ -46,6 +47,7 @@ async def list_logs(
                     AuditLog.detail[key].as_string().ilike(pattern)
                     for key in SEARCH_DETAIL_KEYS
                 ),
+                *displayed_text_conditions(keyword),
             )
         )
     if before_id is not None:

@@ -1,3 +1,4 @@
+from functools import partial
 from typing import Annotated
 
 from fastapi import (
@@ -152,14 +153,16 @@ async def retry_document_impact(
 
 # 문서 승인 요청 전송 api
 @router.post("/approval-request/{version_id}", response_model=ApprovalRequestResponse)
-@audited(record_upload)
 async def request_document_approval(
     version_id: AnalysisId,
     db: SessionDep,
     current_user: CurrentUser,
     body: ApprovalRequest,
 ):
-    return await service.request_document_approval(db, version_id, body, current_user)
+    return await service.request_document_approval(
+        db, version_id, body, current_user,
+        before_commit=partial(record_upload, db, current_user, {}),
+    )
 
 
 # 지정된 승인권자의 승인 대기 목록 조회 api
@@ -222,19 +225,21 @@ async def download_document(
 
 # 승인권자의 문서 승인 api
 @router.post("/approve-document", response_model=DocumentApproveResponse)
-@audited(record_approve)
 async def approve_document(
     db: SessionDep, current_user: CurrentUser, body: DocumentApproveRequest
 ):
-    return await service.approve_document(db, body.approval_id, current_user)
+    return await service.approve_document(
+        db, body.approval_id, current_user,
+        before_commit=partial(record_approve, db, current_user, {}),
+    )
 
 
 # 승인권자의 문서 반려 api
 @router.post("/reject-document", response_model=DocumentRejectResponse)
-@audited(record_reject)
 async def reject_document(
     db: SessionDep, current_user: CurrentUser, body: DocumentRejectRequest
 ):
     return await service.reject_document(
-        db, body.approval_id, body.reject_reason, current_user
+        db, body.approval_id, body.reject_reason, current_user,
+        before_commit=partial(record_reject, db, current_user, {}),
     )

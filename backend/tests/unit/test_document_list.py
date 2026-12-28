@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -8,13 +9,13 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user
-from app.core.enums import YN, DocumentGrade
+from app.core.enums import YN, ApprovalMode, ApprovalStatus, DocumentGrade
 from app.core.exceptions import AppError, NotFoundError, app_error_handler
 from app.db import models  # noqa: F401
 from app.db.base import Base
 from app.db.session import get_db
 from app.documents import repository, service
-from app.documents.models import Document, DocumentVersion
+from app.documents.models import Document, DocumentApproval, DocumentVersion
 from app.documents.router import router
 from app.organizations.models import Company, User
 from app.projects.models import Project, ProjectMember, ProjectTeam
@@ -103,6 +104,26 @@ async def test_project_filter_and_document_visibility(database):
     assert result[0].headVersionId == 2
     assert result[0].name == "document 2.txt"
     assert await service.list_documents(db, user, 3) == []
+
+
+@pytest.mark.asyncio
+async def test_updated_at_is_approval_time_and_orders_the_list(database):
+    """업로드는 먼저 했어도 나중에 승인된 문서가 위로 오고, 수정일은 승인 시각이다."""
+    db, user = database
+    uploaded = datetime(2026, 12, 1, tzinfo=UTC)
+    decided = datetime(2026, 12, 20, tzinfo=UTC)
+    db.session.get(DocumentVersion, 1).created_at = uploaded
+    db.session.get(DocumentVersion, 4).created_at = uploaded + timedelta(days=5)  # 승인 기록 없음
+    db.session.add(DocumentApproval(
+        version_id=1, to_user_id=1, from_user_id=1, is_self_approval=YN.Y,
+        approval_mode=ApprovalMode.SELF, status=ApprovalStatus.APPROVED, decided_at=decided,
+    ))
+    db.session.flush()
+    db.session.expire_all()
+    result = await service.list_documents(db, user, 1)
+    assert [(item.documentId, item.updatedAt[:10]) for item in result] == [
+        (1, "2026-12-20"), (4, "2026-12-06"),
+    ]
 
 
 @pytest.mark.asyncio

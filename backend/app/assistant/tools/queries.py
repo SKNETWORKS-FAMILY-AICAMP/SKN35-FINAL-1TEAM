@@ -37,7 +37,7 @@ def _readable(team_id: int | None):
 
 
 async def list_unanswered_change_notifications(
-    db: AsyncSession, user: User, project_id: int, *, limit: int
+    db: AsyncSession, user: User, project_id: int, team_id: int | None, *, limit: int
 ):
     """내가 받고 아직 응답(작업 필요/작업 없음)하지 않은 변경 알림. 리마인드된 것이 위로 온다.
 
@@ -64,6 +64,7 @@ async def list_unanswered_change_notifications(
             Notification.type == NotificationType.DOCUMENT_CHANGE,
             Notification.response.is_(None),
             Document.is_deleted == YN.N,
+            _readable(team_id),  # 알림을 받은 뒤 팀을 옮겼으면 옛 팀의 '팀 내부' 문서는 뺀다
         )
     )
     total = await db.scalar(select(func.count()).select_from(base.subquery()))
@@ -299,7 +300,7 @@ LITERAL_SCAN = 1000  # 글자로 찾을 때 훑는 문단 수
 
 async def head_passages_with(
     db: AsyncSession, user: User, project_id: int, team_id: int | None, words: list[str], *,
-    owner_team: str | None = None, owned: list[str] | None = None,
+    owner_team: str | None = None, owned: list[str] | None = None, named: str | None = None,
 ) -> list[dict]:
     """HEAD 문단 중 words 가운데 하나라도 글자 그대로(띄어쓰기 무시) 적힌 것. 검색 결과(hit)와 같은 모양 + 소유 팀.
     owner_team이 있으면 그 팀 문서와, 다른 팀 문서라도 그 팀이 담당하는 산출물(owned)이 적힌 문단만.
@@ -323,6 +324,8 @@ async def head_passages_with(
         .order_by(DocumentChunk.version_id, DocumentChunk.chunk_idx)
         .limit(LITERAL_SCAN)
     )
+    if named:  # 이 이름이 든 문서만
+        query = query.where(func.lower(DocumentVersion.name).contains(named.lower(), autoescape=True))
     if owner_team:
         mentions = [owner_team] if owned is None else owned
         query = query.where(or_(ProjectTeam.name == owner_team,

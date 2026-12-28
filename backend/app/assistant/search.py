@@ -130,7 +130,7 @@ async def rerank(question: str, hits: list[dict]) -> list[dict]:
     """모은 후보를 질문 하나로 한 번에 재랭킹한다. 점수 높은 순."""
     if not hits:
         return []
-    passages = ["\n".join(filter(None, (hit.get("heading"), hit["text"]))) for hit in hits]
+    passages = [reranker.passage_text(hit.get("heading"), hit["text"]) for hit in hits]
     scores = await asyncio.to_thread(reranker.score_passages, question, passages)
     scored = [{**hit, "rerank_score": float(score)} for hit, score in zip(hits, scores, strict=True)]
     return sorted(scored, key=lambda hit: hit["rerank_score"], reverse=True)

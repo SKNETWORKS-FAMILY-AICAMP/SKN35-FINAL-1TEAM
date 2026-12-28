@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
-import { Link, Navigate, useParams } from 'react-router'
+import { useEffect, useState } from 'react'
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router'
 
 import {
   APPROVAL_POLICY_LABEL,
@@ -13,11 +13,12 @@ import {
   type SubmissionStatus,
 } from '../../api/documents'
 import { errorMessage, saveFile } from '../../api/client'
+import { projectQueries } from '../../api/project'
 import DiffView from '../../components/DiffView'
 import DocumentHistoryDrawer from '../../components/DocumentHistoryDrawer'
 import { QueryError, Skeleton } from '../../components/QueryState'
 import Toast from '../../components/Toast'
-import { useCurrentUser } from '../../hooks/useAuth'
+import { useCurrentUser, useSelectProject } from '../../hooks/useAuth'
 import { useReadResultsOnVisit } from '../../hooks/useNotificationRead'
 import { useToast } from '../../hooks/useToast'
 import AnalysisNotices from '../../components/AnalysisNotices'
@@ -58,7 +59,10 @@ function DocumentReview() {
   const versionId = Number(params.versionId ?? 0)
   const invalidVersion = params.versionId != null && (!Number.isSafeInteger(versionId) || versionId <= 0)
   const queryClient = useQueryClient()
-  const { user, teamName, can, project } = useCurrentUser()
+  const { user, teamName, can, project, projects } = useCurrentUser()
+  const selectProject = useSelectProject()
+  const navigate = useNavigate()
+  const location = useLocation()
   const toast = useToast()
 
   // 승인·반려 직후 화면에 바로 보이도록 서버 상태 위에 덮어쓴다 ("되돌리기"는 데모용)
@@ -70,6 +74,43 @@ function DocumentReview() {
     error: detailError,
     refetch: refetchDetail,
   } = useQuery({ ...documentQueries.version(versionId), enabled: !invalidVersion && versionId > 0 })
+  // 알림은 모든 프로젝트 것이 함께 온다. 다른 프로젝트의 문서를 열면 그 프로젝트로 바꿔야
+  // 팀·역할이 맞아 응답·승인 영역이 보인다
+  const docProject =
+    detail && detail.project_id !== project.project_id
+      ? projects.find((p) => p.project_id === detail.project_id)
+      : undefined
+  const switchTo = docProject?.project_id
+  const switchName = docProject?.name
+  useEffect(() => {
+    if (switchTo == null) return
+    let canceled = false
+    // 새 프로젝트 정보를 먼저 받아 둔다. 없는 채로 바꾸면 화면들이 프로젝트를 찾지 못해 렌더링 오류가 난다
+    void Promise.all([
+      queryClient.prefetchQuery(projectQueries.detail(switchTo)),
+      queryClient.prefetchQuery(projectQueries.teams(switchTo)),
+    ]).then(() => {
+      if (canceled) return
+      selectProject(switchTo)
+      // 화면이 다시 그려져도 안내가 남도록 주소 기록에 실어 두고, 열린 화면이 보여 준다
+      navigate(location.pathname, { replace: true, state: { switchedTo: switchName } })
+    })
+    return () => {
+      canceled = true
+    }
+    // 바꿀 프로젝트가 정해졌을 때 한 번만 실행한다
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [switchTo])
+
+  const switchedTo = (location.state as { switchedTo?: string } | null)?.switchedTo
+  const showToast = toast.show
+  useEffect(() => {
+    if (!switchedTo || switchTo != null) return
+    showToast(`이 문서가 속한 '${switchedTo}' 프로젝트로 전환했습니다.`)
+    // 새로고침·뒤로 가기 때 다시 뜨지 않게 지운다
+    navigate(location.pathname, { replace: true, state: null })
+  }, [switchedTo, switchTo, showToast, navigate, location.pathname])
+
   // 버전이 실제로 열렸을 때만 이 버전의 승인 결과 알림을 읽음 처리한다
   useReadResultsOnVisit(versionId, detail !== undefined)
   const docId = versionId ? (detail ? String(detail.document_id) : '') : (params.docId ?? '')
@@ -149,7 +190,7 @@ function DocumentReview() {
       />
     )
   }
-  if (!review) {
+  if (!review || docProject) {
     return (
       <div role="status" aria-label="문서를 불러오는 중" className="space-y-5 pb-16">
         <Skeleton className="h-4 w-60" />
@@ -203,7 +244,7 @@ function DocumentReview() {
           </div>
           <p className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-small text-foreground-500">
             <span className="flex items-center gap-1">
-              <i className="ri-user-line text-body" /> {review.owner} · {review.team}
+              <i className="ri-user-line text-body" /> {review.team} · {review.owner}
             </span>
             <Divider />
             <span>제출 {review.submittedAt}</span>
@@ -281,6 +322,7 @@ function DocumentReview() {
             oldLabel={`이전 ${review.baseVersion}`}
             newLabel={`${review.candidateVersion} · ${CANDIDATE_LABEL[approvalStatus]}`}
             view={review.view}
+            firstVersion={review.baseVersion === '없음'}
           />
           <div className="flex flex-wrap items-center gap-2 px-5 py-3 text-small text-foreground-500">
             <i className="ri-information-line text-body" />

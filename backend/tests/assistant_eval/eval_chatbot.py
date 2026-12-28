@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import sys
 import time
 from collections import Counter, defaultdict
@@ -139,11 +140,15 @@ def outcome(result: dict) -> str:
     return "LLM 답" if result.get("answer_source") == "llm" else "원문 답"
 
 
-def evidence(result: dict) -> tuple[list[dict], list[str]]:
+def evidence(result: dict, *, full: bool = False) -> tuple[list[dict], list[str]]:
     """LLM이 받은 근거(build_materials 그대로)와 근거에 쓰인 문서 이름."""
     materials, sources, common = build_materials(result)
-    items = ([{"doc": "도구 결과 문장", "content": common[:EVIDENCE_CHARS]}] if common else []) + [
-        {"doc": m.get("doc"), "version": m.get("version"), "content": str(m.get("content", ""))[:EVIDENCE_CHARS]}
+    def content(value):
+        text = str(value)
+        return text if full else text[:EVIDENCE_CHARS]
+
+    items = ([{"doc": "도구 결과 문장", "content": content(common)}] if common else []) + [
+        {"doc": m.get("doc"), "version": m.get("version"), "content": content(m.get("content", ""))}
         for m in materials]
     names = [s.get("doc", "") for s in sources] + [h["document_name"] for h in result.get("hits", [])]
     return items, names
@@ -202,7 +207,7 @@ async def ask(question: str, history: list[dict], user_id: int, project_id: int)
     return state
 
 
-async def run_questions(limit: int | None, only_intent: str | None = None) -> list[dict]:
+async def run_questions(limit: int | None, only_intent: str | None = None, *, full_evidence: bool = False) -> list[dict]:
     items = []
     async with SessionLocal() as db:
         contexts = {tag: await project_context(db, tag) for tag in PROJECTS}
@@ -231,7 +236,7 @@ async def run_questions(limit: int | None, only_intent: str | None = None) -> li
                               "seconds": round(time.perf_counter() - started, 2)})
                 print(f"  {index}/{len(rows)} {question[:30]} (접근 거부)", file=sys.stderr)
                 continue
-            found, names = evidence(result)
+            found, names = evidence(result, full=full_evidence)
             sources = result.get("sources", [])
             cited = result.get("evidence", [])
             cited_evidence = None
@@ -331,7 +336,9 @@ def report(items: list[dict]) -> str:
     seconds = sorted(i["seconds"] for i in ran)
     first = sorted(i.get("first_token_seconds", i["seconds"]) for i in ran)
     timing = (f"응답 시간 중앙값 {seconds[len(seconds) // 2]:.1f}초 · p90 {seconds[int(len(seconds) * 0.9)]:.1f}초"
-              f" · 첫 글자 중앙값 {first[len(first) // 2]:.1f}초 · p90 {first[int(len(first) * 0.9)]:.1f}초")
+              f" · p95 {seconds[math.ceil(len(seconds) * 0.95) - 1]:.1f}초"
+              f" · 첫 글자 중앙값 {first[len(first) // 2]:.1f}초 · p90 {first[int(len(first) * 0.9)]:.1f}초"
+              f" · p95 {first[math.ceil(len(first) * 0.95) - 1]:.1f}초") if seconds else "응답 시간: 실행 결과 없음"
     lines += ["", timing,
               "", "## 출처 인용 평가", ""]
     numbered = [item for item in ran if item.get("citation_valid") is not None]
@@ -377,6 +384,7 @@ async def main() -> None:
     parser.add_argument("--followup", action="store_true", help="후속 질문만")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--intent", help="이 정답 의도(질문셋 표기, 예: 영향 질문)의 질문만")
+    parser.add_argument("--full-evidence", action="store_true", help="동일 근거 모델 비교를 위해 근거 본문을 자르지 않고 저장")
     options = parser.parse_args()
     out = Path(options.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -386,7 +394,7 @@ async def main() -> None:
         if options.followup:
             items = await run_followups()
         else:
-            items = await run_questions(options.limit, options.intent)
+            items = await run_questions(options.limit, options.intent, full_evidence=options.full_evidence)
     finally:
         await engine.dispose()
     if options.followup:
