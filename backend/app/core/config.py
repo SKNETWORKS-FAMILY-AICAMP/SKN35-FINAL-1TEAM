@@ -92,8 +92,8 @@ class Settings(BaseSettings):
     LLM_PROVIDER: str = "openai"
     LLM_API_KEY: str = ""
     # 모델·추론 정도의 기본값은 여기 한 곳에만 둔다. .env 값이 비어 있어도 이 값을 쓴다 (impact.llm_setting)
-    # 12/13 A 평가셋 6개 모델 비교(재현율 우선)로 정함. 바꾸면 tools/eval_judge.py로 다시 잰다
-    LLM_FLAGSHIP_MODEL: str = "gpt-6.1-terra"   # 영향 팀 판정
+    # 판정은 12/28 D 최종 평가 설정(gpt-6-luna·medium: 재현율 0.972, 정밀도 0.510)과 같다. 바꾸면 tools/eval_judge.py로 다시 잰다
+    LLM_FLAGSHIP_MODEL: str = "gpt-6-luna"      # 영향 팀 판정
     LLM_SUMMARY_MODEL: str = "gpt-6-luna"       # 3줄 요약
     LLM_ASSISTANT_MODEL: str = ""                # 챗봇 의도 분류. 비면 LLM_SUMMARY_MODEL (app/assistant/llm.py)
     # 챗봇 의도 분류를 Decisions API(gpt-6-luna 전용)로 먼저 해 본다. 앞 대화가 없는 질문만, 확신도가 기준 이상일 때만 쓰고
@@ -107,8 +107,8 @@ class Settings(BaseSettings):
     LANGSMITH_API_KEY: str = ""
     LANGSMITH_PROJECT: str = "heady-assistant"
     # 추론 정도: none | low | medium | high (gpt-5.1 이후·gpt-6은 minimal 없음). 추론 모델(impact.REASONING_MODEL)에만 보낸다
-    # 판정 low: terra 재현율 0.914·평균 7초 / luna 0.730·4초 (luna는 모델 기본값일 때 0.810·8초)
-    LLM_JUDGE_REASONING_EFFORT: str = "low"
+    # 판정 medium: D 최종 평가 p50 12.2초·p95 19.8초. luna는 low로 낮추면 재현율이 크게 떨어진다 (12/13 A: low 0.730)
+    LLM_JUDGE_REASONING_EFFORT: str = "medium"
     LLM_SUMMARY_REASONING_EFFORT: str = "none"
     LLM_TIMEOUT_SECONDS: str = ""  # 초. .env.example처럼 빈 값이어도 서버가 뜨도록 문자열로 받는다 (비면 60)
 
