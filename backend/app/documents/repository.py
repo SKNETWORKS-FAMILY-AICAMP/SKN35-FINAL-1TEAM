@@ -531,12 +531,13 @@ async def list_alert_history(
 
 
 async def list_past_team_impacts(
-    db: AsyncSession, project_id: int, team_ids: set[int], per_team: int = 200,
+    db: AsyncSession, project_id: int, team_ids: set[int], per_team: int = 200, *, all_outcomes: bool = False,
 ) -> list[tuple[VersionTeamImpact, str, int]]:
     """다음 판정에 참고할 과거 기록 (판정팀 합의 12/18).
 
     - 같은 프로젝트, 승인된 버전만 (승인 대기·반려·취소는 확정되지 않은 판단이라 뺀다)
     - 버전·팀마다 최신 줄 (승인권자가 고쳤으면 그 줄)에서 AI 판정과 최종 선택이 다른 것만 (추가·제외)
+      all_outcomes=True면 같은 것도 (판정기 수정 3: AI가 맞힌 확정 결과도 기록으로 쓴다)
     - 팀마다 결정이 최근인 per_team건까지 (조회가 느려지지 않게. 기간 제한은 두지 않는다)
     반환: (판정 줄, 그 버전의 문서 이름, 그 버전의 제출자 project_member_id)
     """
@@ -569,7 +570,10 @@ async def list_past_team_impacts(
             ).label("recent"),
         )
         .join(latest, and_(latest.c.impact_id == VersionTeamImpact.impact_id, latest.c.nth == 1))
-        .where(VersionTeamImpact.ai_affected != VersionTeamImpact.final_affected)
+        .where(
+            VersionTeamImpact.ai_affected.is_not(None) & VersionTeamImpact.final_affected.is_not(None) if all_outcomes
+            else VersionTeamImpact.ai_affected != VersionTeamImpact.final_affected
+        )
         .subquery()
     )
     rows = await db.execute(

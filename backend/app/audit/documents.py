@@ -1,7 +1,7 @@
 """문서 API(app.documents.router)에 붙이는 감사 로그 기록 함수.
 
-각 함수는 @audited(...)로 라우터에 연결되고, 라우터 반환값과 DB에서 기록할 값을 모은다.
-documents 서비스 코드는 바꾸지 않는다.
+조회 등은 @audited(...)로 연결하고, 제출·승인·반려는 업무 서비스의
+before_commit 콜백으로 연결해 업무 데이터와 감사 기록을 함께 확정한다.
 """
 
 from pathlib import PurePosixPath

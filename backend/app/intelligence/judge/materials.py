@@ -1,7 +1,8 @@
 """영향 팀 판정 새 재료: 켜고 끄기와 재료 만들기 (테스트계획 5단계 ③, 26.12.18)
 
 켜고 끄는 곳
-    ENABLED      운영(판정 워커 worker/tasks/impact.py)의 스위치. 지금 v_final(해시 0c2edc66). 모두 끄면 v_base(해시 8a1b6e4a).
+    ENABLED      운영(판정 워커 worker/tasks/impact.py)의 스위치. 지금 V_IMPROVED = v_final + 개선 수정 1·2·3 (해시 8717c3fd, 알림 이력 있으면 b040a1d5).
+    V_FINAL      C 최종 평가 설정 (해시 0c2edc66 / cd586ad2). 모두 끄면 v_base(해시 8a1b6e4a).
     실험         tools/eval_judge.py가 재료마다 옵션(--keyword, --context …)으로 Materials를 만들어 넘긴다. ENABLED는 건드리지 않는다.
     4-2ⓑ 표 행 단위 청크는 측정 뒤 채택하지 않아 코드를 되돌렸다 (26.12.18, 운영 청크 지문을 바꾸지 않으려고).
 
@@ -16,6 +17,7 @@
     4-6 alert_history      같은 ID·값을 다룬 최근 변경에서 팀마다 알림을 받았는지
     4-7 (참조 그래프)       pipeline/entities/references.team_followed_documents — 바뀐 문서가 참조하는(따르는) 팀 문서
     4-2ⓐ (키워드 섞기)      worker/related_paragraphs.top_paragraphs(keyword=True)
+    수정 2 shared_fields   공유 ID에서 바뀐 열·옛 값이 팀 문서의 그 ID 자리에 있는지 (수정 1은 alert_history의 already_alerted_rows)
 
 글은 마스킹된 문서(analyze의 PreparedDocument)에서만 가져온다. 이 파일은 마스킹하지 않는다 (inputs.py 규칙 6).
 """
@@ -47,6 +49,10 @@ class Materials:
     rule_schedule: bool = False  # ① 일정이 바뀐 경우의 기준
     rule_named: bool = False     # ② 담당·대상으로 이름이 적혀 있다는 것만으로는 아님
     rule_maybe: bool = False     # ③ '가능성'은 고칠 것을 구체적으로 말할 수 있을 때
+    # 6단계 C 평가 뒤 개선 (판정기_개선방향.md, 26.12.28). 끄면 v_final과 같다
+    alert_new_values: bool = False  # 수정 1: 알림 이력에 '이미 알린 값만 옮겨 적은 행 번호'(already_alerted_rows)를 넣고 ④ 문장을 그 칸으로 바꾼다
+    shared_fields: bool = False     # 수정 2: 공유 ID마다 바뀐 칸이 이 팀 문서의 그 자리에 있는지 + 확신도 '높음' 정의
+    past_outcomes: bool = False     # 수정 3: 과거 기록을 확정 결과 전부로('있음-AI맞음'·'없음-AI맞음' 더함) + 좁은 우선순위
 
     def names(self) -> tuple[str, ...]:
         """켜진 재료 이름 (결과 기록용)."""
@@ -54,15 +60,19 @@ class Materials:
 
 
 OFF = Materials()       # 모두 꺼짐 = v_base. 함수 인자의 기본값으로 쓴다
-# 운영 스위치 = v_final (5단계 ⑧, 26.12.22). 유사 문단 5·5·전체는 related_paragraphs에 있다.
+# v_final (5단계 ⑧, 26.12.22). 유사 문단 5·5·전체는 related_paragraphs에 있다.
 # alert_history(4-6 v2 + ④ 문장)는 작업에 알림 이력이 있을 때만 켜진다 (worker/tasks/impact.py):
 # 있으면 프롬프트 해시 cd586ad2, 없으면 0c2edc66
-ENABLED = Materials(keyword=True, schedule=True, alert_history=True, rule_schedule=True)
+V_FINAL = Materials(keyword=True, schedule=True, alert_history=True, rule_schedule=True)
+# v_improved = v_final + 개선 수정 1·2·3 (26.12.28, 측정 전, 판정기_개선방향.md). 해시는 tests/unit/test_judge_materials.py
+V_IMPROVED = replace(V_FINAL, alert_new_values=True, shared_fields=True, past_outcomes=True)
+ENABLED = V_IMPROVED   # 운영 스위치
 
 
 def for_job(enabled: Materials, has_alert_history: bool) -> Materials:
-    """이 작업에 쓸 스위치: 알림 이력이 없으면 alert_history를 끈다 (빈 칸과 ④ 문장을 붙이지 않는다 = 실험의 '알림 이력 없음')."""
-    return enabled if has_alert_history else replace(enabled, alert_history=False)
+    """이 작업에 쓸 스위치: 알림 이력이 없으면 alert_history를 끈다 (빈 칸과 ④ 문장을 붙이지 않는다 = 실험의 '알림 이력 없음').
+    새 값(수정 1)은 알림 이력 칸 안의 값이라 같이 끈다."""
+    return enabled if has_alert_history else replace(enabled, alert_history=False, alert_new_values=False)
 
 
 # ───────────── 공통: 문서의 문단·표 행 ─────────────
@@ -372,6 +382,62 @@ def assigned_items(
     return {team_id: tuple(items[:ASSIGNED_PER_TEAM]) for team_id, items in by_team.items()}
 
 
+# ───────────── 수정 2 공유 ID의 바뀐 칸 ─────────────
+
+def shared_fields(
+    rows: Iterable[Mapping[str, object]],
+    team_documents: Mapping[int, Iterable[tuple[str, ParsedDocument]]],
+) -> dict[int, dict[tuple[str, str], bool | None]]:
+    """팀 ID → {(공유 ID, 팀 문서 이름): 그 ID에서 바뀐 칸이 팀 문서의 그 ID 자리에도 있는지}.
+
+    자리 = 그 ID가 나오는 팀 문서의 표 행 또는 문단. 바뀐 행 하나마다 아래 중 하나라도 맞으면 True
+        바뀐 열(항목)이 그 표 행의 열이거나 그 글에 나온다
+        바뀌면서 없어진 낱말(이전 값에만 있는 것: 옛 값)이 그 글에 나온다
+    판단할 것이 없으면(항목도 없어진 낱말도 없음 = 행·문단이 새로 생김) None. 바뀐 행이 여럿이면 True > None > False.
+    False는 '그 ID 자리에 바뀐 칸·옛 값이 없다'는 뜻이다. 문서의 다른 곳에 있을 수는 있다 (유사 문단이 따로 찾는다).
+    team_documents: 마스킹된 팀 HEAD 문서. '팀 내부' 문서는 빼고 넘긴다 (inputs.py 규칙 3).
+    """
+    fields: dict[str, list[tuple[str, frozenset[str]]]] = {}   # ID → (바뀐 열, 없어진 낱말)
+    for row in rows:
+        if row.get("노이즈"):
+            continue
+        texts = [str(row.get(key) or "") for key in ("위치", "항목", "이전 값", "이후 값")]
+        item = " ".join(texts[1].split())
+        removed = frozenset(_words(texts[2]) - _words(texts[3]))
+        for item_id in extract_ids(*texts):
+            fields.setdefault(item_id, []).append((item, removed))
+    if not fields:
+        return {}
+    by_team: dict[int, dict[tuple[str, str], bool | None]] = {}
+    for team_id, documents in team_documents.items():
+        for name, document in documents:
+            for ref, row in _units(document):
+                text = _row_text(ref.table_columns, row) if row is not None else " ".join(ref.text.split())
+                columns = ref.table_columns if row is not None else ()
+                words = _words(text)
+                for item_id in extract_ids(text) & fields.keys():
+                    found = _field_found(fields[item_id], text, columns, words)
+                    key = (item_id, name)
+                    before = by_team.setdefault(team_id, {}).get(key, False)
+                    by_team[team_id][key] = True if True in (before, found) else None if None in (before, found) else False
+    return by_team
+
+
+def _field_found(changes: list[tuple[str, frozenset[str]]], text: str, columns: Sequence[str], words: set[str]) -> bool | None:
+    """바뀐 행들 중 하나라도 이 자리(표 행·문단)에 바뀐 열이나 옛 값이 있으면 True.
+    없지만 판단할 수 없는 행(열·옛 값 없음)이 하나라도 있으면 None (재현율 쪽으로: False는 확실할 때만)."""
+    unknown = False
+    for item, removed in changes:
+        if not item and not removed:
+            unknown = True
+            continue
+        if item and (any(_same_column(column, item) for column in columns) or item in text):
+            return True
+        if removed & words:
+            return True
+    return None if unknown else False
+
+
 # ───────────── 4-6 알림 이력 ─────────────
 
 ALERT_PER_TEAM = 3   # 팀마다 넣는 이력 수 (최근 것부터)
@@ -435,6 +501,17 @@ class AlertHistory:
     alerted_before: AlertRecord | None        # 이 결정에서 이 팀이 처음 알림을 받은 변경
     changed_own_document: AlertRecord | None  # 이 팀이 자기 문서에 같은 결정을 직접 반영한 변경 (처음 것)
     recent: tuple[AlertRecord, ...]           # 최근 변경과 그때 알림 여부, 최근 것부터 ALERT_PER_TEAM개 (소유 팀이던 변경 제외)
+    # 수정 1: 같은 결정에서 이 팀이 이미 알림받았거나 직접 반영한 앞 변경들의 새 낱말 (= 이 팀이 이미 아는 값).
+    # None = 그런 변경이 없다(처음 알리는 결정). 행마다 비교는 inputs가 한다 (조각마다 행 번호가 다시 매겨지므로)
+    known_words: frozenset[str] | None = None
+
+
+def already_alerted_rows(rows: Sequence[Mapping[str, object]], known: frozenset[str]) -> list[int]:
+    """이미 아는 값만 옮겨 적은 행 번호 (1부터, 노이즈 행을 뺀 문제지 changes[].no와 같다).
+    행의 새 낱말이 하나 이상이고 모두 known 안에 있으면 그 행. 새 낱말이 없는 행(지우기만 함 등)은 넣지 않는다.
+    26.12.28 크로스체크: 변경 전체로 비교하면 버전·개정 이력·절 번호 낱말 때문에 C 후속 쌍 1,096개 중 빈 경우가 0개였다."""
+    numbered = [row for row in rows if not row.get("노이즈")]
+    return [no for no, row in enumerate(numbered, start=1) if (words := new_words([row])) and words <= known]
 
 
 def past_change(
@@ -476,9 +553,11 @@ def alert_history(
         if past.owner is not None:
             teams[past.owner] = None
         for team_id, alerted in teams.items():
-            team = found.setdefault(team_id, {"same": set(), "alerted": None, "own": None, "recent": []})
+            team = found.setdefault(team_id, {"same": set(), "alerted": None, "own": None, "recent": [], "known": None})
             record = AlertRecord(past.document, past.summary, alerted, past.days_ago)
             team["same"] |= shared
+            if alerted is not False:   # 알림받았거나 직접 반영한 변경의 새 낱말 = 이 팀이 이미 아는 값
+                team["known"] = (team["known"] or set()) | past.words
             if alerted is None:
                 team["own"] = record          # 오래된 쪽으로 덮어 처음 것이 남는다
             else:
@@ -492,6 +571,7 @@ def alert_history(
             alerted_before=team["alerted"],
             changed_own_document=team["own"],
             recent=tuple(team["recent"]),
+            known_words=None if team["known"] is None else frozenset(team["known"]),
         )
         for team_id, team in found.items()
     }

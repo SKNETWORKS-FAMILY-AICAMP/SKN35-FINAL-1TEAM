@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { useNavigate } from 'react-router'
 
 import { authQueries, login, logout, type LoginRequest } from '../api/auth'
@@ -8,10 +8,21 @@ import { PROJECT_ROLE_LABEL, projectQueries, type Project } from '../api/project
 
 const PROJECT_KEY = 'currentProjectId'
 let selectedProjectId: number | null = null
+const projectListeners = new Set<() => void>()
 
-function pickProject(projects: Project[]) {
-  let savedId = selectedProjectId
-  try { savedId = Number(localStorage.getItem(PROJECT_KEY)) || savedId } catch { /* 현재 선택 유지 */ }
+function readSelectedProjectId() {
+  try { return Number(localStorage.getItem(PROJECT_KEY)) || selectedProjectId } catch { return selectedProjectId }
+}
+
+function subscribeSelectedProject(listener: () => void) {
+  projectListeners.add(listener)
+  return () => { projectListeners.delete(listener) }
+}
+
+// 프로젝트를 바꾸면 이 값을 쓰는 화면이 모두 다시 그려진다 (한 화면만 이전 프로젝트로 남지 않게)
+const useSelectedProjectId = () => useSyncExternalStore(subscribeSelectedProject, readSelectedProjectId)
+
+function pickProject(projects: Project[], savedId: number | null) {
   return (
     projects.find((p) => p.project_id === savedId) ??
     projects.find((p) => p.status === 'START') ??
@@ -27,7 +38,8 @@ export function useSession() {
   const hasToken = !!tokenStorage.get()
   const me = useQuery({ ...authQueries.me(), enabled: hasToken })
   const projects = useQuery({ ...projectQueries.list(), enabled: me.isSuccess })
-  const project = projects.data && pickProject(projects.data)
+  const selectedId = useSelectedProjectId()
+  const project = projects.data && pickProject(projects.data, selectedId)
   const detail = useQuery({
     ...projectQueries.detail(project?.project_id ?? 0),
     enabled: !!project,
@@ -59,7 +71,8 @@ export function useSession() {
 export function useCurrentUser() {
   const { data: user } = useQuery(authQueries.me())
   const { data: projects = [] } = useQuery(projectQueries.list())
-  const projectId = pickProject(projects)?.project_id ?? 0
+  const selectedId = useSelectedProjectId()
+  const projectId = pickProject(projects, selectedId)?.project_id ?? 0
   const { data: project } = useQuery(projectQueries.detail(projectId))
   const { data: teams = [] } = useQuery(projectQueries.teams(projectId))
 
@@ -119,7 +132,23 @@ export function useSelectProject() {
   return (projectId: number) => {
     selectedProjectId = projectId
     try { localStorage.setItem(PROJECT_KEY, String(projectId)) } catch { /* 현재 선택 유지 */ }
+    projectListeners.forEach((notify) => notify())
     queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'me' })
+  }
+}
+
+// AppLayout 안에서 프로젝트를 바꿀 때 쓴다. 새 프로젝트 정보를 먼저 받아 두고 전환한다
+// (없는 채로 바꾸면 useCurrentUser 가 오류를 낸다). 받지 못하면 전환하지 않고 오류를 던진다
+export function useSwitchProject() {
+  const queryClient = useQueryClient()
+  const selectProject = useSelectProject()
+
+  return async (projectId: number) => {
+    await Promise.all([
+      queryClient.fetchQuery(projectQueries.detail(projectId)),
+      queryClient.fetchQuery(projectQueries.teams(projectId)),
+    ])
+    selectProject(projectId)
   }
 }
 

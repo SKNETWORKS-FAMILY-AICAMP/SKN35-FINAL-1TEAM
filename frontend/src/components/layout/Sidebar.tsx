@@ -5,7 +5,7 @@ import { Link, useLocation, useNavigate } from 'react-router'
 import { formatUnreadCount, notificationQueries } from '../../api/notifications'
 import { PROJECT_CREATOR_LEVELS } from '../../api/organizations'
 import { formatDate, PROJECT_STATUS_LABEL } from '../../api/project'
-import { useCurrentUser, useLogout, useSelectProject } from '../../hooks/useAuth'
+import { useCurrentUser, useLogout, useSwitchProject } from '../../hooks/useAuth'
 import { useTheme } from '../../hooks/useTheme'
 import InvitationList from '../InvitationList'
 
@@ -189,8 +189,10 @@ function AccountMenu({ collapsed, onNavigate, active }: AccountMenuProps) {
 function Sidebar({ onNavigate, collapsed = false, onToggleCollapse, onClose }: SidebarProps) {
   const navigate = useNavigate()
   const { user, project, projects, can } = useCurrentUser()
-  const selectProject = useSelectProject()
+  const switchProject = useSwitchProject()
   const [projectMenuOpen, setProjectMenuOpen] = useState(false)
+  const [switching, setSwitching] = useState(false)
+  const [switchError, setSwitchError] = useState(false)
   const canCreateProject = PROJECT_CREATOR_LEVELS.includes(user.user_type)
 
   const { data: unread = [] } = useQuery(notificationQueries.unread())
@@ -217,6 +219,22 @@ function Sidebar({ onNavigate, collapsed = false, onToggleCollapse, onClose }: S
       return
     }
     setProjectMenuOpen((open) => !open)
+  }
+
+  const onSelectProject = async (projectId: number) => {
+    setProjectMenuOpen(false)
+    setSwitchError(false)
+    setSwitching(true)
+    try {
+      await switchProject(projectId)
+    } catch {
+      setSwitchError(true)
+      return
+    } finally {
+      setSwitching(false)
+    }
+    onNavigate()
+    navigate('/dashboard')
   }
 
   return (
@@ -278,9 +296,11 @@ function Sidebar({ onNavigate, collapsed = false, onToggleCollapse, onClose }: S
         <button
           type="button"
           onClick={onProjectButton}
+          disabled={switching}
+          aria-busy={switching}
           title={collapsed ? `${project.name} (프로젝트 바꾸기)` : undefined}
           aria-label={collapsed ? `${project.name} 프로젝트 바꾸기` : undefined}
-          className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md border border-background-600/70 bg-background-800/50 text-left transition hover:border-background-500 hover:bg-background-700/60 ${collapsed ? 'justify-center px-0 py-2' : 'px-3 py-2.5'}`}
+          className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md border border-background-600/70 bg-background-800/50 text-left transition hover:border-background-500 hover:bg-background-700/60 disabled:cursor-wait disabled:opacity-60 ${collapsed ? 'justify-center px-0 py-2' : 'px-3 py-2.5'}`}
         >
           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-sm bg-secondary-700/70 text-caption font-semibold text-secondary-100">
             {project.name.slice(0, 2)}
@@ -302,17 +322,19 @@ function Sidebar({ onNavigate, collapsed = false, onToggleCollapse, onClose }: S
           )}
         </button>
 
+        {switchError && !collapsed && (
+          <p role="alert" className="mt-1.5 px-1 text-caption text-red-300">
+            프로젝트를 전환하지 못했습니다. 잠시 후 다시 시도해 주세요.
+          </p>
+        )}
+
         {projectMenuOpen && !collapsed && (
           <div className="mt-1.5 overflow-hidden rounded-md border border-background-600/70 bg-background-900/95 p-1 shadow-panel">
             {projects.map((item) => (
               <button
                 key={item.project_id}
                 type="button"
-                onClick={() => {
-                  setProjectMenuOpen(false)
-                  selectProject(item.project_id)
-                  navigate('/dashboard')
-                }}
+                onClick={() => void onSelectProject(item.project_id)}
                 className={`flex w-full cursor-pointer items-center justify-between rounded-sm px-2.5 py-2 text-left text-body transition hover:bg-background-700/70 ${item.project_id === project.project_id ? 'text-primary-300' : 'text-foreground-300'}`}
               >
                 <span className="truncate">{item.name}</span>

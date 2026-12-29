@@ -1,6 +1,7 @@
 """승인권자 변경, 영향 팀 수정, 승인·반려·취소 및 HEAD 확정."""
 
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
@@ -268,7 +269,10 @@ async def approve_document(
     db: AsyncSession,
     approval_id: int,
     current_user: User,
-):
+    *,
+    before_commit: Callable[[DocumentApproveResponse], Awaitable[None]] | None = None,
+) -> DocumentApproveResponse:
+    """승인과 필수 기록을 함께 확정한 뒤 원본 정리·알림을 실행한다."""
     promotion = None
 
     try:
@@ -306,6 +310,8 @@ async def approve_document(
             name=version.name,
         )
 
+        if before_commit is not None:
+            await before_commit(response)
         await db.commit()
     except Exception:
         await db.rollback()
@@ -322,7 +328,10 @@ async def reject_document(
     approval_id: int,
     reject_reason: str,
     current_user: User,
-):
+    *,
+    before_commit: Callable[[DocumentRejectResponse], Awaitable[None]] | None = None,
+) -> DocumentRejectResponse:
+    """반려와 필수 기록을 함께 확정한 뒤 파일 삭제·알림을 실행한다."""
     cleanup_keys = []
 
     try:
@@ -371,6 +380,8 @@ async def reject_document(
             reject_reason=approval.reject_reason,
             decided_at=approval.decided_at,
         )
+        if before_commit is not None:
+            await before_commit(response)
         await db.commit()
     except Exception:
         await db.rollback()

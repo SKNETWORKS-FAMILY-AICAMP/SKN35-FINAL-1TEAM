@@ -4,7 +4,7 @@ import json
 import logging
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from functools import wraps
+from functools import partial, wraps
 from typing import Annotated
 
 import anyio
@@ -629,8 +629,8 @@ async def request_document_approval(
                 confirmNoImpact=confirm_no_impact,
             ),
             identity.user,
+            before_commit=partial(record_upload, db, identity.user, {}, channel=AuditChannel.MCP),
         )
-        await record_upload(db, identity.user, {}, response, channel=AuditChannel.MCP)
         message = {
             ApprovalStatus.PENDING: "지정 승인권자에게 승인 요청을 보내고 알림을 생성했습니다.",
             ApprovalStatus.APPROVED: "문서가 승인되어 HEAD에 반영되었습니다. approval_mode를 확인해주세요.",
@@ -656,8 +656,10 @@ async def approve_document(ctx: Context, approval_id: PositiveId) -> CallToolRes
     """
     async with _document_context(ctx, MCPScope.DOCUMENTS_APPROVE) as (request, db, _):
         identity = await _live_identity(request, db, MCPScope.DOCUMENTS_APPROVE)
-        response = await service.approve_document(db, approval_id, identity.user)
-        await record_approve(db, identity.user, {}, response, channel=AuditChannel.MCP)
+        response = await service.approve_document(
+            db, approval_id, identity.user,
+            before_commit=partial(record_approve, db, identity.user, {}, channel=AuditChannel.MCP),
+        )
         return _result(
             {
                 **response.model_dump(mode="json"),
@@ -684,9 +686,9 @@ async def reject_document(
     async with _document_context(ctx, MCPScope.DOCUMENTS_APPROVE) as (request, db, _):
         identity = await _live_identity(request, db, MCPScope.DOCUMENTS_APPROVE)
         response = await service.reject_document(
-            db, approval_id, reject_reason, identity.user
+            db, approval_id, reject_reason, identity.user,
+            before_commit=partial(record_reject, db, identity.user, {}, channel=AuditChannel.MCP),
         )
-        await record_reject(db, identity.user, {}, response, channel=AuditChannel.MCP)
         return _result(
             {
                 **response.model_dump(mode="json"),

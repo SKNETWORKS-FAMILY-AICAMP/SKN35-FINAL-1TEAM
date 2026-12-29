@@ -49,6 +49,10 @@ def test_records_are_majority_disagreements_with_operational_change_text(tmp_pat
     records = load_past_records([run], data, {"PMO"})["S1"]
     assert [(r.team, r.decision.action, r.decision.change) for r in records] == [
         ("가", "추가", "1장 길이: 10자"), ("나", "제외", "2장 배송비: 7만")]
+    # 수정 3: 확정 결과 전부. 다수결이 라벨과 같아도 남는다 ('있음-AI맞음'·'없음-AI맞음')
+    run2 = write_run(tmp_path / "run2", [("S1", "가", True, [True, True, False]), ("S1", "나", False, [False, True, False])], {})
+    records = load_past_records([run2], data, {"PMO"}, all_outcomes=True)["S1"]
+    assert [(r.team, r.decision.action) for r in records] == [("가", "있음-AI맞음"), ("나", "없음-AI맞음")]
 
 
 def test_only_earlier_changes_are_seen():

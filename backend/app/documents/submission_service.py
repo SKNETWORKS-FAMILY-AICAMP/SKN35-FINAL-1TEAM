@@ -1,5 +1,6 @@
 """분석 결과의 승인 요청 저장 및 즉시 승인 정책 적용."""
 
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,10 +37,13 @@ from app.documents.schemas import (
 from app.notifications import service as notification_service
 from app.notifications.schemas import ImpactNotificationTargets
 from app.organizations.models import User
+from app.pipeline.entities.extract import extract_ids
 from app.projects import repository as project_repo
 
 # 과거 판정 재료로 남길 변경 근거 문장 길이.
 CHANGE_TEXT_CHARS = 200
+# 과거 기록에 남기는 변경 ID 수 상한 (판정기 수정 3: 같은 문서·같은 ID 기록을 찾는다. judge/inputs.PAST_IDS와 같다)
+CHANGE_IDS = 20
 
 
 def _submitted_temp_key(record: dict, company_id: int) -> str:
@@ -76,6 +80,10 @@ def _team_impact_rows(
         return []
     locations = judge.get("change_locations") or {}
     judged_rows = _judged_rows(record)
+    # 이 변경에 나온 산출물 ID (판정기 수정 3: 다음 판정이 같은 문서·같은 ID 기록을 먼저 고른다)
+    change_ids = sorted(frozenset().union(*(
+        extract_ids(*(str(row.get(key) or "") for key in ("위치", "항목", "이전 값", "이후 값"))) for row in judged_rows
+    )))[:CHANGE_IDS]
     judged_at = judge.get("judged_at")
     now = datetime.now(UTC)
     rows = []
@@ -93,6 +101,8 @@ def _team_impact_rows(
         source = judged_rows[cited[0] - 1] if cited else (judged_rows[0] if judged_rows else None)
         if source is not None and (text := _change_text(source)):
             evidence["change_text"] = text
+        if change_ids:
+            evidence["change_ids"] = change_ids
         rows.append(VersionTeamImpact(
             version_id=version_id,
             project_team_id=team_id,
@@ -132,7 +142,10 @@ async def request_document_approval(
     version_id: int,
     body: ApprovalRequest,
     current_user: User,
-):
+    *,
+    before_commit: Callable[[ApprovalRequestResponse], Awaitable[None]] | None = None,
+) -> ApprovalRequestResponse:
+    """승인 요청과 before_commit의 필수 기록을 함께 확정한 뒤 후처리한다."""
     record = await workflow_state.load_owned_analysis(db, version_id, current_user)
     if record["result"]["status"] != AnalysisStatus.COMPLETED:
         raise ConflictError("문서 분석이 완료된 후 승인 요청을 보내주세요.")
@@ -210,7 +223,6 @@ async def request_document_approval(
             async with storage_service.open_storage(source) as path:
                 await storage_service.verify_file_hash(path, record["file_hash"])
             record["approval_request"] = body.model_dump()
-            await workflow_state.save_analysis(version_id, record, persist=True)
             # 최초 업로드 때부터 temp에 있으므로 승인 요청 시 원본을 다시 저장/이동하지 않는다.
             if document is None:
                 document = await doc_repo.create_document(db, record["project_id"])
@@ -330,13 +342,22 @@ async def request_document_approval(
             is_self_approval=approval.is_self_approval,
             approval_mode=approval.approval_mode,
         )
+        if before_commit is not None:
+            await before_commit(response)
+        # 필수 감사 기록 실패 시 Redis에 제출 완료 표시도 남기지 않는다.
+        # DB 커밋 실패/응답 유실 후의 재시도는 위 DB 조회로 복구한다.
+        await workflow_state.save_analysis(version_id, record, persist=True)
         await db.commit()
     except Exception:
         await db.rollback()
         raise
     await approval_state.after_approval_commit(
         promotion, version.version_id,
-        approved=approval.approval_mode != ApprovalMode.NORMAL and approval.status == ApprovalStatus.APPROVED,
+        approved=(
+            existing is None
+            and approval.approval_mode != ApprovalMode.NORMAL
+            and approval.status == ApprovalStatus.APPROVED
+        ),
     )
     await notification_service.send_notifications(deliveries)
     # DB commit 이후 Redis 실패 시 DB를 취소하지 않는다. 재요청은 위 DB 조회로 복구한다.
