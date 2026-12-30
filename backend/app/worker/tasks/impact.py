@@ -1,7 +1,7 @@
 """영향 팀 판정·3줄 요약. analyze_version이 분석을 COMPLETED로 쓴 직후 두 작업을 차례로 등록한다 (default 큐).
 
 summarize_impact(analysis_id)  "impact.summarize"   ~7초 (추론 minimal). 먼저 등록해 판정보다 먼저 화면에 뜬다
-judge_impact(analysis_id)      "impact.judge"       ~40초 (팀 문서 읽기 + LLM, 추론 low)
+judge_impact(analysis_id)      "impact.judge"       ~20초 (팀 문서 읽기 + LLM, 추론 medium)
     둘 다 분석 기록(documents:analysis:{id})의 result.changes(변경 행)를 읽고, 같은 기록의 impact에서 자기 칸만 바꾼다.
     서로의 결과는 쓰지 않으므로 순서가 바뀌거나 동시에 돌아도 된다 (update_record가 WATCH로 겹쳐 쓰기를 막는다).
     impact 형식은 API(DocumentImpactResult)에 맞춘다:
@@ -40,6 +40,7 @@ judge_impact(analysis_id)      "impact.judge"       ~40초 (팀 문서 읽기 + 
     그래서 판정은 low, 요약은 minimal. 판정 모듈(judge/llm.py)은 그대로 두고 여기서 클라이언트에 끼워 넣는다.
     12/13 gpt-5-mini 폐기(404) → 판정 gpt-6.1-terra·요약 gpt-6-luna (A 평가셋 6개 모델 비교, 재현율 우선).
     gpt-5.1 이후·gpt-6 계열은 minimal을 받지 않아(400) 요약은 none(추론 없음)으로 바꿨다.
+    12/29 판정 기본값을 D 최종 평가 설정인 gpt-6-luna·medium으로 바꿨다 (판정 p50 12.2초·p95 19.8초).
     모델·추론 정도는 .env(LLM_FLAGSHIP_MODEL·LLM_SUMMARY_MODEL·LLM_*_REASONING_EFFORT), 기본값은 core/config.py.
 """
 
@@ -97,7 +98,7 @@ from app.worker.runtime import get_sync_redis
 
 logger = logging.getLogger(__name__)
 
-# 판정 한 번(추론 low)이 ~40초라 여유를 둔다. 판정은 빠진 팀 재요청까지 최대 2번 → 작업 시간 제한(9분) 안
+# 판정 한 번(추론 medium)은 p95 ~20초, 가장 느린 새 문서가 ~38초(D 평가)라 여유를 둔다. 판정은 빠진 팀 재요청까지 최대 2번 → 작업 시간 제한(9분) 안
 DEFAULT_TIMEOUT_SECONDS = 120.0
 LLM_RETRIES = 2
 REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
